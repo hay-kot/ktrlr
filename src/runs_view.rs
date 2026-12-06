@@ -90,14 +90,7 @@ fn options(runs: &[&Value]) -> (Vec<String>, Vec<String>) {
 
 impl RunsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let changes = daemon::watch();
-        let watch = cx.spawn(async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        });
+        let watch = daemon::watch_view(cx, |_, cx| cx.notify());
         let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading }, _watch: watch };
         view.refresh(cx);
         view

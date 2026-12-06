@@ -1256,6 +1256,53 @@ pub fn watch() -> async_channel::Receiver<()> {
     rx
 }
 
+/// Calls `on_change` on a view each time the daemon's state moves, for as long as the view lives.
+/// Keep the task in the view. Every view that follows the daemon watches through this.
+///
+/// Under test nothing is watched. The daemon state is one per process, so a change one test
+/// makes would wake another test's view from the wrong thread, and the test scheduler refuses
+/// that. A test calls the view's handler itself.
+pub fn watch_view<V: 'static>(cx: &mut gpui::Context<V>, mut on_change: impl FnMut(&mut V, &mut gpui::Context<V>) + 'static) -> gpui::Task<()> {
+    if cfg!(test) {
+        return gpui::Task::ready(());
+    }
+    let changes = watch();
+    cx.spawn(async move |this, cx| {
+        while changes.recv().await.is_ok() {
+            if this.update(cx, |view, cx| on_change(view, cx)).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// `watch_view` for a handler that needs the view's window.
+pub fn watch_view_in<V: 'static>(window: &gpui::Window, cx: &mut gpui::Context<V>, mut on_change: impl FnMut(&mut V, &mut gpui::Window, &mut gpui::Context<V>) + 'static) -> gpui::Task<()> {
+    if cfg!(test) {
+        return gpui::Task::ready(());
+    }
+    let changes = watch();
+    cx.spawn_in(window, async move |this, cx| {
+        while changes.recv().await.is_ok() {
+            if this.update_in(cx, |view, window, cx| on_change(view, window, cx)).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// A view's handler for `watch_view` that acts only when `counter` moved since the view last
+/// looked (`seen`): the inbox views reload on `inbox_changes`, not on every daemon event.
+pub fn on_counter<V>(counter: fn() -> u64, seen: fn(&mut V) -> &mut u64, mut act: impl FnMut(&mut V, &mut gpui::Context<V>)) -> impl FnMut(&mut V, &mut gpui::Context<V>) {
+    move |view, cx| {
+        let now = counter();
+        if *seen(view) != now {
+            *seen(view) = now;
+            act(view, cx);
+        }
+    }
+}
+
 fn client_name() -> String {
     format!("ktrlr {}", env!("CARGO_PKG_VERSION"))
 }

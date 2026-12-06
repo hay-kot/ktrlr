@@ -254,7 +254,7 @@ impl WorkspaceView {
         };
         if mode == Mode::Edit {
             view.load_detail(window, cx);
-            view.watch_schedules(cx);
+            view.watch_schedules(window, cx);
         } else {
             view.sync_machines(cx);
             // A machine that cannot take a workspace is no default: the form opens on this computer.
@@ -299,22 +299,10 @@ impl WorkspaceView {
     }
 
     /// Wakes on every daemon change and refetches when this workspace's schedules changed, so a pause, a resume or a fire from the CLI or the scheduler shows at once.
-    // Window tests run on parallel threads against one daemon store: a store change would wake the watch loops of other tests' views from the wrong thread. The tests call `schedules_moved` themselves.
-    #[cfg(not(test))]
-    fn watch_schedules(&mut self, cx: &mut Context<Self>) {
-        let changes = crate::daemon::watch();
-        cx.spawn(async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                if this.update_in(cx, |this, window, cx| this.schedules_moved(window, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+    /// Tests call `schedules_moved` themselves (`daemon::watch_view`).
+    fn watch_schedules(&mut self, window: &Window, cx: &mut Context<Self>) {
+        crate::daemon::watch_view_in(window, cx, |this, window, cx| this.schedules_moved(window, cx)).detach();
     }
-
-    #[cfg(test)]
-    fn watch_schedules(&mut self, _: &mut Context<Self>) {}
 
     fn schedules_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let moved = self.id.as_deref().is_some_and(|id| crate::daemon::schedule_changes(id) != self.schedule_changes_seen);

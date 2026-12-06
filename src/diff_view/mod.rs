@@ -481,14 +481,7 @@ impl DiffView {
 
     /// Reads again when the daemon reports this session's checkout changed, or after a read failed.
     fn watch(cx: &mut Context<Self>) -> Task<()> {
-        let changes = crate::daemon::watch();
-        cx.spawn(async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.on_daemon_news(cx)).is_err() {
-                    break;
-                }
-            }
-        })
+        crate::daemon::watch_view(cx, |this, cx| this.on_daemon_news(cx))
     }
 
     /// A pane restored with the window reads before the daemon is up: a failed read tries again on its next news, which

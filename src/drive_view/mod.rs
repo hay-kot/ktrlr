@@ -271,20 +271,8 @@ impl DriveView {
                 }
             }),
         ];
-        // The daemon state is one per process: under test, a change another test makes would wake this view from that
-        // test's thread, which the test scheduler refuses. Tests call `changed` themselves.
-        let watch = if cfg!(test) {
-            Task::ready(())
-        } else {
-            let changes = crate::daemon::watch();
-            cx.spawn_in(window, async move |this, cx| {
-                while changes.recv().await.is_ok() {
-                    if this.update_in(cx, |this, window, cx| this.changed(window, cx)).is_err() {
-                        break;
-                    }
-                }
-            })
-        };
+        // Tests call `changed` themselves (`daemon::watch_view`).
+        let watch = crate::daemon::watch_view_in(window, cx, |this, window, cx| this.changed(window, cx));
         let file = props["file"].as_str().map(|path| (props["machine"].as_str().unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), path.to_owned()));
         let mut view = DriveView {
             file,

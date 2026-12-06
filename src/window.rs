@@ -13659,9 +13659,13 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.run("session.delete", json!({ "id": "box/s-1a2b" }), window, cx));
         cx.run_until_parked();
         assert_eq!(fake.risked.lock().unwrap().as_slice(), ["box/s-1a2b"], "the risk dialog asks about the qualified id");
+        // Each call goes out on its own task, so the fake sees them in the executor's order: compare them as a set.
+        let mut calls = fake.calls.lock().unwrap().clone();
+        calls.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
-            fake.calls.lock().unwrap().as_slice(),
-            [("session.stop".to_owned(), json!({ "session": "box/s-1a2b" })), ("session.recycle".to_owned(), json!({ "session": "box/s-1a2b" }))]
+            calls,
+            [("session.recycle".to_owned(), json!({ "session": "box/s-1a2b" })), ("session.stop".to_owned(), json!({ "session": "box/s-1a2b" }))],
+            "stop and recycle carry the qualified id, and delete waits on its risk dialog"
         );
         view.update_in(cx, |this, window, cx| this.close_session_risk(window, cx));
 

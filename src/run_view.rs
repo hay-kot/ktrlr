@@ -80,14 +80,7 @@ pub fn log_text(lines: &[Value]) -> String {
 
 impl RunView {
     pub fn new(run_id: String, cx: &mut Context<Self>) -> Self {
-        let changes = daemon::watch();
-        let watch = cx.spawn(async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        });
+        let watch = daemon::watch_view(cx, |_, cx| cx.notify());
         let mut view = RunView { run_id, opened: HashMap::new(), scroll: ScrollHandle::new(), follow: true, error: None, copied: false, _watch: watch };
         view.catch_up(cx);
         view

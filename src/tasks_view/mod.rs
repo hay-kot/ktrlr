@@ -381,14 +381,7 @@ impl TasksView {
             }
         })
         .detach();
-        let changes = daemon::watch();
-        let watch = cx.spawn(async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.changed(cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let watch = daemon::watch_view(cx, |this, cx| this.changed(cx));
         TasksView {
             sessions: BTreeMap::new(),
             page: None,

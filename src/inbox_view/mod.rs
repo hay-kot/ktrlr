@@ -351,23 +351,7 @@ impl InboxView {
                 this.focus.focus(window, cx);
             }
         });
-        // A watcher outlives the test that made it, and the next test that changes daemon state wakes its task from another thread.
-        let changes = (!cfg!(test)).then(daemon::watch);
-        let watch = cx.spawn(async move |this, cx| {
-            let Some(changes) = changes else { return };
-            while changes.recv().await.is_ok() {
-                let moved = this.update(cx, |this, cx| {
-                    let now = daemon::inbox_changes();
-                    if now != this.events_seen {
-                        this.events_seen = now;
-                        this.load(cx);
-                    }
-                });
-                if moved.is_err() {
-                    break;
-                }
-            }
-        });
+        let watch = daemon::watch_view(cx, daemon::on_counter(daemon::inbox_changes, |v: &mut Self| &mut v.events_seen, |this, cx| this.load(cx)));
         let mut view = InboxView {
             inbox,
             title: None,
