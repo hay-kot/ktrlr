@@ -6,7 +6,7 @@
 
 - Comment in the Diff pane: drag over line numbers to comment on rows, comment on a file or the whole change, and reply under an agent's comments. Send delivers them all to the session's agent, with an optional note or to another agent or chat on the same machine. When a send fails, a toast offers Copy comments.
 - Open a diff file in your editor from the Edit button on its header, or Cmd-click a line number (Ctrl-click on Linux and Windows) to open it at that line.
-- [Backend only] Read a text file on any machine by its absolute path, in the same shape as a Drive document. Try it: `ktrl file read /etc/hosts --machine <name>`
+- Open a text file on any machine from a link: ktrlr://file/<machine>/<absolute path> opens it in the Drive reader, from a browser, a terminal or an approval. Agents can read the same files with `ktrl file read <path> --machine <name>`.
 
 ### Fixes
 
