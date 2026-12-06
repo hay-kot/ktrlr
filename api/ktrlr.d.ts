@@ -505,6 +505,9 @@ export interface PageKind {
   icon: string;
   /** The feature that adds it; absent for a layout that makes itself a page. */
   feature?: string;
+  /** The group page lists show it under: Work, Docs or Activity for the built-in
+   *  kinds, the group its mod declares (mod.json `pages`), else Mods. */
+  group: string;
   /** At most one tab (Code, Chats, Inbox): opening it again shows that tab.
    *  Other kinds open a new tab each time. Every tab closes. */
   single: boolean;
@@ -545,9 +548,11 @@ export interface SavedView {
 /** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
 export function views(): { code: SavedView[]; tasks: SavedView[] };
 
-/** The kinds of page there are now: each enabled feature's in registry order,
- *  then the layouts whose root has `"page": { title, icon, single? }` (Chats,
- *  Inbox and the person's own), by name. */
+/** The kinds of page there are now, grouped (each names its `group`): Work
+ *  (Code, Tasks), Docs (Drive), Activity (Inbox, Runs), then the groups mods
+ *  declare, then Mods; each enabled feature's and each layout's whose root has
+ *  `"page": { title, icon, single? }`. Every page list (the + menu, the palette)
+ *  shows them in this order. */
 export function pageKinds(): PageKind[];
 
 /** The open page tabs, in the person's order (a new window has only Code;

@@ -1543,6 +1543,13 @@ layout of your own becomes a kind of page when its root says
 from +. Start from a copy, `layout.clone {"name": "code", "as": "my-page"}`,
 then add `page` and change its sidebar and content.
 
+The + menu and the palette list page kinds in groups, in one order
+(`pageKinds()`, each with its `group`): Work (Code, Tasks), Docs (Drive),
+Activity (Inbox, Runs), then any group a mod names, then Mods. A page a mod
+ships lists under Mods unless its `mod.json` names a group:
+`"pages": [{ "layout": "board", "group": "Activity" }]` (a built-in group, or a
+new name). A layout of your own lists under Mods.
+
 Drag a tab down off the session tab bar onto an edge of a pane in the shown tab, and it joins that tab as a split; drag a pane by its grip onto the tab bar, and it becomes a tab of its own. The drop zone shows in the drag color.
 
 Views are pane content, like terminals: a Tasks list filtered to the session's repo, for one. A view can be a tab of its own or sit in a split beside a terminal, and splits, `tab.move`, rename and close work the same as for terminal tabs. A feature adds its kinds in the registry (`views`: kind, title, icon, view, and `where`: the spaces it opens in, `sessions` (a coding session) and/or `terminals` (any other space), or `commands` (no menu lists it, only its own commands open it, as the workspace editor); Tasks is sessions only), and a mod adds its own in `mod.json` (`views`, below), drawn as a mod pane; the + menu lists them under Views, the pane menu offers "Split right with ...", and `viewKinds()` gives them to mods (`viewKinds(spaceId)`: only the kinds that open in that space, the same check `tab.new` and `pane.split` make). In a session, a pane header's split icons open the same list as the + menu (Terminal first, the installed agents, then the views), hung from the icon, and put the choice in a split beside that pane (`openOverlay({ mod: "new-menu", kind: "popup", props: { split: { pane, direction } } })`); ↑/↓ move the highlight and Enter takes it (Terminal first). Anywhere else the split icons split a terminal at once, as do a modifier-click and the split keys. Launchers are not in these lists: they run from their keys and the palette. `tab.new {"launcher": id}` and `pane.split {"launcher": id}` run a launcher in a tab or pane instead of its popup. A tab that is one view pane has `spaces()[].tabs[].view` (kind, title, icon). A view pane is in `panes()` with `terminal: null`, `view` (its kind) and `icon`, so a pane header mod draws it like any pane: the shipped header shows its title and icon, and split, zoom and close on hover. A right-click on a view pane in a tab opens the pane menu; a right-click on a task row or card opens that task's menu instead (status, Assign to a session by name, Unassign, Open, Copy ID, Delete). A view pane keeps what it shows in its `props` (`machine`, and `scope`, such as `repo:owner/name`), saved with the tab.
@@ -1654,6 +1661,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (`this.handle.focus()`) and handle keys with `on_key_down`. The copy gets `"focus"`
   again after a popup over it closes. Leave with `run("pane.go", {direction})`.
   Without this opt-in, navigation and clicks stay unchanged.
+- `"pages": [{ "layout": "<name>", "group": "<group>" }]` in `mod.json` lists a
+  page the mod ships (a layout with `page`) under that group in the + menu and
+  the palette: Work, Docs, Activity, or a new name. Without it the page lists
+  under Mods.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   They show in All and Actions, and in the palette's Mods scope, which shows only when a mod adds entries.

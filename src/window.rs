@@ -1575,8 +1575,12 @@ impl AppWindow {
             .filter(|(_, found)| found.has_view)
             .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), ..v.clone() }))
             .collect();
+        let page_groups = self.folders.iter()
+            .flat_map(|(_, found)| found.hint.pages.iter().filter_map(|p| Some((p.layout.clone(), p.group.clone()?))))
+            .collect();
         let owners_changed = crate::features::set_manifest_owners(owners);
-        crate::features::set_mod_views(views) || owners_changed
+        let groups_changed = crate::features::set_mod_page_groups(page_groups);
+        crate::features::set_mod_views(views) || owners_changed || groups_changed
     }
 
     /// What's shown follows the features that are on: the layout is projected

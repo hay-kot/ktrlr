@@ -149,6 +149,8 @@ struct State {
     manifest_owners: BTreeMap<String, String>,
     /// The view kinds mods declare in mod.json.
     mod_views: Vec<SessionView>,
+    /// The group of each page a mod declares in mod.json, by layout.
+    mod_page_groups: BTreeMap<String, String>,
 }
 
 thread_local! {
@@ -255,6 +257,25 @@ pub fn set_mod_views(mut views: Vec<SessionView>) -> bool {
     })
 }
 
+/// A page a mod ships (`"pages"` in mod.json): its layout, and the group the
+/// page lists show it in (a built-in one or a new name; none: Mods).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModPage {
+    pub layout: String,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+/// The page groups mods declare in mod.json, from the latest scan.
+pub fn set_mod_page_groups(groups: BTreeMap<String, String>) -> bool {
+    STATE.with_borrow_mut(|s| {
+        let changed = s.mod_page_groups != groups;
+        s.mod_page_groups = groups;
+        changed
+    })
+}
+
 /// The feature a mod belongs to: the registry's word wins over the mod's own.
 pub fn mod_owner(name: &str) -> Option<String> {
     let name = name.strip_prefix("frame-").unwrap_or(name);
@@ -298,28 +319,64 @@ pub fn node_enabled(id: &str) -> bool {
     })
 }
 
-/// The pages to show as top tabs: each enabled feature's, in registry order,
-/// then layouts of the person's own whose root says `"page": {"title",
-/// "icon"}`, by name. `layouts` are the layout names offered now; `page`
-/// gives a layout's `page` object (`window::layout_page`).
+/// The groups every page list shows page kinds in, in order, and the built-in
+/// kinds each one takes in order (Hayden, t-tmrddmzx). A mod's page goes where
+/// its mod.json says (`"pages": [{"layout", "group"}]`): after a built-in
+/// group's own kinds, or in a group of its own name after the built-in ones.
+/// Any other page, a mod's that names no group or a person's own layout, goes
+/// in [`OTHER_PAGES`], last.
+pub const PAGE_GROUPS: &[(&str, &[&str])] = &[
+    ("Work", &["code", "tasks"]),
+    ("Docs", &["drive"]),
+    ("Activity", &["inbox", "runs"]),
+];
+pub const OTHER_PAGES: &str = "Mods";
+
+/// A page kind's group and its sort key in the page lists: the group's rank,
+/// its name (for groups mods name), and the kind's place in a built-in group.
+fn page_group(layout: &str) -> (String, (usize, String, usize)) {
+    let built_in = PAGE_GROUPS.iter().enumerate().find_map(|(g, (title, kinds))| kinds.iter().position(|k| *k == layout).map(|at| (*title, g, at)));
+    if let Some((title, g, at)) = built_in {
+        return (title.to_owned(), (g, String::new(), at));
+    }
+    let declared = STATE.with_borrow(|s| s.mod_page_groups.get(layout).cloned());
+    match declared {
+        Some(name) => match PAGE_GROUPS.iter().enumerate().find(|(_, (title, _))| title.eq_ignore_ascii_case(&name)) {
+            Some((g, (title, kinds))) => (title.to_string(), (g, String::new(), kinds.len())),
+            None => (name.clone(), (PAGE_GROUPS.len(), name.to_lowercase(), 0)),
+        },
+        None => (OTHER_PAGES.to_owned(), (PAGE_GROUPS.len() + 1, String::new(), 0)),
+    }
+}
+
+/// The kinds of page there are now, grouped: each enabled feature's and each
+/// layout's whose root says `"page": {"title", "icon"}`, ordered by
+/// [`PAGE_GROUPS`], then by name. Each names its `group`, so every menu draws
+/// the same groups from this one list. `layouts` are the layout names offered
+/// now; `page` gives a layout's `page` object (`window::layout_page`).
 pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Value> {
     let registered = |name: &str| registry().iter().any(|f| f.adds.pages.iter().any(|p| p.layout == name));
-    let mut list: Vec<Value> = registry()
+    let mut list: Vec<((usize, String, usize, String), Value)> = registry()
         .iter()
         .filter(|f| enabled(&f.id))
         .flat_map(|f| f.adds.pages.iter().map(move |p| (f, p)))
         .filter(|(_, p)| layouts.contains(&p.layout))
-        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": page_icon(&p.icon), "feature": f.id, "single": p.single }))
+        .map(|(f, p)| {
+            let (group, (rank, name, at)) = page_group(&p.layout);
+            ((rank, name, at, p.title.to_lowercase()), json!({ "layout": p.layout, "title": p.title, "icon": page_icon(&p.icon), "feature": f.id, "single": p.single, "group": group }))
+        })
         .collect();
     for name in layouts.iter().filter(|n| !registered(n)) {
         if let Some(Value::Object(page)) = page(name) {
             let title = page.get("title").and_then(Value::as_str).unwrap_or(name);
             let icon = page_icon(page.get("icon").and_then(Value::as_str).unwrap_or("page"));
             let single = page.get("single").and_then(Value::as_bool).unwrap_or(false);
-            list.push(json!({ "layout": name, "title": title, "icon": icon, "single": single }));
+            let (group, (rank, named, at)) = page_group(name);
+            list.push(((rank, named, at, title.to_lowercase()), json!({ "layout": name, "title": title, "icon": icon, "single": single, "group": group })));
         }
     }
-    list
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list.into_iter().map(|(_, kind)| kind).collect()
 }
 
 /// The session view kinds offered now: each enabled feature's, in registry order.
@@ -397,6 +454,51 @@ mod tests {
             }
             for c in &a.commands {
                 assert!(crate::commands::COMMANDS.iter().any(|k| k.name == *c), "{} adds unknown command {c}", f.id);
+            }
+        }
+    }
+
+    #[test]
+    fn page_kinds_come_grouped_in_one_order() {
+        let layouts: Vec<String> = ["runs", "zeta", "inbox", "board", "notes", "drive", "tasks", "code", "alpha", "beta"].map(String::from).into();
+        let page = |title: &str| Some(json!({ "title": title, "icon": "page" }));
+        let declared = |name: &str| match name {
+            "inbox" => Some(json!({ "title": "Inbox", "icon": "inbox" })),
+            // A group in the layout's own page object counts for nothing: mod.json names it.
+            "zeta" => Some(json!({ "title": "Zeta", "icon": "page", "group": "Docs" })),
+            "board" => page("Board"),
+            "notes" => page("Notes"),
+            "alpha" => page("Alpha"),
+            "beta" => page("Beta"),
+            _ => None,
+        };
+        set_mod_page_groups(BTreeMap::from([("board".into(), "activity".into()), ("beta".into(), "Reading".into())]));
+        let shown: Vec<(String, String)> = pages(&layouts, declared)
+            .iter()
+            .map(|k| (k["group"].as_str().unwrap().to_owned(), k["layout"].as_str().unwrap().to_owned()))
+            .collect();
+        set_mod_page_groups(BTreeMap::new());
+        let order: Vec<&str> = shown.iter().map(|(_, l)| l.as_str()).collect();
+        let want: Vec<&str> = ["code", "tasks", "drive", "inbox", "runs", "board", "beta", "alpha", "notes", "zeta"].into_iter().filter(|l| order.contains(l)).collect();
+        assert_eq!(order, want);
+        assert!(order.contains(&"code") && order.contains(&"board"));
+        for (group, layout) in &shown {
+            let expected = match layout.as_str() {
+                "code" | "tasks" => "Work",
+                "drive" => "Docs",
+                "inbox" | "runs" | "board" => "Activity",
+                "beta" => "Reading",
+                _ => OTHER_PAGES,
+            };
+            assert_eq!(group, expected, "{layout}");
+        }
+    }
+
+    #[test]
+    fn page_groups_name_only_built_in_page_kinds() {
+        for (group, kinds) in PAGE_GROUPS {
+            for kind in *kinds {
+                assert!(crate::window::shipped_layouts().contains(kind), "{group} names {kind}, which is no shipped page");
             }
         }
     }

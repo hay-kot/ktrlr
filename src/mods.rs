@@ -499,6 +499,9 @@ pub struct Hint {
     /// View kinds it draws as a pane (`viewKinds()`, `tab.new {view}`).
     #[serde(default)]
     pub views: Vec<crate::features::SessionView>,
+    /// The pages it ships and the group each lists under (`pageKinds()`).
+    #[serde(default)]
+    pub pages: Vec<crate::features::ModPage>,
     /// The layout slot it fills (`"status"`), wherever a layout has one.
     #[serde(default)]
     pub slot: Option<String>,

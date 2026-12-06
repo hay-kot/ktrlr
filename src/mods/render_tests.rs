@@ -163,7 +163,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("pages".into(), json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "active": true }])),
         ("views".into(), json!({ "code": [], "tasks": [] })),
             ("viewKinds".into(), json!([{ "kind": "tasks", "title": "Tasks", "icon": "tasks" }])),
-            ("pageKinds".into(), json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true }, { "layout": "tasks", "title": "Tasks", "icon": "tasks", "feature": "tasks", "pinned": false }])),
+            ("pageKinds".into(), json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "group": "Work" }, { "layout": "tasks", "title": "Tasks", "icon": "tasks", "feature": "tasks", "pinned": false, "group": "Work" }, { "layout": "runs", "title": "Runs", "icon": "runs", "feature": "runs", "single": true, "group": "Activity" }])),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
@@ -733,6 +733,8 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Code") < at("Watched Sessions") && at("Watched Sessions") < at("Tasks") && at("Tasks") < at("Orchestrator Backlog"), "{tree}");
     assert!(tree.contains("page-menu-view-tasks-orch") && tree.contains("tag:orchestrator"), "{tree}");
+    assert!(at("Work") < at("Code") && at("Orchestrator Backlog") < at("Activity") && at("Activity") < at("Runs"), "a label over each group: {tree}");
+    assert_eq!(tree.matches("page-menu-group-").count(), 2, "one label per group, not per page: {tree}");
 }
 
 /// The view switcher's menu: each view (the tab's checked), then Save and Revert when the tab
