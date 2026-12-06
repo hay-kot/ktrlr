@@ -1,7 +1,7 @@
 // First-run welcome over the live app; records finished/skipped in frame.welcomed.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
 import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, daemonCall, daemonMachines, knownAgents, updates } from "ktrlr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
@@ -95,6 +95,24 @@ export default class Welcome extends View {
     this.agentState = {};
     this.catalog = null;
     this.hiveFound = null;
+    this.repoMachine = "local";
+    this.repoState = {};
+    this.repoTyped = "";
+    this.repoInputFocused = false;
+    this.repoInput = InputState.new({ placeholder: "Add a folder, such as ~/work" });
+    this.repoInput.on("change", (_e, cx) => {
+      this.repoTyped = this.repoInput.value();
+      cx.notify();
+    });
+    this.repoInput.on("submit", (_e, cx) => this.addRepoFolder(cx));
+    this.repoInput.on("focus", (_e, cx) => {
+      this.repoInputFocused = true;
+      cx.notify();
+    });
+    this.repoInput.on("blur", (_e, cx) => {
+      this.repoInputFocused = false;
+      cx.notify();
+    });
     this.started = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -115,6 +133,7 @@ export default class Welcome extends View {
       if (!this.daemonConnected()) return cx.notify();
       this.started = true;
       this.loadAgents("local", cx);
+      this.loadRepos("local", cx);
       cx.spawn(async (cx) => {
         const found = await daemonCall("hive.inventory", { machine: "local" });
         this.hiveFound = Boolean(found.ok && found.result.found);
@@ -234,13 +253,86 @@ export default class Welcome extends View {
   }
 
   next(cx) {
-    const apply = { 1: () => this.applyAgents(cx), 2: () => this.applyWiring(cx) }[this.page];
+    const apply = { 1: () => this.applyAgents(cx), 2: () => this.applyWiring(cx), 3: () => this.applyRepos(cx) }[this.page];
     if (!apply) return this.go(this.page + 1, cx);
-    if (!this.daemonConnected() || this.agentState[this.agentMachine]?.applying) return;
+    if (!this.daemonConnected() || this.agentState[this.agentMachine]?.applying || this.repoState[this.repoMachine]?.applying) return;
     const from = this.page;
     cx.spawn(async (cx) => {
       if (await apply()) this.go(from + 1, cx);
     });
+  }
+
+  // Repos (step 3) -----------------------------------------------------
+
+  // The answer lists the configured folders, the usual places and every path asked for;
+  // `extra` keeps the paths the person added so each reload asks for them again.
+  loadRepos(machine, cx, add) {
+    const state = (this.repoState[machine] ??= { folders: null, extra: [], loading: true, token: 0, error: null, addError: null });
+    const token = ++state.token;
+    state.loading = true;
+    state.error = null;
+    const extra = add ? [...new Set([...state.extra, add])] : state.extra;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("repo_folder.suggest", { machine, paths: extra });
+      if (state.token !== token) return;
+      state.loading = false;
+      if (!answer.ok) {
+        state[add ? "addError" : "error"] = answer.error?.message || "The check didn't run.";
+      } else {
+        state.extra = extra;
+        const old = new Map((state.folders ?? []).map((f) => [f.path, f]));
+        const first = !state.folders;
+        const anyConfigured = answer.result.folders.some((f) => f.configured);
+        state.folders = answer.result.folders.map((f) => ({
+          ...f,
+          use: (!f.problem || f.configured) && (add && f.path === add ? true : first ? (anyConfigured ? f.configured : f.repos > 0) : (old.get(f.path)?.use ?? f.configured)),
+        }));
+        const added = add && answer.result.folders.find((f) => f.path === add);
+        state.addError = added?.problem ? `${add}: ${added.problem}` : null;
+        if (add && !added?.problem) {
+          this.repoInput.set_value("");
+          this.repoTyped = "";
+        }
+      }
+      cx.notify();
+    });
+  }
+
+  addRepoFolder(cx) {
+    const path = this.repoTyped.trim();
+    const machine = this.repoMachine;
+    if (!path || !this.daemonConnected() || this.repoState[machine]?.applying) return;
+    this.repoState[machine] ??= { folders: null, extra: [], loading: false, token: 0, error: null, addError: null };
+    this.repoState[machine].addError = null;
+    this.loadRepos(machine, cx, path);
+  }
+
+  pickRepoMachine(machine, cx) {
+    this.repoMachine = machine;
+    if (!this.repoState[machine]) this.loadRepos(machine, cx);
+    cx.notify();
+  }
+
+  async applyRepos(cx) {
+    const machine = this.repoMachine;
+    const state = this.repoState[machine];
+    if (!state?.folders) return true;
+    const chosen = state.folders.filter((f) => f.use).map((f) => f.path);
+    const configured = state.folders.filter((f) => f.configured).map((f) => f.path);
+    if (chosen.length === configured.length && chosen.every((p, i) => p === configured[i])) return true;
+    state.applying = true;
+    state.error = null;
+    cx.notify();
+    const answer = await daemonCall("repo_folder.set", { machine, folders: chosen });
+    state.applying = false;
+    if (answer.ok) {
+      state.folders.forEach((f) => (f.configured = f.use));
+    } else {
+      state.error = answer.error?.message || "It didn't work.";
+    }
+    cx.notify();
+    return answer.ok;
   }
 
   // Writes the wiring of each picked agent that differs from what the machine has now.
@@ -620,6 +712,82 @@ export default class Welcome extends View {
       .child(this.para(t, "It is added when a session starts. Your ~/.claude and ~/.codex are not touched."));
   }
 
+  repoRow(t, state, f) {
+    const usable = !f.problem || f.configured;
+    const broken = Boolean(f.problem);
+    return h_flex()
+      .id(`w-repo-${f.path}`)
+      .h(28)
+      .gap(10)
+      .items_center()
+      .child(this.checkbox(t, `w-repo-use-${f.path}`, f.use, usable && !state.applying, (cx) => {
+        f.use = !f.use;
+        state.error = null;
+        cx.notify();
+      }))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(usable ? t.foreground : t.muted).opacity(usable ? 1 : 0.6).child(f.path))
+      .child(div().flex_none().text_size(12).text_color(!broken ? t.dim : f.configured ? t.ansi3 : t.muted).opacity(usable ? 1 : 0.6).child(broken ? f.problem : `${f.repos} ${f.repos === 1 ? "repo" : "repos"}`));
+  }
+
+  pageRepos(t) {
+    const machines = this.connectedMachines();
+    const machine = machines.includes(this.repoMachine) ? this.repoMachine : "local";
+    const state = this.repoState[machine];
+    const waiting = !this.daemonConnected();
+    const loading = waiting || !state || state.loading || state.applying;
+    const folders = waiting ? [] : (state?.folders ?? []);
+    const used = folders.filter((f) => f.use);
+    const names = used.flatMap((f) => f.names);
+    const total = used.reduce((n, f) => n + f.repos, 0);
+    const shown = names.slice(0, 5);
+    const typed = this.repoTyped.trim().length > 0;
+    return v_flex()
+      .gap(16)
+      .child(
+        h_flex()
+          .gap(12)
+          .items_start()
+          .child(div().flex_1().min_w(0).child(this.title(t, "Where are your repos?", "Folders that hold your git checkouts. New sessions list every repo inside them. With none ticked, new sessions only offer repos you add by path.")))
+          .when(machines.length > 0, (el) =>
+            el.child(this.segment(t, [["local", "This computer"], ...machines.map((m) => [m, m])], machine, (v, cx) => this.pickRepoMachine(v, cx)).flex_none()),
+          ),
+      )
+      .child(
+        v_flex()
+          .gap(4)
+          .opacity(loading ? 0.5 : 1)
+          .when(waiting, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child("Waiting for the ktrl daemon...")))
+          .when(!waiting && !state?.folders, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child("Looking for repo folders...")))
+          .when(!waiting && state?.folders && folders.length === 0, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child("No folders with repos found in the usual places. Add one below.")))
+          .children(folders.map((f) => this.repoRow(t, state, f))),
+      )
+      .child(
+        h_flex()
+          .gap(8)
+          .child(
+            Input.new(this.repoInput)
+              .flex_1()
+              .h(34)
+              .px(10)
+              .gap(6)
+              .items_center()
+              .rounded(8)
+              .border_1()
+              .border_color(this.repoInputFocused ? t.accent : t.input)
+              .bg(t.background)
+              .text_size(13)
+              .text_color(t.foreground),
+          )
+          .child(this.button(t, "w-repo-add", "Add", false, (_e, cx) => this.addRepoFolder(cx)).opacity(typed && !waiting ? 1 : 0.4)),
+      )
+      .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.blocked).child(state?.addError ?? state?.error ?? ""))
+      .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.dim).opacity(shown.length ? 1 : 0.5).child(shown.length ? `Found: ${shown.join(", ")}${total > shown.length ? `, +${total - shown.length}` : ""}` : "No repos in the ticked folders"));
+  }
+
+  pageFeatures(t) {
+    return v_flex().gap(22).child(this.pageOne(t)).child(div().h(1).bg(t.border)).child(this.pageThree(t));
+  }
+
   pageLast(t) {
     return v_flex().gap(22).child(this.pageFour(t)).child(div().h(1).bg(t.border)).child(this.pageMachines(t));
   }
@@ -864,6 +1032,7 @@ export default class Welcome extends View {
         const k = e.key;
         const m = e.modifiers;
         if (k === "escape") return this.done("skipped");
+        if (this.repoInputFocused && this.page === 3) return;
         if (m.control || m.alt || m.platform) return;
         if (k === "enter" || k === "right") {
           if (this.page === PAGES) return k === "enter" ? this.start() : undefined;
@@ -920,7 +1089,7 @@ export default class Welcome extends View {
               .overflow_y_scroll()
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageConnect, this.pageThree, this.pageOne, this.pageHive, this.pageLast][this.page - 1].call(this, t))),
+              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageConnect, this.pageRepos, this.pageFeatures, this.pageHive, this.pageLast][this.page - 1].call(this, t))),
           )
           .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
       )

@@ -2227,7 +2227,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Which agents do you use?", "Let your agents drive Ktrlr", "Choose your panels", "A control plane for your coding agents", "Bring your Hive setup", "Add your other machines"][page - 1];
+        let expected = ["Which agents do you use?", "Let your agents drive Ktrlr", "Where are your repos?", "A control plane for your coding agents", "Bring your Hive setup", "Add your other machines"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for query in ["settings", "no-such-command"] {
