@@ -41,7 +41,12 @@ pub struct Config {
     pub drive: DriveConfig,
     /// What a session's agent gets of ktrl at start, per agent program (`claude`, `codex`, `pi`).
     pub agent_wiring: BTreeMap<String, AgentWiring>,
+    /// How many recycled clones of one repository this machine keeps for reuse. A recycle deletes the oldest above it.
+    pub max_idle_clones: usize,
 }
+
+/// Hive's `max_recycled` default: enough to start a few sessions of a repo without a fresh clone.
+pub const DEFAULT_MAX_IDLE_CLONES: usize = 5;
 
 /// One agent program's wiring: the `ktrl` MCP server and the shipped `ktrl-*` skills, added to its command line when a
 /// session starts it. Nothing is written into the person's own agent config.
@@ -181,7 +186,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES }
     }
 }
 

@@ -820,6 +820,10 @@ pub(crate) fn owned_clone_folder(inner: &Inner, session: &Session) -> bool {
     session.owned && path != inner.repos_dir && path.starts_with(&inner.repos_dir)
 }
 
+pub(crate) fn delete_session(inner: &Arc<Inner>, reference: &str) -> Result<SessionDeleteOut, RpcError> {
+    delete(inner, reference, false)
+}
+
 fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDeleteOut, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     if session.state == SessionState::Creating {

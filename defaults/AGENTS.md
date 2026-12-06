@@ -2309,7 +2309,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   removes a worktree session's worktree and branch. `ktrl session delete
   <session> [--force]` also removes the checkout the daemon made and forgets
   the session; `ktrl session prune [--older-than 7d] [--state failed]
-  [--dry-run]` deletes old recycled ones in bulk. Both refuse with a `conflict` (the risk is in the error's
+  [--dry-run]` deletes old recycled ones in bulk. A recycle also keeps at
+  most `max_idle_clones` (daemon.json, default 5) recycled clones of that
+  repository and deletes the oldest above it. Both refuse with a `conflict` (the risk is in the error's
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
 - The new-session dialog (`session.new`) is the person's way to make one. It is
@@ -2517,7 +2519,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   named agent launches; `agent` of `session.create` or of a rule names a
   profile, and a name that is no profile is a command line), `agent_wiring`
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:
-  what `ktrl agent wire` sets; applies at each session start) and `rules`
+  what `ktrl agent wire` sets; applies at each session start),
+  `max_idle_clones` (default 5: the recycled clones of one repository this
+  machine keeps for reuse; a recycle deletes the oldest above it) and `rules`
   (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in

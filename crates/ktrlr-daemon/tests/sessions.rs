@@ -749,6 +749,37 @@ fn a_recycled_clone_is_reset_and_reused_by_the_next_session_of_its_repo() {
     assert_eq!(all["sessions"].as_array().unwrap().len(), 1, "the old record goes with its clone");
 }
 
+#[test]
+fn a_recycle_deletes_the_oldest_idle_clones_above_max_idle_clones_and_the_cap_reloads_live() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let remote = origin(&h);
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, json!({"max_idle_clones": 1}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+
+    let paths: Vec<String> = ["one", "two", "three"].iter().map(|name| create(&mut conn, json!({"name": name, "remote": remote, "no_agent": true})).unwrap()["path"].as_str().unwrap().to_owned()).collect();
+    let recycled = |conn: &mut Conn| -> Vec<String> {
+        let all = conn.call("session.list", json!({"state": "recycled"})).unwrap();
+        all["sessions"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect()
+    };
+    conn.call("session.recycle", json!({"session": "one"})).unwrap();
+    conn.call("session.recycle", json!({"session": "two"})).unwrap();
+    assert_eq!(recycled(&mut conn), ["two"], "the older idle clone goes");
+    assert!(!Path::new(&paths[0]).exists() && Path::new(&paths[1]).is_dir());
+
+    std::fs::write(&file, json!({"max_idle_clones": 2}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    conn.call("session.recycle", json!({"session": "three"})).unwrap();
+    let mut kept = recycled(&mut conn);
+    kept.sort();
+    assert_eq!(kept, ["three", "two"], "the new cap applies without a restart");
+    assert!(Path::new(&paths[1]).is_dir() && Path::new(&paths[2]).is_dir());
+}
+
 /// A bare origin with one commit on main, under the harness folder.
 fn origin(h: &Harness) -> String {
     let seed = Path::new(&h.folder("seed")).to_path_buf();
@@ -1428,7 +1459,7 @@ fn recycling_is_a_run_with_steps_and_a_failed_one_leaves_the_run_to_read() {
     assert_ne!(Some(run_id.as_str()), clone["run_id"].as_str());
     let detail = wait_for_run(&mut conn, &run_id);
     assert_eq!((detail["run"]["kind"].as_str(), detail["run"]["status"].as_str(), detail["run"]["links"]["session_id"].as_str()), (Some("session.recycle"), Some("succeeded"), clone["id"].as_str()));
-    assert_eq!(step_titles(&detail), ["Stop terminals", "Reset clone"]);
+    assert_eq!(step_titles(&detail), ["Stop terminals", "Reset clone", "Cap idle clones"]);
     let log = log_lines(&mut conn, &run_id);
     assert!(log.contains(&"system: $ git fetch origin".to_owned()) || log.iter().any(|l| l.contains("git -C") && l.contains("fetch origin")), "{log:?}");
 

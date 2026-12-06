@@ -777,5 +777,44 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
             git::recycle(&StepGit(step), path).map_err(session_error)
         })?;
     }
-    Ok(agent_sessions::mark(inner, session, SessionState::Recycled))
+    let view = agent_sessions::mark(inner, session, SessionState::Recycled);
+    if session.owned && added_worktree(inner, session).is_none() {
+        // Too many idle clones only cost disk, so a failure here shows on its step and the recycle still succeeds.
+        let _ = in_step(run, "Cap idle clones", |step| cap_idle_clones(inner, step, &session.remote));
+    }
+    Ok(view)
+}
+
+/// Deletes the oldest recycled clones of `remote` above `max_idle_clones`.
+/// Only clones a create could reuse count (the filter `create` uses).
+fn cap_idle_clones(inner: &Arc<Inner>, step: &StepHandle, remote: &str) -> Result<(), RpcError> {
+    let cap = lock(&inner.config).max_idle_clones;
+    let mut idle: Vec<Session> = inner
+        .state()
+        .sessions
+        .list()
+        .map_err(session_error)?
+        .into_iter()
+        .filter(|s| {
+            let path = Path::new(&s.path);
+            s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, remote) && path.is_dir() && !worktree::is_worktree(path)
+        })
+        .collect();
+    step.log(&format!("{} idle clones of {remote}, max_idle_clones {cap}", idle.len()));
+    if idle.len() <= cap {
+        return Ok(());
+    }
+    idle.sort_by_key(|s| s.updated_at.0);
+    let excess = idle.len() - cap;
+    let mut failed = None;
+    for old in idle.into_iter().take(excess) {
+        match agent_sessions::delete_session(inner, &old.id) {
+            Ok(_) => step.log(&format!("deleted {} ({})", old.id, old.path)),
+            Err(e) => {
+                step.log(&format!("cannot delete {}: {}", old.id, e.message));
+                failed = Some(e);
+            }
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
