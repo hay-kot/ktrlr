@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.84] - 2026-12-06
+
+### Features
+
+- The inbox view shows each item's activity, newest first, and an Archived group with Merged, Closed and Archived badges. Archive or unarchive an item with its button or the e key.
+
+### Improvements
+
+- `ktrl session send` and `ktrl terminal send` now pass herdr-core's own send options through unchanged. `--if` takes idle or working only, and `--if done`, `--if ready` and `--if-input-empty` are gone: herdr-core already waits while a person has an unsent draft and refuses a blocked program without `--force`. Update scripts and agent prompts that use the removed options.
+- Every side panel resizes from its edge, including the Drive comments column, the task detail, and the Runs and Inbox lists. A kept task detail width resets once.
+
 ## [0.1.83] - 2026-12-06
 
 ### Features
