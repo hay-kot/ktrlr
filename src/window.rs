@@ -719,7 +719,7 @@ pub struct AppWindow {
     /// The risk check a person's Delete is waiting on, by its dialog's id. A new ask or a close drops it.
     risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
-    session_edit: Option<(Entity<crate::session_edit::SessionEdit>, Subscription)>,
+    item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
     /// A yes/no question (`ask`) with the subscription that answers it.
     question: Option<(Entity<crate::confirm::Confirm>, Subscription)>,
     /// Stops, recycles and deletes in flight, by session id. The tree and the
@@ -910,7 +910,7 @@ impl AppWindow {
             new_session: None,
             session_risk: None,
             risk_waiting: None,
-            session_edit: None,
+            item_edit: None,
             question: None,
             pending: HashMap::new(),
             failures: HashMap::new(),
@@ -4755,10 +4755,15 @@ impl AppWindow {
     /// daemon's `session.updated` event redraws the tree and the tabs.
     fn update_session(&mut self, id: String, mut patch: Value, window: &mut Window, cx: &mut Context<Self>) {
         patch["id"] = json!(id);
+        self.daemon_write("session.update", patch, window, cx);
+    }
+
+    /// Sends one daemon write off the UI thread; a failure shows as the op's error.
+    fn daemon_write(&mut self, method: &'static str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call("session.update", patch) }).await else { return };
+            let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call(method, params) }).await else { return };
             let error = format!("{e:#}");
-            let _ = this.update_in(cx, |this, window, cx| this.command_error("session.update", &error, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.command_error(method, &error, window, cx));
         })
         .detach();
     }
@@ -4915,8 +4920,8 @@ impl AppWindow {
     /// Opens Edit session (Edit chat) for a daemon session: its name and tags,
     /// saved in one `session.update`. False when `id` is no daemon session.
     fn open_session_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.session_edit.is_some() {
-            self.close_session_edit(window, cx);
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
             return true;
         }
         let Some((name, tags, chat)) = crate::daemon::with_sessions(|d| {
@@ -4924,24 +4929,91 @@ impl AppWindow {
         }) else {
             return false;
         };
-        let known = crate::ui::tag_input::known_tags();
-        let dialog = cx.new(|cx| crate::session_edit::SessionEdit::new(id, chat, name, tags, known, window, cx));
-        let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &crate::session_edit::SessionEditEvent, window, cx| {
-            let id = dialog.read(cx).session().to_owned();
-            this.close_session_edit(window, cx);
-            if let crate::session_edit::SessionEditEvent::Save { name, tags } = event
-                && let Some(patch) = crate::session_edit::patch(name.as_deref(), tags)
-            {
+        let kind = if chat { crate::item_edit::EditKind::Chat } else { crate::item_edit::EditKind::Session };
+        self.show_item_edit(id, kind, name, None, tags, window, cx, |this, id, name, tags, window, cx| {
+            if let Some(patch) = crate::item_edit::patch(name, tags) {
                 this.update_session(id, patch, window, cx);
             }
         });
-        self.session_edit = Some((dialog, subscription));
-        cx.notify();
         true
     }
 
-    fn close_session_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session_edit.take().is_some() {
+    /// Edit for a plain terminal: its pane's name (empty: the automatic one) and its tags on the daemon of its machine.
+    fn open_terminal_edit(&mut self, pane: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
+            return Ok(());
+        }
+        let Some(tab) = self.model.tab_of(&pane) else { return Err(format!("no pane {pane:?}")) };
+        let Some(address) = self.model.address_of(&pane) else { return Err(format!("pane {pane:?} holds no terminal")) };
+        let node = tab.root.find(&pane);
+        let name = node.and_then(|n| n.title.clone()).unwrap_or_default();
+        let shown = node.map(|n| self.terminal_display(n, tab, &address, &self.program(&address), &home()));
+        let tags = crate::daemon::with_terminal_tags(|t| t.of(&address).to_vec());
+        self.show_item_edit(address.clone(), crate::item_edit::EditKind::Terminal, name, shown, tags, window, cx, move |this, address, name, tags, window, cx| {
+            if let Some(name) = name {
+                this.run_as("pane.rename", json!({ "pane": pane, "name": name }), false, window, cx);
+            }
+            if !tags.is_empty() {
+                this.daemon_write("tag.edit", json!({ "kind": "terminal", "id": address, "add": tags.add, "remove": tags.remove }), window, cx);
+            }
+        });
+        Ok(())
+    }
+
+    /// Edit for a task: its title and its tags, in one `task.update`.
+    fn open_task_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
+            return Ok(());
+        }
+        let Some((title, tags)) = crate::daemon::with_tasks(|t| t.items.get(&id).map(|i| (i["title"].as_str().unwrap_or_default().to_owned(), crate::session_tags::tags_of(&i["tags"])))) else {
+            return Err(format!("no task {id:?}"));
+        };
+        self.show_item_edit(id, crate::item_edit::EditKind::Task, title, None, tags, window, cx, |this, id, title, tags, window, cx| {
+            let mut update = json!({ "id": id });
+            if let Some(title) = title {
+                update["title"] = json!(title);
+            }
+            if !tags.is_empty() {
+                update["add_tag"] = json!(tags.add);
+                update["remove_tag"] = json!(tags.remove);
+            }
+            if update.as_object().is_some_and(|o| o.len() > 1) {
+                this.daemon_write("task.update", update, window, cx);
+            }
+        });
+        Ok(())
+    }
+
+    /// Opens the one Edit dialog; `save` gets the item's id, the name when it changed, and the tag changes.
+    #[allow(clippy::too_many_arguments)]
+    fn show_item_edit(
+        &mut self,
+        id: String,
+        kind: crate::item_edit::EditKind,
+        name: String,
+        placeholder: Option<String>,
+        tags: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        save: impl Fn(&mut Self, String, Option<&str>, &crate::session_tags::TagChange, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let known = crate::ui::tag_input::known_tags();
+        let dialog = cx.new(|cx| crate::item_edit::ItemEdit::new(id, kind, name, placeholder, tags, known, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &crate::item_edit::ItemEditEvent, window, cx| {
+            let id = dialog.read(cx).id().to_owned();
+            this.close_item_edit(window, cx);
+            if let crate::item_edit::ItemEditEvent::Save { name, tags } = event {
+                save(this, id, name.as_deref(), tags, window, cx);
+            }
+        });
+        self.item_edit = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_item_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.item_edit.take().is_some() {
             self.restore_focus(window, cx);
             cx.notify();
         }
@@ -5163,6 +5235,19 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to edit") };
                 if !self.open_session_edit(id.clone(), window, cx) {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon has a name and tags to edit"));
+                }
+            }
+            "terminal.edit" => {
+                let pane = Self::owned(a, "pane").or_else(|| Self::owned(a, "terminal").and_then(|t| self.model.pane_of(&t))).or_else(|| self.model.focused_pane());
+                let Some(pane) = pane else { return self.fail("no terminal to edit") };
+                if let Err(e) = self.open_terminal_edit(pane, window, cx) {
+                    return self.fail(e);
+                }
+            }
+            "task.edit" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("task.edit needs id") };
+                if let Err(e) = self.open_task_edit(id, window, cx) {
+                    return self.fail(e);
                 }
             }
             "session.tags" => {
@@ -7081,7 +7166,7 @@ impl AppWindow {
         if let Some((risk, _)) = &self.session_risk {
             open.push(if risk.read(cx).is_loading() { "session_risk:loading" } else { "session_risk" });
         }
-        if self.session_edit.is_some() {
+        if self.item_edit.is_some() {
             open.push("session_edit");
         }
         if self.question.is_some() {
@@ -9261,7 +9346,7 @@ impl Render for AppWindow {
             .children(overlays)
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
-            .children(self.session_edit.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(tracker)
             .children(win_tracker)
@@ -11933,20 +12018,36 @@ mod tests {
         for (command, args) in [("session.edit", json!({ "id": "s-1" })), ("session.tags", json!({ "id": "s-1" })), ("space.rename", json!({ "id": "s-1" }))] {
             view.update_in(cx, |this, window, cx| {
                 this.run(command, args.clone(), window, cx);
-                assert!(this.session_edit.is_some(), "{command} opens Edit");
+                assert!(this.item_edit.is_some(), "{command} opens Edit");
             });
             cx.run_until_parked();
             view.update_in(cx, |this, _, cx| {
-                let dialog = this.session_edit.as_ref().map(|(d, _)| d.clone()).unwrap();
-                assert_eq!(dialog.read(cx).session(), "s-1");
+                let dialog = this.item_edit.as_ref().map(|(d, _)| d.clone()).unwrap();
+                assert_eq!(dialog.read(cx).id(), "s-1");
                 assert_eq!(dialog.read(cx).name_selection(cx), 0..3, "{command}: the name \"app\" opens selected, to type over");
-                dialog.update(cx, |_, cx| cx.emit(crate::session_edit::SessionEditEvent::Cancel));
+                dialog.update(cx, |_, cx| cx.emit(crate::item_edit::ItemEditEvent::Cancel));
             });
-            view.update_in(cx, |this, _, _| assert!(this.session_edit.is_none(), "Cancel closes it"));
+            view.update_in(cx, |this, _, _| assert!(this.item_edit.is_none(), "Cancel closes it"));
         }
         view.update_in(cx, |this, window, cx| {
             let reply = this.run_as("session.edit", json!({ "id": "s-nope" }), false, window, cx);
-            assert!(reply["error"].is_string() && this.session_edit.is_none(), "a space that is not the daemon's has no Edit: {reply}");
+            assert!(reply["error"].is_string() && this.item_edit.is_none(), "a space that is not the daemon's has no Edit: {reply}");
+        });
+        crate::daemon::set_terminal_tags_for_test(&[("t1", &["hack"])]);
+        crate::daemon::set_tasks_for_test(vec![json!({"id": "t-1", "title": "port", "tags": ["ui"], "status": "open"})]);
+        view.update_in(cx, |this, _, _| this.model.add_space("plain", "", "/r/x", crate::model::Tab::new("a", "", "pa", "t1")));
+        for (command, args, id) in [("terminal.edit", json!({ "terminal": "t1" }), "t1"), ("task.edit", json!({ "id": "t-1" }), "t-1")] {
+            view.update_in(cx, |this, window, cx| {
+                let reply = this.run_as(command, args, false, window, cx);
+                assert!(reply.get("error").is_none(), "{command}: {reply}");
+                let dialog = this.item_edit.as_ref().map(|(d, _)| d.clone()).expect("Edit opens");
+                assert_eq!(dialog.read(cx).id(), id);
+                dialog.update(cx, |_, cx| cx.emit(crate::item_edit::ItemEditEvent::Cancel));
+            });
+        }
+        view.update_in(cx, |this, window, cx| {
+            let reply = this.run_as("task.edit", json!({ "id": "t-nope" }), false, window, cx);
+            assert!(reply["error"].is_string() && this.item_edit.is_none(), "{reply}");
         });
     }
 

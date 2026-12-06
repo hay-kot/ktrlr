@@ -36,7 +36,8 @@ function items(p) {
       return [
         ...(inTab
           ? [
-              ["Rename", "pane.rename", { pane: tg.pane }],
+              // A terminal edits its name and tags in one dialog; a view pane only has a name.
+              tg.terminal ? ["Edit...", "terminal.edit", { pane: tg.pane }] : ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
               // The views that open in the pane's space (Tasks: only in a session).

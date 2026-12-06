@@ -847,6 +847,10 @@ The main ones:
   saved as one update; the row menu's Edit... and Shift-F2's rename open it too),
   `session.tags {id?, tags}` (a list or a comma-separated string: the daemon session ends up
   with exactly those tags; with no `tags` it opens Edit),
+  `terminal.edit {pane?, terminal?}` (the same Edit dialog for a terminal: its pane name, empty
+  for the automatic one, and its tags; a pane's right-click Edit... opens it),
+  `task.edit {id}` (Edit for a task: its title and tags in one `task.update`; the task
+  menu's Edit... opens it),
   `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications while
   Ktrlr is in front, off by default; with Ktrlr in the back every agent notifies: turn
   them on for a session, so all its top-level agents notify, or for

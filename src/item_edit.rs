@@ -1,8 +1,9 @@
-//! Edit session (or Edit chat): its name and its tags in one dialog, as tight
-//! as the Rename prompt (`defaults/mods/prompt`), which Hayden likes. Cancel is
+//! Edit session, chat, terminal or task: its name and its tags in one dialog, as
+//! tight as the Rename prompt (`defaults/mods/prompt`), which Hayden likes. Every
+//! taggable kind uses this one dialog, so tags have no second editor. Cancel is
 //! on the left and Save on the right; Enter saves and Esc cancels, unless the
 //! tag field has a use for them (a tag to commit, a suggestion to close). The
-//! window turns the answer into one `session.update`.
+//! window turns the answer into the kind's writes.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -12,16 +13,37 @@ use crate::session_tags::{TagChange, diff};
 use crate::settings::{color as c, z};
 use crate::ui::{TagInput, TagInputEvent, tag_input};
 
+/// What the dialog edits; the kind decides its words and whether a name can be empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    Session,
+    Chat,
+    /// An empty name gives the terminal its automatic one back.
+    Terminal,
+    Task,
+}
+
+impl EditKind {
+    fn word(self) -> &'static str {
+        match self {
+            EditKind::Session => "session",
+            EditKind::Chat => "chat",
+            EditKind::Terminal => "terminal",
+            EditKind::Task => "task",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub enum SessionEditEvent {
+pub enum ItemEditEvent {
     Cancel,
     /// `name` only when it changed.
     Save { name: Option<String>, tags: TagChange },
 }
 
-pub struct SessionEdit {
-    session: String,
-    chat: bool,
+pub struct ItemEdit {
+    id: String,
+    kind: EditKind,
     name_was: String,
     tags_were: Vec<String>,
     name: Entity<InputState>,
@@ -31,12 +53,17 @@ pub struct SessionEdit {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<SessionEditEvent> for SessionEdit {}
+impl EventEmitter<ItemEditEvent> for ItemEdit {}
 
-impl SessionEdit {
-    pub fn new(session: impl Into<String>, chat: bool, name: String, tags: Vec<String>, known: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl ItemEdit {
+    /// `placeholder` is what the name field shows when empty: a terminal's automatic name.
+    pub fn new(id: impl Into<String>, kind: EditKind, name: String, placeholder: Option<String>, tags: Vec<String>, known: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = placeholder.unwrap_or_else(|| match kind {
+            EditKind::Task => "Title".to_owned(),
+            kind => format!("{}{} name", kind.word()[..1].to_uppercase(), &kind.word()[1..]),
+        });
         let name_input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(if chat { "Chat name" } else { "Session name" });
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
             state.set_value(name.clone(), window, cx);
             state
         });
@@ -52,7 +79,7 @@ impl SessionEdit {
             }),
             cx.subscribe(&tag_field, |this, _, event: &TagInputEvent, cx| match event {
                 TagInputEvent::Submit => this.save(cx),
-                TagInputEvent::Cancel => cx.emit(SessionEditEvent::Cancel),
+                TagInputEvent::Cancel => cx.emit(ItemEditEvent::Cancel),
                 TagInputEvent::Change(_) => cx.notify(),
             }),
         ];
@@ -67,14 +94,14 @@ impl SessionEdit {
             if this.read(cx).tags.read(cx).focus_handle(cx).is_focused(window) {
                 return;
             }
-            this.update(cx, |_, cx| cx.emit(SessionEditEvent::Cancel));
+            this.update(cx, |_, cx| cx.emit(ItemEditEvent::Cancel));
             cx.stop_propagation();
         }));
-        SessionEdit { session: session.into(), chat, name_was: name, tags_were: tags, name: name_input, tags: tag_field, error: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        ItemEdit { id: id.into(), kind, name_was: name, tags_were: tags, name: name_input, tags: tag_field, error: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
-    pub fn session(&self) -> &str {
-        &self.session
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     #[cfg(test)]
@@ -84,8 +111,11 @@ impl SessionEdit {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            self.error = Some(format!("A {} needs a name", if self.chat { "chat" } else { "session" }));
+        if name.is_empty() && self.kind != EditKind::Terminal {
+            self.error = Some(match self.kind {
+                EditKind::Task => "A task needs a title".to_owned(),
+                kind => format!("A {} needs a name", kind.word()),
+            });
             return cx.notify();
         }
         // A tag still being typed counts, as if Enter had committed it.
@@ -96,7 +126,7 @@ impl SessionEdit {
             return cx.notify();
         }
         let name = (name != self.name_was).then_some(name);
-        cx.emit(SessionEditEvent::Save { name, tags: diff(&self.tags_were, &tags.list) });
+        cx.emit(ItemEditEvent::Save { name, tags: diff(&self.tags_were, &tags.list) });
     }
 }
 
@@ -123,7 +153,7 @@ fn button(id: &'static str, text: &'static str, primary: bool) -> Stateful<Div> 
         .child(text)
 }
 
-impl Render for SessionEdit {
+impl Render for ItemEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
@@ -134,7 +164,7 @@ impl Render for SessionEdit {
             });
         }
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
-        let title = if self.chat { "Edit chat" } else { "Edit session" };
+        let title = format!("Edit {}", self.kind.word());
         let panel = div()
             .id("session-edit-panel")
             .track_focus(&self.focus)
@@ -157,7 +187,7 @@ impl Render for SessionEdit {
                     .child(div().flex_1().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_size(z(11.0)).text_color(c("dim")).child("Esc")),
             )
-            .child(label("Name"))
+            .child(label(if self.kind == EditKind::Task { "Title" } else { "Name" }))
             .child(
                 div()
                     .flex()
@@ -180,7 +210,7 @@ impl Render for SessionEdit {
                     .pt(z(20.0))
                     .gap(z(8.0))
                     .justify_end()
-                    .child(button("session-edit-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionEditEvent::Cancel))))
+                    .child(button("session-edit-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel))))
                     .child(button("session-edit-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
             );
         div()
@@ -192,7 +222,7 @@ impl Render for SessionEdit {
             .justify_center()
             .bg(hsla(0.0, 0.0, 0.0, 0.35))
             .occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(SessionEditEvent::Cancel)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel)))
             .child(panel)
     }
 }

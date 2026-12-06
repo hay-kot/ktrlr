@@ -664,6 +664,7 @@ impl TasksView {
                     }
                     entries.push(MenuEntry::Separator);
                     entries.push(MenuEntry::item("open", "Open", None, false));
+                    entries.push(write("edit".into(), "Edit\u{2026}".into(), None, false));
                     entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
                     entries.push(write("delete".into(), "Delete\u{2026}".into(), None, false));
                 }
@@ -678,6 +679,8 @@ impl TasksView {
                             this.set_status(task.clone(), status, window, cx);
                         } else if id == "copy-id" {
                             cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
+                        } else if id == "edit" {
+                            cx.emit(TasksEvent::Run("task.edit", json!({ "id": task })));
                         } else if id == "open" {
                             this.select(task.clone(), cx);
                         } else if let Some(session) = id.strip_prefix("assign:") {
