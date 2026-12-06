@@ -250,6 +250,7 @@ pub struct MarkdownExtensions {
     enable_mdx: bool,
     enable_frontmatter: bool,
     disable_raw_html: bool,
+    enable_wikilinks: bool,
     block_parsers: Vec<Arc<MarkdownBlockParserFn>>,
     block_renderers: HashMap<SharedString, Arc<MarkdownBlockRenderFn>>,
     inline_parsers: Vec<Arc<MarkdownInlineParserFn>>,
@@ -299,6 +300,20 @@ impl MarkdownExtensions {
         self.disable_raw_html = !enabled;
         self.bump_revision();
         self
+    }
+
+    /// HERDR (B35): turn `[[target]]` and `[[target|label]]` in ordinary text
+    /// into links to `wiki:<target>`, which the link hook resolves.
+    ///
+    /// Off by default, because it is not part of CommonMark or GFM.
+    pub fn wikilinks(mut self, enabled: bool) -> Self {
+        self.enable_wikilinks = enabled;
+        self.bump_revision();
+        self
+    }
+
+    pub(super) fn parses_wikilinks(&self) -> bool {
+        self.enable_wikilinks
     }
 
     // HERDR: keep HTML in the AST so its contents never become Markdown.
@@ -430,6 +445,7 @@ impl MarkdownExtensions {
             && self.enable_mdx == other.enable_mdx
             && self.enable_frontmatter == other.enable_frontmatter
             && self.disable_raw_html == other.disable_raw_html
+            && self.enable_wikilinks == other.enable_wikilinks
             && self.block_parsers.len() == other.block_parsers.len()
             && self.block_renderers.len() == other.block_renderers.len()
             && self.inline_parsers.len() == other.inline_parsers.len()

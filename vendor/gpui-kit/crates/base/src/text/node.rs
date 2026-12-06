@@ -814,6 +814,8 @@ pub struct LinkMark {
     /// Optional identifier for footnotes.
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
+    /// HERDR (B35): drawn over the link colour and underline, set by a link hook.
+    pub highlight: Option<gpui::HighlightStyle>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -1813,9 +1815,8 @@ impl Paragraph {
                 let mut highlight = mark_highlight(style, node_cx, cx);
                 if let Some(link_mark) = style.link.clone() {
                     let link = node_cx.link(&link_mark, cx);
-                    if link.is_some() {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                    if let Some(link) = &link {
+                        apply_link_style(&mut highlight.style, link, &node_cx.style);
                     }
                     links.push((inner_range.clone(), link_mark));
                     replaced.push(link);
@@ -2886,6 +2887,7 @@ impl NodeContext {
             &Link {
                 url: resolved.url.clone(),
                 title: resolved.title.clone(),
+                highlight: resolved.highlight,
             },
             cx,
         )?;
@@ -2893,6 +2895,7 @@ impl NodeContext {
             url: replaced.url,
             identifier: None,
             title: replaced.title,
+            highlight: replaced.highlight,
         })
     }
 
@@ -3188,8 +3191,7 @@ impl Paragraph {
                     if let Some(link_mark) = style.link.as_ref()
                         && let Some(link) = node_cx.link(link_mark, cx)
                     {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        apply_link_style(&mut highlight.style, &link, &node_cx.style);
                         links.push((inner_range.clone(), link));
                     }
 
@@ -3335,9 +3337,8 @@ impl Paragraph {
                 for (_, mark) in &child.marks {
                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
+                        apply_link_style(&mut object_style, &link, &node_cx.style);
                         object_link = Some(link);
-                        object_style.color = Some(node_cx.style.link());
-                        object_style.underline = Some(link_underline(&node_cx.style));
                     }
                 }
                 let rendered_node = node.clone();
@@ -3455,8 +3456,7 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        apply_link_style(&mut highlight.style, link, &node_cx.style);
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3500,6 +3500,17 @@ fn link_underline(style: &TextViewStyle) -> gpui::UnderlineStyle {
         thickness: px(1.),
         color: Some(style.link().opacity(0.4)),
         ..Default::default()
+    }
+}
+
+/// HERDR (B35): the link colour and underline, refined by the link's own
+/// `highlight` so a link hook can draw a broken link muted or without an
+/// underline.
+fn apply_link_style(style: &mut HighlightStyle, link: &LinkMark, text_style: &TextViewStyle) {
+    style.color = Some(text_style.link());
+    style.underline = Some(link_underline(text_style));
+    if let Some(custom) = link.highlight {
+        *style = style.highlight(custom);
     }
 }
 
@@ -5381,6 +5392,64 @@ mod tests {
             crate::Theme::global_mut(cx).tokens.colors.background = gpui::black();
             let (_, dark, _) = paragraph.plain_render(&context, cx);
             assert_eq!(dark[0].1.style.color, Some(gpui::white()));
+        });
+    }
+
+    #[test]
+    fn link_hook_highlight_is_refined_over_the_link_style() {
+        use gpui::{Empty, TestApp};
+        let mut app = TestApp::new();
+        let mut window = app.open_window(|_, _| Empty);
+        window.update(|_, _, cx| {
+            cx.set_global(crate::Theme::default());
+            let link = |url: &str| {
+                TextMark::default().link(LinkMark {
+                    url: url.to_string().into(),
+                    ..Default::default()
+                })
+            };
+            let paragraph = Paragraph {
+                children: vec![
+                    InlineNode::new("plain broken")
+                        .marks(vec![(0..5, link("wiki:ok")), (6..12, link("wiki:broken"))]),
+                ],
+                ..Default::default()
+            };
+            let muted = gpui::hsla(0.5, 0.2, 0.5, 1.);
+            let mut node_cx = NodeContext::default();
+            let style_at = |node_cx: &NodeContext, at: usize, cx: &App| {
+                let (_, highlights, _) = paragraph.plain_render(node_cx, cx);
+                highlights
+                    .iter()
+                    .find(|(range, _)| range.contains(&at))
+                    .map(|(_, highlight)| highlight.style)
+                    .unwrap()
+            };
+
+            let default = style_at(&node_cx, 7, cx);
+            assert_eq!(default.color, Some(node_cx.style.link()));
+            assert!(default.underline.is_some_and(|u| u.thickness > px(0.)));
+
+            node_cx.link_hook = Some(Arc::new(move |link: &Link, _: &App| {
+                Some(if link.url.contains("broken") {
+                    link.clone().highlight(HighlightStyle {
+                        color: Some(muted),
+                        underline: Some(gpui::UnderlineStyle {
+                            thickness: px(0.),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                } else {
+                    link.clone()
+                })
+            }));
+            let broken = style_at(&node_cx, 7, cx);
+            assert_eq!(broken.color, Some(muted));
+            assert_eq!(broken.underline.map(|u| u.thickness), Some(px(0.)));
+            let ok = style_at(&node_cx, 1, cx);
+            assert_eq!(ok.color, Some(node_cx.style.link()));
+            assert!(ok.underline.is_some_and(|u| u.thickness > px(0.)));
         });
     }
 

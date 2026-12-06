@@ -114,7 +114,7 @@ pub(crate) type LinkFn = dyn Fn(&Link, &App) -> Option<Link> + Send + Sync;
 /// Reference links (`[text][id]`) arrive resolved to their definition. New
 /// fields may be added later, so build one with [`Link::new`] or change a
 /// received one with the setters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Link {
     /// Where the link points; this is what a click opens or hands to
@@ -122,6 +122,9 @@ pub struct Link {
     pub url: SharedString,
     /// The Markdown link title, `[text](url "title")`.
     pub title: Option<SharedString>,
+    /// HERDR (B35): drawn over the link colour and underline, so a hook can
+    /// mute a broken link or drop its underline. `None` keeps the default.
+    pub highlight: Option<gpui::HighlightStyle>,
 }
 
 impl Link {
@@ -130,6 +133,7 @@ impl Link {
         Self {
             url: url.into(),
             title: None,
+            highlight: None,
         }
     }
 
@@ -142,6 +146,13 @@ impl Link {
     /// Set the link title.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// HERDR (B35): draw the link with `style` refined over the link colour
+    /// and underline.
+    pub fn highlight(mut self, style: gpui::HighlightStyle) -> Self {
+        self.highlight = Some(style);
         self
     }
 }

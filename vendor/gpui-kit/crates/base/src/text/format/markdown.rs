@@ -929,6 +929,167 @@ fn append_inline_html_blocks(paragraph: &mut Paragraph, blocks: Vec<BlockNode>) 
     Some(text)
 }
 
+/// A `[[target]]` or `[[target|label]]` found in a text node's value; every
+/// range is in bytes of the value as mdast gave it.
+struct Wikilink {
+    open: usize,
+    close_end: usize,
+    target: Range<usize>,
+    shown: Range<usize>,
+}
+
+fn trimmed_range(base: usize, text: &str) -> Range<usize> {
+    let start = base + (text.len() - text.trim_start().len());
+    start..start + text.trim().len()
+}
+
+fn find_wikilinks(value: &str) -> Vec<Wikilink> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(relative) = value[from..].find("[[") {
+        let open = from + relative;
+        let inner_start = open + 2;
+        let Some(relative_close) = value[inner_start..].find("]]") else {
+            break;
+        };
+        let inner_end = inner_start + relative_close;
+        let inner = &value[inner_start..inner_end];
+        // Restarting one byte on lets `[[[a]]` find the link at its second `[`.
+        if inner.contains(['[', ']', '\n', '\r']) {
+            from = open + 1;
+            continue;
+        }
+        let (target_part, label_part) = match inner.split_once('|') {
+            Some((target, label)) => (target, Some(label)),
+            None => (inner, None),
+        };
+        let target = trimmed_range(inner_start, target_part);
+        if target.is_empty() {
+            from = open + 1;
+            continue;
+        }
+        let shown = label_part
+            .map(|label| trimmed_range(inner_start + target_part.len() + 1, label))
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| target.clone());
+        found.push(Wikilink {
+            open,
+            close_end: inner_end + 2,
+            target,
+            shown,
+        });
+        from = inner_end + 2;
+    }
+    found
+}
+
+fn collapse_line_endings(value: &str) -> String {
+    value.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
+/// The part of `segments` that lies in `range` of the rendered text, moved so
+/// the range starts at zero. Segments that are not linear never straddle
+/// `range`: the caller keeps wikilink delimiters out of them.
+fn slice_source_segments(segments: &[SourceSegment], range: &Range<usize>) -> Vec<SourceSegment> {
+    segments
+        .iter()
+        .filter_map(|segment| {
+            let start = segment.rendered.start.max(range.start);
+            let end = segment.rendered.end.min(range.end);
+            if start >= end {
+                return None;
+            }
+            let lead = start - segment.rendered.start;
+            let source_start = segment.source.start + lead;
+            let source = if segment.linear {
+                source_start..source_start + (end - start)
+            } else {
+                segment.source.clone()
+            };
+            Some(SourceSegment {
+                rendered: start - range.start..end - range.start,
+                source,
+                linear: segment.linear,
+            })
+        })
+        .collect()
+}
+
+/// Splits a text node around its wikilinks. The shown text maps to the source
+/// bytes it was written with, and the text between links keeps its own exact
+/// mapping, so a selection still lands on the right source. `None` when the
+/// node has no wikilink, or when a delimiter sits inside an escape or entity
+/// that cannot be mapped byte for byte.
+fn wikilink_inlines(
+    source: &str,
+    value: &str,
+    collapsed: &str,
+    node: &mdast::Node,
+    cx: &NodeContext,
+) -> Option<Vec<InlineNode>> {
+    let links = find_wikilinks(value);
+    if links.is_empty() {
+        return None;
+    }
+    let collapsed_at = |at: usize| collapse_line_endings(&value[..at]).len();
+
+    let span = node.position().map(|position| Span {
+        start: cx.offset + position.start.offset,
+        end: cx.offset + position.end.offset,
+    });
+    let segments = source_segments(source, collapsed, span, cx.offset, node);
+
+    let mut delimiters = Vec::new();
+    let mut pieces: Vec<(Range<usize>, Option<SharedString>)> = Vec::new();
+    let mut previous_end = 0;
+    for link in &links {
+        let open = collapsed_at(link.open);
+        let shown = collapsed_at(link.shown.start)..collapsed_at(link.shown.end);
+        let close_end = collapsed_at(link.close_end);
+        pieces.push((previous_end..open, None));
+        pieces.push((
+            shown.clone(),
+            Some(format!("wiki:{}", &value[link.target.clone()]).into()),
+        ));
+        delimiters.push(open..shown.start);
+        delimiters.push(shown.end..close_end);
+        previous_end = close_end;
+    }
+    pieces.push((previous_end..collapsed.len(), None));
+
+    let delimiter_in_unmappable_segment = segments.iter().any(|segment| {
+        !segment.linear
+            && delimiters.iter().any(|delimiter| {
+                segment.rendered.start < delimiter.end && delimiter.start < segment.rendered.end
+            })
+    });
+    if delimiter_in_unmappable_segment {
+        return None;
+    }
+
+    Some(
+        pieces
+            .into_iter()
+            .filter(|(range, _)| !range.is_empty())
+            .map(|(range, url)| {
+                let mut inline = InlineNode::new(collapsed[range.clone()].to_string())
+                    .source_segments(slice_source_segments(&segments, &range));
+                if let Some(url) = url {
+                    let len = inline.text.len();
+                    inline = inline.marks(vec![(
+                        0..len,
+                        TextMark::default().link(LinkMark {
+                            url,
+                            ..Default::default()
+                        }),
+                    )]);
+                }
+                inline
+            })
+            .collect(),
+    )
+}
+
 fn parse_paragraph(
     source: &str,
     paragraph: &mut Paragraph,
@@ -974,8 +1135,22 @@ fn parse_paragraph(
             // HERDR (B16): preserve repeated spaces and tabs in Markdown text
             // (matching 1ccf011) instead of collapsing runs or stripping spaces
             // after breaks/comments.
-            text = val.value.replace("\r\n", " ").replace(['\n', '\r'], " ");
-            paragraph.push(mapped_inline(source, text.clone(), node, cx))
+            text = collapse_line_endings(&val.value);
+            // HERDR (B35): opt-in wikilinks split this node into text and link runs.
+            match cx
+                .markdown_extensions
+                .parses_wikilinks()
+                .then(|| wikilink_inlines(source, &val.value, &text, node, cx))
+                .flatten()
+            {
+                Some(inlines) => {
+                    text = inlines.iter().map(|inline| inline.text.as_ref()).collect();
+                    for inline in inlines {
+                        paragraph.push(inline);
+                    }
+                }
+                None => paragraph.push(mapped_inline(source, text.clone(), node, cx)),
+            }
         }
         Node::Emphasis(val) => {
             text = merge_children_with_mark(
@@ -1129,6 +1304,7 @@ fn parse_paragraph(
                 url: "".into(),
                 title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
+                highlight: None,
             };
 
             text = merge_children_with_mark(
@@ -1162,6 +1338,7 @@ fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>
                 url: def.url.clone().into(),
                 identifier: Some(def.identifier.clone().into()),
                 title: def.title.clone().map(Into::into),
+                highlight: None,
             });
     }
     if let Some(children) = node.children() {
@@ -3199,6 +3376,205 @@ mod tests {
             Some(&Ticker {
                 symbol: "TSLA.US".to_string()
             })
+        );
+    }
+
+    fn wikilink_cx() -> NodeContext {
+        NodeContext {
+            markdown_extensions: Arc::new(MarkdownExtensions::default().wikilinks(true)),
+            ..Default::default()
+        }
+    }
+
+    /// The text and link URL of each inline run of the first paragraph.
+    fn runs(source: &str, mut cx: NodeContext) -> Vec<(String, Option<String>)> {
+        let document = parse(source, &mut cx).unwrap();
+        let paragraph = document
+            .blocks
+            .iter()
+            .find_map(first_paragraph)
+            .expect("expected paragraph");
+        paragraph
+            .children
+            .iter()
+            .map(|node| {
+                let url = node
+                    .marks
+                    .iter()
+                    .find_map(|(_, mark)| mark.link.as_ref())
+                    .map(|link| link.url.to_string());
+                (node.text.to_string(), url)
+            })
+            .collect()
+    }
+
+    fn run(text: &str, url: Option<&str>) -> (String, Option<String>) {
+        (text.to_string(), url.map(str::to_string))
+    }
+
+    fn selected_wikilink_range(source: &str, selection: Range<usize>) -> Option<Range<usize>> {
+        let mut cx = wikilink_cx();
+        let document = parse(source, &mut cx).unwrap();
+        let paragraph = document
+            .blocks
+            .iter()
+            .find_map(first_paragraph)
+            .expect("expected paragraph");
+        let rendered = paragraph.text();
+        let mut state = paragraph.state.lock().unwrap();
+        state.set_text(rendered.into());
+        state.selection = Some(selection.into());
+        drop(state);
+        document.selected_source_range()
+    }
+
+    #[test]
+    fn markdown_rs_keeps_a_wikilink_in_one_text_node() {
+        let source = "See [[design-docs/a]] and [[b|the B doc]].";
+        let root =
+            markdown::to_mdast(source, &MarkdownExtensions::default().parse_options()).unwrap();
+        let Node::Paragraph(paragraph) = &root.children().unwrap()[0] else {
+            panic!("expected paragraph");
+        };
+        let [Node::Text(text)] = paragraph.children.as_slice() else {
+            panic!("expected one text node, got {:?}", paragraph.children);
+        };
+        assert_eq!(text.value, source);
+    }
+
+    #[test]
+    fn wikilinks_become_links_to_wiki_urls() {
+        assert_eq!(
+            runs("See [[design-docs/a]] and [[b|the B doc]].", wikilink_cx()),
+            [
+                run("See ", None),
+                run("design-docs/a", Some("wiki:design-docs/a")),
+                run(" and ", None),
+                run("the B doc", Some("wiki:b")),
+                run(".", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn wikilinks_are_literal_text_unless_enabled() {
+        assert_eq!(
+            runs("See [[a]] and [[b|B]].", NodeContext::default()),
+            [run("See [[a]] and [[b|B]].", None)]
+        );
+    }
+
+    #[test]
+    fn adjacent_wikilinks_are_two_links() {
+        assert_eq!(
+            runs("[[a]][[b]]", wikilink_cx()),
+            [run("a", Some("wiki:a")), run("b", Some("wiki:b"))]
+        );
+    }
+
+    #[test]
+    fn wikilink_target_and_label_are_trimmed() {
+        assert_eq!(
+            runs("[[ a b | the label ]]", wikilink_cx()),
+            [run("the label", Some("wiki:a b"))]
+        );
+        assert_eq!(
+            runs("[[ a b ]]", wikilink_cx()),
+            [run("a b", Some("wiki:a b"))]
+        );
+    }
+
+    #[test]
+    fn malformed_wikilinks_stay_text() {
+        for source in [
+            "[[]]",
+            "[[ ]]",
+            "[[ | label]]",
+            "[[x",
+            "[[a\nb]]",
+            "[[a]b]]",
+        ] {
+            let found = runs(source, wikilink_cx());
+            assert!(
+                found.iter().all(|(_, url)| url.is_none()),
+                "{source:?} became a link: {found:?}"
+            );
+            let text: String = found.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(text, source.replace('\n', " "));
+        }
+        assert_eq!(
+            runs("[[[a]]", wikilink_cx()),
+            [run("[", None), run("a", Some("wiki:a"))]
+        );
+    }
+
+    #[test]
+    fn wikilinks_in_code_are_not_links() {
+        assert_eq!(
+            runs("`[[a]]` and [[b]]", wikilink_cx())
+                .iter()
+                .filter(|(_, url)| url.is_some())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn wikilinks_inside_emphasis_keep_the_emphasis() {
+        let mut cx = wikilink_cx();
+        let document = parse("*see [[a]]*", &mut cx).unwrap();
+        let paragraph = document.blocks.iter().find_map(first_paragraph).unwrap();
+        let (range, mark) = paragraph
+            .children
+            .iter()
+            .flat_map(|node| node.marks.iter())
+            .find(|(_, mark)| mark.link.is_some())
+            .expect("link mark");
+        assert_eq!(paragraph.text(), "see a");
+        assert_eq!(range, &(4..5));
+        assert_eq!(mark.link.as_ref().unwrap().url.as_ref(), "wiki:a");
+        assert!(
+            paragraph
+                .children
+                .iter()
+                .flat_map(|node| node.marks.iter())
+                .any(|(italic_range, mark)| mark.italic
+                    && italic_range.start <= range.start
+                    && range.end <= italic_range.end)
+        );
+    }
+
+    #[test]
+    fn selecting_a_wikilinks_text_maps_into_its_brackets() {
+        let source = "See [[a]] then [[b|B]] end";
+        let rendered = "See a then B end";
+        let at = |needle: &str| rendered.find(needle).unwrap();
+
+        // Text before, between and after the links maps as plain text does.
+        assert_eq!(selected_wikilink_range(source, 0..3), Some(0..3));
+        let then = at("then");
+        let source_then = source.find("then").unwrap();
+        assert_eq!(
+            selected_wikilink_range(source, then..then + 4),
+            Some(source_then..source_then + 4)
+        );
+        let end = at("end");
+        let source_end = source.find("end").unwrap();
+        assert_eq!(
+            selected_wikilink_range(source, end..end + 3),
+            Some(source_end..source_end + 3)
+        );
+
+        // The shown text maps to the target or label bytes.
+        let target = source.find("a]]").unwrap();
+        assert_eq!(
+            selected_wikilink_range(source, at("a")..at("a") + 1),
+            Some(target..target + 1)
+        );
+        let label = source.find("|B").unwrap() + 1;
+        assert_eq!(
+            selected_wikilink_range(source, at("B")..at("B") + 1),
+            Some(label..label + 1)
         );
     }
 }
