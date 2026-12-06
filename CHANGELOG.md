@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.79] - 2026-12-06
+
+### Fixes
+
+- A click in a diff comment, reply or edit box now focuses it, so you can type right away.
+- Selecting lines in the Diff pane always starts a comment. An open box with text is saved as a draft first, so nothing is lost and nothing is sent early.
+
+### Improvements
+
+- The Diff pane's file tree uses the same file and folder icons and row heights as the Drive tree. A viewed file shows its check in place of the icon.
+
 ## [0.1.78] - 2026-12-06
 
 ### Features
