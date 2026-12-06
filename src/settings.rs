@@ -499,7 +499,7 @@ fn add_component_tokens(t: &mut Theme) {
     // A diff's added and removed rows and its hunk lines: a tint of the change colors on the page, so code on them
     // keeps its syntax colors in every theme.
     let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10)]
+    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35)]
         .into_iter()
         .filter(|(token, ..)| !t.contains_key(*token))
         .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))

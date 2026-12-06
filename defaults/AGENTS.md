@@ -951,7 +951,12 @@ The main ones:
   click folds a folder), and the open document read as Markdown. `project` is
   an id from `ktrl drive projects`; `path` opens that document in it. With no
   project the page opens the first one, this machine's first. The page and the
-  open document read again when `drive.changed` names them. Drive also opens
+  open document read again when `drive.changed` names them. A search field above the
+  tree finds documents in the shown project by their text (Recent and Files give way
+  to the hits; Up, Down and Enter pick one, which opens with the matches
+  highlighted; Esc clears the field). Agents search with
+  `ktrl drive search <query> [--project P] [--machine M]`, over every machine's
+  projects when `--project` is left out. Drive also opens
   in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
   which keeps its document across restarts and titles its tab after it. On
   macOS an HTML document renders as a page in a sandboxed web view: its scripts

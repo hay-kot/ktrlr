@@ -115,6 +115,50 @@ impl Document {
     }
 }
 
+/// One `drive.search` hit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub project: String,
+    pub machine: String,
+    pub path: String,
+    pub kind: Kind,
+    pub title: Option<String>,
+    pub snippet: String,
+    /// Character offsets into `snippet`, end exclusive: what the daemon sends.
+    pub ranges: Vec<(usize, usize)>,
+    pub modified: String,
+}
+
+impl Hit {
+    fn from_json(v: &Value) -> Option<Hit> {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+        let ranges = v["ranges"].as_array().into_iter().flatten().filter_map(|r| Some((r[0].as_u64()? as usize, r[1].as_u64()? as usize))).collect();
+        Some(Hit {
+            project: text("project"),
+            machine: text("machine"),
+            path: v["path"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+            kind: Kind::parse(v["kind"].as_str().unwrap_or_default()),
+            title: v["title"].as_str().map(str::to_owned),
+            snippet: text("snippet"),
+            ranges,
+            modified: text("modified"),
+        })
+    }
+
+    /// The title for a document, else its file name.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.path.rsplit('/').next().unwrap_or(&self.path))
+    }
+}
+
+/// What `drive.search` answers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// The daemon's first index build has not finished: hits can be missing.
+    pub indexing: bool,
+}
+
 /// `drive.projects`: every machine's projects, and each machine that could not answer with why.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Projects {
@@ -190,6 +234,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (session, text);
         Err(no_daemon())
     }
+    /// The documents of `project` that match `query`, best first.
+    fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
+        let _ = (project, query);
+        Err(ReadError::Other(no_daemon().message))
+    }
 }
 
 pub struct DaemonBackend;
@@ -249,6 +298,11 @@ impl Backend for DaemonBackend {
 
     fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
         write("session.send", json!({ "session": session, "text": text })).map(drop)
+    }
+
+    fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
+        let reply = crate::daemon::call("drive.search", json!({ "query": query, "project": project })).map_err(|e| ReadError::Other(e.message))?;
+        Ok(Found { hits: reply["hits"].as_array().into_iter().flatten().filter_map(Hit::from_json).collect(), indexing: reply["indexing"].as_bool().unwrap_or(false) })
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {

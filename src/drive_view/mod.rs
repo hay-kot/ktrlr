@@ -15,6 +15,7 @@ pub mod icons;
 pub mod mermaid;
 pub mod reader;
 mod resize;
+mod search;
 pub mod web;
 
 use std::cell::Cell;
@@ -89,6 +90,10 @@ pub struct DriveView {
     path: Option<String>,
     document: Option<Load<Document>>,
     markdown: Option<Entity<TextViewState>>,
+    /// Paints the search's words once the reader's parse lands, which changes the state without this view.
+    markdown_watch: Option<Subscription>,
+    search: search::Search,
+    find: Option<search::Find>,
     /// A file that is not Markdown, by its path: a new path gets a new editor, for its language.
     code: Option<(String, Entity<gpui_base::input::EditorState>)>,
     picker: Entity<Select>,
@@ -226,7 +231,9 @@ impl DriveView {
             select
         });
         let weak = cx.entity().downgrade();
+        let (search, search_change) = search::Search::new(window, cx);
         let subscriptions = vec![
+            search_change,
             cx.subscribe_in(&picker, window, |this, _, event: &SelectEvent, window, cx| {
                 let SelectEvent::Change(item) = event;
                 this.open(Some(item.value.to_string()), None, window, cx);
@@ -235,6 +242,10 @@ impl DriveView {
                 let Some(this) = weak.upgrade() else { return };
                 let picker = this.read(cx).picker.clone();
                 if picker.read(cx).has_focus(window, cx) && picker.update(cx, |s, cx| s.handle_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.update(cx, |this, cx| this.search_key(&event.keystroke, window, cx)) {
                     cx.stop_propagation();
                 }
             }),
@@ -263,6 +274,9 @@ impl DriveView {
             path: None,
             document: None,
             markdown: None,
+            markdown_watch: None,
+            search,
+            find: None,
             code: None,
             picker,
             menu: None,
@@ -353,10 +367,13 @@ impl DriveView {
             self.path = None;
             self.document = None;
             self.markdown = None;
+            self.markdown_watch = None;
+            self.find = None;
             self.code = None;
             self.web = None;
             self.fill_picker(cx);
             self.load_entries(window, cx);
+            self.search_project_changed(window, cx);
         }
         match path {
             Some(path) => self.read(path, window, cx),
@@ -388,6 +405,9 @@ impl DriveView {
 
     fn read(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project.clone() else { return };
+        if self.find.as_ref().is_some_and(|f| !f.is_for(&path)) {
+            self.drop_find(cx);
+        }
         if self.path.as_deref() != Some(&path) {
             self.document = Some(Load::Loading);
         }
@@ -423,10 +443,15 @@ impl DriveView {
                     let text = reader::with_header(&header(&doc), &doc.body);
                     match &this.markdown {
                         Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
-                        None => this.markdown = Some(reader::state(&text, cx)),
+                        None => {
+                            let state = reader::state(&text, cx);
+                            this.markdown_watch = Some(cx.observe(&state, |this, _, cx| this.apply_find(cx)));
+                            this.markdown = Some(state);
+                        }
                     }
                     this.ask_for_diagrams(&doc.body, cx);
                     this.document = Some(Load::Ready(doc));
+                    this.apply_find(cx);
                 }
                 Err(Some(e)) => this.document = Some(Load::Failed(e.message().to_owned())),
             }
@@ -1137,6 +1162,7 @@ impl DriveView {
         let failed = matches!(self.entries, Load::Failed(_)) || matches!(self.document, Some(Load::Failed(_)));
         if failed || crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved {
             self.load_entries(window, cx);
+            self.run_search(window, cx);
             if let Some(path) = self.path.clone() {
                 self.read(path, window, cx);
             }
@@ -1180,6 +1206,9 @@ impl DriveView {
                 return failed_note(e.clone(), "drive-projects-retry", cx);
             }
             return note(no_project(&self.projects)).into_any_element();
+        }
+        if self.searching() {
+            return self.render_results(cx);
         }
         let entries = match &self.entries {
             Load::Ready(entries) => entries,
@@ -1630,6 +1659,7 @@ impl Render for DriveView {
                     .min_h_0()
                     .bg(c("section_body"))
                     .children(unreachable.into_iter().map(machine_notice))
+                    .child(self.render_search_field(cx))
                     .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_tree(cx))),
             );
         let menu = self.render_menu(cx);
@@ -2289,6 +2319,7 @@ mod tests {
     }
 
     /// A project whose document can be made to vanish, and whose reads and lists can be made to fail.
+    #[derive(Default)]
     struct Shelf {
         entries: Mutex<Vec<Entry>>,
         read_error: Mutex<Option<ReadError>>,
@@ -2299,6 +2330,11 @@ mod tests {
         write_error: Mutex<Option<WriteError>>,
         /// What `drive.file` sends, by path.
         files: Mutex<Vec<(String, Vec<u8>)>>,
+        /// What `drive.search` was asked, as (project, query), and what it answers.
+        searches: Mutex<Vec<(String, String)>>,
+        hits: Mutex<Vec<super::data::Hit>>,
+        /// The body every read answers with, when set.
+        body: Mutex<Option<String>>,
     }
 
     impl Shelf {
@@ -2323,7 +2359,12 @@ mod tests {
             if let Some(e) = self.read_error.lock().unwrap().clone() {
                 return Err(e);
             }
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: "# Plan\n".into(), modified: String::new() })
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new() })
+        }
+
+        fn search(&self, project: &str, query: &str) -> Result<super::data::Found, ReadError> {
+            self.searches.lock().unwrap().push((project.to_owned(), query.to_owned()));
+            Ok(super::data::Found { hits: self.hits.lock().unwrap().clone(), indexing: false })
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -2384,7 +2425,7 @@ mod tests {
             Some(folder) => entry(folder, Kind::Dir),
             None => entry(p, Kind::Markdown),
         });
-        let shelf = Arc::new(Shelf { entries: Mutex::new(listed.collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None), files: Mutex::new(Vec::new()) });
+        let shelf = Arc::new(Shelf { entries: Mutex::new(listed.collect()), ..Shelf::default() });
         let backend: Arc<dyn Backend> = shelf.clone();
         let props = json!({ "project": LOCAL, "path": path });
         let (host, cx) = cx.add_window_view(|window, cx| {
@@ -3119,7 +3160,7 @@ mod tests {
 
         cx.update(ktrlr_shell::init);
         cx.update(|cx| cx.bind_keys([gpui::KeyBinding::new("f2", ShellAction::new("tab.rename"), None)]));
-        let shelf = Arc::new(Shelf { entries: Mutex::new(vec![entry("plans/a.md", Kind::Markdown)]), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) , files: Mutex::new(Vec::new()) });
+        let shelf = Arc::new(Shelf { entries: Mutex::new(vec![entry("plans/a.md", Kind::Markdown)]), ..Shelf::default() });
         let backend: Arc<dyn Backend> = shelf.clone();
         let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = seen.clone();
@@ -3149,5 +3190,101 @@ mod tests {
         draw(cx);
         cx.simulate_keystrokes("f2");
         assert!(seen.borrow().is_empty(), "F2 in the open dialog does not rename the tab: {:?}", seen.borrow());
+    }
+
+    fn hit(path: &str, snippet: &str, ranges: &[(usize, usize)]) -> super::data::Hit {
+        super::data::Hit { project: LOCAL.into(), machine: "local".into(), path: path.into(), kind: Kind::Markdown, title: None, snippet: snippet.into(), ranges: ranges.to_vec(), modified: String::new() }
+    }
+
+    /// Types into the search field the way a person does: the field has the keyboard, then each key goes in.
+    fn type_query(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.search.input.update(cx, |input, cx| input.focus(window, cx)));
+        draw(cx);
+        cx.simulate_input(text);
+    }
+
+    fn settle_debounce(cx: &mut gpui::VisualTestContext) {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn drawn(cx: &mut gpui::VisualTestContext, selector: &'static str) -> bool {
+        cx.debug_bounds(selector).is_some()
+    }
+
+    #[gpui::test]
+    fn typing_runs_one_search_after_the_debounce_in_the_shown_project(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md"]);
+        type_query(&view, "pla", cx);
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(shelf.searches.lock().unwrap().is_empty(), "the debounce has not run out");
+        settle_debounce(cx);
+        assert_eq!(shelf.searches.lock().unwrap().as_slice(), [(LOCAL.to_owned(), "pla".to_owned())], "one search for the whole word, in the pane's project");
+    }
+
+    #[gpui::test]
+    fn results_replace_the_tree_and_escape_brings_it_back(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md", "plans/b.md"]);
+        *shelf.hits.lock().unwrap() = vec![hit("plans/b.md", "the plan", &[(4, 8)])];
+        draw(cx);
+        assert!(drawn(cx, "drive-row-plans/b.md") && !drawn(cx, "drive-hit-0"));
+        type_query(&view, "plan", cx);
+        settle_debounce(cx);
+        assert!(drawn(cx, "drive-hit-0"), "the hit is drawn");
+        assert!(!drawn(cx, "drive-row-plans/b.md"), "Recent and Files give way to the hits");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(drawn(cx, "drive-row-plans/b.md") && !drawn(cx, "drive-hit-0"), "Esc clears the field and shows the tree");
+        view.read_with(cx, |v, cx| assert!(!v.searching() && v.search.input.read(cx).value().is_empty()));
+    }
+
+    #[gpui::test]
+    fn no_hits_say_so_and_down_then_enter_opens_the_second_hit(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md", "plans/b.md"]);
+        type_query(&view, "zzz", cx);
+        settle_debounce(cx);
+        view.read_with(cx, |v, _| assert!(matches!(&v.search.results, Some(Ok(f)) if f.hits.is_empty())));
+        assert!(!drawn(cx, "drive-hit-0"));
+
+        *shelf.hits.lock().unwrap() = vec![hit("plans/a.md", "plan one", &[(0, 4)]), hit("plans/b.md", "plan two", &[(0, 4)])];
+        type_query(&view, "p", cx);
+        settle_debounce(cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.shown().1, Some("plans/b.md")));
+    }
+
+    #[gpui::test]
+    fn a_reply_for_an_older_query_is_dropped(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        *shelf.hits.lock().unwrap() = vec![hit("plans/a.md", "old", &[])];
+        view.update_in(cx, |v, window, cx| {
+            v.search.query = "old".into();
+            v.run_search(window, cx);
+            v.search.query = "older".into();
+        });
+        cx.run_until_parked();
+        assert_eq!(shelf.searches.lock().unwrap().len(), 1);
+        view.read_with(cx, |v, _| assert!(v.search.results.is_none(), "the field holds another query by now"));
+    }
+
+    #[gpui::test]
+    fn opening_a_hit_paints_the_query_words_in_the_reader_and_the_next_document_clears_them(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md", "plans/b.md"]);
+        *shelf.body.lock().unwrap() = Some("The Rollout plan and ROLLOUT notes\n".into());
+        *shelf.hits.lock().unwrap() = vec![hit("plans/b.md", "Rollout", &[(0, 7)])];
+        type_query(&view, "rollout", cx);
+        settle_debounce(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        let painted = view.read_with(cx, |v, _| v.painted()).expect("highlights are set once the parse lands");
+        assert_eq!(painted.len(), 2, "each occurrence, whatever its case");
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.painted().is_none(), "another document opens without them"));
     }
 }
