@@ -116,6 +116,9 @@ pub struct Comment {
     /// The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
+    /// When the comment was written. Comments from before the column existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
 }
 
 /// What a review is about.
@@ -174,6 +177,19 @@ pub struct Review {
     pub doc: Option<DocRef>,
 }
 
+/// One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reply {
+    #[serde(flatten)]
+    pub comment: Comment,
+    /// Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's.
+    pub author_kind: AuthorKind,
+    /// The review's author label: the agent's name, or the person's.
+    pub author: String,
+    /// The agent that wrote the review, or empty.
+    pub agent: String,
+}
+
 /// A file's diff the person marked as read, and the version it had.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Viewed {
@@ -191,6 +207,11 @@ pub struct ReviewState {
     pub draft: Option<Review>,
     /// Agent reviews that are still open, oldest first, each with all its comments and their status.
     pub open: Vec<Review>,
+    /// The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies
+    /// (`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The
+    /// agent's replies are not in `open`'s comments.
+    #[serde(default)]
+    pub replies: Vec<Reply>,
     pub viewed: Vec<Viewed>,
     /// An open agent review is newer than the last time the person looked.
     pub unseen: bool,

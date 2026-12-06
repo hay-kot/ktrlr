@@ -2715,7 +2715,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the agent as Hive's "# Code Review Feedback" text and marks them sent; `--to` sends
   to another session on the same machine, such as a chat. An agent on a prompt is
   refused, and a send that cannot type changes nothing and returns the text in the
-  error's `detail.text`. `ktrl review summarize <session>` asks the session's agent
+  error's `detail.text`. Each agent comment in that text ends with the line `Reply with: ktrl review reply <session> --comment <id>
+  --text "..."`. `ktrl review reply <session> --comment <id> --text t` is how an agent answers: the reply joins the
+  comment's thread (the person's sent replies and the agent's, oldest first, in `review state`'s `replies`) and reopens the
+  comment, so the diff pane shows the thread again; only a comment of an agent review takes a reply, never a reply or a
+  dismissed comment. The next send types the whole thread. `ktrl review summarize <session>` asks the session's agent
   for a summary of the branch, saved as a review with `--author summary`; a put with
   that author replaces the session's earlier summary.
 - A run is one piece of background work the daemon does, with steps and a

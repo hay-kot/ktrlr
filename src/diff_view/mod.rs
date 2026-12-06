@@ -859,6 +859,7 @@ impl DiffView {
         }
         wanted.extend(self.cards.iter().map(|card| (card.comment.id.clone(), card.comment.text.clone())));
         wanted.extend(self.drafts.iter().map(|draft| (draft_key(draft), draft.text.clone())));
+        wanted.extend(self.reviews.iter().flat_map(|r| &r.replies).map(|reply| (format!("rp:{}", reply.comment.id), reply.comment.text.clone())));
         self.markdown.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
         for (key, text) in wanted {
             self.markdown.entry(key).or_insert_with(|| crate::drive_view::reader::state(&text, cx));
@@ -1095,10 +1096,11 @@ impl DiffView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if read == this.review_read
-                    && let Ok(state) = result
-                {
-                    this.apply_state(state, cx);
+                if read == this.review_read {
+                    match result {
+                        Ok(state) => this.apply_state(state, cx),
+                        Err(e) => tracing::warn!("diff pane: reading reviews failed: {e}"),
+                    }
                 }
             })
             .ok();
@@ -2003,6 +2005,32 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// An answer in a thread that went out or came from the agent: its author and its text, which no one edits any more.
+    fn thread_row(&self, reply: &data::Reply) -> AnyElement {
+        let (mark, name) = if reply.by_agent() { (card::agent_mark(&reply.agent), if reply.author.is_empty() { reply.agent.clone() } else { reply.author.clone() }) } else { (Self::you_mark(14.0), "You".to_owned()) };
+        div()
+            .id(SharedString::from(format!("thread-{}", reply.comment.id)))
+            .debug_selector({
+                let id = reply.comment.id.clone();
+                move || format!("diff-thread-{id}")
+            })
+            .flex()
+            .items_start()
+            .gap(z(8.0))
+            .child(div().pt(z(2.0)).child(mark))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(z(2.0))
+                    .child(div().text_size(z(12.0)).font_weight(FontWeight::MEDIUM).text_color(c("muted")).child(name))
+                    .child(self.markdown_sized(&format!("rp:{}", reply.comment.id), 12.5)),
+            )
+            .into_any_element()
+    }
+
     /// An agent comment's card, under the row it ends on: its text, the person's replies and a way to add one.
     fn agent_card(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let Some(info) = self.cards.get(ix) else { return div() };
@@ -2018,7 +2046,8 @@ impl DiffView {
         };
         let replies: Vec<usize> = (0..self.drafts.len()).filter(|&i| self.drafts[i].parent.as_deref() == Some(id.as_str())).collect();
         let replying = matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Reply { parent }) if *parent == id);
-        let reply_label = if replies.is_empty() { "Reply with context for the agent" } else { "Add to the thread" };
+        let thread: Vec<&data::Reply> = self.reviews.iter().flat_map(|r| &r.replies).filter(|r| r.comment.parent.as_deref() == Some(id.as_str())).collect();
+        let reply_label = if replies.is_empty() && thread.is_empty() { "Reply with context for the agent" } else { "Add to the thread" };
         let reply_to = id.clone();
         let reply = div().flex().child(
             div()
@@ -2042,6 +2071,7 @@ impl DiffView {
             .flex_col()
             .gap(z(8.0))
             .child(self.markdown(&info.comment.id))
+            .children(thread.into_iter().map(|reply| self.thread_row(reply)))
             .children(replies.into_iter().map(|i| self.reply_row(i, cx)))
             .child(if replying { self.composer_body(cx) } else { reply.into_any_element() });
         let dismiss = card::dismiss_button(SharedString::from(format!("{id}-dismiss")), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Comment(id.clone()), cx)));
@@ -3675,6 +3705,28 @@ mod tests {
         });
         let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
         assert!(err.contains("nothing to send"), "{err}");
+    }
+
+    #[gpui::test]
+    fn a_thread_shows_the_sent_and_agent_answers_in_order_under_its_card(cx: &mut TestAppContext) {
+        let mut state = reviewed(false);
+        let answer = |id: &str, kind: &str, author: &str, status: &str, text: &str| json!({ "id": id, "review": "rv-x", "parent": "rc-5", "kind": "lines", "path": "src/f0000.rs", "start_side": "additions", "start_line": 5, "end_side": "additions", "end_line": 5, "quote": "+fn a() {}", "text": text, "status": status, "author_kind": kind, "author": author, "agent": if kind == "agent" { "claude" } else { "" } });
+        state.replies = serde_json::from_value(json!([answer("rc-r1", "human", "me", "sent", "it is the retry count"), answer("rc-r2", "agent", "claude", "open", "made it a `const`")])).unwrap();
+        state.open[0].comments.push(serde_json::from_value(json!({ "id": "rc-r2", "review": "rv-1", "parent": "rc-5", "kind": "lines", "path": "src/f0000.rs", "start_line": 5, "text": "made it a `const`", "status": "open" })).unwrap());
+        let (view, cx) = open(cx, Fake { changes: changed(1), reviews: Arc::new(Mutex::new(state)), ..Fake::default() });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.cards.iter().all(|c| c.comment.parent.is_none()), "an answer is never a card of its own");
+            assert!(v.markdown.contains_key("rp:rc-r1") && v.markdown.contains_key("rp:rc-r2"), "answers read as Markdown");
+        });
+        view.update(cx, |v, cx| {
+            let at = v.cards.iter().position(|c| c.comment.id == "rc-5").unwrap();
+            v.walk = Some(at);
+            v.focus_walk(cx);
+        });
+        cx.run_until_parked();
+        let (mine, agent) = (cx.debug_bounds("diff-thread-rc-r1").expect("the sent answer is drawn"), cx.debug_bounds("diff-thread-rc-r2").expect("the agent's answer is drawn"));
+        assert!(mine.origin.y < agent.origin.y, "oldest first");
     }
 
     #[gpui::test]

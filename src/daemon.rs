@@ -1431,7 +1431,7 @@ pub fn inbox_changes() -> u64 {
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.
-const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
+const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "review", "parent", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
 
 /// The daemon names this machine's records `local/s-1a2b`, and older daemons send them bare. The app keeps this machine's ids
 /// bare, as its space ids are (a session's space id is its session id), and the daemon takes a bare id as this machine's.
@@ -1534,6 +1534,13 @@ mod tests {
         assert_eq!(shared.tasks.items["t-1"]["session_id"], "s-1");
         shared.apply_event(Event { seq: 2, machine: "local".into(), kind: "session.updated".into(), data: json!({"id": "local/s-1", "machine": "local", "name": "b", "state": "active"}) });
         assert_eq!((shared.sessions.items.len(), shared.sessions.items["s-1"]["name"].as_str()), (1, Some("b")));
+    }
+
+    #[test]
+    fn a_review_reply_names_its_comment_as_the_card_does() {
+        let mut state = json!({"session": "local/s-1", "open": [{"id": "local/rv-1", "comments": [{"id": "local/rc-1", "review": "local/rv-1"}]}], "replies": [{"id": "local/rc-2", "review": "local/rv-1", "parent": "local/rc-1"}]});
+        own_ids(&mut state);
+        assert_eq!((&state["open"][0]["comments"][0]["id"], &state["replies"][0]["parent"], &state["replies"][0]["review"]), (&json!("rc-1"), &json!("rc-1"), &json!("rv-1")));
     }
 
     #[test]

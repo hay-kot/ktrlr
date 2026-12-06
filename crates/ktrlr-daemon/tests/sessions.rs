@@ -4613,6 +4613,44 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
 }
 
 #[test]
+fn an_agent_reply_brings_a_sent_comment_back_and_the_next_send_holds_the_whole_thread() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let bare = id.trim_start_matches("local/");
+    let put = conn.call("review.put", json!({"session": id, "author": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]})).unwrap();
+    let root = put["comments"][0]["id"].clone();
+    conn.call("review.comment", json!({"session": id, "parent": root, "text": "it is the retry count"})).unwrap();
+    let first = conn.call("review.send", json!({"session": id})).unwrap();
+    let text = first["text"].as_str().unwrap();
+    assert!(text.contains(&format!("> Reply with: ktrl review reply {bare} --comment {} --text", root.as_str().unwrap().trim_start_matches("local/"))), "{text}");
+    assert_eq!(conn.call("review.state", json!({"session": id})).unwrap()["open"].as_array().unwrap().len(), 0, "the sent comment left the pane");
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    let state = conn.call("review.reply", json!({"session": id, "comment": root, "text": " it is a constant now "})).unwrap();
+    sub.event_until(|kind, data| kind == "review.changed" && data["review"] == put["id"] && data["open"] == 1);
+    assert_eq!((state["open"].as_array().unwrap().len(), state["open"][0]["comments"].as_array().unwrap().len(), state["open"][0]["comments"][0]["status"].as_str()), (1, 1, Some("open")), "{state}");
+    let replies: Vec<(&str, &str, &str)> = state["replies"].as_array().unwrap().iter().map(|r| (r["author_kind"].as_str().unwrap(), r["status"].as_str().unwrap(), r["text"].as_str().unwrap())).collect();
+    assert_eq!(replies, [("human", "sent", "it is the retry count"), ("agent", "open", "it is a constant now")], "{state}");
+    assert_eq!(state["replies"][1]["parent"], root);
+    assert!(state["replies"][1]["created_at"].is_string(), "{state}");
+
+    let missing = conn.call("review.reply", json!({"session": id, "comment": "rc-nope0000", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found", "{missing}");
+    let nested = conn.call("review.reply", json!({"session": id, "comment": state["replies"][1]["id"], "text": "x"})).unwrap_err();
+    assert_eq!(kind(&nested), "invalid", "{nested}");
+
+    conn.call("review.comment", json!({"session": id, "parent": root, "text": "thanks"})).unwrap();
+    let second = conn.call("review.send", json!({"session": id})).unwrap();
+    assert_eq!(second["sent"], 1);
+    let text = second["text"].as_str().unwrap();
+    assert!(text.contains("> claude (issue): why TWO?\n>\n> My reply: it is the retry count\n>\n> claude replied: it is a constant now\n>\n> My reply: thanks\n>\n> Reply with: "), "{text}");
+    let after = conn.call("review.state", json!({"session": id})).unwrap();
+    assert_eq!((after["open"].as_array().unwrap().len(), after["draft"].clone()), (0, Value::Null), "{after}");
+}
+
+#[test]
 fn summarize_types_the_prompt_into_the_agent_and_a_new_summary_replaces_the_old_one() {
     let h = Harness::start();
     let mut conn = h.conn();

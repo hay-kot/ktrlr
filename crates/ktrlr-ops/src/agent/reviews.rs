@@ -716,6 +716,55 @@ impl Op for ReviewSeen {
     type Out = ReviewState;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewReplyIn {
+    /// The session whose review holds the comment: its id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The comment to answer, as the feedback text names it (`box/rc-1a2b3c4d` for another machine's).
+    #[arg(long)]
+    pub comment: String,
+    /// The answer. At most 8000 characters.
+    #[arg(long)]
+    pub text: String,
+}
+
+impl Validate for ReviewReplyIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.comment.trim().is_empty() {
+            return Err(invalid("give the comment"));
+        }
+        let text = self.text.trim();
+        if text.is_empty() {
+            return Err(invalid("a reply needs text"));
+        }
+        if text.len() > MAX_TEXT {
+            return Err(invalid(format!("text is longer than {MAX_TEXT} characters")));
+        }
+        Ok(())
+    }
+}
+
+pub struct ReviewReply;
+
+impl Op for ReviewReply {
+    const SPEC: Spec = Spec {
+        name: "review.reply",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Reply to a comment of a session's review",
+        guidance: "An agent answers a comment of its own review, or a comment a review.send gave it, in the comment's thread. \
+                   The reply joins the thread under the comment, which the diff pane shows; it reopens the comment, so one the person \
+                   already sent shows again as news. Only a comment of an agent review takes a reply, not a reply itself, and a dismissed \
+                   comment is refused. The next review.send types the whole thread (the person's replies and the agent's) to the agent. \
+                   Answers the session's state.",
+    };
+    type In = ReviewReplyIn;
+    type Out = ReviewState;
+}
+
 /// The author label of a summary review: what `review.summarize` asks the agent to put. A put with it replaces the
 /// session's earlier open summary, so the diff pane's Overview shows one.
 pub const SUMMARY_AUTHOR: &str = "summary";

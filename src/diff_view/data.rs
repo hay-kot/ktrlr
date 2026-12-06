@@ -322,8 +322,27 @@ impl Review {
         self.author == SUMMARY_AUTHOR
     }
 
+    /// The open comments that lead a thread. `review.state` lists the answers under them in `replies`.
     pub fn open_comments(&self) -> impl Iterator<Item = &Comment> {
-        self.comments.iter().filter(|c| c.status == CommentStatus::Open)
+        self.comments.iter().filter(|c| c.status == CommentStatus::Open && c.parent.is_none())
+    }
+}
+
+/// An answer in an agent comment's thread that is no longer the person's to edit: the agent's, or the person's after a send.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Reply {
+    #[serde(flatten)]
+    pub comment: Comment,
+    /// `agent` or `human`.
+    pub author_kind: String,
+    pub author: String,
+    pub agent: String,
+}
+
+impl Reply {
+    pub fn by_agent(&self) -> bool {
+        self.author_kind == "agent"
     }
 }
 
@@ -334,6 +353,8 @@ pub struct ReviewState {
     /// The person's unsent comments.
     pub draft: Option<Review>,
     pub open: Vec<Review>,
+    /// The sent and the agent's answers under the open comments, oldest first.
+    pub replies: Vec<Reply>,
     pub viewed: Vec<Mark>,
     pub unseen: bool,
 }
@@ -719,6 +740,19 @@ mod tests {
         assert_eq!(span_quote(&rows, (Side::Deletions, 2), (Side::Additions, 2)).as_deref(), Some("-x\n+b"));
         assert_eq!(span_quote(&rows, (Side::Additions, 3), (Side::Additions, 2)), None);
         assert_eq!(span_quote(&rows, (Side::Additions, 9), (Side::Additions, 9)), None);
+    }
+
+    #[test]
+    fn a_threads_answers_parse_as_the_daemon_sends_them() {
+        let state: ReviewState = serde_json::from_value(json!({
+            "machine": "local", "session": "s-1", "unseen": false, "viewed": [], "open": [],
+            "replies": [
+                { "id": "local/rc-2", "review": "local/rv-d", "parent": "local/rc-1", "kind": "lines", "path": "a.rs", "start_side": "additions", "start_line": 6, "end_side": "additions", "end_line": 6, "quote": "", "version": "", "text": "mine", "status": "sent", "target": { "base": "branch" }, "created_at": "2026-12-06T16:09:29.348869000Z", "author_kind": "human", "author": "me", "agent": "" },
+                { "id": "local/rc-3", "review": "local/rv-1", "parent": "local/rc-1", "kind": "lines", "path": "a.rs", "start_line": 6, "end_line": 6, "quote": "+x", "version": "v", "text": "done", "status": "open", "created_at": "2026-12-06T16:09:31.000000000Z", "author_kind": "agent", "author": "claude", "agent": "claude" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(state.replies.iter().map(|r| (r.comment.id.as_str(), r.comment.parent.as_deref(), r.by_agent())).collect::<Vec<_>>(), [("local/rc-2", Some("local/rc-1"), false), ("local/rc-3", Some("local/rc-1"), true)]);
     }
 
     #[test]

@@ -1311,6 +1311,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -1816,6 +1827,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -2286,6 +2308,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -3753,6 +3786,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -8843,6 +8887,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -8993,6 +9048,141 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
             ],
             "type": "object"
           },
@@ -9234,6 +9424,14 @@
             "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
             "items": {
               "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
             },
             "type": "array"
           },
@@ -9344,6 +9542,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -9494,6 +9703,141 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
             ],
             "type": "object"
           },
@@ -9735,6 +10079,14 @@
             "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
             "items": {
               "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
             },
             "type": "array"
           },
@@ -9896,6 +10248,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -10565,6 +10928,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -10925,23 +11299,33 @@
     },
     {
       "effect": "write",
-      "guidance": "Records that the person looked at the session's reviews now, so unseen turns false until a newer agent review arrives, and answers the session's state. The diff pane calls it when it opens.",
+      "guidance": "An agent answers a comment of its own review, or a comment a review.send gave it, in the comment's thread. The reply joins the thread under the comment, which the diff pane shows; it reopens the comment, so one the person already sent shows again as news. Only a comment of an agent review takes a reply, not a reply itself, and a dismissed comment is refused. The next review.send types the whole thread (the person's replies and the agent's) to the agent. Answers the session's state.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "comment": {
+            "description": "The comment to answer, as the feedback text names it (`box/rc-1a2b3c4d` for another machine's).",
+            "type": "string"
+          },
           "session": {
-            "description": "The session's id (`box/s-1a2b` for another machine's), name or slug.",
+            "description": "The session whose review holds the comment: its id (`box/s-1a2b` for another machine's), name or slug.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The answer. At most 8000 characters.",
             "type": "string"
           }
         },
         "required": [
-          "session"
+          "session",
+          "comment",
+          "text"
         ],
-        "title": "ReviewSeenIn",
+        "title": "ReviewReplyIn",
         "type": "object"
       },
       "layer": "agent",
-      "name": "review.seen",
+      "name": "review.reply",
       "output_schema": {
         "$defs": {
           "AuthorKind": {
@@ -10989,6 +11373,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -11139,6 +11534,141 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
             ],
             "type": "object"
           },
@@ -11380,6 +11910,655 @@
             "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
             "items": {
               "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "unseen": {
+            "description": "An open agent review is newer than the last time the person looked.",
+            "type": "boolean"
+          },
+          "viewed": {
+            "items": {
+              "$ref": "#/$defs/Viewed"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "open",
+          "viewed",
+          "unseen"
+        ],
+        "title": "ReviewState",
+        "type": "object"
+      },
+      "summary": "Reply to a comment of a session's review",
+      "toolset": "reviews"
+    },
+    {
+      "effect": "write",
+      "guidance": "Records that the person looked at the session's reviews now, so unseen turns false until a newer agent review arrives, and answers the session's state. The diff pane calls it when it opens.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ReviewSeenIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "review.seen",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "enum": [
+              "open",
+              "sent",
+              "accepted",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A review of a session's diff or of a document, with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "Viewed": {
+            "description": "A file's diff the person marked as read, and the version it had.",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a session's review view needs.",
+        "properties": {
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's unsent comments."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "open": {
+            "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
             },
             "type": "array"
           },
@@ -11553,6 +12732,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -11703,6 +12893,141 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
             ],
             "type": "object"
           },
@@ -11944,6 +13269,14 @@
             "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
             "items": {
               "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
             },
             "type": "array"
           },
@@ -12094,6 +13427,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -12244,6 +13588,141 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
             ],
             "type": "object"
           },
@@ -12485,6 +13964,14 @@
             "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
             "items": {
               "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
             },
             "type": "array"
           },
@@ -12596,6 +14083,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -12746,6 +14244,141 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
             ],
             "type": "object"
           },
@@ -12987,6 +14620,14 @@
             "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
             "items": {
               "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
             },
             "type": "array"
           },

@@ -5,7 +5,7 @@ use gitdiff::Side;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary,
+    AuthorKind, Comment, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Reply, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary,
     Timestamp, Viewed,
 };
 
@@ -49,10 +49,12 @@ DROP INDEX reviews_one_draft;
 CREATE UNIQUE INDEX reviews_one_draft ON reviews(machine, session_id) WHERE status = 'draft' AND subject = 'diff';
 CREATE UNIQUE INDEX reviews_one_doc_draft ON reviews(machine, project, doc_path) WHERE status = 'draft' AND subject = 'doc';
 CREATE INDEX reviews_doc ON reviews(machine, project, doc_path, status, created_at);
+", "
+ALTER TABLE review_comments ADD COLUMN created_at INTEGER;
 "];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
-pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target";
+pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
 
@@ -127,7 +129,7 @@ impl Store {
             let (start_side, start_line) = comment.start.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
             let (end_side, end_line) = comment.end.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
             tx.execute(
-                &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)"),
+                &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)"),
                 params![
                     comment_id,
                     id,
@@ -142,6 +144,7 @@ impl Store {
                     comment.text,
                     comment.severity.as_str(),
                     CommentStatus::Open.as_str(),
+                    created_at.0,
                     seq as i64
                 ],
             )?;
@@ -203,15 +206,38 @@ impl Store {
         let mut open = self.list(&in_session(ReviewStatus::Open))?;
         open.retain(|review| review.author_kind == AuthorKind::Agent);
         open.reverse();
+        let replies = self.replies_under(&open)?;
+        for review in &mut open {
+            review.comments.retain(|c| c.parent.is_none());
+        }
         let mut stmt = self.conn.prepare("SELECT path, version FROM review_viewed WHERE machine = ? AND session_id = ? ORDER BY path")?;
         let viewed = stmt.query_map(params![LOCAL_MACHINE, session], |row| Ok(Viewed { path: row.get(0)?, version: row.get(1)? }))?.collect::<Result<_, _>>()?;
-        Ok(ReviewState { machine: LOCAL_MACHINE.to_owned(), session: session.to_owned(), draft, open, viewed, unseen: self.unseen(session)? })
+        Ok(ReviewState { machine: LOCAL_MACHINE.to_owned(), session: session.to_owned(), draft, open, replies, viewed, unseen: self.unseen(session)? })
+    }
+
+    /// The answers under the open comments of `open`, oldest first. The person's unsent replies are left out: they are in the draft.
+    fn replies_under(&self, open: &[Review]) -> Result<Vec<Reply>, ReviewError> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE parent_id = ? AND status IN ('open', 'sent') AND review_id IN (SELECT id FROM reviews WHERE status != 'draft')"
+        ))?;
+        let mut replies = Vec::new();
+        for root in open.iter().flat_map(|review| &review.comments).filter(|c| c.parent.is_none() && c.status == CommentStatus::Open) {
+            for comment in stmt.query_map(params![root.id], row_to_comment)?.collect::<Result<Vec<_>, _>>()? {
+                let (author_kind, author, agent): (String, String, String) =
+                    self.conn.query_row("SELECT author_kind, author, agent FROM reviews WHERE id = ?", params![comment.review], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                let author_kind = AuthorKind::parse(&author_kind).ok_or_else(|| bad(0, format!("unknown author kind {author_kind:?}")))?;
+                replies.push(Reply { comment, author_kind, author, agent });
+            }
+        }
+        replies.sort_by(|a, b| a.comment.created_at.cmp(&b.comment.created_at).then_with(|| a.comment.id.cmp(&b.comment.id)));
+        Ok(replies)
     }
 
     fn unseen(&self, session: &str) -> Result<bool, ReviewError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM reviews WHERE machine = ?1 AND session_id = ?2 AND subject = 'diff' AND author_kind = 'agent' AND status = 'open'
-               AND created_at > COALESCE((SELECT at FROM review_seen WHERE machine = ?1 AND session_id = ?2), 0))",
+            "SELECT EXISTS (SELECT 1 FROM reviews r WHERE r.machine = ?1 AND r.session_id = ?2 AND r.subject = 'diff' AND r.author_kind = 'agent' AND r.status = 'open'
+               AND MAX(r.created_at, COALESCE((SELECT MAX(c.created_at) FROM review_comments c WHERE c.review_id = r.id AND c.status = 'open'), 0))
+                 > COALESCE((SELECT at FROM review_seen WHERE machine = ?1 AND session_id = ?2), 0))",
             params![LOCAL_MACHINE, session],
             |row| row.get(0),
         )?)
@@ -221,7 +247,7 @@ impl Store {
     pub fn summary(&self, session: &str) -> Result<Summary, ReviewError> {
         let open: u32 = self.conn.query_row(
             "SELECT COUNT(*) FROM review_comments c JOIN reviews r ON r.id = c.review_id
-             WHERE r.machine = ? AND r.session_id = ? AND r.subject = 'diff' AND r.author_kind = 'agent' AND r.status = 'open' AND c.status = 'open'",
+             WHERE r.machine = ? AND r.session_id = ? AND r.subject = 'diff' AND r.author_kind = 'agent' AND r.status = 'open' AND c.status = 'open' AND c.parent_id IS NULL",
             params![LOCAL_MACHINE, session],
             |row| row.get(0),
         )?;
@@ -271,11 +297,65 @@ impl Store {
         let (start_side, start_line) = start.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
         let (end_side, end_line) = end.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
         tx.execute(
-            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)"),
-            params![comment_id, draft, new.parent, kind.as_str(), path, start_side, start_line, end_side, end_line, new.quote, new.version, new.text, CommentStatus::Open.as_str(), target, seq],
+            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)"),
+            params![comment_id, draft, new.parent, kind.as_str(), path, start_side, start_line, end_side, end_line, new.quote, new.version, new.text, CommentStatus::Open.as_str(), target, now.0, seq],
         )?;
         tx.commit()?;
         Ok(comment_id)
+    }
+
+    /// Adds an agent's answer to a comment of one of its reviews in the session and returns it. The answer joins the
+    /// thread of the root comment: it sits in the root's review, so it has that review's author and agent, and it takes the
+    /// root's file and lines. The root and its review become `open` again, which brings a comment the person already sent back to
+    /// the diff pane, because the answer is news to the person. Only a root can be answered, and a dismissed one cannot.
+    pub fn add_agent_reply(&mut self, session: &str, parent: &str, text: &str) -> Result<Comment, ReviewError> {
+        let now = (self.clock)();
+        let comment_id = (self.ids)(COMMENT_PREFIX);
+        let tx = self.conn.transaction()?;
+        let root = tx
+            .query_row(
+                &format!(
+                    "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?1
+                       AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND subject = 'diff' AND author_kind = 'agent')"
+                ),
+                params![parent, LOCAL_MACHINE, session],
+                row_to_comment,
+            )
+            .optional()?
+            .ok_or_else(|| ReviewError::NotFound(format!("no comment {parent} of an agent review in session {session}")))?;
+        if root.parent.is_some() {
+            return Err(ReviewError::Invalid(format!("comment {parent} is a reply: answer the comment it replies to ({})", root.parent.as_deref().unwrap_or_default())));
+        }
+        if root.status == CommentStatus::Dismissed {
+            return Err(ReviewError::Conflict(format!("comment {parent} is dismissed: it takes no reply")));
+        }
+        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM review_comments WHERE review_id = ?", params![root.review], |row| row.get(0))?;
+        let (start_side, end_side) = (root.start_side.map(side_text), root.end_side.map(side_text));
+        tx.execute(
+            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)"),
+            params![
+                comment_id,
+                root.review,
+                root.id,
+                root.kind.as_str(),
+                root.path,
+                start_side,
+                root.start_line,
+                end_side,
+                root.end_line,
+                root.quote,
+                root.version,
+                text,
+                CommentStatus::Open.as_str(),
+                now.0,
+                seq
+            ],
+        )?;
+        tx.execute("UPDATE review_comments SET status = 'open' WHERE id = ?", params![root.id])?;
+        tx.execute("UPDATE reviews SET status = 'open' WHERE id = ?", params![root.review])?;
+        let reply = tx.query_row(&format!("SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?"), params![comment_id], row_to_comment)?;
+        tx.commit()?;
+        Ok(reply)
     }
 
     /// Replaces the text of a comment in the session's draft.
@@ -326,6 +406,7 @@ impl Store {
                 .optional()?;
             if let Some(review) = review {
                 tx.execute("UPDATE review_comments SET status = 'sent' WHERE id = ?", params![id])?;
+                tx.execute("UPDATE review_comments SET status = 'sent' WHERE parent_id = ? AND review_id = ? AND status = 'open'", params![id, review])?;
                 ended.push(review);
             }
         }
@@ -371,6 +452,7 @@ impl Store {
             .optional()?
             .ok_or_else(|| ReviewError::NotFound(format!("no comment {id} of an agent review in session {session}")))?;
         tx.execute("UPDATE review_comments SET status = 'dismissed' WHERE id = ? AND status = 'open'", params![id])?;
+        tx.execute("UPDATE review_comments SET status = 'dismissed' WHERE parent_id = ? AND review_id = ? AND status = 'open'", params![id, review])?;
         drop_replies(&tx, "parent_id = ?", id)?;
         end_review_without_open_comments(&tx, &review, now)?;
         tx.commit()?;
@@ -582,6 +664,7 @@ pub(crate) fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Commen
         severity: severity.as_deref().map(|s| Severity::parse(s).ok_or_else(|| bad(12, format!("unknown severity {s:?}")))).transpose()?,
         status: CommentStatus::parse(&status).ok_or_else(|| bad(13, format!("unknown status {status:?}")))?,
         target: target.as_deref().map(|t| serde_json::from_str(t).map_err(|e| bad(14, format!("unreadable target: {e}")))).transpose()?,
+        created_at: row.get::<_, Option<i64>>(15)?.map(Timestamp),
     })
 }
 
@@ -926,6 +1009,147 @@ mod tests {
         assert_eq!(next.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [late.as_str()]);
         let history = store.list(&ListFilter { session: Some("s-1".into()), status: vec![ReviewStatus::Sent], ..ListFilter::default() }).unwrap();
         assert_eq!(history.len(), 2, "the sent draft and the ended agent review");
+    }
+
+    #[test]
+    fn a_version_three_database_upgrades_and_its_comments_have_no_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviews.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..3] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO reviews (id, machine, session_id, repo, author_kind, author, agent, head, target, summary, status, created_at) VALUES ('rv-old', 'local', 's-1', 'r', 'agent', 'claude', '', 'abc', '{}', '', 'open', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO review_comments (id, review_id, kind, quote, version, text, status, seq) VALUES ('rc-old', 'rv-old', 'review', '', '', 'old', 'open', 0)",
+                [],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.get("rv-old").unwrap().comments[0].created_at, None);
+        let reply = store.add_agent_reply("s-1", "rc-old", "new").unwrap().id;
+        let state = store.state("s-1").unwrap();
+        assert_eq!(state.replies.iter().map(|r| (r.comment.id.as_str(), r.comment.created_at.is_some())).collect::<Vec<_>>(), [(reply.as_str(), true)]);
+    }
+
+    fn sent_thread(store: &mut Store, now: &AtomicI64) -> (Review, String) {
+        let put = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1), comment("a.rs", 2)])).unwrap();
+        let root = put.comments[0].id.clone();
+        now.store(2_000, Ordering::SeqCst);
+        let mine = store.add_draft_comment(reply("s-1", &root, "my answer")).unwrap();
+        now.store(3_000, Ordering::SeqCst);
+        store.mark_sent("s-1", &[mine.clone()], &[root.clone(), put.comments[1].id.clone()]).unwrap();
+        assert_eq!(store.get(&put.id).unwrap().status, ReviewStatus::Sent);
+        (put, root)
+    }
+
+    #[test]
+    fn an_agent_reply_is_news_the_person_has_not_seen() {
+        let (mut store, now) = store();
+        let (_, root) = sent_thread(&mut store, &now);
+        now.store(3_500, Ordering::SeqCst);
+        store.mark_seen("s-1").unwrap();
+        now.store(4_000, Ordering::SeqCst);
+        store.add_agent_reply("s-1", &root, "fixed").unwrap();
+        assert!(store.state("s-1").unwrap().unseen);
+        now.store(5_000, Ordering::SeqCst);
+        store.mark_seen("s-1").unwrap();
+        assert!(!store.state("s-1").unwrap().unseen);
+    }
+
+    #[test]
+    fn an_agent_reply_reopens_a_sent_comment_and_its_review() {
+        let (mut store, now) = store();
+        let (put, root) = sent_thread(&mut store, &now);
+        now.store(4_000, Ordering::SeqCst);
+        let answer = store.add_agent_reply("s-1", &root, "fixed").unwrap().id;
+
+        let read = store.get(&put.id).unwrap();
+        assert_eq!((read.status, read.sent_at.is_some()), (ReviewStatus::Open, true), "sent_at stays");
+        let by_id = |id: &str| read.comments.iter().find(|c| c.id == id).unwrap().clone();
+        assert_eq!(by_id(&root).status, CommentStatus::Open);
+        assert_eq!(by_id(&put.comments[1].id).status, CommentStatus::Sent, "a sibling stays as it was");
+        let answered = by_id(&answer);
+        assert_eq!((answered.parent.as_deref(), answered.path.as_deref(), answered.start_line, answered.status, answered.created_at), (Some(root.as_str()), Some("a.rs"), 1, CommentStatus::Open, Some(Timestamp(4_000))));
+        assert_eq!(answered.severity, None);
+
+        let state = store.state("s-1").unwrap();
+        assert_eq!(state.open.len(), 1);
+        assert!(state.open[0].comments.iter().all(|c| c.parent.is_none()), "an answer is a thread entry, not a card");
+        assert_eq!(store.summary("s-1").unwrap().open, 1, "the summary counts the root only");
+    }
+
+    #[test]
+    fn the_replies_of_a_state_are_the_agents_and_the_persons_sent_ones_in_time_order() {
+        let (mut store, now) = store();
+        let (_, root) = sent_thread(&mut store, &now);
+        now.store(4_000, Ordering::SeqCst);
+        let first = store.add_agent_reply("s-1", &root, "fixed").unwrap().id;
+        now.store(5_000, Ordering::SeqCst);
+        store.add_draft_comment(reply("s-1", &root, "unsent")).unwrap();
+        now.store(3_500, Ordering::SeqCst);
+        let earlier = store.add_agent_reply("s-1", &root, "looking").unwrap().id;
+
+        let state = store.state("s-1").unwrap();
+        let listed: Vec<_> = state.replies.iter().map(|r| (r.comment.text.as_str(), r.author_kind, r.author.as_str(), r.agent.as_str(), r.comment.status)).collect();
+        assert_eq!(
+            listed,
+            [
+                ("my answer", AuthorKind::Human, "me", "", CommentStatus::Sent),
+                ("looking", AuthorKind::Agent, "claude", "claude", CommentStatus::Open),
+                ("fixed", AuthorKind::Agent, "claude", "claude", CommentStatus::Open),
+            ]
+        );
+        assert_eq!((state.replies[1].comment.id.as_str(), state.replies[2].comment.id.as_str()), (earlier.as_str(), first.as_str()));
+        let draft = state.draft.unwrap();
+        assert_eq!(draft.comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["unsent"], "the unsent reply stays in the draft");
+    }
+
+    #[test]
+    fn sending_marks_the_agents_replies_sent_with_their_comment() {
+        let (mut store, now) = store();
+        let (put, root) = sent_thread(&mut store, &now);
+        let answer = store.add_agent_reply("s-1", &root, "fixed").unwrap().id;
+        store.mark_sent("s-1", &[], std::slice::from_ref(&root)).unwrap();
+        let read = store.get(&put.id).unwrap();
+        assert_eq!(read.status, ReviewStatus::Sent);
+        assert_eq!(read.comments.iter().find(|c| c.id == answer).unwrap().status, CommentStatus::Sent);
+        assert!(store.state("s-1").unwrap().open.is_empty());
+    }
+
+    #[test]
+    fn dismissing_a_comment_dismisses_the_agents_replies_under_it() {
+        let (mut store, now) = store();
+        let (put, root) = sent_thread(&mut store, &now);
+        let answer = store.add_agent_reply("s-1", &root, "fixed").unwrap().id;
+        store.dismiss_comment("s-1", &root).unwrap();
+        let read = store.get(&put.id).unwrap();
+        assert_eq!(read.comments.iter().find(|c| c.id == answer).unwrap().status, CommentStatus::Dismissed);
+        assert_eq!(read.status, ReviewStatus::Sent, "the sibling was sent, so the review ended as sent");
+        assert!(store.state("s-1").unwrap().replies.is_empty());
+    }
+
+    #[test]
+    fn only_a_live_root_comment_takes_an_agent_reply() {
+        let (mut store, now) = store();
+        let (put, root) = sent_thread(&mut store, &now);
+        let answer = store.add_agent_reply("s-1", &root, "fixed").unwrap().id;
+        assert!(matches!(store.add_agent_reply("s-1", &answer, "again"), Err(ReviewError::Invalid(_))));
+        assert!(matches!(store.add_agent_reply("s-2", &root, "x"), Err(ReviewError::NotFound(_))));
+        assert!(matches!(store.add_agent_reply("s-1", "rc-nope", "x"), Err(ReviewError::NotFound(_))));
+        let fresh = store.insert_agent_review(review("s-1", "claude", vec![comment("b.rs", 1)])).unwrap();
+        store.dismiss_comment("s-1", &fresh.comments[0].id).unwrap();
+        assert!(matches!(store.add_agent_reply("s-1", &fresh.comments[0].id, "x"), Err(ReviewError::Conflict(_))));
+        let person_draft = store.add_draft_comment(draft("s-1", "a.rs", 1, "mine")).unwrap();
+        assert!(matches!(store.add_agent_reply("s-1", &person_draft, "x"), Err(ReviewError::NotFound(_))), "only an agent review's comment takes an agent reply");
+        let _ = put;
     }
 
     #[test]

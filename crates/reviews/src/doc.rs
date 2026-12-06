@@ -98,8 +98,8 @@ impl Store {
             _ => (None, 0, 0),
         };
         tx.execute(
-            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, NULL, ?)"),
-            params![comment_id, draft, input.parent, input.kind.as_str(), path, start, end, input.quote, input.version, input.text, CommentStatus::Open.as_str(), seq],
+            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)"),
+            params![comment_id, draft, input.parent, input.kind.as_str(), path, start, end, input.quote, input.version, input.text, CommentStatus::Open.as_str(), now.0, seq],
         )?;
         tx.commit()?;
         Ok(comment_id)

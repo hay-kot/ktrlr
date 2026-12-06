@@ -589,6 +589,26 @@ fn two_machines_review_send() {
 }
 
 #[test]
+fn two_machines_review_reply() {
+    let f = ReviewFixture::new();
+    let put = f.put_on_box("one");
+    let comment = put["comments"][0]["id"].clone();
+    assert!(comment.as_str().unwrap().starts_with("box/rc-"), "{put}");
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+
+    let reply = hub.call("review.reply", json!({"session": Fixture::qualified(), "comment": comment, "text": "fixed"}));
+    assert!(reply["error"].is_null(), "{reply}");
+    let answered = &reply["result"]["replies"][0];
+    assert!(answered["id"].as_str().unwrap().starts_with("box/rc-"), "{reply}");
+    assert_eq!((answered["parent"].clone(), answered["review"].clone(), answered["text"].as_str()), (comment, put["id"].clone(), Some("fixed")), "the answer names the box's records: {reply}");
+
+    let there = f.box_state();
+    assert_eq!((there["replies"].as_array().unwrap().len(), there["replies"][0]["text"].as_str()), (1, Some("fixed")), "{there}");
+    assert_eq!(f.here_state()["replies"].as_array().unwrap().len(), 0, "the local session with the same id has no reply");
+}
+
+#[test]
 fn two_machines_review_summarize() {
     let f = ReviewFixture::new();
     let mut hub = Relay::spawn(&f.machines.local.stdio_argv());

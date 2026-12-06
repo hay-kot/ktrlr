@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gitdiff::{Base, FileState, GitError, Repo, Row, Side, Target, span_quote};
-use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewSummarize, ReviewSummarizeIn, ReviewSummarizeOut, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT, SUMMARY_AUTHOR};
+use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewSummarize, ReviewSummarizeIn, ReviewSummarizeOut, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT, SUMMARY_AUTHOR};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -30,6 +30,7 @@ pub fn review_handlers(router: &mut Router) {
     router.bind_free::<ReviewComment>(|inner, _, input| comment(inner, &input));
     router.bind::<ReviewUncomment>(|ctx: &mut Ctx, input| uncomment(ctx.state, &input));
     router.bind_free::<ReviewSend>(|inner, _, input| send(inner, &input));
+    router.bind::<ReviewReply>(|ctx: &mut Ctx, input| reply(ctx.state, &input));
     router.bind::<ReviewSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
     // Free: git reads the branch, and the prompt is typed into a terminal.
     router.bind_free::<ReviewSummarize>(|inner, _, input| summarize(inner, &input));
@@ -185,6 +186,14 @@ fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, R
     state.reviews.add_draft_comment(new).map_err(review_error)?;
     publish(&mut state, &session.id, None);
     state.reviews.state(&session.id).map_err(review_error)
+}
+
+/// An agent's answer in the thread of a comment. The comment comes back to the diff pane, so the event names its review.
+fn reply(state: &mut State, input: &ReviewReplyIn) -> Result<ReviewState, RpcError> {
+    let session = session_id(state, &input.session)?;
+    let answer = state.reviews.add_agent_reply(&session, input.comment.trim(), input.text.trim()).map_err(review_error)?;
+    publish(state, &session, Some(&answer.review));
+    state.reviews.state(&session).map_err(review_error)
 }
 
 fn uncomment(state: &mut State, input: &ReviewUncommentIn) -> Result<ReviewState, RpcError> {
