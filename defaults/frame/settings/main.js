@@ -1368,22 +1368,23 @@ export default class Settings extends View {
     const compact = viewport.width / zoom < 700;
     const nav = v_flex()
       .min_h_full()
-      .p(10)
+      .py(10)
       .gap(2)
-      .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
+      .child(div().px(20).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
       .children(
         shownSections().map((s) => {
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)
+            .relative()
             .gap(10)
-            .px(10)
+            .px(20)
             .py(7)
             .items_center()
-            .rounded(7)
             .cursor_pointer()
-            .when(on, (el) => el.bg(t.raised))
-            .hover((st) => st.bg(t.hover))
+            // ui::quiet_selection, as every tree: the focus bar, the row_step surface and focus text.
+            .when(on, (el) => el.bg(t.row_step).child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.focus)))
+            .hover((st) => st.bg(t.row_step))
             .on_click((_e, cx) => {
               this.section = s.id;
               this.picking = null;
@@ -1394,7 +1395,7 @@ export default class Settings extends View {
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.focus : t.dim))
-            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
+            .child(div().flex_1().text_size(13.5).text_color(on ? t.focus : t.muted).child(s.title))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
         }),
       );

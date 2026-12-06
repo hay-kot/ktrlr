@@ -2765,8 +2765,10 @@ fn settings_uses_the_themes_surfaces_and_focus_for_what_is_selected(cx: &mut Tes
     assert!(has(&line("settings"), "bg", "surface"), "Settings on the theme's page colour: {}", line("settings"));
     assert!(has(&line("st-nav"), "bg", "chrome"), "the section list on the bars' colour: {}", line("st-nav"));
     assert!(tree.lines().any(|l| l.contains(".rounded[Number(11.0)]") && has(l, "bg", "popover")), "cards on the floating surface: {tree}");
-    let look = tree.lines().skip_while(|l| !l.contains(":id[Str(\"st-s-look\")]")).nth(1).unwrap_or_default();
-    assert!(has(look, "text_color", "focus"), "the selected section's icon is focus: {look}");
+    let look: Vec<&str> = tree.lines().skip_while(|l| !l.contains(":id[Str(\"st-s-look\")]")).take(4).collect();
+    assert!(has(look[0], "bg", "row_step"), "the selected section is a quiet selection, not a filled pill: {look:?}");
+    assert!(look.iter().any(|l| l.contains(".absolute") && has(l, "bg", "focus")), "it has the focus bar on its left edge: {look:?}");
+    assert!(look.iter().filter(|l| has(l, "text_color", "focus")).count() == 2, "its icon and title are focus: {look:?}");
 }
 
 #[gpui::test]
