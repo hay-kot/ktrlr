@@ -276,8 +276,9 @@ impl Render for RunsView {
         let (statuses, kinds) = options(&in_scope);
         let shown = visible(&refs, self.status.as_deref(), self.kind.as_deref(), self.session.as_deref());
 
-        let status_label_text = self.status.as_deref().map_or_else(|| "All statuses".to_owned(), |s| status_label(s).to_owned());
-        let kind_label = self.kind.clone().unwrap_or_else(|| "All kinds".to_owned());
+        // A closed filter names its field, not "All statuses": the row has to fit the sidebar width on one line.
+        let status_label_text = self.status.as_deref().map_or_else(|| "Status".to_owned(), |s| status_label(s).to_owned());
+        let kind_label = self.kind.clone().unwrap_or_else(|| "Kind".to_owned());
         let session_chip = self.session.clone().map(|session| {
             div()
                 .id("runs-session-filter")
