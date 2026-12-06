@@ -1816,9 +1816,9 @@ impl AppWindow {
             let source: std::sync::Arc<dyn crate::diff_view::data::DiffSource> = if cfg!(test) { std::sync::Arc::new(crate::diff_view::data::NoDaemon) } else { std::sync::Arc::new(crate::diff_view::data::DaemonSource) };
             let view = cx.new(|cx| crate::diff_view::DiffView::from_props(&props, source, window, cx));
             let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::diff_view::DiffEvent, window, cx| {
-                let crate::diff_view::DiffEvent::Target(target) = event;
+                let crate::diff_view::DiffEvent::Keep(key, value) = event;
                 let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                this.diff_target_changed(&pane, target, window, cx);
+                this.keep_diff_prop(&pane, key, value.clone(), window, cx);
             });
             self.diff_views.insert(pane, (view, subscription));
         }
@@ -2306,15 +2306,15 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
     }
 
-    /// Keeps a diff pane's comparison in its props, so the tab reopens on it.
-    fn diff_target_changed(&mut self, pane: &str, target: &crate::diff_view::data::Target, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps a diff pane's view state (its comparison, split) in its props, so the tab reopens with it.
+    fn keep_diff_prop(&mut self, pane: &str, key: &str, value: Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
         let Some(tab) = self.model.tab_mut(&tab) else { return };
         if let Some(props) = tab.root.find_mut(pane).and_then(Node::view_props_mut) {
             if !props.is_object() {
                 *props = json!({});
             }
-            props["target"] = json!(target);
+            props[key] = value;
         }
         self.flush_documents(false, window, cx);
         self.publish_model(cx);
@@ -5966,7 +5966,7 @@ impl AppWindow {
                 self.answer(r);
             }
             n if n.starts_with("diff.") => {
-                let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, cx)));
+                let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);
             }
             "drive.open" => {

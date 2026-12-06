@@ -915,7 +915,13 @@ The main ones:
   click scrolls to the file); and every file in one stream, its header stuck to
   the top while you read it (a click folds the file), hunks with old and new
   line numbers, added and removed rows tinted (`diff_added_bg`,
-  `diff_removed_bg`, `diff_hunk`) and syntax colors. Binary, too large,
+  `diff_removed_bg`, `diff_hunk`) and syntax colors. Unified or Split in the
+  toolbar shows the rows in one column or the old and new sides side by side
+  (each removed run beside the added run after it); the tab keeps the choice.
+  The toolbar's search field finds text in every file's rows (case-insensitive
+  unless the text has a capital; folded and hidden files are not searched),
+  marks the matches (`search_match`, `search_match_current`) and says "n of m";
+  Enter and Shift+Enter go to the next and previous match, Escape clears it. Binary, too large,
   reverted and unreadable files say so in place. It reads again when the
   checkout changes (the daemon's `diff.changed`), with no polling. Review only:
   no stage, unstage or commit. A chat or a session without a checkout shows why
@@ -929,8 +935,10 @@ The main ones:
   keyboard): `j`/`k` `diff.next_file`/`diff.prev_file`, `n`/`shift-n`
   `diff.next_hunk`/`diff.prev_hunk`, `[`/`]` `diff.prev_commit` (older) and
   `diff.next_commit` (newer), `f` `diff.isolate` (one file at a time; `j`/`k`
-  then show the next file alone), `o` `diff.fold` and `b` `diff.rail` (hide the
-  rail). Each takes `pane`; without it, the focused diff pane, else the only one.
+  then show the next file alone), `o` `diff.fold`, `b` `diff.rail` (hide the
+  rail), `s` `diff.split` and `/` (and Cmd+F on macOS) `diff.search` (the
+  keyboard to the search field; `{query?, step?}` searches and steps from a
+  script, and answers `matches` and `match`). Each takes `pane`; without it, the focused diff pane, else the only one.
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status

@@ -87,6 +87,9 @@
     "]": "diff.next_commit",
     "f": "diff.isolate",
     "o": "diff.fold",
-    "b": "diff.rail"
+    "b": "diff.rail",
+    "s": "diff.split",
+    "/": "diff.search",
+    "cmd-f": "diff.search"
   }
 }

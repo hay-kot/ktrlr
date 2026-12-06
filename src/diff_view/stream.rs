@@ -24,6 +24,8 @@ pub enum Item {
     Hunk(usize, usize),
     /// File, hunk, row in hunk.
     Row(usize, usize, usize),
+    /// A split row: file, hunk, and the rows shown on the old and new side.
+    Pair(usize, usize, Option<usize>, Option<usize>),
     Note(usize, Note),
     /// Unchanged lines that are not shown: file, gap. Gap k sits before hunk k; gap `hunks.len()` follows the last.
     Expand(usize, usize),
@@ -36,9 +38,45 @@ pub enum Item {
 impl Item {
     pub fn file(&self) -> usize {
         match self {
-            Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
+            Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
         }
     }
+
+    /// Whether two items show the same line, so a switch between one column and two keeps the place.
+    pub fn same_line(&self, other: &Item) -> bool {
+        let shows = |item: &Item, f: usize, h: usize, r: usize| match *item {
+            Item::Row(g, i, s) => (g, i, s) == (f, h, r),
+            Item::Pair(g, i, old, new) => (g, i) == (f, h) && (old == Some(r) || new == Some(r)),
+            _ => false,
+        };
+        match *self {
+            Item::Row(f, h, r) => shows(other, f, h, r),
+            Item::Pair(f, h, old, new) => [old, new].into_iter().flatten().any(|r| shows(other, f, h, r)),
+            _ => self == other,
+        }
+    }
+}
+
+/// A hunk's rows as side-by-side pairs, by row index: a context row on both sides, and each run
+/// of deletions beside the additions that follow it, the shorter side padded with nothing.
+pub fn pairs(rows: &[Row]) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if rows[i].kind == RowKind::Context {
+            out.push((Some(i), Some(i)));
+            i += 1;
+            continue;
+        }
+        let removed: Vec<usize> = (i..rows.len()).take_while(|&j| rows[j].kind == RowKind::Deletion).collect();
+        let from = i + removed.len();
+        let added: Vec<usize> = (from..rows.len()).take_while(|&j| rows[j].kind == RowKind::Addition).collect();
+        for k in 0..removed.len().max(added.len()) {
+            out.push((removed.get(k).copied(), added.get(k).copied()));
+        }
+        i = from + added.len();
+    }
+    out
 }
 
 /// What a file shows instead of rows.
@@ -118,8 +156,8 @@ pub fn gap_lines(hunks: &[Hunk], gap: usize, opened: Option<&Opened>) -> Option<
 }
 
 /// The stream: each shown file's header, then its hunks' rows unless it is folded. `isolate`
-/// shows one file alone.
-pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>) -> Vec<Item> {
+/// shows one file alone; `split` pairs the old and new sides' rows.
+pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool) -> Vec<Item> {
     let mut items = Vec::new();
     for (f, file) in files.iter().enumerate() {
         if isolate.is_some_and(|only| only != file.path) {
@@ -149,7 +187,11 @@ pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, expanded
                             }
                             if let Some(hunk) = diff.hunks.get(gap) {
                                 items.push(Item::Hunk(f, gap));
-                                items.extend((0..hunk.rows.len()).map(|r| Item::Row(f, gap, r)));
+                                if split {
+                                    items.extend(pairs(&hunk.rows).into_iter().map(|(old, new)| Item::Pair(f, gap, old, new)));
+                                } else {
+                                    items.extend((0..hunk.rows.len()).map(|r| Item::Row(f, gap, r)));
+                                }
                             }
                         }
                     }
@@ -324,7 +366,7 @@ mod tests {
             ("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x"), row(RowKind::Addition, "y")]])),
             ("b.png".to_owned(), FileDiff { path: "b.png".into(), state: "binary".into(), ..FileDiff::default() }),
         ]);
-        let items = items(&files, &loaded, &Expanded::new(), &HashSet::new(), None);
+        let items = items(&files, &loaded, &Expanded::new(), &HashSet::new(), None, false);
         assert_eq!(
             items,
             [Item::Header(0), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Row(0, 0, 1), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Binary), Item::Gap(1), Item::Header(2), Item::Note(2, Note::Loading), Item::Gap(2)]
@@ -336,8 +378,8 @@ mod tests {
         let files = [file("a.rs"), file("c.rs")];
         let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x")]]))]);
         let folded = HashSet::from(["a.rs".to_owned()]);
-        assert_eq!(items(&files, &loaded, &Expanded::new(), &folded, None), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
-        assert_eq!(items(&files, &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs")), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &loaded, &Expanded::new(), &folded, None, false), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs"), false), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
     }
 
     fn hunk(header: &str) -> Hunk {
@@ -365,13 +407,26 @@ mod tests {
         let loaded = HashMap::from([("a.rs".to_owned(), diff), ("n.rs".to_owned(), new)]);
         let opened = Opened { rows: vec![Row::default(), Row::default()], complete: true, ..Opened::default() };
         let expanded = Expanded::from([(("a.rs".to_owned(), 0), opened)]);
-        let items = items(&files, &loaded, &expanded, &HashSet::new(), None);
+        let items = items(&files, &loaded, &expanded, &HashSet::new(), None, false);
         assert_eq!(
             items,
             [Item::Header(0), Item::Opened(0, 0, 0), Item::Opened(0, 0, 1), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Expand(0, 1), Item::Gap(0), Item::Header(1), Item::Hunk(1, 0), Item::Row(1, 0, 0), Item::Gap(1)]
         );
         files[1].status = "modified".into();
-        assert!(super::items(&files, &loaded, &Expanded::new(), &HashSet::new(), None).contains(&Item::Expand(1, 1)));
+        assert!(super::items(&files, &loaded, &Expanded::new(), &HashSet::new(), None, false).contains(&Item::Expand(1, 1)));
+    }
+
+    #[test]
+    fn split_pairs_each_run_of_deletions_with_the_additions_after_it() {
+        use RowKind::{Addition as A, Context as C, Deletion as D};
+        let rows: Vec<Row> = [C, D, D, A, C, A, D].into_iter().map(|k| row(k, "")).collect();
+        assert_eq!(pairs(&rows), [(Some(0), Some(0)), (Some(1), Some(3)), (Some(2), None), (Some(4), Some(4)), (None, Some(5)), (Some(6), None)]);
+        let files = [file("a.rs")];
+        let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(D, "x"), row(A, "y")]]))]);
+        let split = items(&files, &loaded, &Expanded::new(), &HashSet::new(), None, true);
+        assert_eq!(split, [Item::Header(0), Item::Hunk(0, 0), Item::Pair(0, 0, Some(0), Some(1)), Item::Gap(0)]);
+        assert!(Item::Row(0, 0, 1).same_line(&split[2]) && split[2].same_line(&Item::Row(0, 0, 0)), "a pair is at the place of either of its rows");
+        assert!(!Item::Row(0, 0, 2).same_line(&split[2]));
     }
 
     #[test]

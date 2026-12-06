@@ -496,10 +496,10 @@ fn add_component_tokens(t: &mut Theme) {
             }
         }
     }
-    // A diff's added and removed rows and its hunk lines: a tint of the change colors on the page, so code on them
+    // A diff's added and removed rows, its hunk lines, and search matches: a tint of the change colors on the page, so code on them
     // keeps its syntax colors in every theme.
     let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35)]
+    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60)]
         .into_iter()
         .filter(|(token, ..)| !t.contains_key(*token))
         .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))
@@ -995,7 +995,7 @@ fn every_theme_tints_diff_rows_between_the_page_and_the_change_color() {
     let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
-        for (tint, from) in [("diff_added_bg", "git_added"), ("diff_removed_bg", "git_removed"), ("diff_hunk", "info")] {
+        for (tint, from) in [("diff_added_bg", "git_added"), ("diff_removed_bg", "git_removed"), ("diff_hunk", "info"), ("search_match", "accent"), ("search_match_current", "accent")] {
             let (page, color, row) = (rgb(&t, "surface"), rgb(&t, from), rgb(&t, tint));
             assert!(row != color, "{name}: {tint} is {from} itself");
             let between = [16, 8, 0].iter().all(|s| {

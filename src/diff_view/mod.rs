@@ -5,6 +5,7 @@
 //! again on that session's `diff.changed` event, never on a timer.
 
 pub mod data;
+pub mod search;
 pub mod stream;
 
 use std::collections::{HashMap, HashSet};
@@ -12,7 +13,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use serde_json::Value;
+use gpui_base::input::{InputEvent, InputState};
+use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
@@ -27,8 +29,8 @@ const HEADER: f32 = 32.0;
 
 /// What the view asks the window to do: the window owns the pane's props.
 pub enum DiffEvent {
-    /// The person picked another comparison: keep it in the pane's props.
-    Target(Target),
+    /// Keep this view state in the pane's props (`target`, `split`), so the tab reopens with it.
+    Keep(&'static str, Value),
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -57,6 +59,16 @@ pub struct DiffView {
     closed: HashSet<String>,
     folded: HashSet<String>,
     isolate: Option<String>,
+    /// The old and new sides side by side.
+    split: bool,
+    search: Entity<InputState>,
+    query: String,
+    matches: Vec<search::Match>,
+    /// Match indexes by stream item, for drawing.
+    marks: HashMap<usize, Vec<usize>>,
+    /// The match the person stepped to, and its line and range: a new stream finds it again by them.
+    current: Option<usize>,
+    shown_match: Option<(Item, std::ops::Range<usize>)>,
     /// The file the keys or the rail last went to. The stream cannot always bring it to the top (the
     /// last files fit on screen), so the keys step from it until the person scrolls.
     cursor: Option<usize>,
@@ -115,7 +127,12 @@ pub fn target_label(changes: &Changes) -> String {
 impl DiffView {
     pub fn from_props(props: &Value, source: Arc<dyn DiffSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = props["session"].as_str().unwrap_or_default().to_owned();
-        Self::new(session, Target::from_props(props), source, window, cx)
+        let mut view = Self::new(session, Target::from_props(props), source, window, cx);
+        if props["split"].as_bool() == Some(true) {
+            view.split = true;
+            view.rebuild(cx);
+        }
+        view
     }
 
     pub fn new(session: String, target: Target, source: Arc<dyn DiffSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -144,8 +161,17 @@ impl DiffView {
             select.searchable("Search", None, window, cx);
             select
         });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the diff"));
         let weak = cx.entity().downgrade();
         let subscriptions = vec![
+            cx.subscribe(&search, |this, input, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let query = input.read(cx).value().to_string();
+                    this.set_query(query, cx);
+                }
+                InputEvent::PressEnter { shift, .. } => this.step_match(if *shift { -1 } else { 1 }, cx),
+                _ => {}
+            }),
             cx.subscribe(&base_picker, |this, _, event: &SelectEvent, cx| {
                 let SelectEvent::Change(item) = event;
                 if let Some(base) = Base::from_name(&item.value) {
@@ -164,7 +190,15 @@ impl DiffView {
             // Inputs take the arrows, Enter and Esc as actions, which run before a key listener (ui::Select).
             cx.intercept_keystrokes(move |event, window, cx| {
                 let Some(this) = weak.upgrade() else { return };
-                let pickers = { let v = this.read(cx); [v.base_picker.clone(), v.ref_picker.clone()] };
+                let (pickers, search, body) = { let v = this.read(cx); ([v.base_picker.clone(), v.ref_picker.clone()], v.search.clone(), v.focus.clone()) };
+                // Escape leaves the search: it clears the field and gives the keys back to the diff.
+                if event.keystroke.key == "escape" && search.read(cx).focus_handle(cx).is_focused(window) {
+                    search.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.update(cx, |v, cx| v.set_query(String::new(), cx));
+                    body.focus(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 for picker in pickers {
                     if picker.read(cx).has_focus(window, cx) && picker.update(cx, |s, cx| s.handle_key(&event.keystroke, window, cx)) {
                         cx.stop_propagation();
@@ -192,6 +226,13 @@ impl DiffView {
             closed: HashSet::new(),
             folded: HashSet::new(),
             isolate: None,
+            split: false,
+            search,
+            query: String::new(),
+            matches: Vec::new(),
+            marks: HashMap::new(),
+            current: None,
+            shown_match: None,
             cursor: None,
             seen: 0,
             base_picker,
@@ -279,7 +320,7 @@ impl DiffView {
         self.changes = None;
         self.rebuild(cx);
         self.sync_pickers(cx);
-        cx.emit(DiffEvent::Target(target));
+        cx.emit(DiffEvent::Keep("target", json!(target)));
         self.refresh(cx);
     }
 
@@ -437,10 +478,10 @@ impl DiffView {
         let empty = HashMap::new();
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
-        let items = stream::items(files, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref());
+        let items = stream::items(files, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split);
         let place = anchor.and_then(|(item, path)| {
             let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
-            match items.iter().position(|i| *i == item && i.file() == file) {
+            match items.iter().position(|i| i.file() == file && i.same_line(&item)) {
                 Some(ix) => Some(ListOffset { item_ix: ix, offset_in_item: top.offset_in_item }),
                 None => items.iter().position(|i| *i == Item::Header(file)).map(|ix| ListOffset { item_ix: ix, offset_in_item: px(0.0) }),
             }
@@ -450,7 +491,80 @@ impl DiffView {
         if let Some(place) = place {
             self.list.scroll_to(place);
         }
+        self.find_matches();
         cx.notify();
+    }
+
+    /// The texts search looks in, by item and side. A row on both sides of a split row is one text.
+    fn texts(&self) -> Vec<(usize, u8, String)> {
+        let mut texts = Vec::new();
+        let files = self.files();
+        for (ix, item) in self.items.iter().enumerate() {
+            let Some(path) = files.get(item.file()).map(|f| &f.path) else { continue };
+            let row = |h: usize, r: usize| self.loaded.get(path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r));
+            match *item {
+                Item::Row(_, h, r) => texts.extend(row(h, r).map(|row| (ix, 0, stream::shown_text(&row.text)))),
+                Item::Pair(_, h, old, new) => {
+                    texts.extend(old.and_then(|r| row(h, r)).map(|row| (ix, 0, stream::shown_text(&row.text))));
+                    if new != old {
+                        texts.extend(new.and_then(|r| row(h, r)).map(|row| (ix, 1, stream::shown_text(&row.text))));
+                    }
+                }
+                Item::Opened(_, gap, i) => texts.extend(self.expanded.get(&(path.clone(), gap)).and_then(|o| o.rows.get(i)).map(|row| (ix, 0, stream::shown_text(&row.text)))),
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    /// Finds the query again in the shown rows. The match shown stays shown when it is still there.
+    fn find_matches(&mut self) {
+        self.matches = if self.query.is_empty() { Vec::new() } else { search::find(self.texts(), &self.query) };
+        self.marks.clear();
+        for (i, m) in self.matches.iter().enumerate() {
+            self.marks.entry(m.item).or_default().push(i);
+        }
+        self.current = self.shown_match.as_ref().and_then(|(item, range)| self.matches.iter().position(|m| self.items[m.item].same_line(item) && m.range == *range));
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.current = None;
+        self.shown_match = None;
+        // A search looks in every file, so the files not read yet are read now.
+        if !self.query.is_empty() {
+            for window in 0..self.files().len().div_ceil(stream::WINDOW) {
+                self.read_window(window, cx);
+            }
+        }
+        self.find_matches();
+        self.step_match(1, cx);
+        cx.notify();
+    }
+
+    fn step_match(&mut self, by: isize, cx: &mut Context<Self>) {
+        let top = self.list.logical_scroll_top().item_ix;
+        self.current = search::step(&self.matches, self.current, top, by);
+        let shown = self.current.and_then(|i| self.matches.get(i)).map(|m| (m.item, m.range.clone()));
+        self.shown_match = shown.as_ref().and_then(|(item, range)| Some((self.items.get(*item)?.clone(), range.clone())));
+        if let Some((item, _)) = shown {
+            self.scroll_to_item(item);
+        }
+        cx.notify();
+    }
+
+    fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        self.split = !self.split;
+        self.rebuild(cx);
+        cx.emit(DiffEvent::Keep("split", json!(self.split)));
+    }
+
+    /// The search marks on one side of an item: (range, is the match shown).
+    fn marks_of(&self, item: usize, side: u8) -> Vec<(std::ops::Range<usize>, bool)> {
+        self.marks.get(&item).into_iter().flatten().filter_map(|&i| self.matches.get(i).filter(|m| m.side == side).map(|m| (m.range.clone(), self.current == Some(i)))).collect()
     }
 
     fn path_of(&self, file: usize) -> Option<&str> {
@@ -592,7 +706,7 @@ impl DiffView {
     }
 
     /// Runs a `diff.*` command on this view, as a key or `ktrlr do` asked.
-    pub fn act(&mut self, name: &str, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
+    pub fn act(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         match name {
             "diff.next_file" => self.step_file(1, cx),
             "diff.prev_file" => self.step_file(-1, cx),
@@ -610,6 +724,21 @@ impl DiffView {
                 self.rail = !self.rail;
                 cx.notify();
             }
+            "diff.split" => self.toggle_split(cx),
+            "diff.search" => {
+                let query = args["query"].as_str().map(str::to_owned);
+                let step = args["step"].as_i64();
+                if let Some(query) = &query {
+                    self.search.update(cx, |s, cx| s.set_value(query.clone(), window, cx));
+                    self.set_query(query.clone(), cx);
+                }
+                if let Some(by) = step.filter(|b| *b != 0) {
+                    self.step_match(by.signum() as isize, cx);
+                }
+                if query.is_none() && step.is_none() {
+                    self.search.update(cx, |s, cx| s.focus(window, cx));
+                }
+            }
             "diff.target" => {
                 let base = match args["base"].as_str() {
                     Some(name) => Base::from_name(name).ok_or_else(|| format!("diff.target base is one of {}, not {name:?}", Base::ALL.map(Base::name).join(", ")))?,
@@ -620,7 +749,7 @@ impl DiffView {
             }
             other => return Err(format!("no diff command {other:?}")),
         }
-        Ok(serde_json::json!({ "target": self.target, "isolate": self.isolate, "file": self.key_file().and_then(|f| self.path_of(f)) }))
+        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1) }))
     }
 
     fn render_item(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -649,15 +778,25 @@ impl DiffView {
             Item::Opened(_, gap, i) => {
                 let Some(opened) = self.expanded.get(&(file.path.clone(), gap)) else { return div().into_any_element() };
                 let Some(row) = opened.rows.get(i) else { return div().into_any_element() };
-                diff_row(row, opened.spans.get(i).cloned().unwrap_or_default()).into_any_element()
+                let spans = marked(opened.spans.get(i).cloned().unwrap_or_default(), &self.marks_of(ix, 0));
+                if self.split { split_row(Some((row, spans.clone())), Some((row, spans))) } else { diff_row(row, spans) }.into_any_element()
             }
             Item::Row(_, h, r) => {
                 let Some(row) = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r)) else { return div().into_any_element() };
-                let spans = self.spans.get(&file.path).and_then(|(_, s)| s.as_ref()).and_then(|s| s.get(h)?.get(r)).cloned().unwrap_or_default();
-                diff_row(row, spans).into_any_element()
+                diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0))).into_any_element()
+            }
+            Item::Pair(_, h, old, new) => {
+                let rows = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
+                // A row on both sides was searched once, as side 0.
+                let side = |r: Option<usize>, s: u8| r.and_then(|r| Some((rows?.get(r)?, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, if old == new { 0 } else { s })))));
+                split_row(side(old, 0), side(new, 1)).into_any_element()
             }
         })
         .into_any_element()
+    }
+
+    fn row_spans(&self, path: &str, h: usize, r: usize) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+        self.spans.get(path).and_then(|(_, s)| s.as_ref()).and_then(|s| s.get(h)?.get(r)).cloned().unwrap_or_default()
     }
 
     /// A file's header in the stream (`diff-file`), and the same header stuck to the top (`diff-sticky`).
@@ -750,10 +889,24 @@ impl DiffView {
                 )
             })
             .child(div().flex_1())
+            .child(self.search_field())
             .when(self.changes.is_some(), |d| {
                 d.child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child(if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) }))
                     .child(div().flex().flex_none().gap(z(6.0)).font_family(mono()).text_size(z(12.0)).child(div().text_color(c("git_added")).child(format!("+{added}"))).child(div().text_color(c("git_removed")).child(format!("-{removed}"))))
             })
+            .child(
+                ui::segmented()
+                    .child(ui::segment("diff-unified", "Unified", None, !self.split).on_click(cx.listener(|this, _, _, cx| {
+                        if this.split {
+                            this.toggle_split(cx);
+                        }
+                    })))
+                    .child(ui::segment("diff-split", "Split", None, self.split).on_click(cx.listener(|this, _, _, cx| {
+                        if !this.split {
+                            this.toggle_split(cx);
+                        }
+                    }))),
+            )
             .child(
                 ui::segmented()
                     .child(ui::segment("diff-tree", "Tree", None, self.tree).on_click(cx.listener(|this, _, _, cx| {
@@ -765,6 +918,22 @@ impl DiffView {
                         cx.notify();
                     }))),
             )
+    }
+
+    /// The search field keeps its place and width with or without a query, so the toolbar never
+    /// moves as the person types.
+    fn search_field(&self) -> Div {
+        let count = match (self.query.is_empty(), self.matches.len(), self.current) {
+            (true, ..) => String::new(),
+            (false, 0, _) => "No matches".into(),
+            (false, n, Some(at)) => format!("{} of {n}", at + 1),
+            (false, n, None) => format!("{n} found"),
+        };
+        // It gives way first when the pane is narrow: the pickers and the toggles keep their size.
+        div()
+            .w(z(240.0))
+            .min_w(z(120.0))
+            .child(ui::search_field(&self.search).child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(count)))
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -886,12 +1055,43 @@ fn line_number(n: u32) -> Div {
     div().flex_none().w(z(44.0)).pr(z(8.0)).text_right().text_color(c("dim")).when(n > 0, |d| d.child(n.to_string()))
 }
 
-fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>) -> Div {
-    let (bg, marker) = match row.kind {
+/// Syntax colors with the search marks laid over them as a background.
+fn marked(spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, marks: &[(std::ops::Range<usize>, bool)]) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    if marks.is_empty() {
+        return spans;
+    }
+    let marks = marks.iter().map(|(range, shown)| (range.clone(), HighlightStyle { background_color: Some(c(if *shown { "search_match_current" } else { "search_match" })), ..HighlightStyle::default() }));
+    combine_highlights(spans, marks).collect()
+}
+
+fn row_tint(kind: RowKind) -> (Option<Hsla>, &'static str) {
+    match kind {
         RowKind::Addition => (Some(c("diff_added_bg")), "+"),
         RowKind::Deletion => (Some(c("diff_removed_bg")), "-"),
         RowKind::Context => (None, " "),
-    };
+    }
+}
+
+/// One side of a split row: its line number, marker and text, or an empty side where the other
+/// side has a line with nothing across from it.
+fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool) -> Div {
+    let half = div().flex().w_1_2().min_w_0().when(new_side, |d| d.border_l_1().border_color(c("border")));
+    let Some((row, spans)) = side else { return half.bg(c("raised")) };
+    let (bg, marker) = row_tint(row.kind);
+    half.when_some(bg, |d, bg| d.bg(bg))
+        .child(line_number(if new_side { row.new_line } else { row.old_line }))
+        .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker))
+        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(stream::shown_text(&row.text)).with_highlights(spans)))
+}
+
+type SideRow<'a> = Option<(&'a data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>;
+
+fn split_row(old: SideRow, new: SideRow) -> Div {
+    div().flex().min_h(z(20.0)).font_family(mono()).text_size(z(12.0)).line_height(z(20.0)).child(split_side(old, false)).child(split_side(new, true))
+}
+
+fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>) -> Div {
+    let (bg, marker) = row_tint(row.kind);
     let text = stream::shown_text(&row.text);
     div()
         .flex()
@@ -1056,7 +1256,7 @@ mod tests {
     }
 
     fn act(view: &Entity<DiffView>, cx: &mut VisualTestContext, name: &str, args: serde_json::Value) -> serde_json::Value {
-        let answer = view.update(cx, |v, cx| v.act(name, &args, cx)).unwrap();
+        let answer = view.update_in(cx, |v, window, cx| v.act(name, &args, window, cx)).unwrap();
         cx.run_until_parked();
         answer
     }
@@ -1074,7 +1274,7 @@ mod tests {
         assert_eq!(act(&view, cx, "diff.next_file", json!({}))["isolate"], "src/f0002.rs", "j shows the next file alone");
         assert_eq!(act(&view, cx, "diff.isolate", json!({}))["isolate"], serde_json::Value::Null);
         assert_eq!(headers(&view, cx), 3);
-        assert!(view.update(cx, |v, cx| v.act("diff.nope", &json!({}), cx)).is_err());
+        assert!(view.update_in(cx, |v, window, cx| v.act("diff.nope", &json!({}), window, cx)).is_err());
     }
 
     #[gpui::test]
@@ -1088,8 +1288,10 @@ mod tests {
         let _keep = cx.update(|_, cx| {
             let kept = kept.clone();
             cx.subscribe(&view, move |_, event: &super::DiffEvent, _| {
-                let super::DiffEvent::Target(target) = event;
-                kept.lock().unwrap().push(target.clone());
+                let super::DiffEvent::Keep(key, value) = event;
+                if *key == "target" {
+                    kept.lock().unwrap().push(serde_json::from_value::<Target>(value.clone()).unwrap());
+                }
             })
         });
         act(&view, cx, "diff.target", json!({ "base": "staged", "against": "refs/heads/x" }));
@@ -1120,5 +1322,66 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(asked.lock().unwrap().last(), Some(&("src/f0000.rs".to_owned(), 10, 9 + stream::MORE_LINES)));
         assert_eq!(expands(&view, cx), [0], "the file ended before the step did");
+    }
+
+    #[gpui::test]
+    fn split_pairs_the_sides_keeps_the_place_and_the_pane_keeps_it(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(3), ..Fake::default() });
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let _keep = cx.update(|_, cx| {
+            let kept = kept.clone();
+            cx.subscribe(&view, move |_, event: &super::DiffEvent, _| {
+                let super::DiffEvent::Keep(key, value) = event;
+                kept.lock().unwrap().push((key.to_string(), value.clone()));
+            })
+        });
+        act(&view, cx, "diff.next_file", json!({}));
+        assert_eq!(act(&view, cx, "diff.split", json!({}))["split"], true);
+        cx.read(|cx| {
+            let items = &view.read(cx).items;
+            assert!(items.iter().any(|i| matches!(i, Item::Pair(..))) && !items.iter().any(|i| matches!(i, Item::Row(..))), "{items:?}");
+        });
+        assert_eq!(act(&view, cx, "diff.next_file", json!({}))["file"], "src/f0002.rs", "the keys still step from the same file");
+        assert_eq!(act(&view, cx, "diff.split", json!({}))["split"], false);
+        assert_eq!(*kept.lock().unwrap(), [("split".to_owned(), json!(true)), ("split".to_owned(), json!(false))]);
+    }
+
+    #[gpui::test]
+    fn a_pane_saved_split_opens_split(cx: &mut TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { changes: changed(1), ..Fake::default() });
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| DiffView::from_props(&json!({ "session": "s-1", "split": true }), fake, window, cx))));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(host.read(cx).0.read(cx).items.iter().any(|i| matches!(i, Item::Pair(..)))));
+    }
+
+    #[gpui::test]
+    fn search_finds_every_files_rows_steps_and_wraps(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(3), ..Fake::default() });
+        let found = act(&view, cx, "diff.search", json!({ "query": "FN A" }));
+        assert_eq!((found["matches"].clone(), found["match"].clone()), (json!(0), json!(null)), "a capital makes it exact");
+        let found = act(&view, cx, "diff.search", json!({ "query": "fn a" }));
+        assert_eq!((found["matches"].clone(), found["match"].clone()), (json!(6), json!(1)), "two rows in each of three files");
+        assert_eq!(act(&view, cx, "diff.search", json!({ "step": 1 }))["match"], 2);
+        assert_eq!(act(&view, cx, "diff.search", json!({ "step": -1 }))["match"], 1);
+        assert_eq!(act(&view, cx, "diff.search", json!({ "step": -1 }))["match"], 6, "back from the first wraps to the last");
+        assert_eq!(act(&view, cx, "diff.split", json!({}))["matches"], 6, "a split stream finds the same rows");
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(act(&view, cx, "diff.search", json!({}))["match"], 6, "a read again keeps the match shown");
+        act(&view, cx, "diff.fold", json!({}));
+        assert_eq!(act(&view, cx, "diff.search", json!({}))["matches"], 4, "a folded file's rows are not searched");
+        assert_eq!(act(&view, cx, "diff.search", json!({ "query": "" }))["matches"], 0);
+    }
+
+    #[gpui::test]
+    fn search_reads_the_files_not_read_yet(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(450), ..Fake::default() };
+        let asked = fake.asked.clone();
+        let (view, cx) = open(cx, fake);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        act(&view, cx, "diff.search", json!({ "query": "fn" }));
+        assert_eq!(act(&view, cx, "diff.search", json!({}))["matches"], 900);
+        assert_eq!(asked.lock().unwrap().len(), 3, "each window once");
     }
 }
