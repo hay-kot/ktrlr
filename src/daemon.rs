@@ -649,7 +649,7 @@ struct Shared {
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
     /// project list: a Drive view reads again when the count it last saw moves.
     drive_changes: HashMap<Option<String>, u64>,
-    /// How many `inbox.*` events came: the inbox panel and the inbox views read again when it moves.
+    /// How many `inbox.*` events came, from any machine: the inbox panel and the inbox views read again when it moves.
     inbox_changes: u64,
     /// How many `diff.changed` events named each session, by the app's session id.
     diff_changes: HashMap<String, u64>,

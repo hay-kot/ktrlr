@@ -1,5 +1,5 @@
-//! The inbox: a sidebar panel that lists the inboxes of the home machine's sheets (`panel`) and a
-//! view tab per inbox (`{ "view": "inbox", "props": { "machine", "inbox" } }`) with its items and
+//! The inbox: a sidebar panel that lists the inboxes of every machine's sheets (`panel`) and a
+//! view tab per inbox (`{ "view": "inbox", "props": { "inbox": "<machine>/<sheet>/<node>" } }`) with its items and
 //! the selected item's detail. The daemon owns everything: both only read through `inbox.*` ops
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
 
@@ -28,19 +28,12 @@ const SEEN_DWELL: Duration = Duration::from_secs(2);
 const ITEM_LIMIT: usize = 200;
 const ROW_HEIGHT: f32 = 54.0;
 
-/// `inbox.*` params: the machine only when the caller names one, as the ops default to the hub's home.
-pub fn params(machine: Option<&str>, mut params: Value) -> Value {
-    if let Some(machine) = machine.filter(|m| !m.is_empty()) {
-        params["machine"] = json!(machine);
-    }
-    params
-}
-
-/// An inbox is `<sheet>/<node>`, as `inbox.list` shows it.
+/// An inbox is `<machine>/<sheet>/<node>`, as `inbox.list` shows it.
 pub fn check_inbox(inbox: &str) -> Result<(), String> {
-    match inbox.split_once('/') {
-        Some((sheet, node)) if !sheet.is_empty() && !node.is_empty() && !node.contains('/') => Ok(()),
-        _ => Err(format!("inbox {inbox:?} is <sheet>/<node>, as `ktrl inbox list` shows it")),
+    let parts: Vec<&str> = inbox.split('/').collect();
+    match parts.as_slice() {
+        [machine, sheet, node] if !machine.is_empty() && !sheet.is_empty() && !node.is_empty() => Ok(()),
+        _ => Err(format!("inbox {inbox:?} is <machine>/<sheet>/<node>, as `ktrl inbox list` shows it")),
     }
 }
 
@@ -179,7 +172,6 @@ struct Loaded {
 }
 
 pub struct InboxView {
-    machine: Option<String>,
     inbox: String,
     title: Option<String>,
     items: Vec<Item>,
@@ -197,7 +189,6 @@ pub struct InboxView {
 
 impl InboxView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
-        let machine = props["machine"].as_str().filter(|m| !m.is_empty()).map(str::to_owned);
         let inbox = props["inbox"].as_str().unwrap_or_default().to_owned();
         // A watcher outlives the test that made it, and the next test that changes daemon state wakes its task from another thread.
         let changes = (!cfg!(test)).then(daemon::watch);
@@ -217,7 +208,6 @@ impl InboxView {
             }
         });
         let mut view = InboxView {
-            machine,
             inbox,
             title: None,
             items: Vec::new(),
@@ -237,10 +227,6 @@ impl InboxView {
 
     pub fn inbox(&self) -> &str {
         &self.inbox
-    }
-
-    pub fn machine(&self) -> Option<&str> {
-        self.machine.as_deref()
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -276,9 +262,9 @@ impl InboxView {
         if cfg!(test) {
             return;
         }
-        let (machine, inbox) = (self.machine.clone(), self.inbox.clone());
+        let inbox = self.inbox.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { fetch(machine.as_deref(), &inbox) }).await;
+            let result = cx.background_executor().spawn(async move { fetch(&inbox) }).await;
             let _ = this.update(cx, |this, cx| this.apply(result, cx));
         })
         .detach();
@@ -288,10 +274,10 @@ impl InboxView {
         if cfg!(test) {
             return;
         }
-        let (machine, inbox) = (self.machine.clone(), self.inbox.clone());
+        let inbox = self.inbox.clone();
         self._dwell = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(SEEN_DWELL).await;
-            let result = cx.background_executor().spawn(async move { daemon::call("inbox.seen", params(machine.as_deref(), json!({ "inbox": inbox }))) }).await;
+            let result = cx.background_executor().spawn(async move { daemon::call("inbox.seen", json!({ "inbox": inbox })) }).await;
             if let Err(e) = result {
                 tracing::info!("inbox.seen: {}", e.message);
             }
@@ -470,11 +456,11 @@ impl InboxView {
     }
 }
 
-fn fetch(machine: Option<&str>, inbox: &str) -> Result<Loaded, String> {
-    let reply = daemon::call("inbox_item.list", params(machine, json!({ "inbox": inbox, "limit": ITEM_LIMIT }))).map_err(|e| e.message)?;
+fn fetch(inbox: &str) -> Result<Loaded, String> {
+    let reply = daemon::call("inbox_item.list", json!({ "inbox": inbox, "limit": ITEM_LIMIT })).map_err(|e| e.message)?;
     let mut items: Vec<Item> = reply["items"].as_array().into_iter().flatten().filter_map(Item::from_row).collect();
     items.sort_by_key(|i| std::cmp::Reverse(i.last_event_at));
-    let title = daemon::call("inbox.list", params(machine, json!({}))).ok().and_then(|listing| {
+    let title = daemon::call("inbox.list", json!({})).ok().and_then(|listing| {
         listing["inboxes"].as_array()?.iter().find(|row| row["id"] == inbox).and_then(|row| row["title"].as_str().map(str::to_owned))
     });
     Ok(Loaded { title, items })
@@ -500,7 +486,7 @@ impl Render for InboxView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{Bucket, InboxView, Item, Loaded, bucket, ci_chip, group_by_day, params, review_chip, unread_label};
+    use super::{Bucket, InboxView, Item, Loaded, bucket, check_inbox, ci_chip, group_by_day, review_chip, unread_label};
     use serde_json::json;
 
     const DAY: i64 = 86_400_000;
@@ -548,16 +534,15 @@ mod tests {
     }
 
     #[test]
-    fn a_call_names_a_machine_only_when_the_view_has_one() {
-        assert_eq!(params(None, json!({"inbox": "w/a"})), json!({"inbox": "w/a"}));
-        assert_eq!(params(Some(""), json!({})), json!({}));
-        assert_eq!(params(Some("box"), json!({"inbox": "w/a"})), json!({"inbox": "w/a", "machine": "box"}));
+    fn an_inbox_id_names_its_machine_sheet_and_node() {
+        assert!(check_inbox("local/work/mine").is_ok());
+        assert!(check_inbox("work/mine").is_err() && check_inbox("a/b/c/d").is_err() && check_inbox("local//mine").is_err());
     }
 
     #[gpui::test]
     fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| InboxView::from_props(&json!({"machine": "box", "inbox": "work/mine"}), cx));
+        let (view, visual) = cx.add_window_view(|_, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), cx));
         let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, payload: json!({}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)] }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));

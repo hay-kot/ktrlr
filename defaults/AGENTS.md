@@ -3016,25 +3016,27 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
 
 The window shows the inbox only while the `inbox` feature is on (`feature.set
 {"id": "inbox", "enabled": true}`); the daemon, `ktrl` and MCP always have it.
-With it on, Code's sidebar has an Inbox section that lists each sheet as a
-heading, the folders its inboxes name, then the inboxes with their unread
-counts. A button in the sidebar's top bar swaps the sidebar between the
+With it on, Code's sidebar has an Inbox section. Every machine runs its own
+inbox, and the section shows them all: each machine is a group, then its
+sheets as headings, the folders their inboxes name, then the inboxes with
+their unread counts. A button in the sidebar's top bar swaps the sidebar between the
 sessions' sections and the Inbox section alone, and puts the sections back
 (each Code tab keeps its own). Clicking an inbox opens it as a tab: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
 each new item, and the selected item's title, repository and number, state,
 review and CI, author, branch, changed lines, labels and an Open in browser
 button. An inbox counts as read after its tab has been open for about two
-seconds. When the home machine does not answer, the section says "Inbox on
-<machine> is not reachable" with the reason and keeps the last list faded; a
+seconds. When a machine does not answer, its group says "Inbox on
+<machine> is not reachable" with the reason and the other machines stay as they are; a
 sheet the daemon refused shows its error under its heading, not as a toast
 (only `daemon.json` errors toast).
 
-- `inbox.open {inbox?, machine?}` opens an inbox as a tab (default: the
-  selected one in the section, else the first). A tab that shows it already
+- `inbox.open {inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab
+  (default: the selected one in the section, else the first). A tab that shows it already
   is shown instead.
-- `inbox.refresh {inbox?, sheet?, machine?}` polls sources now and answers at
-  once.
+- `inbox.refresh {inbox?, sheet?}` polls sources now and answers at once;
+  `sheet` is `<machine>/<sheet>`, and without a target it polls every sheet
+  the section lists, on every machine.
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
 

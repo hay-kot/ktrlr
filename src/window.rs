@@ -1897,8 +1897,8 @@ impl AppWindow {
         } else if self.inbox_panel.is_none() {
             let panel = cx.new(InboxPanel::new);
             let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
-                let PanelEvent::Open { machine, inbox } = event;
-                this.run("inbox.open", json!({ "machine": machine, "inbox": inbox }), window, cx);
+                let PanelEvent::Open { inbox } = event;
+                this.run("inbox.open", json!({ "inbox": inbox }), window, cx);
             });
             let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
             self.inbox_panel = Some((panel, vec![opened, redraw]));
@@ -1911,8 +1911,8 @@ impl AppWindow {
             }
             let view = cx.new(|cx| InboxView::from_props(&props, cx));
             let subscription = cx.subscribe_in(&view, window, |this, view, _: &InboxViewEvent, window, cx| {
-                let (machine, inbox) = view.read_with(cx, |v, _| (v.machine().map(str::to_owned), v.inbox().to_owned()));
-                this.run("inbox.refresh", json!({ "machine": machine, "inbox": inbox }), window, cx);
+                let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
+                this.run("inbox.refresh", json!({ "inbox": inbox }), window, cx);
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
@@ -1920,11 +1920,11 @@ impl AppWindow {
 
     /// The inbox's tab: the one that shows it already, else a new tab in the shown space. It goes around `view_content`, as the
     /// workspace editor does, because the kind is for its own commands and fits no space.
-    fn open_inbox(&mut self, machine: &str, inbox: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+    fn open_inbox(&mut self, inbox: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let kind = crate::inbox_view::VIEW;
         crate::inbox_view::check_inbox(inbox)?;
         let shown = self.model.tabs().find_map(|t| {
-            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["inbox"] == inbox && props["machine"] == machine))?;
+            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["inbox"] == inbox))?;
             Some((t.id.clone(), pane.id.clone()))
         });
         if let Some((panel, _)) = &self.inbox_panel {
@@ -1939,7 +1939,7 @@ impl AppWindow {
         let space_machine = self.machine_of(&space);
         self.require_document(space_machine.as_deref())?;
         let (tab, pane) = (self.model.fresh_id_on("tb", space_machine.as_deref()), self.model.fresh_id_on("p", space_machine.as_deref()));
-        let content = Content::View { view: kind.to_owned(), props: json!({ "machine": machine, "inbox": inbox }) };
+        let content = Content::View { view: kind.to_owned(), props: json!({ "inbox": inbox }) };
         let folder = self.folder_for(&space);
         if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
             return Err(format!("cannot open the inbox in {space:?}"));
@@ -6253,10 +6253,9 @@ impl AppWindow {
             }
             "inbox.open" => {
                 let Some((panel, _)) = self.inbox_panel.as_ref() else { return self.fail("the inbox is not ready yet") };
-                let (default_inbox, default_machine) = panel.read_with(cx, |p, _| (p.default_inbox(), p.machine().map(str::to_owned)));
+                let default_inbox = panel.read_with(cx, |p, _| p.default_inbox());
                 let Some(inbox) = Self::owned(a, "inbox").or(default_inbox) else { return self.fail("no inbox to open: `ktrl inbox list` shows them") };
-                let machine = Self::owned(a, "machine").or(default_machine).unwrap_or_else(|| "local".to_owned());
-                let r = self.open_inbox(&machine, &inbox, window, cx);
+                let r = self.open_inbox(&inbox, window, cx);
                 self.answer(r);
             }
             "inbox.panel" => {
@@ -6270,17 +6269,21 @@ impl AppWindow {
                 self.answer(r);
             }
             "inbox.refresh" => {
-                let mut params = json!({});
-                for key in ["sheet", "inbox"] {
-                    if let Some(value) = Self::arg(a, key).filter(|v| !v.is_empty()) {
-                        params[key] = json!(value);
+                // The daemon refreshes only this machine without a target, so the panel's sheets name every machine's.
+                let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "sheet").filter(|v| !v.is_empty())) {
+                    (Some(inbox), _) => vec![json!({ "inbox": inbox })],
+                    (None, Some(sheet)) => vec![json!({ "sheet": sheet })],
+                    (None, None) => {
+                        let sheets = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).sheet_ids()).unwrap_or_default();
+                        if sheets.is_empty() { vec![json!({})] } else { sheets.into_iter().map(|s| json!({ "sheet": s })).collect() }
                     }
-                }
-                let params = crate::inbox_view::params(Self::arg(a, "machine"), params);
+                };
                 cx.spawn_in(window, async move |this, cx| {
-                    let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox.refresh", params) }).await;
-                    if let Err(e) = result {
-                        let _ = this.update_in(cx, |this, window, cx| this.command_error("inbox.refresh", &e.message, window, cx));
+                    for params in targets {
+                        let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox.refresh", params) }).await;
+                        if let Err(e) = result {
+                            let _ = this.update_in(cx, |this, window, cx| this.command_error("inbox.refresh", &e.message, window, cx));
+                        }
                     }
                 })
                 .detach();
@@ -14394,13 +14397,13 @@ mod tests {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
-            let opened = this.run_as("inbox.open", json!({ "inbox": "work/mine", "machine": "box" }), false, window, cx);
+            let opened = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
             let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("a tab: {opened}")).to_owned();
-            let again = this.run_as("inbox.open", json!({ "inbox": "work/mine", "machine": "box" }), false, window, cx);
+            let again = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
             assert_eq!(again["tab"], json!(tab), "the same inbox is one tab");
-            let other = this.run_as("inbox.open", json!({ "inbox": "work/team", "machine": "box" }), false, window, cx);
+            let other = this.run_as("inbox.open", json!({ "inbox": "box/work/team" }), false, window, cx);
             assert_ne!(other["tab"], json!(tab));
-            assert!(this.run_as("inbox.open", json!({ "inbox": "no-slash" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("inbox.open", json!({ "inbox": "work/mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
         });
     }
