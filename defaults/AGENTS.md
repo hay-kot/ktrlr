@@ -215,8 +215,12 @@ the terminal surface, with Files and Changes beside the panes when open.
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
-you when agents are grouped by session), and pane headers
-show their folder's git branch.
+you when agents are grouped by session). In a daemon session, the first pane
+header of each tab shows the session's git state, dim: changed entries and
+commits ahead/behind its upstream (`spaces()[i].git`), and the branch's pull
+request as `#n` with its checks colour (green passing, red failing, amber
+pending) and draft, merged or closed beside it (`spaces()[i].pr`); a click on
+`#n` opens the pull request.
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds

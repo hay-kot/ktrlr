@@ -1532,6 +1532,32 @@ fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_session_pane_header_shows_its_git_state_and_pull_request(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut header = |git: Value, pr: Value, session: bool| {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        let space = &mut values.get_mut("spaces").unwrap()[0];
+        space["session"] = json!(session);
+        space["git"] = git;
+        space["pr"] = pr;
+        describe_with_values(cx, &staged, "mods/sheet-pane", values, None).unwrap()
+    };
+    let pr = json!({"number": 42, "url": "https://github.com/o/r/pull/42", "state": "open", "draft": true, "checks": "failing"});
+    let tree = header(json!({"dirty": 3, "ahead": 2, "behind": null}), pr.clone(), true);
+    assert!(tree.contains("●3 ↑2"), "dirty and ahead, nothing for a missing behind: {tree}");
+    assert!(!tree.contains('↓'), "{tree}");
+    assert!(tree.contains("#42") && tree.contains("draft"), "{tree}");
+    assert!(tree.contains("Checks failing"), "the checks say how they stand: {tree}");
+
+    let clean = header(json!({"dirty": 0, "ahead": 0, "behind": 0}), Value::Null, true);
+    assert!(!clean.contains("ph-git-") && !clean.contains("ph-pr-"), "a clean branch without a pull request shows nothing: {clean}");
+
+    let plain = header(json!({"dirty": 3, "ahead": 2, "behind": 1}), pr, false);
+    assert!(!plain.contains("ph-git-") && !plain.contains("ph-pr-"), "only a session's panes show it: {plain}");
+}
+
+#[gpui::test]
 fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();

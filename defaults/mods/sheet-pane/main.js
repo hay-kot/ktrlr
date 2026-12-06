@@ -34,6 +34,43 @@ function programInk(theme, background) {
   };
 }
 
+// The session's checkout and pull request, shown once per tab: on its first pane.
+function sessionOf(p, all) {
+  const space = spaces().find((s) => (s.tabs ?? []).some((c) => c.id === p.tab));
+  if (!space?.session || all.find((o) => o.tab === p.tab)?.pane !== p.pane) return null;
+  return space.git || space.pr ? space : null;
+}
+
+function gitState(t, pane, git) {
+  const parts = [];
+  if (git.dirty) parts.push(`●${git.dirty}`);
+  if (git.ahead) parts.push(`↑${git.ahead}`);
+  if (git.behind) parts.push(`↓${git.behind}`);
+  if (!parts.length) return null;
+  const said = [
+    git.dirty && `${git.dirty} changed`,
+    git.ahead && `${git.ahead} ahead`,
+    git.behind && `${git.behind} behind`,
+  ].filter(Boolean).join(", ");
+  return div().id(`ph-git-${pane}`).flex_none().text_size(11.5).text_color(t.dim).tooltip(said).child(parts.join(" "));
+}
+
+const CHECKS = { passing: "Checks passing", failing: "Checks failing", pending: "Checks running" };
+
+function prState(t, pane, pr) {
+  const ink = { passing: t.working, failing: t.ansi1 || t.blocked, pending: t.blocked }[pr.checks] ?? t.dim;
+  const note = pr.state !== "open" ? pr.state : pr.draft ? "draft" : null;
+  const tip = [`Open pull request #${pr.number}`, CHECKS[pr.checks]].filter(Boolean).join(" · ");
+  return h_flex().flex_none().gap(5).items_center().text_size(11.5)
+    .child(h_flex().id(`ph-pr-${pane}`).gap(4).items_center().px(4).rounded(4).cursor_pointer()
+      .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(tip)
+      .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(pr.url); })
+      .when(Boolean(pr.checks), (el) => el.child(div().size(6).flex_none().rounded(3).bg(ink)))
+      .child(`#${pr.number}`))
+    .when(Boolean(note), (el) => el.child(div().text_color(t.dim).child(note)));
+}
+
 export default class Pane extends View {
   init() { this.hovered = false; }
 
@@ -78,6 +115,7 @@ export default class Pane extends View {
       ? (p.icon ? svg(`mods/page-bar/${p.icon}.svg`).size(14).flex_none().text_color(p.focused ? t.foreground : t.dim) : null)
       : icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const session = sessionOf(p, all);
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -98,6 +136,8 @@ export default class Pane extends View {
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       // The folder and branch are the session's: the session shows them, not each pane.
       .child(div().flex_1())
+      .when(Boolean(session?.git), (el) => el.child(gitState(t, pane, session.git) ?? div()))
+      .when(Boolean(session?.pr), (el) => el.child(prState(t, pane, session.pr)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))

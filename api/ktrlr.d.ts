@@ -267,6 +267,14 @@ export interface SpaceInfo {
    *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
    *  daemon refuse them; menus leave them out. Empty for a plain space. */
   refuses: string[];
+  /** A ktrl daemon session's checkout: changed, staged and untracked entries, and commits
+   *  ahead of and behind its upstream (null without one). Null for a chat, a folder outside
+   *  git or a plain space. Its session's daemon reads it every few seconds. */
+  git: { dirty: number; ahead: number | null; behind: number | null } | null;
+  /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
+   *  `checks` null when it has none. Null when the branch has no pull request or the forge
+   *  can't be read. */
+  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null } | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
