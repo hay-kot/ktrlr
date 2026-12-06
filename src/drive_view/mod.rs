@@ -2642,7 +2642,8 @@ mod tests {
     }
 
     const LOCAL: &str = "local/drive/hay-kot/ktrlr";
-    const ROOT: &str = "/srv/drive/hay-kot/ktrlr";
+    /// Absolute on this computer, so a reveal gets as far as the disk.
+    const ROOT: &str = if cfg!(windows) { r"C:\srv\drive\hay-kot\ktrlr" } else { "/srv/drive/hay-kot/ktrlr" };
 
     type Events = Rc<std::cell::RefCell<Vec<super::DriveEvent>>>;
 
@@ -3283,8 +3284,9 @@ mod tests {
     fn copy_path_puts_the_absolute_path_on_the_clipboard_and_reveal_stays_on_this_computer(cx: &mut gpui::TestAppContext) {
         let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
         let reply = view.update(cx, |v, cx| v.copy_path(LOCAL, "plans/a.md", cx));
-        assert_eq!(reply, Ok(json!({ "text": "/srv/drive/hay-kot/ktrlr/plans/a.md" })));
-        assert_eq!(cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some("/srv/drive/hay-kot/ktrlr/plans/a.md"));
+        let a_md = if cfg!(windows) { r"C:\srv\drive\hay-kot\ktrlr\plans\a.md" } else { "/srv/drive/hay-kot/ktrlr/plans/a.md" };
+        assert_eq!(reply, Ok(json!({ "text": a_md })));
+        assert_eq!(cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some(a_md));
         let root = view.update(cx, |v, cx| v.copy_path(LOCAL, "", cx));
         assert_eq!(root, Ok(json!({ "text": ROOT })), "the root is the project folder");
 

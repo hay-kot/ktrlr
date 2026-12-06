@@ -179,8 +179,9 @@ mod tests {
 
     #[test]
     fn parses_seconds_output_and_fps() {
-        let opts = parse(&args(&["3.5", "/v/demo.mp4", "--fps", "15"])).unwrap();
-        assert_eq!(opts, Options { seconds: 3.5, out: PathBuf::from("/v/demo.mp4"), fps: 15 });
+        let out = std::env::temp_dir().join("demo.mp4");
+        let opts = parse(&args(&["3.5", out.to_str().unwrap(), "--fps", "15"])).unwrap();
+        assert_eq!(opts, Options { seconds: 3.5, out, fps: 15 });
         let opts = parse(&args(&["2"])).unwrap();
         assert_eq!((opts.fps, opts.out.file_name().unwrap().to_str().unwrap()), (DEFAULT_FPS, "ktrlr-record.mp4"));
     }

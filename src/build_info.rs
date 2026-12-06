@@ -50,7 +50,7 @@ mod tests {
     fn a_bare_dev_build_gets_its_own_home_and_core_session() {
         let config = std::path::Path::new("/Users/h/.config");
         let none = |_: &str| false;
-        assert_eq!(dev_env(true, none, config), [("KTRLR_APP_HOME", "/Users/h/.config/ktrlr-dev".into()), ("KTRLR_HC_SESSION", "ktrlr-dev".into())]);
+        assert_eq!(dev_env(true, none, config), [("KTRLR_APP_HOME", config.join("ktrlr-dev").into()), ("KTRLR_HC_SESSION", "ktrlr-dev".into())]);
         assert_eq!(dev_env(true, |k| k == "KTRLR_APP_HOME", config), [("KTRLR_HC_SESSION", "ktrlr-dev".into())], "a scratch home stays");
         assert!(dev_env(true, |_| true, config).is_empty());
         assert!(dev_env(false, none, config).is_empty(), "a release build keeps the real home");

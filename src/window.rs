@@ -12167,8 +12167,8 @@ mod tests {
         view.update_in(cx, |this, window, _| {
             assert!(this.session_tree_focus.is_focused(window), "Esc on an empty field gives the keyboard back to the tree");
         });
-        cx.simulate_keystrokes("cmd-f");
-        view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "Cmd+F gives it the keyboard too"));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
+        view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "Cmd+F (Ctrl+F off the Mac) gives it the keyboard too"));
     }
 
     #[test]
@@ -12967,8 +12967,9 @@ mod tests {
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let abs = |name: &str| std::env::temp_dir().join(name).to_string_lossy().into_owned();
         view.update(cx, |this, cx| {
-            for args in [json!({}), json!({ "out": "page.png" }), json!({ "out": "/abs/page.txt" }), json!({ "out": "/abs/page.png" }), json!({ "out": "/abs/page.png", "pane": "nope" })] {
+            for args in [json!({}), json!({ "out": "page.png" }), json!({ "out": abs("page.txt") }), json!({ "out": abs("page.png") }), json!({ "out": abs("page.png"), "pane": "nope" })] {
                 let log = answers.clone();
                 this.drive_snapshot(&args, cx, Box::new(move |result| log.borrow_mut().push(result)));
             }
