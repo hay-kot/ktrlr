@@ -407,15 +407,21 @@ fn release_target() -> String {
 /// `<root>/bin/herdr-core` and `<root>/bin/hc` at it. A version already
 /// unpacked is reused. Returns `<root>/bin/hc`.
 fn install_pinned(releases: &str, root: &Path, version: &str) -> Result<PathBuf, String> {
+    install_pinned_checked(releases, root, version, self::version)
+}
+
+/// `install_pinned` with `runs` in place of `version`, so a test can check the unpack and the links without an
+/// executable that answers `hc X`, which a Windows test cannot write as a script.
+fn install_pinned_checked(releases: &str, root: &Path, version: &str, runs: impl Fn(&Path) -> Option<String>) -> Result<PathBuf, String> {
     let dest = root.join("core").join(version);
     let binary = if cfg!(target_os = "macos") { dest.join("Herdr Core.app/Contents/MacOS/herdr-core") } else { dest.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX)) };
-    if self::version(&binary).is_none() {
+    if runs(&binary).is_none() {
         let manifest = crate::update::curl_text(&format!("{releases}/core/{version}/manifest.json"))?;
         let manifest: CoreManifest = serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
         let target = release_target();
         let download = manifest.targets.get(&target).ok_or_else(|| format!("core {version} has no build for {target}"))?;
         unpack_core(download, &root.join("core"), &dest, releases == RELEASES)?;
-        self::version(&binary).ok_or_else(|| format!("core {version} was unpacked, but {} doesn't run", binary.display()))?;
+        runs(&binary).ok_or_else(|| format!("core {version} was unpacked, but {} doesn't run", binary.display()))?;
     }
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
@@ -719,6 +725,73 @@ mod tests {
         assert!(err.contains("checksum"), "{err}");
         assert!(!home.join("core/9.9.8").exists());
         assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"), "a failed install keeps the working core");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The pinned release from herdr's release server, installed the way the setup screen does and run. With
+    /// KTRLR_CORE_INSTALL_ROOT the install stays there: the Windows CI job runs the real-core tests and the app on it.
+    #[test]
+    #[ignore = "downloads the pinned herdr-core release"]
+    fn the_pinned_core_release_installs_and_runs() {
+        let kept = std::env::var_os("KTRLR_CORE_INSTALL_ROOT").map(PathBuf::from);
+        let root = kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("ktrlr-real-core-{}", std::process::id())));
+        let hc = install_pinned(RELEASES, &root, pinned_version()).unwrap();
+        let said = version(&hc).unwrap_or_else(|| panic!("{} does not answer --version", hc.display()));
+        assert!(said.contains(pinned_version()), "{said}");
+        if kept.is_none() {
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pinned_core_unpacks_the_windows_zip_and_copies_hc_and_conpty_into_bin() {
+        let root = std::env::temp_dir().join(format!("ktrlr-pinned-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file_url = |path: &Path| format!("file:///{}", path.display().to_string().replace('\\', "/"));
+        // The fake core is a text file: this checks the unpack and the copies, the CI smoke step runs the real core.
+        let says = |bin: &Path| std::fs::read_to_string(bin).ok().filter(|text| text.starts_with("hc "));
+        let release = |version: &str, sha_override: Option<&str>| {
+            let stage = root.join(format!("stage-{version}"));
+            std::fs::create_dir_all(stage.join("conpty")).unwrap();
+            std::fs::write(stage.join("herdr-core.exe"), format!("hc {version}")).unwrap();
+            std::fs::write(stage.join("conpty/conpty.dll"), version).unwrap();
+            let dir = root.join("releases/core").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            let zip = dir.join("core.zip");
+            let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
+            assert!(Command::new(tar).arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&stage).args(["herdr-core.exe", "conpty"]).status().unwrap().success());
+            let sha = sha_override.map(str::to_owned).unwrap_or_else(|| crate::update::sha256(&std::fs::read(&zip).unwrap()));
+            let manifest = serde_json::json!({"version": version, "targets": {release_target(): {"url": file_url(&zip), "sha256": sha}}});
+            std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        };
+        let releases = file_url(&root.join("releases"));
+        let home = root.join("ktrlr");
+        let in_bin = || {
+            let mut names: Vec<String> = std::fs::read_dir(home.join("bin")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+
+        release("9.9.9", None);
+        let hc = install_pinned_checked(&releases, &home, "9.9.9", says).unwrap();
+        assert_eq!(hc, home.join("bin/hc.exe"));
+        assert_eq!(says(&hc).as_deref(), Some("hc 9.9.9"));
+        assert_eq!(says(&home.join("bin/herdr-core.exe")).as_deref(), Some("hc 9.9.9"));
+        assert_eq!(std::fs::read_to_string(home.join("bin/conpty/conpty.dll")).unwrap(), "9.9.9");
+        assert_eq!(in_bin(), ["conpty", "hc.exe", "herdr-core.exe"]);
+
+        release("9.9.10", None);
+        assert_eq!(install_pinned_checked(&releases, &home, "9.9.10", says).unwrap(), hc);
+        assert_eq!(says(&hc).as_deref(), Some("hc 9.9.10"));
+        assert_eq!(std::fs::read_to_string(home.join("bin/conpty/conpty.dll")).unwrap(), "9.9.10");
+        assert_eq!(in_bin(), ["conpty", "hc.exe", "herdr-core.exe"], "an upgrade leaves no staged or moved-aside copies");
+
+        release("9.9.8", Some("0000"));
+        let err = install_pinned_checked(&releases, &home, "9.9.8", says).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert!(!home.join("core/9.9.8").exists());
+        assert_eq!(says(&hc).as_deref(), Some("hc 9.9.10"), "a failed install keeps the working core");
         std::fs::remove_dir_all(root).unwrap();
     }
 
