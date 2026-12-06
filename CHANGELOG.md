@@ -1,5 +1,25 @@
 # ktrlr changelog
 
+## [0.1.68] - 2026-12-06
+
+### Features
+
+- A new Diff pane shows everything a session changed in one stream, as Hive's Changes view does. Open it from the + menu. It has a file rail as a tree or a flat list, folding, syntax colors and line numbers. You can pick what it compares (branch, uncommitted, staged, unstaged, last commit or a commit), open the unchanged lines around a hunk, and move with keys you can rebind in keys.json.
+- After an update, the app offers to update linked machines that run an older ktrl, one machine at a time or all at once. "Don't ask again" or a Settings toggle turns the prompt off.
+- Drive documents have Send to agent: pick a running session or chat, and the agent gets told to read the document. Agents on another machine than the document show but cannot be picked.
+- Welcome step 5 imports a Hive setup on the machine you pick: repo folders, agents and rules by default, Drive root, agent workspaces and look if you tick them.
+- [CLI only] Forward a port of another machine to this computer, so a dev server there opens in your browser here. Try it: `ktrl port forward <machine> 3000`
+
+### Fixes
+
+- A chat or session set to "Notify me: always" now alerts even when your global notification filters leave it out.
+- An untouched keys.json from v0.1.54 or later now picks up new default shortcuts on upgrade.
+
+### Improvements
+
+- Task session chips show the session name and the live agent state (working, needs you, done or idle), and a click shows the session.
+- The bell and the mod buttons in the page bar now share one counted button, so their badges line up. The notifications popup remembers its tab and Unread switch, and a second click on a page-bar button closes its popup.
+
 ## [0.1.67] - 2026-12-06
 
 ### Improvements
