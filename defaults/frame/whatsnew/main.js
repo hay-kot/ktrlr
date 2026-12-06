@@ -2,7 +2,7 @@
 // release range; only entries shown in full here count as presented.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { theme, props, closeOverlay, presentUpdateNotes, updates } from "ktrlr";
+import { inkOn, theme, props, closeOverlay, presentUpdateNotes, updates } from "ktrlr";
 import { versionHeader, releaseItems } from "./release-notes.js";
 
 export default class WhatsNew extends View {
@@ -59,7 +59,7 @@ export default class WhatsNew extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(div().flex_1())
         .child(h_flex().id("wn-done").h(30).px(12).items_center().rounded(8).cursor_pointer()
-          .text_size(12.5).font_medium().bg(t.solid).text_color(t.solid_foreground).hover(s => s.opacity(0.88))
+          .text_size(12.5).font_medium().bg(t.blocked).text_color(inkOn(t.blocked)).hover(s => s.opacity(0.88))
           .on_click(() => this.done()).child("Got it")));
   }
 }

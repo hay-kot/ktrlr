@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features } from "ktrlr";
+import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features } from "ktrlr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -534,7 +534,9 @@ export default class Welcome extends View {
       .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
   }
 
-  button(t, id, label, primary, onClick, icon) {
+  // The dialog's call to action is the warm accent (`ui::Button`'s Primary: blocked, with inkOn text); a
+  // disabled button keeps its place and reads in `dim`, not faded, so it stays legible on light themes.
+  button(t, id, label, primary, onClick, icon, enabled = true) {
     return h_flex()
       .id(id)
       .h(34)
@@ -545,10 +547,12 @@ export default class Welcome extends View {
       .cursor_pointer()
       .text_size(13)
       .font_medium()
-      .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground).hover((s) => s.opacity(0.88)))
-      .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
+      .when(primary && enabled, (el) => el.bg(t.blocked).text_color(inkOn(t.blocked)).hover((s) => s.opacity(0.88)))
+      .when(primary && !enabled, (el) => el.bg(t.raised).border_1().border_color(t.border).text_color(t.dim))
+      .when(!primary && enabled, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
+      .when(!primary && !enabled, (el) => el.text_color(t.dim))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(onClick)
+      .when(enabled, (el) => el.on_click(onClick))
       .child(label)
       .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(14)));
   }
@@ -693,7 +697,7 @@ export default class Welcome extends View {
               .when(Boolean(state?.error ?? state?.result), (el) => el.tooltip(state.error ?? state.result))
               .child(state?.error ?? state?.result ?? ""),
           )
-          .child(this.button(t, "w-hive-import", state?.importing ? "Importing..." : "Import selected", true, (_e, cx) => this.importIfReady(cx)).opacity(importable ? 1 : 0.4)),
+          .child(this.button(t, "w-hive-import", state?.importing ? "Importing..." : "Import selected", true, (_e, cx) => this.importIfReady(cx), undefined, importable)),
       );
   }
 
@@ -724,7 +728,7 @@ export default class Welcome extends View {
       .h(16)
       .rounded(4)
       .border_1()
-      .border_color(on ? t.accent : enabled ? t.input : t.dim)
+      .border_color(on ? t.accent : t.ring)
       .when(on, (el) => el.bg(t.accent))
       .flex()
       .items_center()
@@ -742,7 +746,7 @@ export default class Welcome extends View {
       .h(16)
       .rounded(8)
       .border_1()
-      .border_color(on ? t.accent : t.input)
+      .border_color(on ? t.accent : t.ring)
       .flex()
       .items_center()
       .justify_center()
@@ -788,7 +792,7 @@ export default class Welcome extends View {
         div()
           .flex_none()
           .when(!levels, (el) => el.tooltip(`No permission levels for ${r.name}`))
-          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).opacity(0.4).text_size(12.5).text_color(t.muted).child("No levels")),
+          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).text_size(12.5).text_color(t.dim).child("No levels")),
       );
   }
 
@@ -904,7 +908,7 @@ export default class Welcome extends View {
               .text_size(13)
               .text_color(t.foreground),
           )
-          .child(this.button(t, "w-repo-add", "Add", false, (_e, cx) => this.addRepoFolder(cx)).opacity(typed && !waiting ? 1 : 0.4)),
+          .child(this.button(t, "w-repo-add", "Add", false, (_e, cx) => this.addRepoFolder(cx), undefined, typed && !waiting)),
       )
       .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.blocked).child(state?.addError ?? state?.error ?? ""))
       .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.dim).opacity(shown.length ? 1 : 0.5).child(shown.length ? `Found: ${shown.join(", ")}${total > shown.length ? `, +${total - shown.length}` : ""}` : "No repos in the ticked folders"));
@@ -1004,9 +1008,8 @@ export default class Welcome extends View {
           .border_1()
           .border_color(t.border)
           .bg(t.raised)
-          .opacity(this.hiveFound && !waiting ? 1 : 0.5)
-          .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(this.hiveFound === null || waiting ? "Looking for a Hive setup..." : this.hiveFound ? "Found a Hive setup -- import it first?" : "No Hive setup on this machine"))
-          .child(this.button(t, "w-hive-banner", "Import", false, (_e, cx) => this.hiveFound && this.go(PAGE_HIVE, cx)).opacity(this.hiveFound ? 1 : 0.4)),
+          .child(div().flex_1().min_w(0).text_size(13).text_color(this.hiveFound && !waiting ? t.foreground : t.dim).child(this.hiveFound === null || waiting ? "Looking for a Hive setup..." : this.hiveFound ? "Found a Hive setup -- import it first?" : "No Hive setup on this machine"))
+          .child(this.button(t, "w-hive-banner", "Import", false, (_e, cx) => this.go(PAGE_HIVE, cx), undefined, Boolean(this.hiveFound))),
       )
       .child(
         v_flex()
@@ -1202,7 +1205,7 @@ export default class Welcome extends View {
           .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => this.go(this.page - 1, cx))))
           .child(
             this.page < PAGES
-              ? this.button(t, "w-next", "Next", true, (_e, cx) => this.next(cx), "arrow-right").opacity(this.page === 1 && !this.daemonConnected() ? 0.4 : 1)
+              ? this.button(t, "w-next", "Next", true, (_e, cx) => this.next(cx), "arrow-right", !(this.page === 1 && !this.daemonConnected()))
               : this.button(t, "w-start", this.canStartSession() ? "New session" : spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
           ),
       );
