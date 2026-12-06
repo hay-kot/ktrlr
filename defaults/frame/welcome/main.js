@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, hc, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features } from "ktrlr";
+import { spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features } from "ktrlr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -73,7 +73,7 @@ function bound(action) {
 export default class Welcome extends View {
   init(_props, cx) {
     this.page = 1;
-    this.machines = [];
+    this.checks = {};
     this.copied = null;
     this.appearance = null;
     this.agentMachine = "local";
@@ -110,7 +110,6 @@ export default class Welcome extends View {
       try {
         this.appearance = JSON.parse((await readTextFile(`${appHome()}/settings.json`)) ?? "{}").appearance ?? null;
       } catch {}
-      await this.loadMachines();
       cx.notify();
     });
     // On a first launch the daemon is still starting: ask it nothing until it is
@@ -135,23 +134,6 @@ export default class Welcome extends View {
         else if (command === "import" && this.page === PAGE_HIVE) this.importIfReady(cx);
       }
     });
-    // Machines added meanwhile (the Add a machine dialog) appear.
-    cx.timer.every(3000, (cx) => {
-      if (this.page !== PAGES) return;
-      cx.spawn(async (cx) => {
-        await this.loadMachines();
-        cx.notify();
-      });
-    });
-  }
-
-  async loadMachines() {
-    const r = await hc(["machine", "ls", "--json"]).catch(() => null);
-    try {
-      this.machines = r?.code === 0 ? (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary) : [];
-    } catch {
-      this.machines = [];
-    }
   }
 
   // Agents (step 1) ----------------------------------------------------
@@ -456,7 +438,51 @@ export default class Welcome extends View {
 
   go(page, cx) {
     this.page = Math.max(1, Math.min(PAGES, page));
+    if (this.page === PAGES) this.runChecks(cx);
     cx.notify();
+  }
+
+  // Check (step 6) -----------------------------------------------------
+
+  // This computer plus every machine whose link is up; the others are listed, not checked.
+  checkMachines() {
+    return ["local", ...this.connectedMachines()];
+  }
+
+  runChecks(cx) {
+    if (!this.daemonConnected()) return;
+    for (const machine of this.checkMachines()) this.runCheck(machine, cx);
+  }
+
+  // Each check has its own deadline, so one call can take seconds. The last answer
+  // stays (faded) until the new one replaces it. `before` is a fix to apply first.
+  runCheck(machine, cx, before) {
+    const token = (this.checks[machine]?.token ?? 0) + 1;
+    this.checks[machine] = { ...this.checks[machine], loading: true, token };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        if (before) {
+          const done = await before();
+          if (!done.ok) throw new Error(done.error?.message || "The fix didn't work.");
+        }
+        const answer = await daemonCall("setup.check", { machine });
+        if (!answer.ok) throw new Error(answer.error?.message || "The check didn't run.");
+        next = { rows: answer.result.checks, error: null };
+      } catch (e) {
+        next = { rows: this.checks[machine]?.rows, error: String(e?.message ?? e) };
+      }
+      if (this.checks[machine]?.token !== token) return;
+      this.checks[machine] = { ...next, loading: false, token };
+      cx.notify();
+    });
+  }
+
+  // Repos on this computer and the sessions feature on: the first thing to do is a session.
+  canStartSession() {
+    const sessions = features().find((f) => f.id === "sessions");
+    return (sessions?.enabled ?? true) && Boolean(this.repoState.local?.folders?.some((f) => f.configured && f.repos > 0));
   }
 
   done(outcome) {
@@ -465,8 +491,10 @@ export default class Welcome extends View {
   }
 
   start() {
+    const session = this.canStartSession();
     this.done("finished");
-    if (spaces().length === 0) run("space.new");
+    if (session) run("session.new");
+    else if (spaces().length === 0) run("space.new");
   }
 
   setAppearance(value, cx) {
@@ -946,9 +974,6 @@ export default class Welcome extends View {
       .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
   }
 
-  pageLast(t) {
-    return v_flex().gap(22).child(this.pageFour(t)).child(div().h(1).bg(t.border)).child(this.pageMachines(t));
-  }
 
   pageAgents(t) {
     const machines = this.connectedMachines();
@@ -1002,111 +1027,89 @@ export default class Welcome extends View {
       .child(div().text_size(12).text_color(t.dim).child("The filled circle is the default for new sessions. Only agents found on the machine show."));
   }
 
-  machineRow(t, icon, name, note, ok) {
+  checkRow(t, machine, c, loading) {
+    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.blocked, skip: t.dim };
     return h_flex()
-      .h(42)
-      .px(12)
+      .id(`w-check-${machine}-${c.key}`)
+      .w_1_2()
+      .h(26)
+      .pr(16)
       .gap(10)
       .items_center()
-      .border_b(1)
-      .border_color(t.border)
-      .child(svg(W(icon)).size(15).text_color(t.muted))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
-      .child(div().text_size(12).text_color(t.dim).child(note))
-      .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
-  }
-
-  pageMachines(t) {
-    return v_flex()
-      .gap(18)
-      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Ktrlr connects, installs what it needs there, and lists that machine in the sidebar with its own sessions."))
-      .child(
-        v_flex()
-          .rounded(12)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.background)
-          .overflow_hidden()
-          .child(this.machineRow(t, "monitor", "This computer", "here", true))
-          .children(this.machines.map((m) => v_flex()
-            .child(this.machineRow(t, "server", m.name, m.state === "connected" ? "connected" : (m.state ?? "offline").replace(/_/g, " "), m.state === "connected"))
-            .when(m.state === "needs_login", el => el.child(v_flex().p(12).gap(6)
-              .child(div().text_size(12).text_color(t.blocked).child("needs a login: run"))
-              .child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
-          .child(
-            h_flex()
-              .id("w-add-machine")
-              .h(42)
-              .px(12)
-              .gap(10)
-              .items_center()
-              .cursor_pointer()
-              .text_size(13)
-              .text_color(t.accent)
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click(() => run("mod.open", { name: "machine-add" }))
-              .child(svg(W("plus")).size(15))
-              .child("Add a machine"),
-          ),
-      )
-      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
-  }
-
-  pageFour(t) {
-    const pal = bound("app.palette");
-    return v_flex()
-      .gap(16)
-      .when(Boolean(pal), (el) =>
+      .opacity(loading ? 0.5 : 1)
+      .child(div().w(7).h(7).flex_none().rounded(4).bg(colors[c.state] ?? t.dim))
+      .child(div().flex_none().w(150).truncate().text_size(13).text_color(t.foreground).child(c.title))
+      .child(div().id(`w-check-detail-${machine}-${c.key}`).flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).when(Boolean(c.detail), (el) => el.tooltip(c.detail)).child(c.detail ?? ""))
+      .when(Boolean(c.fix), (el) =>
         el.child(
-          h_flex()
-            .gap(12)
-            .items_center()
-            .p(12)
-            .rounded(10)
-            .border_1()
-            .border_color(t.accent)
-            .bg(t.accent + "10")
-            .child(div().flex_none().px(8).py(3).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(13).font_semibold().text_color(t.foreground).child(pal))
-            .child(
-              v_flex()
-                .flex_1()
-                .min_w(0)
-                .gap(2)
-                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("One key opens everything"))
-                .child(this.para(t, "It opens the command palette, with every action by name and its key. It works the same in every layout.")),
-            ),
+          div()
+            .id(`w-check-fix-${machine}-${c.key}`)
+            .flex_none()
+            .text_size(12)
+            .font_medium()
+            .text_color(t.accent)
+            .opacity(loading ? 0.4 : 1)
+            .when(!loading, (b) => b.cursor_pointer().hover((s) => s.underline()))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => !loading && this.runCheck(machine, cx, () => daemonCall(c.fix.op, c.fix.input)))
+            .child(c.fix.label),
         ),
-      )
-      .child(this.title(t, "Make it yours", "Every part of this window is a layout or a mod: plain files your agent can change or add to. Give it this line to start:"))
-      .child(this.copyLine(t, ASK))
-      .child(this.para(t, "Then ask for anything: \u201cmove the sidebar to the right\u201d, \u201ca panel with my pull requests\u201d."))
+      );
+  }
+
+  checkGroup(t, machine) {
+    const state = this.checks[machine];
+    const loading = !state || state.loading;
+    const rows = [...(machine === "local" ? [this.appCheck()] : []), ...(state?.rows ?? [])];
+    return v_flex()
+      .gap(2)
       .child(
-        v_flex()
-          .gap(6)
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your agents can drive Ktrlr too"))
-          .child(this.para(t, "ktrl is Ktrlr\u2019s command line, and ktrl mcp serves the same tools to agents. With it an agent starts sessions, files tasks and reads Drive for you. Run ktrl --help in any terminal.")),
+        h_flex()
+          .gap(8)
+          .items_center()
+          .h(22)
+          .text_size(12)
+          .font_semibold()
+          .text_color(t.muted)
+          .child(machine === "local" ? "This computer" : machine)
+          // The spinner's slot is always there, so the heading never moves.
+          .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))),
       )
-      .child(
-        v_flex()
-          .gap(10)
-          .p(12)
-          .rounded(10)
-          .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Pages across the top"))
-          .child(this.para(t, "Each tab up top is a page with its own sidebar. Settings \u203a Features turns more on. A page is a layout file: your agent can copy one and change anything.")),
-      )
+      // Two columns, so a dozen checks and the start hints fit without a scroll.
+      .child(h_flex().flex_wrap().children(rows.map((c) => this.checkRow(t, machine, c, loading))))
+      .when(!state?.rows, (el) => el.child(h_flex().h(26).text_size(12.5).text_color(t.muted).child("Checking...")))
+      .when(Boolean(state?.error), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.blocked).child(state.error)));
+  }
+
+  // The one check the app makes itself: does it run with the daemon of its own version?
+  appCheck() {
+    const u = updates();
+    const app = u.app?.version;
+    const daemon = u.daemon?.version;
+    const same = Boolean(app) && app === daemon;
+    return { key: "app", title: "Ktrlr app", state: !daemon ? "skip" : same ? "ok" : "warn", detail: !daemon ? "the daemon has not answered yet" : same ? `${app}, the same as the daemon` : `${app}; the daemon runs ${daemon}` };
+  }
+
+  pageLast(t) {
+    const pal = bound("app.palette");
+    const others = daemonMachines().filter((m) => m.link !== "connected").map((m) => m.name);
+    return v_flex()
+      .gap(14)
+      .child(this.title(t, "Ready", "Ktrlr checked that the pieces work together. Close Ktrlr and your agents keep working."))
+      .child(v_flex().gap(10).children(this.checkMachines().map((m) => this.checkGroup(t, m))))
+      .child(div().h(1).bg(t.border))
       .child(
         h_flex()
           .gap(6)
           .items_center()
           .text_size(13)
-          .child(div().text_color(t.muted).child("Questions or ideas?"))
+          .child(div().text_color(t.muted).child(others.length ? `Other machines: ${others.join(", ")}.` : "Your other machines can run sessions too."))
+          .child(div().id("w-add-machine").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", { name: "machine-add" })).child("Add a machine"))
+          .child(div().flex_1())
           .child(div().id("w-discord").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DISCORD)).child("Join the Discord")),
-      );
+      )
+      .child(this.para(t, `${pal ? `${pal} opens every command. ` : ""}Your agent can change this window or add launchers; give it this line:`))
+      .child(this.copyLine(t, ASK));
   }
 
   render() {
@@ -1200,7 +1203,7 @@ export default class Welcome extends View {
           .child(
             this.page < PAGES
               ? this.button(t, "w-next", "Next", true, (_e, cx) => this.next(cx), "arrow-right").opacity(this.page === 1 && !this.daemonConnected() ? 0.4 : 1)
-              : this.button(t, "w-start", spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
+              : this.button(t, "w-start", this.canStartSession() ? "New session" : spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
           ),
       );
   }
