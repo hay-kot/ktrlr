@@ -6,8 +6,8 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { pageKinds, views, run, theme, closeOverlay, props, layout } from "ktrlr";
 
-const ICONS = new Set(["code", "chats", "tasks", "inbox", "board"]);
-const icon = name => `mods/page-bar/${ICONS.has(name) ? name : "page"}.svg`;
+// pageKinds() names a shipped icon or "page" (features::page_icon).
+const icon = name => `mods/page-bar/${name}.svg`;
 
 export default class PageMenu extends View {
   init(_props, cx) {

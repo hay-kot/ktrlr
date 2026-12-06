@@ -236,8 +236,18 @@ pub fn set_manifest_owners(owners: BTreeMap<String, String>) -> bool {
     STATE.with_borrow_mut(|s| std::mem::replace(&mut s.manifest_owners, owners) != s.manifest_owners)
 }
 
+/// The page-bar icon a page or view kind shows: its own when ktrlr ships it, else the plain page.
+/// Every menu, tab and palette row takes the name from here, so no mod keeps a list of its own.
+pub fn page_icon(name: &str) -> &str {
+    let shipped = |name: &str| crate::mods::DEFAULT_MODS.iter().any(|(path, _)| path.strip_prefix("page-bar/").and_then(|f| f.strip_suffix(".svg")) == Some(name));
+    if shipped(name) { name } else { "page" }
+}
+
 /// The view kinds mods declare in mod.json, from the latest scan.
-pub fn set_mod_views(views: Vec<SessionView>) -> bool {
+pub fn set_mod_views(mut views: Vec<SessionView>) -> bool {
+    for v in &mut views {
+        v.icon = page_icon(&v.icon).to_owned();
+    }
     STATE.with_borrow_mut(|s| {
         let changed = serde_json::to_value(&views).ok() != serde_json::to_value(&s.mod_views).ok();
         s.mod_views = views;
@@ -299,12 +309,12 @@ pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Va
         .filter(|f| enabled(&f.id))
         .flat_map(|f| f.adds.pages.iter().map(move |p| (f, p)))
         .filter(|(_, p)| layouts.contains(&p.layout))
-        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id, "single": p.single }))
+        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": page_icon(&p.icon), "feature": f.id, "single": p.single }))
         .collect();
     for name in layouts.iter().filter(|n| !registered(n)) {
         if let Some(Value::Object(page)) = page(name) {
             let title = page.get("title").and_then(Value::as_str).unwrap_or(name);
-            let icon = page.get("icon").and_then(Value::as_str).unwrap_or("page");
+            let icon = page_icon(page.get("icon").and_then(Value::as_str).unwrap_or("page"));
             let single = page.get("single").and_then(Value::as_bool).unwrap_or(false);
             list.push(json!({ "layout": name, "title": title, "icon": icon, "single": single }));
         }
@@ -389,6 +399,28 @@ mod tests {
                 assert!(crate::commands::COMMANDS.iter().any(|k| k.name == *c), "{} adds unknown command {c}", f.id);
             }
         }
+    }
+
+    #[test]
+    fn every_page_and_view_kind_has_its_own_icon() {
+        for f in registry() {
+            let icons = f.adds.pages.iter().map(|p| (&p.title, &p.icon)).chain(f.adds.views.iter().map(|v| (&v.title, &v.icon)));
+            for (title, icon) in icons {
+                assert_ne!(page_icon(icon), "page", "{} ({}) has no page-bar icon {icon:?}", title, f.id);
+            }
+        }
+        let layouts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/layouts");
+        for entry in std::fs::read_dir(layouts).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let root: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if let Some(icon) = root["page"]["icon"].as_str() {
+                assert_ne!(page_icon(icon), "page", "{} has no page-bar icon {icon:?}", path.display());
+            }
+        }
+        assert_eq!(page_icon("no-such-icon"), "page");
     }
 
     #[test]

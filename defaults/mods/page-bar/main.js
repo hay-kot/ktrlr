@@ -11,8 +11,8 @@ import { pages, layout, shared, setShared, run, openOverlay, theme, window, sett
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
-const ICONS = new Set(["code", "chats", "tasks", "inbox", "board", "runs", "drive"]);
-const icon = name => `mods/page-bar/${ICONS.has(name) ? name : "page"}.svg`;
+// pageKinds() names a shipped icon or "page" (features::page_icon).
+const icon = name => `mods/page-bar/${name}.svg`;
 const HISTORY = "page-bar.history";
 // Which end the sidebar button sat at on the last page with a sidebar: a page
 // without one keeps the button there, so switching pages never shifts the bar.
