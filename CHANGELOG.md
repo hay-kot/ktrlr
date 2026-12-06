@@ -1,5 +1,17 @@
 # ktrlr changelog
 
+## [0.1.93] - 2026-12-06
+
+### Fixes
+
+- A GitHub inbox source keeps its results when GitHub answers with a partial error, such as a pull request hidden behind SAML single sign-on, instead of showing an error and ingesting nothing.
+- In the inbox flow view, a script card's output ports follow its outputs field as you type, before Save. Wires to an output that no longer exists show in red with a note, and Esc from a drawer field gives the keyboard back to the canvas, so Delete removes a selected wire.
+
+### Improvements
+
+- GitHub inbox sources share one client: equal searches across sheets and previews ask GitHub once, and items that sources drop are looked up together in one request.
+- GitHub inbox sources pause when GitHub rate-limits them, and before the hourly budget that gh in your terminals also uses runs out. The source status shows when the pause ends.
+
 ## [0.1.92] - 2026-12-06
 
 ### Features
