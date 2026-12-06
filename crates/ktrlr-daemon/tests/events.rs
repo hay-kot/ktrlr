@@ -103,23 +103,37 @@ impl Conn {
     }
 
     fn try_event(&mut self) -> Option<(u64, String, Value)> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(n) if n > 0 => {}
-            _ => return None,
-        }
-        let line: Value = serde_json::from_str(&line).unwrap();
+        let line = loop {
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(n) if n > 0 => {}
+                _ => return None,
+            }
+            let line: Value = serde_json::from_str(&line).unwrap();
+            if !is_startup_drive_event(&line) {
+                break line;
+            }
+        };
         assert_eq!(line["method"], "event", "{line}");
         let params = &line["params"];
         Some((params["seq"].as_u64().unwrap(), params["type"].as_str().unwrap().to_string(), params["data"].clone()))
     }
 
     fn event(&mut self) -> (u64, String, Value) {
-        let line = self.read();
+        let mut line = self.read();
+        while is_startup_drive_event(&line) {
+            line = self.read();
+        }
         assert_eq!(line["method"], "event", "{line}");
         let params = &line["params"];
         (params["seq"].as_u64().unwrap(), params["type"].as_str().unwrap().to_string(), params["data"].clone())
     }
+}
+
+/// The daemon makes `shared` in its Drive root at start and says so once with a whole-Drive
+/// `drive.changed`, which can land after a test subscribed. No test here is about Drive.
+fn is_startup_drive_event(line: &Value) -> bool {
+    line["method"] == "event" && line["params"]["type"] == "drive.changed" && line["params"]["data"]["project"].is_null()
 }
 
 fn id_of(value: &Value) -> String {
@@ -258,12 +272,15 @@ fn an_idle_subscriber_gets_heartbeats() {
     let mut subscriber = h.greeted(None);
     let subscribed = subscriber.call("events.subscribe", json!({})).unwrap();
     // The daemon makes `shared` in its Drive root at start and says so once, possibly after this subscription.
+    // A heartbeat carries the newest seq, so it is that event's seq when one came.
+    let mut seq = subscribed["seq"].clone();
     let mut beat = subscriber.read();
     while beat["method"] == "event" && beat["params"]["type"] == "drive.changed" {
+        seq = beat["params"]["seq"].clone();
         beat = subscriber.read();
     }
     assert_eq!(beat["method"], "heartbeat");
-    assert_eq!(beat["params"]["seq"], subscribed["seq"]);
+    assert_eq!(beat["params"]["seq"], seq);
 }
 
 /// Whether the writer thread falls behind a 2-line queue depends on scheduling, so this test checks
