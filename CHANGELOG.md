@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.91] - 2026-12-06
+
+### Features
+
+- In the inbox flow view, click a node to edit its fields (query, script, title) in a drawer, and Preview a saved sheet to see each node's count, logs, errors and sample items.
+- Inbox sheets can poll an `exec` source: a shell command on the sheet's machine that prints a JSON array of items. An item the command stops printing is resolved and archived.
+
+### Fixes
+
+- The Drive reader's Comment button stays opaque under the pointer and sits beside your selection instead of on top of it, on the side the drag ended.
+
 ## [0.1.90] - 2026-12-06
 
 ### Features
