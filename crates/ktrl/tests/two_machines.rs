@@ -1393,6 +1393,26 @@ fn two_machines_task_delete() {
 }
 
 #[test]
+fn two_machines_task_archive() {
+    let f = Tasks::new(Status::Done, Status::Done);
+    let archived = f.machines.local.json(&["task", "archive", &Tasks::qualified(SAME_TASK)]);
+    assert_eq!(archived["id"], "box/t-same0001", "{archived}");
+    assert!(f.there()["task"]["archived_at"].is_string(), "the remote archives its own task");
+    assert!(f.here()["task"]["archived_at"].is_null(), "the local task must not change");
+}
+
+#[test]
+fn two_machines_task_restore() {
+    let f = Tasks::new(Status::Done, Status::Done);
+    f.machines.local.json(&["task", "archive", "local/t-same0001"]);
+    f.machines.remote.json(&["task", "archive", SAME_TASK]);
+    let restored = f.machines.local.json(&["task", "restore", &Tasks::qualified(SAME_TASK)]);
+    assert_eq!(restored["id"], "box/t-same0001", "{restored}");
+    assert!(f.there()["task"]["archived_at"].is_null(), "the remote restores its own task");
+    assert!(f.here()["task"]["archived_at"].is_string(), "the local task stays archived");
+}
+
+#[test]
 fn two_machines_task_comment() {
     let f = Tasks::new(Status::Open, Status::Open);
     let comment = f.machines.local.json(&["task", "comment", &Tasks::qualified(SAME_TASK), "from the hub"]);
