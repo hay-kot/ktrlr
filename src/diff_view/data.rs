@@ -299,9 +299,6 @@ pub fn span_label(start: (Side, u32), end: (Side, u32)) -> String {
     }
 }
 
-/// The author label of a summary review, as the daemon's `review.summarize` prompt has the agent write it.
-pub const SUMMARY_AUTHOR: &str = "summary";
-
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Review {
@@ -317,11 +314,6 @@ pub struct Review {
 }
 
 impl Review {
-    /// A summary of the change that `review.summarize` asked the agent for, rather than a review.
-    pub fn is_summary(&self) -> bool {
-        self.author == SUMMARY_AUTHOR
-    }
-
     /// The open comments that lead a thread. `review.state` lists the answers under them in `replies`.
     pub fn open_comments(&self) -> impl Iterator<Item = &Comment> {
         self.comments.iter().filter(|c| c.status == CommentStatus::Open && c.parent.is_none())
@@ -414,8 +406,6 @@ pub trait DiffSource: Send + Sync + 'static {
     fn send(&self, session: &str, request: SendRequest) -> Result<Sent, SendError>;
     /// What the session's agent and the other places a review can go to are doing now.
     fn send_targets(&self, session: &str) -> SendTargets;
-    /// Asks the session's agent to summarize the change and save it as the summary review (`review.summarize`).
-    fn summarize(&self, session: &str) -> Result<(), String>;
 }
 
 /// What `review.comment` writes.
@@ -511,8 +501,6 @@ pub struct SendTarget {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendTargets {
-    /// The session has an agent terminal.
-    pub agent: bool,
     /// The session's agent waits on a prompt: an Enter typed now would answer it.
     pub blocked: bool,
     pub others: Vec<SendTarget>,
@@ -530,7 +518,7 @@ impl SendTargets {
             .iter()
             .filter(|(id, other)| id.as_str() != session && other["kind"] == "chat" && other["machine"].as_str().unwrap_or("local") == machine && other["state"] == "active")
             .map(|(id, other)| SendTarget { label: other["name"].as_str().unwrap_or(id).to_owned(), to: Some(id.clone()), terminal: None });
-        SendTargets { agent: !agents.is_empty(), blocked, others: terminals.chain(chats).collect() }
+        SendTargets { blocked, others: terminals.chain(chats).collect() }
     }
 }
 
@@ -631,10 +619,6 @@ impl DiffSource for DaemonSource {
     fn send_targets(&self, session: &str) -> SendTargets {
         crate::daemon::with_sessions(|s| SendTargets::of(session, &s.items))
     }
-
-    fn summarize(&self, session: &str) -> Result<(), String> {
-        crate::daemon::call("review.summarize", json!({ "session": session })).map(drop).map_err(|e| e.message)
-    }
 }
 
 /// A window test's source: there is no daemon to ask.
@@ -691,10 +675,6 @@ impl DiffSource for NoDaemon {
 
     fn send_targets(&self, _: &str) -> SendTargets {
         SendTargets::default()
-    }
-
-    fn summarize(&self, _: &str) -> Result<(), String> {
-        Err("no daemon in tests".into())
     }
 }
 
@@ -795,8 +775,7 @@ mod tests {
         .map(|(id, row)| (id.to_owned(), row))
         .collect();
         let targets = SendTargets::of("s-1", &rows);
-        assert!(targets.agent && targets.blocked, "the agent terminal's status is the session's blocked");
-        assert!(!SendTargets::of("s-4", &rows).agent, "a session without an agent terminal has none to ask");
+        assert!(targets.blocked, "the agent terminal's status is the session's blocked");
         let places: Vec<(&str, Option<&str>, Option<&str>)> = targets.others.iter().map(|t| (t.label.as_str(), t.to.as_deref(), t.terminal.as_deref())).collect();
         assert_eq!(places, [("codex", None, Some("codex")), ("notes", Some("s-2"), None)], "another agent terminal and the active chats of the same machine");
         assert_eq!(SendTargets::of("s-9", &rows), SendTargets::default());

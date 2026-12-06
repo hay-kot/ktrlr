@@ -210,13 +210,12 @@ ktrlr do file.edit --session box/s-2 --path src/main.rs --line 12
 
 An agent puts a review of the session's branch with `ktrl review put` (the review's
 comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl review
-list --repo owner/repo` read them. The diff pane shows them: the Overview above the files, and each
-comment as a card under its rows in the Branch comparison. `diff.walk` steps through the comments
-(`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`) and `diff.overview` goes to the top.
-The person's own comments are the session's draft: `diff.comment {path, line, end_line?, side?, text?}` (or `kind: file|review`),
+list --repo owner/repo` read them. The diff pane shows them: the Overview page (`diff.overview` opens and closes it; the rail's
+Overview row does too) lists every comment, and each comment is a card under its rows in the Branch comparison. `diff.walk` steps
+through the comments (`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`, which also closes the Overview).
+The person's own comments are the session's draft: `diff.comment {path, line, end_line?, side?, text?}` (or `kind: file`),
 `diff.note {path?, text?}` and `diff.reply {comment?, text?}` open a comment box (or save at once with `text`), and
 `diff.send {note?, to?, terminal?}` types the draft and the open agent comments into the agent; `open: "menu"` or `"note"` shows the Send menu or the note box instead. `app.copy {text}` copies text.
-`diff.summarize` asks the session's agent to summarize the branch (`review.summarize`); the summary comes back as a review by `summary`, shown in the Overview and marked outdated after new commits.
 A session with a review the person has not seen has a dot on its row.
 
 A recycle or delete a person confirms takes the session out of the tree at once,

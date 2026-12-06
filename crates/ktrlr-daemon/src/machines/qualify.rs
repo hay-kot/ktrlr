@@ -423,7 +423,7 @@ pub(crate) fn own_event(line: &mut Value) {
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "inbox.list", "inbox.refresh", "inbox.seen", "inbox_item.archive", "inbox_item.list", "inbox_item.show",
-    "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.reply", "review.seen", "review.send", "review.state", "review.summarize", "review.uncomment", "review.viewed",
+    "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.reply", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
     "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.comment", "drive.comments", "drive.comments_sent", "drive.projects", "drive.search", "drive.send_comments", "drive.show", "drive.uncomment", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
@@ -520,7 +520,7 @@ fn review_reply(machine: &str, method: &str, reply: &mut Value) {
                 set_machine(slot, machine);
             }
             qualify_field(machine, reply, "session");
-            // review.send and review.summarize answer the terminal they typed into; the app reveals it after a send.
+            // review.send answers the terminal it typed into; the app reveals it after a send.
             if let Some(Value::String(address)) = reply.get_mut("address") {
                 qualify_address(machine, address);
             }
@@ -807,11 +807,9 @@ mod tests {
 
     #[test]
     fn a_review_send_names_the_terminal_it_typed_into_with_its_machine() {
-        for method in ["review.send", "review.summarize"] {
-            let mut answer = json!({"machine": "local", "session": "s-1", "address": "t4", "text": "x"});
-            reply("box", method, &mut answer);
-            assert_eq!(answer, json!({"machine": "box", "session": "box/s-1", "address": "box/t4", "text": "x"}), "{method}");
-        }
+        let mut answer = json!({"machine": "local", "session": "s-1", "address": "t4", "text": "x"});
+        reply("box", "review.send", &mut answer);
+        assert_eq!(answer, json!({"machine": "box", "session": "box/s-1", "address": "box/t4", "text": "x"}));
     }
 
     #[test]

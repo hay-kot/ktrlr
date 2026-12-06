@@ -912,14 +912,15 @@ The main ones:
   menu's Open diff and the palette's
   Open diff do the same), or the tab that shows it already. It reads the session's checkout on the
   session's machine through `ktrl diff changes` and `ktrl diff files`, against
-  the branch by default: a toolbar with what it compares, the file count and
-  +/-; a changed-files rail (Tree or Flat, a status letter and +/- per file; a
-  click scrolls to the file); and every file in one stream, in the rail's order
+  the branch by default: a compact toolbar with what it compares and +/-; a
+  changed-files rail (an Overview row on top, then the files, a status letter and
+  +/- per file, Tree or Flat from the button by Hide viewed; a click scrolls to
+  the file); and every file in one stream, in the rail's order
   (folders first in Tree; `j`/`k` follow it), its header stuck to
   the top while you read it (a click folds the file), hunks with old and new
   line numbers, added and removed rows tinted (`diff_added_bg`,
-  `diff_removed_bg`, `diff_hunk`) and syntax colors. Unified or Split in the
-  toolbar shows the rows in one column or the old and new sides side by side
+  `diff_removed_bg`, `diff_hunk`) and syntax colors. The toolbar's columns
+  button (`s`) shows the rows in one column or the old and new sides side by side
   (each removed run beside the added run after it); the tab keeps the choice.
   The toolbar's search field finds text in every file's rows (case-insensitive
   unless the text has a capital; folded and hidden files are not searched),
@@ -949,28 +950,25 @@ The main ones:
   keyboard to the search field; `{query?, step?}` searches and steps from a
   script, and answers `matches` and `match`), `r` `diff.overview`, `w` `diff.walk`, `d` `diff.dismiss`,
   `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
-  pane: the Overview above the files holds each open review's summary, counts and files with Walk and
-  Dismiss all, and each comment is a card under its rows in the Branch comparison (outdated when the rows
+  pane: the rail's Overview row (`r`, `diff.overview`; Escape closes it) opens the Overview page in place
+  of the diff, as in Hive: what is compared with Walk, the files, each open review's summary and Dismiss
+  all, then every comment in order with its file, lines and replies, your own after them, like a pull
+  request's conversation; a click on a comment opens it in the diff (the walk starts on it) and a file row
+  opens that file. Each comment is a card under its rows in the Branch comparison (outdated when the rows
   changed since it was written; other comparisons only say so on the Overview). A walk steps the comments in
   rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
   reviews seen, which clears the dot on the session's row. Your own comments are the session's draft
   (`ktrl review comment`): drag over the line numbers of rows on one side (or click one) and a box opens
   under the last row, or press `c` (`diff.comment`) for the row at the top of the view; `shift-c`
-  (`diff.note`) comments on the file at the top; the Overview's Comment on the changes (and the toolbar's
-  chat button, or `diff.comment {kind: "review"}`) comments on the changes as a whole. Cmd+Enter (Ctrl+Enter)
+  (`diff.note`) comments on the file at the top; for the changes as a whole, use Send with a note. Cmd+Enter (Ctrl+Enter)
   saves a box and Escape cancels it; `diff.comment {path, line, end_line?, side?, text?}` does it from a script.
   An agent card has Reply (`diff.reply {comment?, text?}`), and your replies sit under it. Each draft comment has Edit and Delete
-  (`ktrl review uncomment`). Comments of the comparison on screen sit under their rows; others, and comments on the
-  changes, are listed in the Overview. The toolbar's Send pill (the count of your comments and the agent's open
+  (`ktrl review uncomment`). Comments of the comparison on screen sit under their rows; others are listed
+  on the Overview, where you edit them. The toolbar's Send pill (the count of your comments and the agent's open
   ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
   same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with
   the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). After a send the window shows the terminal the review went to (`pane.focus {terminal}`), on its machine. A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text. Comments and replies render Markdown; the comment box is plain text.
-  The Overview's Summarize button (Refresh summary once there is one; `diff.summarize`, `ktrl review summarize <session>`)
-  types a fixed prompt into the session's agent: summarize the branch against its base, change no file, and save it with
-  `ktrl review put --author summary`. That put replaces the earlier summary, and the Overview shows it with the HEAD it read,
-  marked outdated after new commits. Summarize fades, with the reason, when no agent runs in the session, the agent waits on a
-  prompt, or there is no branch to compare.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
@@ -2725,9 +2723,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   --text "..."`. `ktrl review reply <session> --comment <id> --text t` is how an agent answers: the reply joins the
   comment's thread (the person's sent replies and the agent's, oldest first, in `review state`'s `replies`) and reopens the
   comment, so the diff pane shows the thread again; only a comment of an agent review takes a reply, never a reply or a
-  dismissed comment. The next send types the whole thread. `ktrl review summarize <session>` asks the session's agent
-  for a summary of the branch, saved as a review with `--author summary`; a put with
-  that author replaces the session's earlier summary.
+  dismissed comment. The next send types the whole thread.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

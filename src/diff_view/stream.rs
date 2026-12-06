@@ -20,8 +20,6 @@ pub const MORE_LINES: u32 = 20;
 /// One line of the stream. Files are indexes into `Changes.files`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
-    /// One open agent review above the files, by its place in the review state. The first one carries the Overview's heading.
-    Overview(usize),
     /// An agent comment's card: file, and its place in the view's cards.
     Card(usize, usize),
     /// A person's draft comment: file, and its place in the view's drafts.
@@ -46,8 +44,6 @@ pub enum Item {
 impl Item {
     pub fn file(&self) -> usize {
         match self {
-            // The Overview is above every file: window 0 is read anyway.
-            Item::Overview(_) => 0,
             Item::Card(f, _) | Item::Draft(f, _) | Item::Composer(f) | Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
         }
     }
@@ -191,8 +187,6 @@ pub struct Placed {
 /// What the stream holds besides the diff itself.
 #[derive(Clone, Debug, Default)]
 pub struct Extras {
-    /// How many Overview items open the stream.
-    pub overview: usize,
     pub cards: Vec<Placed>,
     /// A person's draft comments drawn in place, after the agent cards under the same row.
     pub drafts: Vec<Placed>,
@@ -213,10 +207,10 @@ pub fn items(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, Fi
     items_with(files, order, loaded, expanded, folded, isolate, split, &Extras::default())
 }
 
-/// `items` with the Overview and the agent cards.
+/// `items` with the agent cards and the person's drafts.
 #[allow(clippy::too_many_arguments)]
 pub fn items_with(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool, extras: &Extras) -> Vec<Item> {
-    let mut items: Vec<Item> = (0..extras.overview).map(Item::Overview).collect();
+    let mut items: Vec<Item> = Vec::new();
     for (f, file) in order.iter().filter_map(|&f| Some((f, files.get(f)?))) {
         if isolate.is_some_and(|only| only != file.path) {
             continue;
