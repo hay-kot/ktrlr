@@ -1,7 +1,10 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, daemonCall, watchFolder, theme, settings, window, props } from "ktrlr";
+import { spaces, panes, focused, exec, readTextFile, daemonCall, watchFolder, theme, settings, window, props, shell } from "ktrlr";
+// A file's change letter in the app's colours (src/status.rs); U is a merge conflict here.
+const changeInk = (t, letter) => letter === "U" ? t.danger : t[shell().status.file[letter]?.token ?? "git_modified"];
+
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("ktrlr.repoStatus.v3")] ??= new Map();
@@ -259,7 +262,7 @@ export default class Files extends View {
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
-        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
+        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(changeInk(t, mark)).child(mark))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
     return out;

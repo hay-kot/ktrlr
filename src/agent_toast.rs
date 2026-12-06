@@ -32,7 +32,7 @@ pub fn notification(alert: Alert, f: &Facts) -> Value {
     let session = f.session.and_then(|s| s["name"].as_str()).filter(|s| !s.is_empty());
     let who = session.unwrap_or(f.agent);
     let (title, level, body) = match alert {
-        Alert::Blocked => (format!("{who} needs you"), "error", text(f.msg).or_else(|| text(f.task))),
+        Alert::Blocked => (format!("{who} needs you"), "needs", text(f.msg).or_else(|| text(f.task))),
         Alert::Done => (format!("{who} finished"), "info", text(f.task).or_else(|| text(f.topic))),
         Alert::Exited => (format!("{who} stopped"), "info", text(f.task).or_else(|| text(f.topic))),
     };
@@ -90,7 +90,7 @@ mod tests {
         let s = session();
         let f = Facts { agent: "Claude", session: Some(&s), task: Some("Fix the sidebar rows"), msg: Some("approve Bash: rm -rf target"), ..Default::default() };
         let n = notification(Alert::Blocked, &f);
-        assert_eq!((n["title"].as_str(), n["body"].as_str(), n["level"].as_str()), (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("error")));
+        assert_eq!((n["title"].as_str(), n["body"].as_str(), n["level"].as_str()), (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("needs")));
         assert_ne!(n["level"], notification(Alert::Done, &f)["level"]);
     }
 

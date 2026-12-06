@@ -156,3 +156,77 @@ fn a_planted_literal_colour_fails_the_guard() {
     assert_eq!(literals("src/x.rs", "#[cfg(test)]\nmod a;\n#[cfg(test)]\nmod tests {\n}\nfn paint() { hsla(0.0, 0.0, 0.0, 1.0); }").len(), 1, "code after a test module is scanned");
     assert!(literals("defaults/mods/win98/kit.js", r##"face: "#c0c0c0","##).is_empty());
 }
+
+/// Status colours have one owner (`src/status.rs`): a view asks the status for its token
+/// (`AgentStatus::token`, `PrState::token`...) instead of naming `c("working")`, so two views
+/// that show the same status draw the same colour. Amber that is not a status is `ui::warm()`.
+/// `(file, text on the line, why)`.
+const STATUS_TOKEN_LINES: &[(&str, &str, &str)] = &[
+    ("src/ui/mod.rs", "Tone::Success", "the success tone is the working green; statuses reach it through their tone"),
+    ("src/ui/mod.rs", "c(\"blocked\")", "ui::warm, the one name for amber that is not a status"),
+    ("src/ui/copy_button.rs", "Icon::Check", "a copy's tick is success, not an agent status"),
+    ("src/tasks_view/mod.rs", "Icon::StatusDone", "a task's done icon; tasks have their own status words"),
+];
+
+fn status_token() -> Regex {
+    Regex::new(r#"(?:\bc|\bcolor)\("(working|blocked|done|idle|ci_pass|ci_fail|ci_pending|git_modified|git_renamed)"\)"#).unwrap()
+}
+
+/// A mod that appends alpha digits to a theme colour (`t.blocked + "26"`) breaks on a colour that
+/// already has alpha and skips the shared tint scale. `tint(color, "wash" | "fill" | "edge")` does both.
+fn alpha_append() -> Regex {
+    Regex::new(r#"t(?:\.[A-Za-z_0-9]+|\[[^\]]+\]) \+ "[0-9a-fA-F]{2}""#).unwrap()
+}
+
+/// The lines of `source` that name a status colour directly (Rust) or append alpha to a theme colour (a mod).
+fn status_strays(file: &str, source: &str) -> Vec<String> {
+    let rust = file.ends_with(".rs");
+    if file == "src/status.rs" || file == "src/settings.rs" || file.ends_with("_tests.rs") || LEGACY_MODS.iter().any(|m| file.starts_with(&format!("defaults/mods/{m}/"))) {
+        return Vec::new();
+    }
+    let re = if rust { status_token() } else { alpha_append() };
+    let tests = if rust { test_lines(source) } else { Vec::new() };
+    source
+        .lines()
+        .enumerate()
+        .filter(|(n, _)| !tests.get(*n).copied().unwrap_or(false))
+        .filter(|(_, line)| re.is_match(line))
+        .filter(|(_, line)| !STATUS_TOKEN_LINES.iter().any(|(f, text, _)| *f == file && line.contains(text)))
+        .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
+        .collect()
+}
+
+/// The mods the shipped layouts no longer use, kept until they are deleted (design doc, Phase 7).
+const LEGACY_MODS: &[&str] = &["agents", "spaces", "tabs", "pane", "workspace-chrome", "workspace-status"];
+
+#[test]
+fn status_colours_come_from_status_rs_and_mods_tint_through_the_scale() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("src"), "rs", &mut paths);
+    files(&root.join("defaults/mods"), "js", &mut paths);
+    let found: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            status_strays(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "name a status's colour through src/status.rs (AgentStatus::token, PrState::token...) or ui::warm for amber, \
+         and tint a mod's colour with tint(color, level). Found:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_planted_status_colour_fails_the_guard() {
+    assert_eq!(status_strays("src/x.rs", r#"    .text_color(c("working"))"#).len(), 1);
+    assert_eq!(status_strays("src/x.rs", r#"    .bg(c("ci_fail"))"#).len(), 1);
+    assert!(status_strays("src/x.rs", r#"    .bg(c(status.token()))"#).is_empty());
+    assert!(status_strays("src/status.rs", r#"    .bg(c("working"))"#).is_empty());
+    assert_eq!(status_strays("defaults/mods/x/main.js", r#"el.bg(t.blocked + "26")"#).len(), 1);
+    assert_eq!(status_strays("defaults/mods/x/main.js", r#"el.bg(t[s.token] + "14")"#).len(), 1);
+    assert!(status_strays("defaults/mods/x/main.js", r#"el.bg(tint(t.blocked, "fill"))"#).is_empty());
+}

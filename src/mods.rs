@@ -1926,6 +1926,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("shell", |_| Ok(to_host(&crate::ui::shell::spec())))
+        .function("tint", |a| {
+            let color = crate::settings::try_color(a.string(0)?).ok_or_else(|| HostError::new("tint takes a theme color name or #rrggbb"))?;
+            let level = crate::ui::tokens::Tint::parse(a.string(1)?).ok_or_else(|| HostError::new("tint's level is wash, fill or edge"))?;
+            Ok(crate::ui::tokens::tint_hex(color, level).into())
+        })
         .function("inkOn", |a| {
             let fill = crate::settings::try_color(a.string(0)?).ok_or_else(|| HostError::new("inkOn takes a theme color name or #rrggbb"))?;
             Ok(crate::ui::button::hex_of(crate::ui::button::ink_on(fill)).into())

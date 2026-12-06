@@ -43,7 +43,7 @@ pub fn strip(id: &'static str, lines: Vec<String>) -> Option<AnyElement> {
             .border_color(c("border"))
             .text_size(z(11.5))
             .text_color(c("dim"))
-            .child(icon(Icon::Alert, sidebar_icons::ROW_ICON, c("blocked")))
+            .child(icon(Icon::Alert, sidebar_icons::ROW_ICON, super::warm()))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .tooltip(move |_, cx| cx.new(|_| super::Tip(detail.clone())).into())
             .into_any_element(),

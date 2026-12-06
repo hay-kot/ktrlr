@@ -6,6 +6,8 @@ import { spaces, panes, run, openOverlay, theme, shell } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
+const STATUS = shell().status.agent;
+
 const GAP = 2;
 
 // Same as sheet-tabs: drops a status glyph, keeps a leading bracket or quote.
@@ -76,9 +78,9 @@ export default class SessionTabs extends View {
         .when(!c.view && Boolean(program?.icon), el => el.child(div().flex_none().opacity(shown ? 1 : 0.7)
           .child(program.tint ? svg(program.icon).size(13).text_color(ink) : image(program.icon).size(13))))
         .child(div().min_w(0).max_w(180).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : name))
-        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[c.status])))
-        .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t.done)))
+        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(shell().motion.spin)))
+        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS[c.status].token])))
+        .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))
         .child(close(`stab-close-${c.id}`, shown || this.hovered === c.id, "Close tab", "tab.close", { id: c.id }));
     };
     return h_flex().id("stab-row").size_full().px(10).gap(GAP).items_center().border_b_1().border_color(t.border).bg(t.background)

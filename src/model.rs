@@ -3,6 +3,7 @@
 //! how they're split. Plus which pane has focus and agent attention (done vs
 //! seen) with Ktrlr's rollup. Pure data; the window drives it.
 
+use crate::status::AgentStatus;
 use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -712,9 +713,10 @@ impl Model {
         if a.word == word {
             return false;
         }
-        let was_busy = matches!(a.word.as_deref(), Some("working" | "blocked"));
+        let busy = |word: Option<&str>| matches!(word.and_then(AgentStatus::parse), Some(AgentStatus::Working | AgentStatus::Blocked));
+        let was_busy = busy(a.word.as_deref());
         match word.as_deref() {
-            Some("working" | "blocked") => a.seen = true,
+            w if busy(w) => a.seen = true,
             // A finish you didn't watch is "done" until you look at it.
             Some(_) if was_busy => a.seen = looking,
             _ => {}
@@ -763,11 +765,11 @@ impl Model {
     /// What the UI shows: working, blocked, done (finished, unseen), idle, or None (not an agent).
     pub fn status(&self, address: &str) -> Option<&'static str> {
         let a = self.agents.get(address)?;
-        Some(match a.word.as_deref()? {
-            "working" => "working",
-            "blocked" | "error" => "blocked",
-            _ if a.seen_turn.map_or(!a.seen, |s| a.turn > s) => "done",
-            _ => "idle",
+        let word = a.word.as_deref()?;
+        Some(match AgentStatus::parse(word) {
+            Some(busy @ (AgentStatus::Working | AgentStatus::Blocked)) => busy.as_str(),
+            _ if a.seen_turn.map_or(!a.seen, |s| a.turn > s) => AgentStatus::Done.as_str(),
+            _ => AgentStatus::Idle.as_str(),
         })
     }
 

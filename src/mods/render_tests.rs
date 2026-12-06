@@ -177,7 +177,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("telemetry".into(), json!({"enabled":true,"setting":true,"sends":true,"off_because":null,"endpoint":"https://invalid.example", "draft":{},"queued":[],"last_sent":null})),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
         ("placement".into(), Value::Null),
-        ("home".into(), json!("/fixture")), ("appHome".into(), json!("/fixture/app")), ("modDir".into(), json!("/fixture/app/mods/fixture")), ("paletteEntries".into(), json!([])), ("inkOn".into(), json!("#ffffff")), ("shell".into(), json!({ "bar": 40, "tab": { "height": 28, "radius": 8 } })), ("spawnNext".into(), Value::Null),
+        ("home".into(), json!("/fixture")), ("appHome".into(), json!("/fixture/app")), ("modDir".into(), json!("/fixture/app/mods/fixture")), ("paletteEntries".into(), json!([])), ("inkOn".into(), json!("#ffffff")), ("tint".into(), json!("#e5a33a14")), ("shell".into(), crate::ui::shell::spec()), ("spawnNext".into(), Value::Null),
         ("keys".into(), Value::Array(serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(include_str!("../../defaults/keys.json")).unwrap().into_iter().flat_map(|(section, bindings)| bindings.into_iter().map(move |(keys, action)| json!({"section":section,"keys":keys,"action":action}))).collect())),
         ("commands".into(), Value::Array(crate::commands::COMMANDS.iter().map(|c| json!({"name":c.name,"about":c.about,"args":c.args.iter().map(|a| json!({"name":a.name,"required":a.required})).collect::<Vec<_>>()})).collect())),
     ]);
@@ -2716,7 +2716,7 @@ fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx:
         describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap()
     };
     let attr = |line: &str, name: &str| line.split(&format!(".{name}[Str(\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_owned);
-    for level in ["error", "info", "success"] {
+    for level in ["needs", "error", "info", "success"] {
         let tree = tree(cx, level);
         let lines: Vec<&str> = tree.lines().collect();
         let mark = lines.iter().position(|l| l.contains("\"toast-mark\"")).unwrap_or_else(|| panic!("no mark: {tree}"));
@@ -2724,9 +2724,12 @@ fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx:
         assert!(lines[mark + 1].contains("text \"\\u{200b}\""), "{level}: the mark's row is one title line tall: {tree}");
         let dot = attr(lines[mark + 2], "bg").unwrap();
         let bar = lines.iter().find(|l| l.contains("\"toast-bar\""));
-        if level == "error" {
+        if level == "needs" || level == "error" {
             let bar = bar.unwrap_or_else(|| panic!("no bar: {tree}"));
-            assert_eq!(attr(bar, "bg").as_ref(), Some(&dot), "a blocked toast's bar is its amber dot's color: {tree}");
+            assert_eq!(attr(bar, "bg").as_ref(), Some(&dot), "a loud toast's bar is its dot's color: {tree}");
+            let token = if level == "needs" { "blocked" } else { "danger" };
+            let ink = crate::settings::theme()[token].clone();
+            assert!(dot.eq_ignore_ascii_case(&ink), "{level}: the dot and bar are {token}, so a failure never reads as an agent waiting: {dot} vs {ink}");
             assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the bar is a 2 px strip over the edge, not a border: {tree}");
             assert!(bar.contains(".left[Number(0.0)]"), "the bar sits flush on the edge, as the bell popup's rows: {tree}");
             assert!(tree.contains("\"toast-tint\""), "a blocked toast is tinted, so it reads apart from an amber info toast: {tree}");

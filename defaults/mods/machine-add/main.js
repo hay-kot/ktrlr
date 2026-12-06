@@ -8,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { daemonMachines, daemonCall, hc, exec, run, home, readTextFile, theme, props, closeOverlay } from "ktrlr";
+import { daemonMachines, daemonCall, hc, exec, run, home, readTextFile, theme, props, closeOverlay, shell, tint } from "ktrlr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 // What a failed add leaves a person to answer in a terminal: core's own words
@@ -206,7 +206,7 @@ export default class MachineAdd extends View {
   logoutCard(t, m) {
     const command = `sudo loginctl enable-linger -- ${shellArg(this.linger[m.name]?.logout_linger_user ?? "<user>")}`;
     return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
-      .bg(t.blocked + "14").border_1().border_color(t.blocked + "40")
+      .bg(tint(t.blocked, "wash")).border_1().border_color(tint(t.blocked, "edge"))
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
       .child(div().text_size(12.5).line_height("18px").text_color(t.muted)
         .child("The server ends your programs when your last login closes, for example when your laptop sleeps."))
@@ -227,9 +227,9 @@ export default class MachineAdd extends View {
       .p(12)
       .gap(8)
       .rounded(10)
-      .bg(t.blocked + "14")
+      .bg(tint(t.blocked, "wash"))
       .border_1()
-      .border_color(t.blocked + "40")
+      .border_color(tint(t.blocked, "edge"))
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`${mac.name} is a Mac: allow its folders once`))
       .child(
         div()
@@ -302,7 +302,7 @@ export default class MachineAdd extends View {
     const right = done
       ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check")).size(13)).child("Added")
       : st === "adding"
-        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child(this.runs[target]?.step ?? "Connecting")
+        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(shell().motion.spin)).child(this.runs[target]?.step ?? "Connecting")
           .when(Boolean(this.runIds[target]), (el) => el.child(this.logButton(t, target)))
         : div()
               .id(`ma-add-${target}`)

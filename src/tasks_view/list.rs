@@ -137,7 +137,7 @@ impl TasksView {
             .child(fold)
             .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child(status_button)
-            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, c("blocked"))))
+            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, ui::warm())))
             .child(
                 div()
                     .flex_1()

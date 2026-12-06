@@ -317,7 +317,7 @@ impl Render for Setup {
                     .child(match &self.state {
                         State::Ready => div(),
                         State::Busy(what) => div().text_size(px(13.0)).text_color(c("accent")).child(*what),
-                        State::Failed(e) => div().text_size(px(13.0)).text_color(c("blocked")).child(e.clone()),
+                        State::Failed(e) => div().text_size(px(13.0)).text_color(c("danger")).child(e.clone()),
                     }),
             )
     }

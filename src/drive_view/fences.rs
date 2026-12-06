@@ -519,7 +519,7 @@ pub fn forge_url(item: &ForgeItem, host: Option<&str>) -> Option<String> {
 
 fn state_label(state: ForgeState) -> (&'static str, Hsla) {
     match state {
-        ForgeState::Open => ("Open", c("working")),
+        ForgeState::Open => ("Open", c(crate::status::PrState::Open.token())),
         ForgeState::Draft => ("Draft", c("dim")),
         ForgeState::Merged => ("Merged", c("accent")),
         ForgeState::Closed => ("Closed", ui::danger()),

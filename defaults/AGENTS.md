@@ -2092,7 +2092,9 @@ Rules:
   notification level, pull request, CI, changed file, run, machine link):
   its theme token, words and chip tone, e.g.
   `theme()[shell().status.agent.blocked.token]`, so a mod's status matches
-  the app's.
+  the app's. For a colour behind text or along an edge, use
+  `tint(color, "wash" | "fill" | "edge")` from `ktrlr` (a token name or
+  `#rrggbb`), not alpha digits added to the colour.
   `Badge.new(id, { count })`, `Chip.new(id, { label })` and
   `SectionLabel.new(id, { text })` from `ktrlr` are the app's own count
   badge, quiet chip and sentence-case heading; wrap one in a div for clicks.

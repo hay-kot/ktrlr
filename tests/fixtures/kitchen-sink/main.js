@@ -147,6 +147,7 @@ import {
   theme as ktrlrTheme,
   themes,
   inkOn,
+  tint,
   shell,
   fonts,
   updates,
@@ -498,6 +499,7 @@ export default class KitchenSink extends View {
     void ktrlrTheme();
     void themes();
     void inkOn("ansi4");
+    void tint("ansi4", "fill");
     void shell();
     void fonts();
     void updates();

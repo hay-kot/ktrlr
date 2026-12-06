@@ -92,6 +92,18 @@ pub fn tint(color: Hsla, level: Tint) -> Hsla {
     Hsla { a: color.a * level.alpha(), ..color }
 }
 
+impl Tint {
+    pub fn parse(name: &str) -> Option<Tint> {
+        Tint::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
+/// `tint` as `#rrggbbaa`, for a mod (`tint(color, level)` in `ktrlr`).
+pub fn tint_hex(color: Hsla, level: Tint) -> String {
+    let tinted = tint(color, level);
+    format!("{}{:02x}", super::button::hex_of(tinted), (tinted.a.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
 /// Row and bar sizes.
 pub mod size {
     pub use super::super::sidebar_icons::{CHEVRON, HEADER_BUTTON, HEADER_ICON, ROW_BUTTON, ROW_ICON};
@@ -155,6 +167,14 @@ mod tests {
         let tints = Tint::ALL.map(Tint::alpha);
         assert!(tints.windows(2).all(|w| w[0] < w[1]), "tints go faintest first: {tints:?}");
         assert!(fade::DISABLED < fade::INACTIVE && fade::INACTIVE < fade::HELD);
+    }
+
+    #[test]
+    fn a_mod_gets_a_tint_as_hex_with_alpha() {
+        let blue = gpui::Hsla::from(gpui::rgb(0x2080ff));
+        assert_eq!(super::tint_hex(blue, Tint::Fill), "#2080ff24");
+        assert_eq!(Tint::parse("wash"), Some(Tint::Wash));
+        assert_eq!(Tint::parse("loud"), None);
     }
 
     #[test]

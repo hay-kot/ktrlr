@@ -60,7 +60,7 @@ impl TasksView {
                         .gap(z(5.0))
                         .cursor_pointer()
                         .hover(|s| s.text_color(c("foreground")))
-                        .child(ui::icon(Icon::Layers, 12.0, c("blocked")))
+                        .child(ui::icon(Icon::Layers, 12.0, ui::warm()))
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text(parent, "title").to_owned()))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(parent_id.clone(), cx))),
                 )
@@ -121,7 +121,7 @@ impl TasksView {
                     .border_1()
                     .border_color(c("border"))
                     .text_size(z(12.5))
-                    .child(if epic { ui::icon(Icon::Layers, 13.0, c("blocked")) } else { ui::icon(Icon::StatusOpen, 13.0, c("muted")) })
+                    .child(if epic { ui::icon(Icon::Layers, 13.0, ui::warm()) } else { ui::icon(Icon::StatusOpen, 13.0, c("muted")) })
                     .child(if epic { "Epic" } else { "Task" }),
             )
             .children(super::session_chip(item, &self.sessions))

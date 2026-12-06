@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions } from "ktrlr";
+import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions, shell, tint } from "ktrlr";
 import { scopeOf } from "./menus.js";
 import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
@@ -13,9 +13,10 @@ export function agents() {
   return list.filter(a => scope.includes(a.address.includes("/") ? a.address.split("/")[0] : "local"));
 }
 
-const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
-const urgency = status => rank[status] ?? 0;
-const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
+// The app's one status table (src/status.rs): rank, words and colour for each agent status.
+const STATUS = shell().status.agent;
+const urgency = status => STATUS[status]?.rank ?? 0;
+const sections = Object.fromEntries(Object.entries(STATUS).map(([status, s]) => [status, s.label]));
 export const groupedBySpace = () => shared("agents.sort") === "grouped";
 
 // Keep the same title rules as the shipped Agents list.
@@ -69,13 +70,14 @@ export function appIcon(program, size, t) {
 }
 
 export function mark(t, status, compact = false) {
+  const s = STATUS[status];
   if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
-    .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold().child(compact ? "!" : "Needs you");
+    .bg(tint(s.token, "fill")).text_color(t[s.token]).text_size(10.5).font_semibold().child(compact ? "!" : s.label);
   const slot = h_flex().w(ROW_ICON).flex_none().items_center().justify_center();
-  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(ROW_ICON).text_color(t.working).spin(900));
+  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(shell().motion.spin));
   const dot = div().size(7).rounded_full();
-  if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
-  return status === "done" ? slot.child(dot.bg(t.done)) : slot;
+  if (status === "idle") return slot.child(dot.border(1.5).border_color(t[s.token]));
+  return status === "done" ? slot.child(dot.bg(t[s.token])) : slot;
 }
 
 // Agent address -> helpers folded (true) or shown (false), as the person last chose. Read fresh

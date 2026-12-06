@@ -10,9 +10,10 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 
 use crate::settings::{color as c, z};
+use crate::status::AgentStatus;
 use super::actions::{self, AgentChoice, FolderChoice};
 use crate::ui::form::{error_band, text_field};
-use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Tone};
+use crate::ui::{self, Button, ButtonKind, Dialog, Icon};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogEvent {
@@ -526,13 +527,8 @@ impl SendToAgentDialog {
 }
 
 fn status_chip(status: &str) -> Div {
-    let (label, tone) = match status {
-        "blocked" => ("Blocked", Tone::Danger),
-        "working" => ("Working", Tone::Success),
-        "idle" => ("Idle", Tone::Neutral),
-        _ => ("Done", Tone::Neutral),
-    };
-    ui::chip(label, None, tone)
+    let status = AgentStatus::parse(status).unwrap_or(AgentStatus::Done);
+    ui::chip(status.label(), None, status.tone())
 }
 
 fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentChoice, highlighted: bool, machines: bool) -> Stateful<Div> {

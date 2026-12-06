@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, spaces, props, run, theme, openOverlay } from "ktrlr";
+import { panes, spaces, props, run, theme, openOverlay, shell, tint } from "ktrlr";
 
 // Only a session's pane offers a chooser (agents, Tasks): anywhere else the
 // split icons make a terminal at once, as in any terminal app.
@@ -78,6 +78,7 @@ export default class Pane extends View {
       ? (p.icon ? svg(`mods/page-bar/${p.icon}.svg`).size(14).flex_none().text_color(p.focused ? t.foreground : t.dim) : null)
       : icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const status = shell().status.agent;
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -91,16 +92,16 @@ export default class Pane extends View {
       .when(Boolean(pic), (el) => el.child(div().flex_none().opacity(p.focused || background ? 1 : 0.6).child(pic)))
       .child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))
       .when(p.zoomed, el => el.child(h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).gap(5).items_center().rounded(6)
-        .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
-        .hover(s => s.bg(t.accent + "38")).tooltip("Show all panes")
+        .bg(tint(t.accent, "fill")).text_size(11).font_medium().text_color(t.accent).cursor_pointer()
+        .hover(s => s.bg(tint(t.accent, "edge"))).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       // The folder and branch are the session's: the session shows them, not each pane.
       .child(div().flex_1())
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t[status.working.token]).spin(shell().motion.spin)))
+      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(tint(t[status.blocked.token], "fill")).text_size(10.5).font_semibold().text_color(t[status.blocked.token]).child(status.blocked.label)))
+      .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t[status.done.token])))
       .when(this.hovered, el => el
         .child(this.splitButton(t, `ph-r-${pane}`, "split-right", { direction: "right", pane }))
         .child(this.splitButton(t, `ph-d-${pane}`, "split-down", { direction: "down", pane }))

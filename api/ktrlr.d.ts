@@ -681,6 +681,12 @@ export function theme(): Record<string, string>;
  *  tile's label reads on every theme's colors. */
 export function inkOn(color: string): string;
 
+/** `color` (a theme color name or "#rrggbb") washed at one of the shell's tint strengths, as
+ *  "#rrggbbaa": `wash` behind a row or toast, `fill` behind a chip's text, `edge` for a border.
+ *  Use it instead of appending alpha digits to a theme color, which breaks on a color that
+ *  already has alpha. */
+export function tint(color: string, level: "wash" | "fill" | "edge"): string;
+
 /** The window's shell, the same on every page: `bar` is the height of the page bar and of every
  *  bar right under it (a sidebar's top row, a pane's tab bar), so their lines meet across the
  *  sidebar divider; `tab` is the size of a page or pane tab. Use it for a bar or a tab a mod draws. */

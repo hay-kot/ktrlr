@@ -122,7 +122,7 @@ impl TasksView {
             .p(z(12.0))
             .rounded(z(8.0))
             .border_1()
-            .border_color(if selected { c("blocked") } else { c("border") })
+            .border_color(if selected { ui::warm() } else { c("border") })
             .bg(c("surface"))
             .cursor_pointer()
             .hover(|s| s.bg(c("raised")))

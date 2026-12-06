@@ -5,19 +5,14 @@
 // notification.read input) it marks the row read. A notification with
 // `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
 // its command and dismisses (no `name`: just dismisses), and a click on the
-// body does nothing. With `sticky` it stays until dismissed. An `error` one
-// (an agent that needs you) carries the blocked bar flush on its left edge, as
-// the bell popup's rows do, over a faint blocked tint.
+// body does nothing. With `sticky` it stays until dismissed. A `needs` one (an
+// agent that needs you) and an `error` one carry a bar flush on their left edge,
+// as the bell popup's rows do, over a faint tint: `blocked` for needs, `danger`
+// for an error, so a failure never reads as an agent waiting.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, daemonCall, run, theme } from "ktrlr";
-
-// An info dot is the accent (amber in the hive themes, Hayden); an error toast's bar and tint keep it apart from blocked.
-const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
-
-// The colour at about 8%, when it is a plain #rrggbb.
-const tint = (color) => /^#[0-9a-f]{6}$/i.test(color) ? `${color}14` : null;
+import { props, closeOverlay, daemonCall, run, shell, theme, tint } from "ktrlr";
 
 export default class Toast extends View {
   init(_props, cx) {
@@ -32,7 +27,10 @@ export default class Toast extends View {
   render(cx) {
     const t = theme();
     const p = props() ?? {};
-    const needs = p.level === "error";
+    const level = shell().status.level[p.level] ?? shell().status.level.info;
+    const ink = t[level.token];
+    const wash = tint(level.token, "wash");
+    const loud = p.level === "needs" || p.level === "error";
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const text = (value) => p.fitHeight
@@ -49,8 +47,8 @@ export default class Toast extends View {
       .relative()
       .bg(t.popover)
       // The frame's content mask is square: the tint keeps its rounded corners, and the bar stops where they start.
-      .when(needs && Boolean(tint(t.blocked)), (el) => el.child(div().id("toast-tint").absolute().inset_0().rounded(7).bg(tint(t.blocked))))
-      .when(needs, (el) => el.child(div().id("toast-bar").absolute().left(0).top(8).bottom(8).w(2).bg(t.blocked)))
+      .when(loud, (el) => el.child(div().id("toast-tint").absolute().inset_0().rounded(7).bg(wash)))
+      .when(loud, (el) => el.child(div().id("toast-bar").absolute().left(0).top(8).bottom(8).w(2).bg(ink)))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_hover((over, cx) => { this.hovered = over; cx.notify(); })
@@ -62,7 +60,7 @@ export default class Toast extends View {
       .child(h_flex().flex_1().min_w(0).gap(12).items_start()
       // The title's line height, whatever the font: the mark sits level with the title however many lines follow.
       .child(h_flex().id("toast-mark").flex_none().items_center().text_size(13).child("\u200b")
-        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"])))
+        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(ink)))
       .child(
         v_flex()
           .flex_1()

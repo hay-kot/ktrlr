@@ -4759,7 +4759,7 @@ impl AppWindow {
             return;
         }
         let rec = self.live.get(addr);
-        let mut notification = if rec.is_some() { self.agent_notification(addr, alert) } else { row_notification(row, if alert == model::Alert::Blocked { "error" } else { "info" }) };
+        let mut notification = if rec.is_some() { self.agent_notification(addr, alert) } else { row_notification(row, if alert == model::Alert::Blocked { Level::NeedsYou.as_str() } else { Level::Info.as_str() }) };
         if delivery.desktop {
             self.send_desktop(addr, &notification);
         }
@@ -4773,7 +4773,7 @@ impl AppWindow {
     /// A row raised by `ktrl notify` or a mod: its own title and body, and a click goes to what it is about.
     fn raised(&mut self, row: &Value, address: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let needs = row["level"].as_str().and_then(Level::parse) == Some(Level::NeedsYou);
-        let mut notification = row_notification(row, if needs { "error" } else { "info" });
+        let mut notification = row_notification(row, if needs { Level::NeedsYou.as_str() } else { Level::Info.as_str() });
         let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
         let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));
         match (&address, session) {
@@ -8020,7 +8020,7 @@ impl AppWindow {
             place = Some(at);
         }
         let timeout = props.get("timeout").and_then(Value::as_f64).unwrap_or(match props.get("level").and_then(Value::as_str) {
-            Some("error" | "warning") => 8000.0,
+            Some("needs" | "error" | "warning") => 8000.0,
             _ => 5000.0,
         });
         let sticky = props.get("sticky").and_then(Value::as_bool) == Some(true);
@@ -9354,7 +9354,7 @@ impl AppWindow {
                 .size_full()
                 .p_2()
                 .text_xs()
-                .text_color(c("blocked"))
+                .text_color(crate::ui::danger())
                 .overflow_y_scroll()
                 .child(format!("{} did not load:\n\n{}\n\nFix the files; Ktrlr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
                 .into_any_element(),
@@ -17948,7 +17948,7 @@ export default class Probe extends View {
         });
         let blocked = seen(cx);
         assert_eq!((blocked["title"].as_str(), blocked["body"].as_str(), blocked["level"].as_str()),
-            (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("error")), "{blocked}");
+            (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("needs")), "{blocked}");
         // A terminal the window no longer holds, on another machine: the row's own words, and its qualified address.
         view.update_in(cx, |this, window, cx| {
             crate::daemon::push_notification_for_test(notification_row(3, "stopped", "t9", "box"));
@@ -17958,7 +17958,7 @@ export default class Probe extends View {
         assert_eq!((gone["title"].as_str(), gone["level"].as_str()), (Some("An agent stopped"), Some("info")), "{gone}");
         assert_eq!(gone["action"], json!({ "name": "agent.focus", "args": { "terminal": "box/t9" } }));
         assert_eq!(gone["read"], json!({ "ids": [3] }), "the toast's x reads its row without the action");
-        // A row a mod or `ktrl notify` raised: its title and body, level needs as the error look, and a click goes to its terminal.
+        // A row a mod or `ktrl notify` raised: its title and body, level needs kept, and a click goes to its terminal.
         view.update_in(cx, |this, window, cx| {
             let mut row = notification_row(4, "raised", "t1", "local");
             row["kind"] = json!("mod");
@@ -17969,7 +17969,7 @@ export default class Probe extends View {
             this.deliver_notifications(window, cx);
         });
         let raised = seen(cx);
-        assert_eq!((raised["title"].as_str(), raised["body"].as_str(), raised["level"].as_str()), (Some("Settings were not saved"), Some("disk full"), Some("error")), "{raised}");
+        assert_eq!((raised["title"].as_str(), raised["body"].as_str(), raised["level"].as_str()), (Some("Settings were not saved"), Some("disk full"), Some("needs")), "{raised}");
         assert_eq!(raised["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
         assert_eq!(raised["read"], json!({ "ids": [4] }));
     }

@@ -22,7 +22,7 @@ use crate::daemon::{self, machine_of};
 use crate::new_session::{LOCAL, machine_label};
 use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
-use crate::status::Link;
+use crate::status::{AgentStatus, Link};
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem};
@@ -766,7 +766,7 @@ impl TasksView {
         let status = daemon::status();
         let link = Link::parse(status.state);
         let (dot, word) = match link {
-            Link::Connected if status.newer => (c("blocked"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
+            Link::Connected if status.newer => (ui::warm(), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
             Link::Connected => (c(link.token()), String::new()),
             Link::Connecting => (c(link.token()), "starting the daemon\u{2026}".to_owned()),
             Link::Offline => (c(link.token()), status.error.unwrap_or_else(|| "the daemon is not running".into())),
@@ -796,7 +796,7 @@ impl TasksView {
                 div().flex_1().min_w_0().max_w(z(740.0)).child(self.query.clone()),
             )
             .child(div().flex_1())
-            .when(!word.is_empty() || dot != c("working"), |d| {
+            .when(!word.is_empty() || dot != c(Link::Connected.token()), |d| {
                 d.child(div().flex().items_center().gap(z(6.0)).text_size(z(12.0)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
             })
             .when(self.mode == Mode::List, |d| {
@@ -909,12 +909,12 @@ fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Ses
         return Some(SessionShown { key, label: id.to_owned(), tone: ui::Tone::Outline });
     };
     let name = Some(text(session, "name")).filter(|n| !n.is_empty()).unwrap_or(id);
-    let (state, tone) = match (text(session, "state"), text(session, "status")) {
-        ("active", "blocked") => ("needs you", ui::Tone::Danger),
-        ("active", "working") => ("working", ui::Tone::Success),
-        ("active", "done") => ("done", ui::Tone::Neutral),
-        ("active", _) => ("idle", ui::Tone::Neutral),
-        (other, _) => (other, ui::Tone::Outline),
+    let (state, tone) = match text(session, "state") {
+        "active" => {
+            let status = AgentStatus::parse(text(session, "status")).unwrap_or(AgentStatus::Idle);
+            (status.label().to_lowercase(), status.tone())
+        }
+        other => (other.to_owned(), ui::Tone::Outline),
     };
     Some(SessionShown { key, label: format!("{name} \u{00b7} {state}"), tone })
 }
@@ -1071,7 +1071,7 @@ mod tests {
         ].into();
         let shown = |session: &str, machine: &str| session_shown(&json!({"id": "t-1", "session_id": session, "machine": machine}), &sessions).map(|s| (s.key, s.label, s.tone));
         assert_eq!(shown("s-1", "local"), Some(("s-1".into(), "ktrlr-gate \u{00b7} working".into(), Tone::Success)));
-        assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Danger)));
+        assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Accent)));
         assert_eq!(shown("s-3", "local"), Some(("s-3".into(), "docs \u{00b7} stopped".into(), Tone::Outline)));
         assert_eq!(shown("box/s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)));
         assert_eq!(shown("s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)), "a bare id on another machine's task is that machine's session");

@@ -69,7 +69,7 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
                             .text_size(z(11.5))
                             .text_color(c("dim"))
                             .tooltip(|_, cx| cx.new(|_| ui::Tip(OUTDATED.into())).into())
-                            .child(div().size(z(6.0)).rounded_full().bg(c("blocked")))
+                            .child(div().size(z(6.0)).rounded_full().bg(ui::warm()))
                             .child("outdated"),
                     )
                 })

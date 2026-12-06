@@ -827,7 +827,7 @@ impl InboxView {
                     .gap(z(12.0))
                     .text_size(z(12.5))
                     .child(div().flex_none().w(z(80.0)).text_color(c("dim")).child("Changes"))
-                    .child(div().flex().gap(z(8.0)).child(div().text_color(c("working")).child(format!("+{a}"))).child(div().text_color(ui::danger()).child(format!("-{d}")))),
+                    .child(div().flex().gap(z(8.0)).child(div().text_color(c("git_added")).child(format!("+{a}"))).child(div().text_color(c("git_removed")).child(format!("-{d}")))),
             ),
             _ => None,
         };
