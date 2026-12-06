@@ -1,5 +1,12 @@
 # ktrlr changelog
 
+## [0.1.89] - 2026-12-06
+
+### Features
+
+- A click on a sheet heading in the Inbox panel opens the sheet as a read-only flow graph, showing how its sources, scripts and inboxes connect. You can pan and zoom it.
+- [CLI only] Inbox sheets read and write as a graph of nodes and wires as well as text, with a catalog of node types, for a graph editor to come. Try it: `ktrl inbox sheet get <sheet>`
+
 ## [0.1.88] - 2026-12-06
 
 ### Features
