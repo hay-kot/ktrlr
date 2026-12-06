@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.87] - 2026-12-06
+
+### Features
+
+- [CLI only] Run any herdr-core hc command against a session's terminal, on the machine where the session lives, with hc's own output and exit code. Try it: `ktrl hc --session <session> read`
+
 ## [0.1.86] - 2026-12-06
 
 ### Features
