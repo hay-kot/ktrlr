@@ -3796,6 +3796,26 @@ fn a_drive_write_after_a_root_edit_lands_in_the_new_root() {
 }
 
 #[test]
+fn a_workspace_write_retried_with_the_same_op_id_runs_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let create = json!({"machine": "local", "dir": "retry", "name": "Retry", "command": PROMPT_COMMAND, "op_id": "aaaaaaaa-2222-4333-8444-555555555555"});
+    let first = conn.call("workspace.create", create.clone()).unwrap();
+    let again = conn.call("workspace.create", create).unwrap();
+    assert_eq!(first, again, "a lost reply's retry gets the first reply, not 'the folder exists'");
+    let id = first["id"].as_str().unwrap().to_owned();
+
+    let update = json!({"workspace": &id, "name": "Retried", "op_id": "aaaaaaaa-2222-4333-8444-555555555556"});
+    assert_eq!(conn.call("workspace.update", update.clone()).unwrap(), conn.call("workspace.update", update).unwrap());
+
+    let delete = json!({"workspace": &id, "confirmed": true, "op_id": "aaaaaaaa-2222-4333-8444-555555555557"});
+    let gone = conn.call("workspace.delete", delete.clone()).unwrap();
+    assert_eq!(conn.call("workspace.delete", delete).unwrap(), gone, "the retry gets the first reply, not not_found");
+    let fresh = conn.call("workspace.delete", json!({"workspace": &id, "confirmed": true, "op_id": "aaaaaaaa-2222-4333-8444-555555555558"}));
+    assert_eq!(kind(&fresh.unwrap_err()), "not_found", "a new key runs again");
+}
+
+#[test]
 fn a_drive_write_retried_with_the_same_op_id_runs_once() {
     let (h, root) = drive_write_harness();
     let mut conn = h.conn();

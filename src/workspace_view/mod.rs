@@ -17,6 +17,9 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
+/// The params key of an idempotent write (the daemon's `op_ids::KEY`).
+const KEY_PARAM: &str = "op_id";
+
 pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule, ScheduleSpec};
 
 use crate::new_session::{Failure, LOCAL, machine_items, slugify};
@@ -156,6 +159,9 @@ pub struct WorkspaceView {
     context: Entity<TextareaState>,
     busy: bool,
     failure: Option<Failure>,
+    /// A write the machine did not answer, as sent without its key, and the key: sending the same write again repeats
+    /// the key, so a write that did apply is not done twice or refused (t-5bu7d5ay).
+    unanswered: Option<(Value, String)>,
     schedule_edits: Vec<ScheduleEdit>,
     next_schedule_key: u64,
     schedules: Vec<Schedule>,
@@ -233,6 +239,7 @@ impl WorkspaceView {
             context,
             busy: false,
             failure: None,
+            unanswered: None,
             schedule_edits: Vec::new(),
             next_schedule_key: 0,
             schedules: Vec::new(),
@@ -664,8 +671,10 @@ impl WorkspaceView {
             Mode::Edit => {
                 let Some(input) = self.detail.as_ref().and_then(|d| data::update_input(d, &form)) else { return };
                 let id = self.id.clone().unwrap_or_default();
-                self.load(window, cx, move |b| b.update(input), move |this, result, window, cx| {
+                let sent = self.keyed(&input);
+                self.load(window, cx, move |b| b.update(sent), move |this, result, window, cx| {
                     this.busy = false;
+                    this.answered(&input, &result);
                     match result {
                         Ok(_) => {
                             cx.emit(WorkspaceViewEvent::Changed { id, name: form.name });
@@ -678,18 +687,38 @@ impl WorkspaceView {
             }
             Mode::Create => {
                 let input = data::create_input(&self.machine, &self.effective_dir(&form, cx), &form);
-                self.load(window, cx, move |b| b.create(input), Self::made);
+                let sent = self.keyed(&input);
+                self.load(window, cx, move |b| b.create(sent), move |this, result, window, cx| this.made(&input, result, window, cx));
             }
             Mode::Add => {
                 let input = json!({ "machine": self.machine, "path": self.path.read(cx).value().trim() });
-                self.load(window, cx, move |b| b.add(input), Self::made);
+                let sent = self.keyed(&input);
+                self.load(window, cx, move |b| b.add(sent), move |this, result, window, cx| this.made(&input, result, window, cx));
             }
         }
     }
 
+    /// `input` as it goes to the daemon: with the unanswered write's key when it is that write again.
+    fn keyed(&self, input: &Value) -> Value {
+        match &self.unanswered {
+            Some((same, key)) if same == input => {
+                let mut sent = input.clone();
+                sent[KEY_PARAM] = json!(key);
+                sent
+            }
+            _ => input.clone(),
+        }
+    }
+
+    /// Keeps the key of a write that may have applied; any other answer ends the retry.
+    fn answered(&mut self, input: &Value, result: &Result<Value, Failure>) {
+        self.unanswered = result.as_ref().err().and_then(|f| f.op_id.clone()).map(|key| (input.clone(), key));
+    }
+
     /// A create or an add answered: the view now edits the workspace it made.
-    fn made(&mut self, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
+    fn made(&mut self, input: &Value, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = false;
+        self.answered(input, &result);
         match result {
             Ok(row) => match row["id"].as_str() {
                 Some(id) => {
@@ -976,7 +1005,9 @@ impl Render for WorkspaceView {
         let (mcp_rows, skill_rows) = (self.mcp_rows(), self.skill_rows());
         let (mcps, skills) = (self.checklist("ws-mcp", Pick::Mcp, mcp_rows, strings::NO_MCPS, &self.library_load, cx), self.checklist("ws-skill", Pick::Skill, skill_rows, strings::NO_SKILLS, &self.library_load, cx));
         let add = self.mode == Mode::Add;
+        let unanswered = self.failure.as_ref().is_some_and(|f| f.op_id.is_some());
         let label = match (self.mode, self.busy, self.failure.is_some()) {
+            (_, false, true) if unanswered => strings::RETRY_UNANSWERED,
             (_, false, true) => strings::RETRY,
             (Mode::Edit, true, _) => strings::SAVING,
             (Mode::Edit, false, _) => strings::SAVE,
@@ -1107,6 +1138,8 @@ mod tests {
         libraries: Arc<Mutex<Vec<String>>>,
         external: bool,
         fail_update: bool,
+        /// How many of the next creates the machine does not answer: they fail with an op_id to retry with.
+        unanswered_creates: Arc<Mutex<u32>>,
         /// Every schedule the fake machine lists, across workspaces.
         schedules: Vec<Schedule>,
         /// `(op, workspace, schedule)` of each schedule action.
@@ -1134,6 +1167,12 @@ mod tests {
         }
         fn create(&self, input: Value) -> Result<Value, Failure> {
             self.created.lock().unwrap().push(input.clone());
+            let mut lost = self.unanswered_creates.lock().unwrap();
+            if *lost > 0 {
+                *lost -= 1;
+                let key = input["op_id"].as_str().unwrap_or("k-1").to_owned();
+                return Err(Failure { message: "box did not answer in 15 s; the change may have applied. Retrying with the same op_id is safe".into(), hint: String::new(), op_id: Some(key) });
+            }
             Ok(json!({ "id": format!("{}/workspace/{}", input["machine"].as_str().unwrap(), input["dir"].as_str().unwrap()), "name": input["name"] }))
         }
         fn update(&self, input: Value) -> Result<Value, Failure> {
@@ -1266,6 +1305,33 @@ mod tests {
         assert!(updated.lock().unwrap().is_empty(), "no save for an external workspace");
         assert_eq!(cx.read(|cx| view.read(cx).mcps.clone()), ["dns", "gone"], "its checklist does not toggle");
         assert!(cx.read(|cx| view.read(cx).preset.read(cx).selected().is_some()), "the fields still show their values");
+    }
+
+    /// A create the machine did not answer may have made the folder: Retry repeats its key, so the daemon answers with
+    /// the first reply instead of "the folder exists"; a changed form is a new write with no key.
+    #[gpui::test]
+    fn retry_after_an_unanswered_create_repeats_its_op_id(cx: &mut TestAppContext) {
+        let backend = Fake { unanswered_creates: Arc::new(Mutex::new(2)), ..Fake::default() };
+        let created = backend.created.clone();
+        let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: false });
+        view.update_in(cx, |v, window, cx| {
+            v.name.update(cx, |s, cx| s.set_value("GTM plan", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).failure.clone()).and_then(|f| f.op_id).as_deref(), Some("k-1"));
+        assert_eq!(cx.read(|cx| view.read(cx).mode), Mode::Create, "nothing was made yet as far as the view knows");
+
+        view.update_in(cx, |v, window, cx| v.submit(window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| {
+            v.name.update(cx, |s, cx| s.set_value("Other plan", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        let keys: Vec<Option<String>> = created.lock().unwrap().iter().map(|input| input["op_id"].as_str().map(str::to_owned)).collect();
+        assert_eq!(keys, [None, Some("k-1".to_owned()), None], "the same write repeats the key; a new one does not");
+        assert_eq!(cx.read(|cx| view.read(cx).mode), Mode::Edit);
     }
 
     #[gpui::test]

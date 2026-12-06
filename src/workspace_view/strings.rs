@@ -67,6 +67,8 @@ pub const CREATING: &str = "Creating\u{2026}";
 pub const ADD: &str = "Add";
 pub const ADDING: &str = "Adding\u{2026}";
 pub const RETRY: &str = "Try again";
+/// The machine did not answer and the write may have applied: the retry repeats it safely, as New Session's does.
+pub const RETRY_UNANSWERED: &str = "Retry";
 
 pub const NEW_FOLDER: &str = "New folder";
 pub const EXISTING_FOLDER: &str = "Existing folder";

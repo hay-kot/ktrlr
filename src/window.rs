@@ -715,6 +715,9 @@ pub struct AppWindow {
     /// The button of a popup that a press on that button just closed. The same press's click then asks for the popup
     /// again; this turns that into a toggle (t-42umx3v5): a page-bar button closes its own popup.
     closed_from: Option<(Bounds<Pixels>, Instant)>,
+    /// A workspace delete its machine did not answer, by workspace id: the key the next delete of it repeats, so a delete
+    /// that did apply answers with its first reply instead of not_found (t-5bu7d5ay).
+    unanswered_workspace_deletes: HashMap<String, String>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
@@ -953,6 +956,7 @@ impl AppWindow {
             initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
             pointer: Point::default(),
             closed_from: None,
+            unanswered_workspace_deletes: HashMap::new(),
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
@@ -2239,11 +2243,19 @@ impl AppWindow {
             let title = crate::workspace_view::strings::delete_title();
             return self.ask(&title, &detail, &crate::workspace_view::strings::delete_item(), "workspace.delete", json!({ "id": id, "confirmed": true }), window, cx);
         }
-        let asked = id.clone();
-        let call = cx.background_executor().spawn(async move { crate::daemon::call("workspace.delete", json!({ "workspace": asked, "confirmed": confirmed })) });
+        let mut params = json!({ "workspace": id, "confirmed": confirmed });
+        if let Some(key) = self.unanswered_workspace_deletes.get(&id) {
+            params["op_id"] = json!(key);
+        }
+        let call = cx.background_executor().spawn(async move { crate::daemon::call("workspace.delete", params) });
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
-            this.update_in(cx, |this, window, cx| match result {
+            this.update_in(cx, |this, window, cx| {
+                match result.as_ref().err().and_then(|e| e.retry_op_id()) {
+                    Some(key) => this.unanswered_workspace_deletes.insert(id.clone(), key.to_owned()),
+                    None => this.unanswered_workspace_deletes.remove(&id),
+                };
+                match result {
                 Ok(_) => {
                     let panes: Vec<String> = this
                         .model
@@ -2257,6 +2269,7 @@ impl AppWindow {
                     }
                 }
                 Err(e) => this.error_notice(&format!("{} not deleted", crate::workspace_view::strings::WORKSPACE_LABEL), &e.message, window, cx),
+                }
             })
             .ok();
         })
