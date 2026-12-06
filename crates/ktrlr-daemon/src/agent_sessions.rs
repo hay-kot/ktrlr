@@ -239,7 +239,7 @@ const GIT_STATUS_INTERVAL: Duration = Duration::from_secs(5);
 fn watch_git_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
         refresh_git_status(inner);
-        std::thread::sleep(GIT_STATUS_INTERVAL);
+        inner.nap(GIT_STATUS_INTERVAL);
     }
 }
 
@@ -292,7 +292,7 @@ fn diff_changed(state: &mut State, session: &str, fingerprint: String) {
 fn watch_pr_status(inner: &Arc<Inner>) {
     while !inner.stopping.load(Ordering::SeqCst) {
         refresh_pr_status(inner);
-        std::thread::sleep(inner.options.pr_poll);
+        inner.nap(inner.options.pr_poll);
     }
 }
 
@@ -375,7 +375,7 @@ fn watch(inner: &Arc<Inner>) {
             }
             Err(e) => tracing::warn!("cannot watch herdr-core terminals: {}", e.message),
         }
-        std::thread::sleep(backoff);
+        inner.nap(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }

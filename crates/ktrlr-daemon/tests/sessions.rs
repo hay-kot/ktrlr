@@ -335,8 +335,11 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.daemon.stop();
-        // The echo holds a sender of the watch stream: let go of it so the stream ends with the harness.
+        // The daemon holds the fake, and the fake holds the senders of the daemon's watch streams: while one stays, its watch
+        // thread keeps the daemon alive, with every file watch it has. macOS gives a process about 512 FSEvents streams, so a
+        // suite of leaked daemons runs out and later watchers never see an edit. Close every stream so the daemon drops.
         *self.fake.echo.lock().unwrap() = channel().0;
+        self.fake.feed.lock().unwrap().watchers.clear();
     }
 }
 

@@ -218,7 +218,7 @@ fn watch(inner: &Arc<Inner>) {
             }
             Err(e) => tracing::warn!("cannot watch herdr-core terminals for agent alerts: {}", e.message),
         }
-        std::thread::sleep(backoff);
+        inner.nap(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }

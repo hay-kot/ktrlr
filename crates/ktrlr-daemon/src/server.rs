@@ -61,6 +61,7 @@ impl Daemon {
     pub fn stop(&self) {
         let inner = &self.inner;
         inner.stopping.store(true, Ordering::SeqCst);
+        inner.wake_nappers();
         // First, before anything that can block: a stop stuck past the exit-with grace ends in
         // `process::exit`, and forward ssh left running would outlive the daemon.
         inner.forwards.close_all();

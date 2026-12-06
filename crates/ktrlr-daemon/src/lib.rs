@@ -50,8 +50,8 @@ mod tasks;
 pub mod terminals;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ktrlr_proto::{Paths, Topic};
@@ -207,6 +207,8 @@ struct Inner {
     inbox: inbox::Runtime,
     started_at: Timestamp,
     stopping: AtomicBool,
+    /// `stop` notifies it, so a loop that naps holds no `Arc<Inner>` past the stop.
+    stop_wake: (Mutex<()>, Condvar),
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
     socket: Mutex<Option<PathBuf>>,
     connections: Mutex<server::Connections>,
@@ -219,6 +221,21 @@ impl Inner {
     /// A panic in a handler must not take the daemon down with a poisoned lock.
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    /// Waits `wait`, or less when the daemon stops.
+    ///
+    /// A thread that holds an `Arc<Inner>` keeps every file watch of the daemon alive, so a loop must not sleep through a stop.
+    fn nap(&self, wait: Duration) {
+        let (mutex, wake) = &self.stop_wake;
+        let guard = lock(mutex);
+        drop(wake.wait_timeout_while(guard, wait, |_| !self.stopping.load(Ordering::SeqCst)));
+    }
+
+    fn wake_nappers(&self) {
+        let (mutex, wake) = &self.stop_wake;
+        let _guard = lock(mutex);
+        wake.notify_all();
     }
 }
 
@@ -268,6 +285,7 @@ impl Daemon {
             options,
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),
+            stop_wake: Default::default(),
             socket: Mutex::new(None),
             connections: Mutex::default(),
             config_watcher: Mutex::new(None),
