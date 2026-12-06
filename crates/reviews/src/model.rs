@@ -1,0 +1,223 @@
+//! Wire types of the review ops: they are serialized as they are and their doc comments become the schema text.
+
+use gitdiff::{Side, Target};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub use ktrlr_tasks::Timestamp;
+
+/// What this daemon calls its own machine in the rows it stores.
+pub const LOCAL_MACHINE: &str = "local";
+
+macro_rules! text_enum {
+    ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $($name::$variant => $text),+ }
+            }
+
+            pub fn parse(text: &str) -> Option<Self> {
+                match text { $($text => Some($name::$variant),)+ _ => None }
+            }
+        }
+    };
+}
+
+/// What a comment is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentKind {
+    /// A run of rows in one file.
+    #[default]
+    Lines,
+    /// One file as a whole: no rows.
+    File,
+    /// The changes as a whole: no file.
+    Review,
+}
+text_enum!(CommentKind { Lines => "lines", File => "file", Review => "review" });
+
+/// How much an agent's comment matters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// Wrong behavior or a gap that hides a bug.
+    Issue,
+    #[default]
+    Suggestion,
+    /// An observation that needs no change.
+    Note,
+}
+text_enum!(Severity { Issue => "issue", Suggestion => "suggestion", Note => "note" });
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorKind {
+    Human,
+    Agent,
+}
+text_enum!(AuthorKind { Human => "human", Agent => "agent" });
+
+/// Where a review stands. A person has at most one `draft` per session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStatus {
+    /// A person's unsent comments.
+    Draft,
+    /// An agent's review that still waits for the person.
+    Open,
+    /// Its comments went to the agent.
+    Sent,
+    /// The person dismissed it, or `review.clear` did.
+    Dismissed,
+}
+text_enum!(ReviewStatus { Draft => "draft", Open => "open", Sent => "sent", Dismissed => "dismissed" });
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentStatus {
+    Open,
+    Sent,
+    Accepted,
+    Dismissed,
+}
+text_enum!(CommentStatus { Open => "open", Sent => "sent", Accepted => "accepted", Dismissed => "dismissed" });
+
+/// One comment of a review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Comment {
+    /// `rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.
+    pub id: String,
+    /// The review it belongs to.
+    pub review: String,
+    /// The comment this one replies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub kind: CommentKind,
+    /// The file, for `lines` and `file` comments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Which side the first line counts on; only for `lines`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_side: Option<Side>,
+    pub start_line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_side: Option<Side>,
+    pub end_line: u32,
+    /// The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.
+    pub quote: String,
+    /// The `version` of the file's diff the comment was written against.
+    pub version: String,
+    pub text: String,
+    /// Set on an agent's comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
+    pub status: CommentStatus,
+}
+
+/// A review of a session's diff with its comments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Review {
+    /// `rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.
+    pub id: String,
+    /// The machine whose session this reviews.
+    pub machine: String,
+    pub session: String,
+    /// The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.
+    pub repo: String,
+    pub author_kind: AuthorKind,
+    /// A free label: `claude`, `codex`, a person's name.
+    pub author: String,
+    /// The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.
+    pub agent: String,
+    /// The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_session: Option<String>,
+    /// The session's HEAD commit when the review was written.
+    pub head: String,
+    pub target: Target,
+    pub summary: String,
+    pub status: ReviewStatus,
+    pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Timestamp>,
+    pub comments: Vec<Comment>,
+}
+
+/// A file's diff the person marked as read, and the version it had.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Viewed {
+    pub path: String,
+    pub version: String,
+}
+
+/// What a session's review view needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewState {
+    pub machine: String,
+    pub session: String,
+    /// The person's unsent comments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Review>,
+    /// Agent reviews that are still open, oldest first, each with all its comments and their status.
+    pub open: Vec<Review>,
+    pub viewed: Vec<Viewed>,
+    /// An open agent review is newer than the last time the person looked.
+    pub unseen: bool,
+}
+
+/// What the session tree needs to mark a session: counts, not rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Summary {
+    pub machine: String,
+    pub session: String,
+    /// Comments of open agent reviews that still wait for the person.
+    pub open: u32,
+    pub unseen: bool,
+}
+
+/// An agent review to store. The daemon has checked it and quoted its rows.
+#[derive(Clone, Debug)]
+pub struct NewReview {
+    pub session: String,
+    pub repo: String,
+    pub author: String,
+    pub agent: String,
+    pub author_session: Option<String>,
+    pub head: String,
+    pub target: Target,
+    pub summary: String,
+    pub comments: Vec<NewComment>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewComment {
+    pub kind: CommentKind,
+    pub path: Option<String>,
+    pub start: Option<(Side, u32)>,
+    pub end: Option<(Side, u32)>,
+    pub quote: String,
+    pub version: String,
+    pub text: String,
+    pub severity: Severity,
+}
+
+/// What `Store::list` keeps. An empty `status` keeps every status.
+#[derive(Clone, Debug, Default)]
+pub struct ListFilter {
+    pub session: Option<String>,
+    pub repo: Option<String>,
+    pub status: Vec<ReviewStatus>,
+    pub author: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReviewError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("database is newer than this ktrl; update ktrl")]
+    TooNew,
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+}

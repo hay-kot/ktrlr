@@ -4581,6 +4581,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-reviews"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "ktrlr-gitdiff",
+ "ktrlr-tasks",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ktrlr-runs"
 version = "0.1.0"
 dependencies = [

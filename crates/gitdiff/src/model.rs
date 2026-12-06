@@ -175,9 +175,10 @@ pub struct FileDiff {
 }
 
 /// The side of a diff a line number counts on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
+    #[default]
     Additions,
     Deletions,
 }
