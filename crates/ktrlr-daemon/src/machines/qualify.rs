@@ -242,6 +242,12 @@ fn workspace_reply(machine: &str, method: &str, reply: &mut Value) {
 pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
         "session.deleted" => qualify_field(machine, data, "id"),
+        "diff.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "session");
+        }
         k if k.starts_with("session.") => session_view(machine, data),
         "run.log" => {
             qualify_field(machine, data, "run_id");
@@ -347,7 +353,7 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
-    "drive.projects", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
+    "diff.branches", "diff.changes", "diff.context", "diff.files", "drive.projects", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
     "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.archive", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
@@ -369,6 +375,11 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
             set_machine(&mut entry["machine"], machine);
         }
+    } else if method.starts_with("diff.") {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        qualify_field(machine, reply, "session");
     } else if method.starts_with("schedule.") {
         schedule_reply(machine, method, reply);
     } else if method.starts_with("drive.") {

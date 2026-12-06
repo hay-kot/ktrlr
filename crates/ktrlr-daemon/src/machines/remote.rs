@@ -215,7 +215,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     if event.machine != LOCAL_MACHINE {
         return;
     }
-    let topic = if event.kind.starts_with("session.") {
+    let topic = if event.kind.starts_with("session.") || event.kind.starts_with("diff.") {
         Topic::Sessions
     } else if event.kind.starts_with("run.") {
         Topic::Runs
@@ -233,7 +233,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     let mut state = inner.state();
     state.links.seqs.insert(machine.to_owned(), event.seq);
     match topic {
-        Topic::Sessions => apply_to_cache(&mut state, machine, &event.kind, &event.data),
+        // A diff event names a session but changes nothing the hub caches about it.
+        Topic::Sessions if event.kind.starts_with("session.") => apply_to_cache(&mut state, machine, &event.kind, &event.data),
         Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
         // The event carries the machine's whole list, so the cache is replaced, not patched.
         Topic::Workspaces => {

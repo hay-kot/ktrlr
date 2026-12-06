@@ -369,6 +369,790 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Lists the refs of the session's checkout, on its machine, for diff.changes' against.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "DiffBranchesIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "diff.branches",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "refs": {
+            "description": "Full refs, local branches and remote ones, most recently committed first. At most 1000.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "refs"
+        ],
+        "title": "DiffBranchesOut",
+        "type": "object"
+      },
+      "summary": "List the branches a session's diff can compare against",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Runs git on the session's machine, in its checkout, without writing under .git. base branch (the default) compares the work tree with where the branch left the remote's default branch, or with against. On the default branch, or with no merge base, it reads as uncommitted and fallback says why; resolved is the target the read used. files has each changed file with its status and line counts; staged says how much of it is staged, for reads of the work tree. commits lists the branch's commits, newest first, for picking base commit. A chat or a folder that is no repository answers unavailable instead of an error. Read rows with diff.files.",
+      "input_schema": {
+        "$defs": {
+          "DiffBase": {
+            "description": "What a diff compares. Mirrors `gitdiff::Base` so the CLI can take it as a flag.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The branch's work against where it left the default branch (or `against`), uncommitted work included.",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The work tree against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The work tree against the index.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD against its parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "`commit` against its parent.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "against": {
+            "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base": {
+            "$ref": "#/$defs/DiffBase",
+            "default": "branch",
+            "description": "What to compare. Default: branch."
+          },
+          "commit": {
+            "description": "For base commit: the commit to show. Default: HEAD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "DiffChangesIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "diff.changes",
+      "output_schema": {
+        "$defs": {
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "ChangedFile": {
+            "description": "One path that differs from the diff's base.",
+            "properties": {
+              "additions": {
+                "description": "Added lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "binary": {
+                "description": "Git treats the file as binary.",
+                "type": "boolean"
+              },
+              "deletions": {
+                "description": "Removed lines.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_path": {
+                "description": "The old path of a renamed file.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Path relative to the checkout root.",
+                "type": "string"
+              },
+              "staged": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Stage state; only set when the diff reads the working tree."
+              },
+              "status": {
+                "$ref": "#/$defs/FileStatus"
+              }
+            },
+            "required": [
+              "path",
+              "status",
+              "additions",
+              "deletions",
+              "binary"
+            ],
+            "type": "object"
+          },
+          "CommitInfo": {
+            "description": "One commit of the branch.",
+            "properties": {
+              "author": {
+                "description": "Author name.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Full commit id.",
+                "type": "string"
+              },
+              "subject": {
+                "description": "First line of the message.",
+                "type": "string"
+              },
+              "time": {
+                "description": "Commit time, Unix seconds.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "author",
+              "time"
+            ],
+            "type": "object"
+          },
+          "FileStatus": {
+            "description": "How a file changed.",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "untracked",
+              "type_changed"
+            ],
+            "type": "string"
+          },
+          "StageState": {
+            "description": "How much of a file is in the index, for working-tree reads.",
+            "oneOf": [
+              {
+                "const": "none",
+                "description": "Nothing of the file is staged.",
+                "type": "string"
+              },
+              {
+                "const": "partial",
+                "description": "Part of the file's changes are staged and part are not.",
+                "type": "string"
+              },
+              {
+                "const": "all",
+                "description": "All of the file's changes are staged.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a read of a target found.",
+        "properties": {
+          "branch": {
+            "description": "The checked-out branch; empty for a detached HEAD.",
+            "type": "string"
+          },
+          "branch_available": {
+            "description": "A merge base exists, so `branch` reads work.",
+            "type": "boolean"
+          },
+          "commits": {
+            "description": "The branch's commits, newest first, or HEAD's recent history with no merge base (at most 200).",
+            "items": {
+              "$ref": "#/$defs/CommitInfo"
+            },
+            "type": "array"
+          },
+          "default_branch": {
+            "description": "The default branch of origin; empty when unknown.",
+            "type": "string"
+          },
+          "fallback": {
+            "description": "Why a `branch` read fell back to `uncommitted`, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "The changed files, sorted by path.",
+            "items": {
+              "$ref": "#/$defs/ChangedFile"
+            },
+            "type": "array"
+          },
+          "head": {
+            "description": "Full id of HEAD; empty with no commits.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose checkout was read.",
+            "type": "string"
+          },
+          "resolved": {
+            "$ref": "#/$defs/Target",
+            "description": "The target the read used. A `branch` read with nothing to compare with falls back to `uncommitted`."
+          },
+          "session": {
+            "type": "string"
+          },
+          "unavailable": {
+            "description": "Why there is nothing to read: a chat, a session with no checkout, or a folder that is no git repository. The rest is then empty.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "resolved",
+          "branch",
+          "default_branch",
+          "branch_available",
+          "head",
+          "commits",
+          "files"
+        ],
+        "title": "DiffChangesOut",
+        "type": "object"
+      },
+      "summary": "List the files a session changed against a comparison target",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Reads one changed file with every line as context, on the session's machine, and answers the rows from from to to, so a reader can show what lies between two hunks. The path must be in diff.changes for the same target.",
+      "input_schema": {
+        "$defs": {
+          "DiffBase": {
+            "description": "What a diff compares. Mirrors `gitdiff::Base` so the CLI can take it as a flag.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The branch's work against where it left the default branch (or `against`), uncommitted work included.",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The work tree against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The work tree against the index.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD against its parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "`commit` against its parent.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "against": {
+            "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base": {
+            "$ref": "#/$defs/DiffBase",
+            "default": "branch",
+            "description": "What to compare. Default: branch."
+          },
+          "commit": {
+            "description": "For base commit: the commit to show. Default: HEAD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "The first line to show, numbered as in the target's newer side.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "A path from diff.changes.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The last line to show.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "path",
+          "from",
+          "to"
+        ],
+        "title": "DiffContextIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "diff.context",
+      "output_schema": {
+        "$defs": {
+          "Row": {
+            "description": "One line of a hunk.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/RowKind"
+              },
+              "new_line": {
+                "description": "Line number in the new file; 0 on a deletion.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_line": {
+                "description": "Line number in the old file; 0 on an addition.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "The line without its diff marker.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "old_line",
+              "new_line",
+              "text"
+            ],
+            "type": "object"
+          },
+          "RowKind": {
+            "description": "What a row of a diff shows.",
+            "enum": [
+              "context",
+              "addition",
+              "deletion"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "rows": {
+            "description": "The rows between from and to, unchanged lines included.",
+            "items": {
+              "$ref": "#/$defs/Row"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "rows"
+        ],
+        "title": "DiffContextOut",
+        "type": "object"
+      },
+      "summary": "Read the unchanged lines around a file's diff",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Runs git on the session's machine, against the same target as diff.changes. Each file answers a state: text (hunks of rows, each with its old and new line number), binary, truncated (too many changed lines to show), unavailable (no text: a link, a pipe, a nested repository), gone (no longer changed: it went back to its base since the list was read), or error with git's message. One file's failure never fails the others. version changes whenever the file's diff does.",
+      "input_schema": {
+        "$defs": {
+          "DiffBase": {
+            "description": "What a diff compares. Mirrors `gitdiff::Base` so the CLI can take it as a flag.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The branch's work against where it left the default branch (or `against`), uncommitted work included.",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The work tree against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The work tree against the index.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD against its parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "`commit` against its parent.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "against": {
+            "description": "For base branch: the full ref to compare with (`refs/heads/...` or `refs/remotes/...`). Default: the remote's default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base": {
+            "$ref": "#/$defs/DiffBase",
+            "default": "branch",
+            "description": "What to compare. Default: branch."
+          },
+          "commit": {
+            "description": "For base commit: the commit to show. Default: HEAD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "Paths from diff.changes, relative to the checkout's top folder. At most 200.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "paths"
+        ],
+        "title": "DiffFilesIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "diff.files",
+      "output_schema": {
+        "$defs": {
+          "FileDiff": {
+            "description": "One file's diff.",
+            "properties": {
+              "error": {
+                "description": "Why the read failed, for `state` `error`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hunks": {
+                "items": {
+                  "$ref": "#/$defs/Hunk"
+                },
+                "type": "array"
+              },
+              "path": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/FileState"
+              },
+              "version": {
+                "description": "Hex sha256 of the patch text, empty unless `state` is `text`. A changed version means the diff changed.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "state",
+              "version",
+              "hunks"
+            ],
+            "type": "object"
+          },
+          "FileState": {
+            "description": "What a `FileDiff` holds.",
+            "oneOf": [
+              {
+                "enum": [
+                  "binary"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "text",
+                "description": "Hunks are present (an empty list for a pure rename).",
+                "type": "string"
+              },
+              {
+                "const": "truncated",
+                "description": "Past the size caps: no hunks.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "No text to show: a FIFO, a symlink or a nested repository.",
+                "type": "string"
+              },
+              {
+                "const": "gone",
+                "description": "No longer changed: the file was reverted since the list was read.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "This one file failed; `error` says why.",
+                "type": "string"
+              }
+            ]
+          },
+          "Hunk": {
+            "description": "A run of changed lines with their context.",
+            "properties": {
+              "header": {
+                "description": "The `@@ -a,b +c,d @@` line.",
+                "type": "string"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/$defs/Row"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "header",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "Row": {
+            "description": "One line of a hunk.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/RowKind"
+              },
+              "new_line": {
+                "description": "Line number in the new file; 0 on a deletion.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "old_line": {
+                "description": "Line number in the old file; 0 on an addition.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "text": {
+                "description": "The line without its diff marker.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "old_line",
+              "new_line",
+              "text"
+            ],
+            "type": "object"
+          },
+          "RowKind": {
+            "description": "What a row of a diff shows.",
+            "enum": [
+              "context",
+              "addition",
+              "deletion"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "files": {
+            "description": "One per path asked, in order.",
+            "items": {
+              "$ref": "#/$defs/FileDiff"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "files"
+        ],
+        "title": "DiffFilesOut",
+        "type": "object"
+      },
+      "summary": "Read the diff rows of some of a session's changed files",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Destructive: the delete is permanent, with no trash and no undo. A document is removed. A folder must be empty, and a lone .DS_Store counts as empty; a folder that holds a file, a symlink or another hidden entry is invalid, so move or delete what is in it first. The project folder cannot be deleted. A missing item is not_found. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed.",
       "input_schema": {

@@ -2502,6 +2502,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   adds `add`, `del` and `binary`). `ktrl repo diff <root> <file> [--whole] [--has-head]`
   shows one file's diff (`kind`, `lines`). `ktrl repo commit <root> --message <m>` stages
   everything and commits; git's message comes back as the error.
+- `ktrl diff changes <session> [--base branch|uncommitted|staged|unstaged|last_commit|commit]
+  [--against refs/remotes/origin/x] [--commit <sha>]` lists what a session changed, read on
+  the session's machine. `branch` (the default) is the branch's work against the default
+  branch; `resolved` and `fallback` say when it read as `uncommitted` instead. `ktrl diff
+  files <session> <path>...` gives each file's `state` and `hunks` of rows with old and new
+  line numbers; `ktrl diff context <session> <path> --from n --to m` adds the lines between
+  hunks; `ktrl diff branches <session>` lists refs for `--against`.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

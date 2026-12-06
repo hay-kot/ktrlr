@@ -30,10 +30,10 @@ use super::tasks;
 use crate::{Caller, Inner, State, op_ids};
 
 /// Ops whose target is a session reference under `session`.
-const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show"];
+const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "kv.get", "kv.list"];
+const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "diff.changes", "diff.files", "diff.context", "diff.branches", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "kv.get", "kv.list"];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.

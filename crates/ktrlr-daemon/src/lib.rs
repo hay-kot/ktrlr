@@ -8,6 +8,7 @@ mod agent_wiring;
 mod agents;
 mod agent_workspaces;
 mod chats;
+mod diff;
 mod claude_trust;
 pub mod config;
 mod drive;
@@ -76,6 +77,7 @@ pub fn all_handlers(router: &mut Router) {
     terminal_handlers(router);
     kv::kv_handlers(router);
     session_handlers(router);
+    diff::diff_handlers(router);
     run_handlers(router);
     machine_handlers(router);
     pin_handlers(router);

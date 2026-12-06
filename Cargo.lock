@@ -4509,6 +4509,7 @@ dependencies = [
  "jiff",
  "ktrlr-core-client",
  "ktrlr-drive",
+ "ktrlr-gitdiff",
  "ktrlr-ops",
  "ktrlr-proto",
  "ktrlr-runs",
@@ -4542,10 +4543,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-gitdiff"
+version = "0.1.0"
+dependencies = [
+ "ktrlr-spawn",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ktrlr-ops"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ktrlr-gitdiff",
  "ktrlr-proto",
  "ktrlr-runs",
  "ktrlr-sessions",
@@ -4583,6 +4598,7 @@ name = "ktrlr-sessions"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "ktrlr-gitdiff",
  "ktrlr-spawn",
  "ktrlr-tasks",
  "rusqlite",

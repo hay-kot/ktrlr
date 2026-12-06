@@ -29,9 +29,7 @@ pub trait GitRunner {
     fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError>;
 }
 
-/// The environment every git call gets. The daemon has no terminal to ask for
-/// a password on: git must fail instead of hanging.
-pub const GIT_ENV: [(&str, &str); 1] = [("GIT_TERMINAL_PROMPT", "0")];
+pub use gitdiff::GIT_ENV;
 
 /// The argv of `git <args>` in `dir`.
 pub fn git_argv(dir: Option<&Path>, args: &[&str]) -> Vec<String> {
@@ -144,6 +142,15 @@ pub struct GitStatus {
 /// The status of the checkout at `path`, or None when git fails or `path` is no repository.
 /// Never takes `index.lock`: the daemon polls this while an agent runs its own git commands in the same folder.
 pub fn status(path: &Path) -> Option<GitStatus> {
+    status_with_fingerprint(path).map(|(status, _)| status)
+}
+
+/// `status`, plus a fingerprint that changes whenever the checkout's diff may have: git has no change
+/// feed, so the daemon's poll compares it to tell clients a diff changed. It covers HEAD and every
+/// entry (the porcelain output), where the branch left the default branch (a rebase moves it),
+/// the index (stage and unstage), and each changed file's size and mtime (an edit that keeps
+/// the entry and its line counts).
+pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
     let out = spawn::output(
         Command::new("git")
             .args(["-C"])
@@ -154,9 +161,51 @@ pub fn status(path: &Path) -> Option<GitStatus> {
             .stdin(Stdio::null()),
     )
     .ok()?;
-    let mut status = out.status.success().then(|| parse_status(&String::from_utf8_lossy(&out.stdout)))?;
-    (status.additions, status.deletions) = line_counts(path).unwrap_or_default();
-    Some(status)
+    let porcelain = out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
+    let mut status = parse_status(&porcelain);
+    let counted = counts_and_base(path);
+    if let Some(((additions, deletions), _)) = &counted {
+        (status.additions, status.deletions) = (*additions, *deletions);
+    }
+    let base = counted.map(|(_, base)| base).unwrap_or_default();
+    Some((status, fingerprint(path, &porcelain, &base)))
+}
+
+fn fingerprint(path: &Path, porcelain: &str, base: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    porcelain.hash(&mut hasher);
+    base.hash(&mut hasher);
+    let stamp = |file: &Path, hasher: &mut std::collections::hash_map::DefaultHasher| {
+        if let Ok(meta) = std::fs::metadata(file) {
+            meta.len().hash(hasher);
+            meta.modified().ok().hash(hasher);
+        }
+    };
+    if let Some(index) = gitdiff::Repo::new(path).index_path() {
+        stamp(&index, &mut hasher);
+    }
+    for entry in porcelain_paths(porcelain) {
+        stamp(&path.join(entry), &mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// The paths of `status --porcelain=v2` entries: ordinary (`1`, 8 fields before the path), renamed or
+/// copied (`2`, 9 fields, then the path and its origin after a tab), unmerged (`u`, 10 fields) and
+/// untracked (`?`). Paths may hold spaces, so the fields before them are counted, never split.
+fn porcelain_paths(porcelain: &str) -> impl Iterator<Item = &str> {
+    porcelain.lines().filter_map(|line| {
+        let fields = match line.as_bytes().first()? {
+            b'1' => 8,
+            b'2' => 9,
+            b'u' => 10,
+            b'?' => 1,
+            _ => return None,
+        };
+        let path = line.splitn(fields + 1, ' ').nth(fields)?;
+        Some(path.split('\t').next().unwrap_or(path))
+    })
 }
 
 /// Lines added and removed in tracked files, committed or not, since HEAD left the
@@ -167,48 +216,30 @@ pub fn status(path: &Path) -> Option<GitStatus> {
 /// `git diff` refreshes the index it reads, which takes `index.lock`; it reads a
 /// copy here, so an agent's git commands in the same checkout never fail on it.
 pub fn line_counts(path: &Path) -> Option<(u32, u32)> {
-    let read = |args: &[&str], index: Option<&Path>| -> Option<String> {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(path).arg("--no-optional-locks").args(args).envs(GIT_ENV).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null());
-        if let Some(index) = index {
-            command.env("GIT_INDEX_FILE", index);
-        }
-        let out = spawn::output(&mut command).ok()?;
+    counts_and_base(path).map(|(counts, _)| counts)
+}
+
+/// `line_counts`, and the commit it counted from.
+fn counts_and_base(path: &Path) -> Option<((u32, u32), String)> {
+    let repo = gitdiff::Repo::new(path);
+    let branch = repo.default_branch().unwrap_or_else(|| "main".into());
+    let base = repo.merge_base(&branch).unwrap_or_else(|| "HEAD".into());
+    let stat = gitdiff::with_scratch_index(path, |index| {
+        let out = spawn::output(
+            Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", "--end-of-options", &base, "--"])
+                .envs(GIT_ENV)
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .env("GIT_INDEX_FILE", index)
+                .stdin(Stdio::null()),
+        )
+        .ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    };
-    let branch = read(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], None)
-        .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
-        .unwrap_or_else(|| "main".into());
-    let remote = format!("refs/remotes/origin/{branch}");
-    let base_ref = if read(&["rev-parse", "--verify", "--quiet", &format!("{remote}^{{commit}}")], None).is_some() { remote } else { format!("refs/heads/{branch}") };
-    let base = read(&["merge-base", "--end-of-options", &base_ref, "HEAD"], None).unwrap_or_else(|| "HEAD".into());
-    let index = read(&["rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
-    let scratch = ScratchIndex::copy(Path::new(&index))?;
-    let stat = read(&["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", &base, "--"], Some(&scratch.0))?;
-    Some(parse_shortstat(&stat))
-}
-
-/// A copy of a checkout's index in the temp folder, removed when dropped.
-struct ScratchIndex(std::path::PathBuf);
-
-impl ScratchIndex {
-    fn copy(index: &Path) -> Option<Self> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let scratch = Self(std::env::temp_dir().join(format!("ktrl-git-index-{}-{n}", std::process::id())));
-        match std::fs::copy(index, &scratch.0) {
-            Ok(_) => Some(scratch),
-            // A repository with nothing added has no index, which git reads as an empty one.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(scratch),
-            Err(_) => None,
-        }
-    }
-}
-
-impl Drop for ScratchIndex {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+    })
+    .ok()??;
+    Some((parse_shortstat(&stat), base))
 }
 
 /// `git diff --shortstat`: " 3 files changed, 10 insertions(+), 5 deletions(-)".
@@ -283,6 +314,30 @@ pub fn risk(path: &Path) -> Risk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn porcelain_paths_keep_spaces_and_take_a_rename_s_new_name() {
+        let porcelain = "# branch.oid abc\n1 .M N... 100644 100644 100644 aaa bbb src/a file.rs\n2 R. N... 100644 100644 100644 aaa bbb R100 new name.rs\told.rs\n? untracked dir/x.txt\n! ignored.txt\n";
+        assert_eq!(porcelain_paths(porcelain).collect::<Vec<_>>(), ["src/a file.rs", "new name.rs", "untracked dir/x.txt"]);
+    }
+
+    #[test]
+    fn the_fingerprint_moves_with_an_edit_that_keeps_the_status_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let (_, before) = status_with_fingerprint(dir.path()).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "three plus\n").unwrap();
+        let (_, after) = status_with_fingerprint(dir.path()).unwrap();
+        assert_ne!(before, after);
+        git(&["add", "a.txt"]);
+        let (_, staged) = status_with_fingerprint(dir.path()).unwrap();
+        assert_ne!(after, staged);
+    }
 
     fn run(dir: &Path, args: &[&str]) {
         git(&SYSTEM, Some(dir), args).unwrap();

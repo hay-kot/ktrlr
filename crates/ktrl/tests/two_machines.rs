@@ -24,6 +24,9 @@ use sessions::State;
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
 const PENDING: &[(&str, &str)] = &[
+    ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
+    ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
+    ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("machine.add", "acts on this hub's machine list, not on a machine's data; covered in tests/machines.rs"),
     ("machine.connect", "acts on this hub's link to a machine; covered in tests/machines.rs"),
     ("machine.list", "reads this hub's machine list; covered in tests/machines.rs"),
@@ -316,6 +319,16 @@ fn two_machines_session_risk() {
     let f = Fixture::new(State::Active, State::Active);
     let risk = f.machines.local.json(&["session", "risk", &Fixture::qualified()]);
     assert_eq!((risk["session"].as_str(), risk["owned"].as_bool()), (Some("box/s-same0001"), Some(false)), "{risk}");
+}
+
+#[test]
+fn two_machines_diff_changes() {
+    let f = Fixture::new(State::Active, State::Active);
+    let there = f.machines.local.json(&["diff", "changes", &Fixture::qualified()]);
+    assert_eq!((there["machine"].as_str(), there["session"].as_str()), (Some(REMOTE), Some("box/s-same0001")), "{there}");
+    let here = f.machines.local.json(&["diff", "changes", &format!("local/{SAME_ID}")]);
+    assert_eq!((here["machine"].as_str(), here["session"].as_str()), (Some("local"), Some("local/s-same0001")), "{here}");
+    assert!(there["unavailable"].as_str().is_some_and(|why| why.contains("no git repository")), "the seeded folder is no repository: {there}");
 }
 
 #[test]

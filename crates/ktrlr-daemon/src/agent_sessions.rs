@@ -46,6 +46,8 @@ pub struct LiveSessions {
     pub(crate) input: BTreeMap<String, sessions::input::InputBox>,
     /// Each session's checkout status by session id, as the git status thread last read it.
     pub(crate) git: BTreeMap<String, git::GitStatus>,
+    /// Each session's checkout fingerprint by session id, so `diff.changed` goes out only when it moves.
+    pub(crate) diff: BTreeMap<String, String>,
     /// Each session's pull request by session id, as the pull request thread last read it.
     pub(crate) pr: BTreeMap<String, sessions::pr::PullRequest>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
@@ -248,25 +250,42 @@ fn refresh_git_status(inner: &Arc<Inner>) {
         .filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir())
         .collect();
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
-    let read: Vec<(Session, Option<git::GitStatus>)> = tracked.into_iter().map(|s| {
-        let status = git::status(Path::new(&s.path));
+    let read: Vec<(Session, Option<(git::GitStatus, String)>)> = tracked.into_iter().map(|s| {
+        let status = git::status_with_fingerprint(Path::new(&s.path));
         (s, status)
     }).collect();
     let mut state = inner.state();
     state.live.git.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
+    state.live.diff.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
     for (listed, status) in read {
         // Re-read under the lock: a delete or recycle while git ran must not bring the session back in an event.
         let Ok(session) = state.sessions.get(&listed.id) else {
             state.live.git.remove(&listed.id);
+            state.live.diff.remove(&listed.id);
             continue;
         };
         match status {
-            Some(found) if session.path == listed.path => state.live.git.insert(session.id.clone(), found),
-            _ => state.live.git.remove(&session.id),
+            Some((found, fingerprint)) if session.path == listed.path => {
+                state.live.git.insert(session.id.clone(), found);
+                diff_changed(&mut state, &session.id, fingerprint);
+            }
+            _ => {
+                state.live.git.remove(&session.id);
+                state.live.diff.remove(&session.id);
+            }
         };
         if matches!(session.state, SessionState::Active | SessionState::Stopped) {
             publish(&mut state, &session, "session.updated");
         }
+    }
+}
+
+/// Tells clients a session's diff may have changed. The first reading after a start only sets the
+/// baseline: a client that opens a diff reads it then anyway.
+fn diff_changed(state: &mut State, session: &str, fingerprint: String) {
+    let previous = state.live.diff.insert(session.to_owned(), fingerprint.clone());
+    if previous.is_some_and(|previous| previous != fingerprint) {
+        state.hub.publish(Topic::Sessions, "diff.changed", serde_json::json!({ "machine": LOCAL, "session": session, "fingerprint": fingerprint }));
     }
 }
 
@@ -1154,6 +1173,19 @@ pub fn session_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diff_change_is_published_once_and_a_first_reading_only_sets_the_baseline() {
+        let mut state = State::new(ktrlr_tasks::TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), runs::RunStore::open_in_memory().unwrap());
+        let sub = state.hub.subscribe(Vec::new(), 16);
+        diff_changed(&mut state, "s-1", "a".into());
+        diff_changed(&mut state, "s-1", "a".into());
+        diff_changed(&mut state, "s-1", "b".into());
+        diff_changed(&mut state, "s-1", "b".into());
+        let kinds: Vec<Value> = std::iter::from_fn(|| sub.rx.try_recv().ok()).map(|line| line["params"].clone()).collect();
+        assert_eq!(kinds.len(), 1, "{kinds:?}");
+        assert_eq!((kinds[0]["type"].as_str(), kinds[0]["data"]["session"].as_str(), kinds[0]["data"]["machine"].as_str()), (Some("diff.changed"), Some("s-1"), Some("local")));
+    }
 
     #[test]
     fn an_agent_runs_in_the_login_shell_and_leaves_it_open() {
