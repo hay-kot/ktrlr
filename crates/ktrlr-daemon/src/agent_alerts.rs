@@ -1,0 +1,366 @@
+//! Agent alerts for the history: one row when an agent needs the person, finishes or stops.
+//! The daemon watches every terminal its local core lists, including other machines' terminals
+//! the core forwards, so the history is complete for code sessions, chats, path sessions and
+//! plain terminals, whether or not an app pane shows them.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use core_client::types::Terminal;
+use core_client::watch::{Change, EventKind};
+use sessions::view::SESSION_LABEL;
+use sessions::{LOCAL_MACHINE, NewNotification, NotificationTarget, machine_of};
+
+use crate::Inner;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alert {
+    NeedsYou,
+    Finished,
+    Stopped,
+}
+
+/// The app's attention rule for one status change, minus its `looking` input: the daemon cannot
+/// know what the person sees, so it records finished and stopped always and the app marks the
+/// row read when the person was looking.
+/// A status that clears while busy is an agent that ended: core clears it when the shell is back in front.
+pub(crate) fn alert(prev: Option<&str>, new: Option<&str>) -> Option<Alert> {
+    let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
+    let busy = |w: Option<&str>| matches!(w, Some("working" | "blocked" | "error"));
+    if blocked(new) && !blocked(prev) {
+        Some(Alert::NeedsYou)
+    } else if busy(prev) && new.is_some() && !busy(new) {
+        Some(Alert::Finished)
+    } else if busy(prev) && new.is_none() {
+        Some(Alert::Stopped)
+    } else {
+        None
+    }
+}
+
+/// What the daemon knows about a terminal that raised an alert.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Raised {
+    pub alert: Alert,
+    pub machine: String,
+    /// Bare on its machine.
+    pub terminal: String,
+    pub session: Option<String>,
+    /// The agent's own name, for a terminal outside any session.
+    pub agent: Option<String>,
+    pub msg: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Default)]
+struct Tracked {
+    pid: Option<u64>,
+    word: Option<String>,
+    msg: Option<String>,
+    app: Option<String>,
+    name: Option<String>,
+    title: Option<String>,
+    session: Option<String>,
+    sub_agent: bool,
+}
+
+impl Tracked {
+    fn from_record(t: &Terminal, before: Option<&Tracked>) -> Tracked {
+        let text = |key: &str| t.extra.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+        Tracked {
+            pid: t.extra.get("pid").and_then(|v| v.as_u64()),
+            word: t.status.as_ref().map(|s| s.state.clone()),
+            msg: t.status.as_ref().and_then(|s| s.msg.clone()),
+            app: t.status.as_ref().and_then(|s| s.app.clone()).filter(|a| !a.is_empty()).or_else(|| before.and_then(|b| b.app.clone())),
+            name: text("name"),
+            title: text("title"),
+            session: t.labels.get(SESSION_LABEL).filter(|s| !s.is_empty()).cloned(),
+            sub_agent: text("parent").is_some(),
+        }
+    }
+}
+
+/// Every local-core terminal's last seen status, and the alerts its changes raise.
+#[derive(Default)]
+pub(crate) struct Tracker {
+    terminals: BTreeMap<String, Tracked>,
+    /// The first snapshot is the state before the daemon looked: it is not news.
+    primed: bool,
+}
+
+impl Tracker {
+    pub(crate) fn apply(&mut self, change: &Change) -> Vec<Raised> {
+        let mut raised = Vec::new();
+        match change {
+            Change::Snapshot(terminals) => {
+                let quiet = !self.primed;
+                self.primed = true;
+                self.terminals.retain(|address, _| terminals.iter().any(|t| &t.address == address && is_live(t)));
+                for t in terminals {
+                    self.record(t, quiet, &mut raised);
+                }
+            }
+            Change::Event(event) => match &event.kind {
+                EventKind::Created(t) | EventKind::Restarted(t) => self.record(t, false, &mut raised),
+                EventKind::Labels { record: Some(t), .. } => self.record(t, false, &mut raised),
+                EventKind::Labels { labels, record: None } => {
+                    if let Some(known) = self.terminals.get_mut(&event.terminal) {
+                        known.session = labels.get(SESSION_LABEL).filter(|s| !s.is_empty()).cloned();
+                    }
+                }
+                EventKind::Status { status, .. } => {
+                    if let Some(known) = self.terminals.get_mut(&event.terminal) {
+                        let new = status.as_ref().map(|s| s.state.clone());
+                        let found = (!known.sub_agent).then(|| alert(known.word.as_deref(), new.as_deref())).flatten();
+                        known.word = new;
+                        known.msg = status.as_ref().and_then(|s| s.msg.clone());
+                        if let Some(app) = status.as_ref().and_then(|s| s.app.clone()).filter(|a| !a.is_empty()) {
+                            known.app = Some(app);
+                        }
+                        if let Some(found) = found {
+                            raised.push(raise(&event.terminal, known, found));
+                        }
+                    }
+                }
+                EventKind::Title { title } => {
+                    if let Some(known) = self.terminals.get_mut(&event.terminal) {
+                        known.title = Some(title.clone()).filter(|t| !t.is_empty());
+                    }
+                }
+                EventKind::Finished { .. } | EventKind::Removed => {
+                    self.terminals.remove(&event.terminal);
+                }
+                EventKind::Turn { .. } | EventKind::Lost | EventKind::Other { .. } | EventKind::Labels { .. } => {}
+            },
+            Change::Closed => {}
+        }
+        raised
+    }
+
+    fn record(&mut self, t: &Terminal, quiet: bool, raised: &mut Vec<Raised>) {
+        // A finished terminal's status clears with its program; that is not an agent that stopped.
+        if !is_live(t) {
+            self.terminals.remove(&t.address);
+            return;
+        }
+        let before = self.terminals.get(&t.address);
+        let mut now = Tracked::from_record(t, before);
+        // A core restart resumes terminals without a status, under a new process: not an agent that stopped.
+        let same_process = now.pid.is_some() && before.is_some_and(|b| b.pid == now.pid);
+        let prev = before.filter(|_| same_process).and_then(|b| b.word.as_deref());
+        if !quiet && !now.sub_agent {
+            if let Some(found) = alert(prev, now.word.as_deref()) {
+                raised.push(raise(&t.address, &now, found));
+            }
+        }
+        // Core hands back a record without the program's name between reports.
+        if now.app.is_none() {
+            now.app = before.and_then(|b| b.app.clone());
+        }
+        self.terminals.insert(t.address.clone(), now);
+    }
+}
+
+fn is_live(t: &Terminal) -> bool {
+    t.state.is_empty() || t.state == "live"
+}
+
+fn raise(address: &str, t: &Tracked, alert: Alert) -> Raised {
+    let machine = machine_of(address).to_owned();
+    let terminal = address.split_once('/').map_or(address, |(_, bare)| bare).to_owned();
+    Raised { alert, machine, terminal, session: t.session.clone(), agent: t.name.clone().or_else(|| t.app.clone()), msg: t.msg.clone(), title: t.title.clone() }
+}
+
+/// The agent's title without the status glyph it puts first ("✳ Fix the build").
+fn clean(text: &str) -> String {
+    text.trim_start_matches(|c: char| !c.is_alphanumeric() && !"([{\"'`~/".contains(c)).trim().to_owned()
+}
+
+/// The history row for an alert. `session_name` is the session's name when the daemon knows it.
+pub(crate) fn notification(raised: &Raised, session_name: Option<&str>) -> NewNotification {
+    let name = session_name.or(raised.agent.as_deref()).filter(|n| !n.is_empty()).unwrap_or("An agent");
+    let target = NotificationTarget { session: raised.session.clone(), terminal: Some(raised.terminal.clone()), task: None };
+    let (mut row, detail) = match raised.alert {
+        Alert::NeedsYou => (NewNotification::needs_you(&raised.machine, name, target), &raised.msg),
+        Alert::Finished => (NewNotification::finished(&raised.machine, name, target), &raised.title),
+        Alert::Stopped => (NewNotification::stopped(&raised.machine, name, target), &raised.title),
+    };
+    row.body = detail.as_deref().map(clean).filter(|b| !b.is_empty());
+    row
+}
+
+pub(crate) fn start(inner: &Arc<Inner>) {
+    let inner = Arc::clone(inner);
+    let spawned = std::thread::Builder::new().name("ktrl-agent-alerts".into()).spawn(move || watch(&inner));
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the agent alert watcher");
+    }
+}
+
+fn watch(inner: &Arc<Inner>) {
+    let mut backoff = Duration::from_secs(1);
+    // Kept across streams: a status change while core was unreachable shows in the next snapshot.
+    let mut tracker = Tracker::default();
+    while !inner.stopping.load(Ordering::SeqCst) {
+        match inner.terminals.watch() {
+            Ok(mut stream) => {
+                backoff = Duration::from_secs(1);
+                loop {
+                    let changes = stream.next();
+                    let raised: Vec<Raised> = changes.iter().flat_map(|c| tracker.apply(c)).collect();
+                    record(inner, &raised);
+                    if changes.iter().any(|c| matches!(c, Change::Closed)) {
+                        break;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("cannot watch herdr-core terminals for agent alerts: {}", e.message),
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+fn record(inner: &Arc<Inner>, raised: &[Raised]) {
+    if raised.is_empty() {
+        return;
+    }
+    let mut state = inner.state();
+    for found in raised {
+        // Another machine's session ids are not in this store; its rows fall back to the agent's name.
+        let name = (found.machine == LOCAL_MACHINE)
+            .then(|| found.session.as_deref().and_then(|id| state.sessions.get(id).ok()))
+            .flatten()
+            .map(|s| s.name);
+        if let Err(e) = crate::notifications::append(&mut state, &notification(found, name.as_deref())) {
+            tracing::error!(error = %e.message, "cannot record an agent alert");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_client::types::Status;
+    use core_client::watch::Event;
+    use serde_json::json;
+
+    fn status(state: &str) -> Option<Status> {
+        Some(Status { state: state.into(), ..Status::default() })
+    }
+
+    fn terminal(address: &str, pid: u64, word: Option<&str>) -> Terminal {
+        let mut t = Terminal { address: address.into(), state: "live".into(), status: word.and_then(status), ..Terminal::default() };
+        t.extra.insert("pid".into(), json!(pid));
+        t
+    }
+
+    fn report(address: &str, word: Option<&str>) -> Change {
+        Change::Event(Event { seq: 0, terminal: address.into(), kind: EventKind::Status { status: word.and_then(status), records: BTreeMap::new(), reported: true, status_ms: None } })
+    }
+
+    fn event(address: &str, kind: EventKind) -> Change {
+        Change::Event(Event { seq: 0, terminal: address.into(), kind })
+    }
+
+    fn primed(terminals: Vec<Terminal>) -> Tracker {
+        let mut tracker = Tracker::default();
+        assert!(tracker.apply(&Change::Snapshot(terminals)).is_empty(), "the first snapshot is not news");
+        tracker
+    }
+
+    fn kinds(raised: &[Raised]) -> Vec<Alert> {
+        raised.iter().map(|r| r.alert).collect()
+    }
+
+    #[test]
+    fn the_rule_covers_each_transition() {
+        assert_eq!(alert(Some("working"), Some("blocked")), Some(Alert::NeedsYou));
+        assert_eq!(alert(None, Some("error")), Some(Alert::NeedsYou));
+        assert_eq!(alert(Some("idle"), Some("blocked")), Some(Alert::NeedsYou));
+        assert_eq!(alert(Some("blocked"), Some("error")), None);
+        assert_eq!(alert(Some("working"), Some("idle")), Some(Alert::Finished));
+        assert_eq!(alert(Some("blocked"), Some("done")), Some(Alert::Finished));
+        assert_eq!(alert(Some("working"), Some("working")), None);
+        assert_eq!(alert(Some("working"), None), Some(Alert::Stopped));
+        assert_eq!(alert(Some("idle"), None), None);
+        assert_eq!(alert(None, Some("idle")), None);
+        assert_eq!(alert(Some("idle"), Some("working")), None);
+    }
+
+    #[test]
+    fn a_status_sequence_raises_needs_you_then_finished() {
+        let mut tracker = primed(vec![terminal("t1", 10, Some("idle"))]);
+        assert!(tracker.apply(&report("t1", Some("working"))).is_empty());
+        assert_eq!(kinds(&tracker.apply(&report("t1", Some("blocked")))), [Alert::NeedsYou]);
+        assert!(tracker.apply(&report("t1", Some("blocked"))).is_empty(), "a repeated report makes no row");
+        assert_eq!(kinds(&tracker.apply(&report("t1", Some("idle")))), [Alert::Finished]);
+        assert!(tracker.apply(&report("t1", Some("idle"))).is_empty());
+    }
+
+    #[test]
+    fn a_status_that_clears_while_busy_is_stopped() {
+        let mut tracker = primed(vec![terminal("t1", 10, Some("working"))]);
+        assert_eq!(kinds(&tracker.apply(&report("t1", None))), [Alert::Stopped]);
+        assert!(tracker.apply(&report("t1", None)).is_empty());
+    }
+
+    #[test]
+    fn a_new_process_has_no_previous_status() {
+        let mut tracker = primed(vec![terminal("t1", 10, Some("working"))]);
+        let restarted = tracker.apply(&Change::Snapshot(vec![terminal("t1", 11, None)]));
+        assert!(restarted.is_empty(), "a core restart resumes terminals without status");
+        let resumed = tracker.apply(&event("t1", EventKind::Restarted(terminal("t1", 12, None))));
+        assert!(resumed.is_empty());
+        let same = tracker.apply(&Change::Snapshot(vec![terminal("t1", 12, Some("blocked"))]));
+        assert_eq!(kinds(&same), [Alert::NeedsYou]);
+    }
+
+    #[test]
+    fn a_later_snapshot_with_the_same_process_compares_to_the_last_status() {
+        let mut tracker = primed(vec![terminal("t1", 10, Some("working"))]);
+        assert_eq!(kinds(&tracker.apply(&Change::Snapshot(vec![terminal("t1", 10, Some("idle"))]))), [Alert::Finished]);
+    }
+
+    #[test]
+    fn removed_and_finished_terminals_make_no_row() {
+        let mut tracker = primed(vec![terminal("t1", 10, Some("working")), terminal("t2", 20, Some("working"))]);
+        assert!(tracker.apply(&event("t1", EventKind::Removed)).is_empty());
+        assert!(tracker.apply(&event("t2", EventKind::Finished { exit_code: Some(0), reason: None })).is_empty());
+        assert!(tracker.apply(&report("t1", None)).is_empty(), "a removed terminal is forgotten");
+        assert!(tracker.apply(&Change::Snapshot(vec![])).is_empty());
+    }
+
+    #[test]
+    fn sub_agents_make_no_row() {
+        let mut child = terminal("t2", 20, Some("working"));
+        child.extra.insert("parent".into(), json!("t1"));
+        let mut tracker = primed(vec![child]);
+        assert!(tracker.apply(&report("t2", Some("blocked"))).is_empty());
+        assert!(tracker.apply(&report("t2", Some("idle"))).is_empty());
+    }
+
+    #[test]
+    fn a_forwarded_terminal_names_its_machine_and_a_bare_id() {
+        let mut tracker = primed(vec![terminal("box/t7", 10, Some("working"))]);
+        let raised = tracker.apply(&report("box/t7", Some("blocked")));
+        assert_eq!((raised[0].machine.as_str(), raised[0].terminal.as_str()), ("box", "t7"));
+        let local = primed(vec![terminal("t7", 10, Some("working"))]).apply(&report("t7", Some("blocked")));
+        assert_eq!((local[0].machine.as_str(), local[0].terminal.as_str()), ("local", "t7"));
+    }
+
+    #[test]
+    fn a_row_names_the_session_else_the_agent_and_carries_the_message() {
+        let mut t = terminal("t1", 10, Some("working"));
+        t.labels.insert(SESSION_LABEL.into(), "s-1".into());
+        let mut tracker = primed(vec![t]);
+        let blocked = Some(Status { state: "blocked".into(), app: Some("claude".into()), msg: Some("approve rm".into()), ..Status::default() });
+        let raised = tracker.apply(&Change::Event(Event { seq: 0, terminal: "t1".into(), kind: EventKind::Status { status: blocked, records: BTreeMap::new(), reported: true, status_ms: None } }));
+        let named = notification(&raised[0], Some("fix-menu"));
+        assert_eq!((named.title.as_str(), named.body.as_deref(), named.target.session.as_deref(), named.target.terminal.as_deref()), ("fix-menu needs you", Some("approve rm"), Some("s-1"), Some("t1")));
+        let unnamed = notification(&raised[0], None);
+        assert_eq!(unnamed.title, "claude needs you");
+    }
+}

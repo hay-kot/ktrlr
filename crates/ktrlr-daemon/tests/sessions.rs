@@ -49,10 +49,17 @@ enum Setup {
     Hold,
 }
 
-/// A core in memory. `watch` hands out one stream that the test feeds.
+/// Every watcher of the fake gets each change the test sends, and the ones sent before it started.
+#[derive(Default)]
+struct Feed {
+    history: Vec<Vec<Change>>,
+    watchers: Vec<Sender<Vec<Change>>>,
+}
+
+/// A core in memory. `watch` hands out a stream that the test feeds.
 struct Fake {
     core: Mutex<Core>,
-    stream: Mutex<Option<Receiver<Vec<Change>>>>,
+    feed: Arc<Mutex<Feed>>,
     /// While set, starting a terminal waits: a session create stays in its last step.
     hold: AtomicBool,
     setup: Mutex<Setup>,
@@ -70,8 +77,17 @@ impl ChangeStream for Stream {
 
 impl Fake {
     fn new() -> (Arc<Fake>, Sender<Vec<Change>>) {
-        let (tx, rx) = channel();
-        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)), hold: AtomicBool::new(false), setup: Mutex::default(), echo: Mutex::new(tx.clone()) }), tx)
+        let (tx, rx) = channel::<Vec<Change>>();
+        let feed = Arc::new(Mutex::new(Feed::default()));
+        let fan = Arc::clone(&feed);
+        std::thread::spawn(move || {
+            while let Ok(changes) = rx.recv() {
+                let mut feed = fan.lock().unwrap();
+                feed.watchers.retain(|w| w.send(changes.clone()).is_ok());
+                feed.history.push(changes);
+            }
+        });
+        (Arc::new(Fake { core: Mutex::default(), feed, hold: AtomicBool::new(false), setup: Mutex::default(), echo: Mutex::new(tx.clone()) }), tx)
     }
 
     fn terminals(&self) -> Vec<Terminal> {
@@ -176,10 +192,13 @@ impl Terminals for Fake {
     }
 
     fn watch(&self) -> Result<Box<dyn ChangeStream>, RpcError> {
-        match self.stream.lock().unwrap().take() {
-            Some(rx) => Ok(Box::new(Stream(rx))),
-            None => Err(RpcError::new(ErrorKind::Unavailable, "watched once")),
+        let (tx, rx) = channel();
+        let mut feed = self.feed.lock().unwrap();
+        for changes in &feed.history {
+            tx.send(changes.clone()).ok();
         }
+        feed.watchers.push(tx);
+        Ok(Box::new(Stream(rx)))
     }
 }
 
@@ -3800,6 +3819,49 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
 
     std::fs::write(h.paths.data_home.join("tea.yml"), "logins: []\n").unwrap();
     sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
+}
+
+fn agent_report(h: &Harness, address: &str, state: &str, msg: Option<&str>) {
+    let status = Status { state: state.into(), app: Some("claude".into()), msg: msg.map(str::to_owned), ..Status::default() };
+    h.changes.send(vec![Change::Event(Event { seq: 0, terminal: address.to_owned(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })]).unwrap();
+}
+
+#[test]
+fn every_terminals_agent_alerts_reach_the_history_even_with_no_session() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["notifications"]})).unwrap();
+    let plain = add_terminal(&h, &["claude"], &[]);
+    let gone = add_terminal(&h, &["claude"], &[]);
+    let sentinel = add_terminal(&h, &["claude"], &[]);
+    let with_pid = |mut t: Terminal, pid: u64| {
+        t.extra.insert("pid".into(), json!(pid));
+        t
+    };
+    let mut listed = h.fake.terminals();
+    for (i, t) in listed.iter_mut().enumerate() {
+        *t = with_pid(t.clone(), 100 + i as u64);
+    }
+    h.changes.send(vec![Change::Snapshot(listed)]).unwrap();
+
+    agent_report(&h, &plain, "working", None);
+    agent_report(&h, &gone, "working", None);
+    agent_report(&h, &plain, "blocked", Some("approve rm"));
+    let appended = sub.event_until(|kind, _| kind == "notification");
+    assert_eq!(appended, json!({"machine": "local", "op": "appended", "ids": [1]}));
+    agent_report(&h, &plain, "idle", None);
+    sub.event_until(|kind, _| kind == "notification");
+
+    h.changes.send(vec![Change::Event(Event { seq: 0, terminal: gone.clone(), kind: EventKind::Removed })]).unwrap();
+    agent_report(&h, &gone, "blocked", None);
+    agent_report(&h, &sentinel, "working", None);
+    agent_report(&h, &sentinel, "blocked", None);
+    sub.event_until(|kind, _| kind == "notification");
+
+    let rows = conn.call("notification.list", json!({})).unwrap();
+    let rows: Vec<(&str, &str, &str, Option<&str>)> = rows["notifications"].as_array().unwrap().iter().rev().map(|n| (n["event"].as_str().unwrap(), n["title"].as_str().unwrap(), n["terminal"].as_str().unwrap(), n["body"].as_str())).collect();
+    assert_eq!(rows, vec![("needs_you", "claude needs you", plain.as_str(), Some("approve rm")), ("finished", "claude finished", plain.as_str(), None), ("needs_you", "claude needs you", sentinel.as_str(), None)]);
 }
 
 #[test]

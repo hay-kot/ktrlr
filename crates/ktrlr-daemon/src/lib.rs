@@ -2,6 +2,7 @@
 //! talk JSON-RPC over a Unix socket (`ktrlr-proto`); every op is declared in
 //! `ktrlr-ops` and bound to a handler here.
 
+mod agent_alerts;
 mod agent_sessions;
 mod agent_wiring;
 mod agents;
@@ -271,6 +272,7 @@ impl Daemon {
         // follow a phone's change with no session open.
         agent_sessions::ensure_watching(&inner);
         pins::start_migration(&inner);
+        agent_alerts::start(&inner);
         Ok(Daemon { inner })
     }
 
