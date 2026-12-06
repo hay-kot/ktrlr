@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.77] - 2026-12-06
+
+### Features
+
+- Markdown documents in the Drive reader show their relative images, also for documents on another machine. Images in a Drive project must stay inside that project.
+- A page opened from a ktrlr://file link shows the images and other files beside it, also on a remote machine.
+- A file opened from a ktrlr://file link reads itself again when the file changes on its machine, so an agent's edits show while you read.
+
 ## [0.1.76] - 2026-12-06
 
 ### Features
