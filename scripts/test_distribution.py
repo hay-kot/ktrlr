@@ -58,7 +58,7 @@ class DistributionTests(unittest.TestCase):
                 self.stub("sysctl", f'[ "$2" = "{key}" ] && echo 1')
                 self.stub("curl", '''while [ "$#" -gt 0 ]; do
   if [ "$1" = -o ]; then
-    printf '%s' '{"version":"test","macos-aarch64":{"url":"test","sha256":"test"}}' > "$2"
+    printf '%s' '{"version":"test","targets":{"macos-aarch64":{"url":"test","sha256":"test"}}}' > "$2"
     exit 0
   fi
   shift
@@ -137,7 +137,10 @@ printf 'dev PATH added' >> "$3"''')
             tar.add(source, arcname="ktrlr")
         sha = hashlib.sha256(archive.read_bytes()).hexdigest()
         manifest = self.bin / "manifest.json"
-        manifest.write_text('{"version":"1.0.0","targets":{"linux-x86_64":{"url":"release","sha256":"%s"}}}' % sha)
+        # As release-platforms.yml writes it: "ktrl" after "targets", with the same platform names.
+        manifest.write_text('{"version":"1.0.0","targets":{"linux-aarch64":{"url":"other","sha256":"x"},'
+                            '"linux-x86_64":{"url":"release","sha256":"%s"}},'
+                            '"ktrl":{"linux-x86_64":{"url":"ktrl-linux-x86_64","sha256":"y"}}}' % sha)
         self.stub("curl", f'''url=; out=; prev=
 for a; do
   if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi

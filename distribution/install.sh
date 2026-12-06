@@ -53,7 +53,10 @@ trap 'rm -rf "$tmp"' EXIT
 
 curl -fsSL "$releases/latest/download/latest.json" -o "$tmp/latest.json" || fail "cannot reach $releases"
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
-entry=$(tr -d '\n ' < "$tmp/latest.json" | sed -n "s/.*\"$target\":{\([^}]*\)}.*/\1/p")
+# Only "targets": "ktrl" names the same platforms, for the bare daemon. Its
+# entries are flat, so the first "}}" closes "targets".
+targets=$(tr -d '\n ' < "$tmp/latest.json" | sed -n 's/.*"targets":{//p' | sed 's/}}.*/}/')
+entry=$(printf '%s' "$targets" | sed -n "s/.*\"$target\":{\([^}]*\)}.*/\1/p")
 url=$(printf '%s' "$entry" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
 want=$(printf '%s' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')
 version=$(tr -d '\n ' < "$tmp/latest.json" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p')
