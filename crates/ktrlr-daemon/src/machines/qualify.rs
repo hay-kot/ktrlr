@@ -384,7 +384,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "drive.list" | "drive.read" | "drive.file" => drive_project_id(machine, reply, "project"),
+        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" => drive_project_id(machine, reply, "project"),
         "drive.show" => {
             qualify_field(machine, reply, "session");
             drive_project_id(machine, reply, "project");
@@ -604,6 +604,22 @@ mod tests {
         let mut root = json!({"machine": "local", "project": null, "paths": ["*"]});
         event_data("box", "drive.changed", &mut root);
         assert_eq!(root, json!({"machine": "box", "project": null, "paths": ["*"]}));
+    }
+
+    #[test]
+    fn a_drive_move_reply_and_event_name_the_machine_and_keep_the_moves() {
+        let mut answer = json!({"project": "local/drive/shared", "from": "a.md", "to": "b/a.md", "kind": "markdown", "moved": true});
+        reply("box", "drive.move", &mut answer);
+        assert_eq!(answer, json!({"project": "box/drive/shared", "from": "a.md", "to": "b/a.md", "kind": "markdown", "moved": true}));
+        for method in ["drive.mkdir", "drive.delete"] {
+            let mut answer = json!({"project": "local/drive/hay-kot/ktrlr", "path": "plans"});
+            reply("box", method, &mut answer);
+            assert_eq!(answer["project"], "box/drive/hay-kot/ktrlr", "{method}");
+        }
+
+        let mut event = json!({"machine": "local", "project": "local/drive/shared", "paths": ["a.md", "b/a.md"], "moves": [{"from": "a.md", "to": "b/a.md"}]});
+        event_data("box", "drive.changed", &mut event);
+        assert_eq!(event, json!({"machine": "box", "project": "box/drive/shared", "paths": ["a.md", "b/a.md"], "moves": [{"from": "a.md", "to": "b/a.md"}]}));
     }
 
     #[test]

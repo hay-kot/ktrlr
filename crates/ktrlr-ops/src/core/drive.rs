@@ -3,6 +3,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::machines::MachineStatus;
+use crate::core::tasks::is_false;
+use ktrlr_proto::{ErrorKind, RpcError};
+
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "drive";
@@ -38,6 +41,9 @@ pub struct DriveProject {
     pub name: String,
     /// Markdown and HTML files in the project, at any depth.
     pub documents: u32,
+    /// The project folder's absolute path on its own machine, as that machine's OS writes it. Read it to show a path or to hand it to an agent of that machine; another machine cannot open it. Absent from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -62,6 +68,7 @@ impl Op for DriveProjects {
                    Folders that start with a dot and node_modules are not listed. \
                    Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. \
                    documents counts the Markdown and HTML files in it. \
+                   root is the project folder's absolute path on its own machine. \
                    machines says which machines answered.",
     };
     type In = DriveProjectsIn;
@@ -213,4 +220,159 @@ impl Op for DriveFile {
     };
     type In = DriveFileIn;
     type Out = DriveFileOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveMkdirIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The folder to make, relative to the project, with `/` between names. `a/b` makes both.
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for DriveMkdirIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.path.trim().trim_matches('/').is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "path is empty").hint("name the folder to make, relative to the project"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveMkdirOut {
+    /// As given.
+    pub project: String,
+    /// The folder asked for.
+    pub path: String,
+    /// Each folder made, shallowest first.
+    pub created: Vec<String>,
+}
+
+pub struct DriveMkdir;
+
+impl Op for DriveMkdir {
+    const SPEC: Spec = Spec {
+        name: "drive.mkdir",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Make a folder in a Drive project",
+        guidance: "Make the folder at path, and every missing folder above it. The project folder itself is never made: a project that does not exist is not_found. \
+                   A path that already exists, as a file or a folder, is invalid, and so is an empty, absolute, `..`, dot or hidden (node_modules) segment, a `\\` and a segment that is a file. A symlink on the way is invalid. \
+                   created lists each folder made. project is the id drive.projects gave, which names the machine; the call runs on that machine. \
+                   It sends drive.changed.",
+    };
+    type In = DriveMkdirIn;
+    type Out = DriveMkdirOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveMoveIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The folder or document to move, relative to the project. Not the project folder.
+    #[arg(index = 2)]
+    pub path: String,
+    /// The item's new path in the same project, including its name.
+    #[arg(index = 3)]
+    pub to: String,
+    /// A rename only: `to` must be in the item's own folder, and its last part is one plain name with no slash and no leading dot.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub rename: bool,
+}
+
+impl Validate for DriveMoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.path.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "the project folder cannot be renamed or moved").hint("name the item to move, relative to the project"));
+        }
+        if self.to.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "to is empty").hint("give the item's new path, including its name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveMoveOut {
+    /// As given.
+    pub project: String,
+    pub from: String,
+    /// The final path. A document's extension may have been added.
+    pub to: String,
+    pub kind: EntryKind,
+    /// False when `to` is the item's own path: nothing was written and no event was sent.
+    pub moved: bool,
+}
+
+pub struct DriveMove;
+
+impl Op for DriveMove {
+    const SPEC: Spec = Spec {
+        name: "drive.move",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Move or rename a folder or document of a Drive project",
+        guidance: "Move the item at path to `to`, a path in the same project that includes the item's name. A move keeps the name and changes the folder; a rename gives a new name in the same folder; both at once is allowed. \
+                   --rename limits `to` to the item's own folder and one plain name. A move across projects or machines cannot be asked for. \
+                   A document keeps its kind: a name without the document's extension gets it added (b to b.md), and a name that ends in the other document extension (.html on a .md) is invalid. A file of another kind cannot be renamed to a .md or .html name. \
+                   Invalid: an empty path, a target that already exists, a folder moved into itself, a destination folder that is a file, and any hidden, dot or `..` segment. A missing source is not_found. Missing destination folders are made. \
+                   `to` equal to path is a no-op with moved false. project is the id drive.projects gave, which names the machine; the call runs on that machine. \
+                   It sends drive.changed with moves.",
+    };
+    type In = DriveMoveIn;
+    type Out = DriveMoveOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveDeleteIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The folder or document to delete, relative to the project. Not the project folder.
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for DriveDeleteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.path.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "the project folder cannot be deleted").hint("name the item to delete, relative to the project"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveDeleteOut {
+    /// As given.
+    pub project: String,
+    pub path: String,
+    /// What was removed.
+    pub kind: EntryKind,
+}
+
+pub struct DriveDelete;
+
+impl Op for DriveDelete {
+    const SPEC: Spec = Spec {
+        name: "drive.delete",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Delete a document or an empty folder of a Drive project",
+        guidance: "Destructive: the delete is permanent, with no trash and no undo. \
+                   A document is removed. A folder must be empty, and a lone .DS_Store counts as empty; a folder that holds a file, a symlink or another hidden entry is invalid, so move or delete what is in it first. \
+                   The project folder cannot be deleted. A missing item is not_found. \
+                   project is the id drive.projects gave, which names the machine; the call runs on that machine. \
+                   It sends drive.changed.",
+    };
+    type In = DriveDeleteIn;
+    type Out = DriveDeleteOut;
 }

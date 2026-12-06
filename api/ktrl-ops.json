@@ -242,6 +242,67 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Destructive: the delete is permanent, with no trash and no undo. A document is removed. A folder must be empty, and a lone .DS_Store counts as empty; a folder that holds a file, a symlink or another hidden entry is invalid, so move or delete what is in it first. The project folder cannot be deleted. A missing item is not_found. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The folder or document to delete, relative to the project. Not the project folder.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "DriveDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.delete",
+      "output_schema": {
+        "$defs": {
+          "EntryKind": {
+            "enum": [
+              "dir",
+              "markdown",
+              "html",
+              "other"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/EntryKind",
+            "description": "What was removed."
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "description": "As given.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "kind"
+        ],
+        "title": "DriveDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete a document or an empty folder of a Drive project",
+      "toolset": "drive"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the file's bytes as base64 and a MIME type from its extension. A file over 8 MiB is too large. The path is relative to the project; a path that leaves it, goes through a symlink or names a hidden folder or file is invalid. drive.read is the call for a document's text; this one is for images, styles and other files a document uses. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
@@ -397,8 +458,141 @@
       "toolset": "drive"
     },
     {
+      "effect": "write",
+      "guidance": "Make the folder at path, and every missing folder above it. The project folder itself is never made: a project that does not exist is not_found. A path that already exists, as a file or a folder, is invalid, and so is an empty, absolute, `..`, dot or hidden (node_modules) segment, a `\\` and a segment that is a file. A symlink on the way is invalid. created lists each folder made. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The folder to make, relative to the project, with `/` between names. `a/b` makes both.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "DriveMkdirIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.mkdir",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "created": {
+            "description": "Each folder made, shallowest first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "The folder asked for.",
+            "type": "string"
+          },
+          "project": {
+            "description": "As given.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "created"
+        ],
+        "title": "DriveMkdirOut",
+        "type": "object"
+      },
+      "summary": "Make a folder in a Drive project",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
+      "guidance": "Move the item at path to `to`, a path in the same project that includes the item's name. A move keeps the name and changes the folder; a rename gives a new name in the same folder; both at once is allowed. --rename limits `to` to the item's own folder and one plain name. A move across projects or machines cannot be asked for. A document keeps its kind: a name without the document's extension gets it added (b to b.md), and a name that ends in the other document extension (.html on a .md) is invalid. A file of another kind cannot be renamed to a .md or .html name. Invalid: an empty path, a target that already exists, a folder moved into itself, a destination folder that is a file, and any hidden, dot or `..` segment. A missing source is not_found. Missing destination folders are made. `to` equal to path is a no-op with moved false. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed with moves.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The folder or document to move, relative to the project. Not the project folder.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "rename": {
+            "description": "A rename only: `to` must be in the item's own folder, and its last part is one plain name with no slash and no leading dot.",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "The item's new path in the same project, including its name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "to"
+        ],
+        "title": "DriveMoveIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.move",
+      "output_schema": {
+        "$defs": {
+          "EntryKind": {
+            "enum": [
+              "dir",
+              "markdown",
+              "html",
+              "other"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/EntryKind"
+          },
+          "moved": {
+            "description": "False when `to` is the item's own path: nothing was written and no event was sent.",
+            "type": "boolean"
+          },
+          "project": {
+            "description": "As given.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The final path. A document's extension may have been added.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "from",
+          "to",
+          "kind",
+          "moved"
+        ],
+        "title": "DriveMoveOut",
+        "type": "object"
+      },
+      "summary": "Move or rename a folder or document of a Drive project",
+      "toolset": "drive"
+    },
+    {
       "effect": "read",
-      "guidance": "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, workspaces/<name> and <owner>/<repo>. Folders that start with a dot and node_modules are not listed. Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. documents counts the Markdown and HTML files in it. machines says which machines answered.",
+      "guidance": "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, workspaces/<name> and <owner>/<repo>. Folders that start with a dot and node_modules are not listed. Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. documents counts the Markdown and HTML files in it. root is the project folder's absolute path on its own machine. machines says which machines answered.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -438,6 +632,13 @@
               "name": {
                 "description": "`owner/repo` for a repo, the folder name for a workspace, `shared` for shared.",
                 "type": "string"
+              },
+              "root": {
+                "description": "The project folder's absolute path on its own machine, as that machine's OS writes it. Read it to show a path or to hand it to an agent of that machine; another machine cannot open it. Absent from a daemon that predates it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [

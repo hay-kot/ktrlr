@@ -2561,8 +2561,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - `ktrl drive projects [--machine box]` lists the Drive projects of every
   machine: `shared`, `workspaces/<name>` and `<owner>/<repo>` folders under the
   machine's Drive root, each with its `id` (`<machine>/drive/<project>`, for
-  example `local/drive/hay-kot/ktrlr`), `kind`, `name` and `documents` (the
-  Markdown and HTML files in it). `ktrl drive list <id>` prints every folder and
+  example `local/drive/hay-kot/ktrlr`), `kind`, `name`, `documents` (the
+  Markdown and HTML files in it) and `root` (the project folder's absolute path
+  on its own machine: show it or hand it to an agent of that machine, never
+  open it from another machine). `ktrl drive list <id>` prints every folder and
   file of a project with its `path`, `kind`, `title`, `modified` and `size`.
   `ktrl drive read <id> <path>` prints one document: `title`, `front_matter`
   (the YAML block at the top, as JSON), `body` and `modified`.
@@ -2576,7 +2578,21 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `not_found`. The `drive` events topic sends `drive.changed` with `machine`,
   `project` and the changed `paths` when documents change on disk; `project` is
   null when the project list can have changed, and `paths` is `["*"]` when the
-  whole project should be read again.
+  whole project should be read again. A `ktrl drive move` also sends `moves`,
+  a list of `{from, to}` project-relative paths of the item moved (a moved
+  folder is one entry; its contents follow by prefix), so a viewer can tell a
+  rename from a delete and a create.
+  `ktrl drive mkdir <id> <path>` makes a folder and every missing folder above
+  it (`created` lists them). `ktrl drive move <id> <path> <to>` moves or renames
+  a folder or document inside its project: `to` is the new path including the
+  name, `--rename` limits it to the item's own folder and one plain name, a
+  document keeps its kind (`b` becomes `b.md`; a `.html` name on a `.md` is
+  refused), and a `to` equal to `path` answers `moved: false` and sends no
+  event. `ktrl drive delete <id> <path>` removes a document or an empty folder
+  (a lone `.DS_Store` counts as empty) for good: there is no trash. All three
+  go to the machine the id names, answer with the id as given, refuse the
+  project folder, hidden or dot names and symlinks as `invalid`, also refuse
+  an existing target as `invalid`, and take an `op_id` so a retry runs once.
   `ktrl drive show <path> [--session <id>] [--project <id>]` opens a document
   beside a session: every running ktrlr app connected to the session's machine
   adds it as a background Drive tab in that session, marked unseen. `--session`

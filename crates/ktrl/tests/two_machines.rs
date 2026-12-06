@@ -1680,6 +1680,88 @@ fn two_machines_drive_file() {
     assert_eq!(bare.status.code(), Some(2), "a bare project names no machine: {}", stderr(&bare));
 }
 
+/// The project's folder on each machine's disk, to check a write landed on one machine only.
+fn drive_disks(machines: &Machines) -> (impl Fn(&str) -> std::path::PathBuf + '_, impl Fn(&str) -> std::path::PathBuf + '_) {
+    (move |rel: &str| machines.remote.path(&format!("data/drive/hay-kot/ktrlr/{rel}")), move |rel: &str| machines.local.path(&format!("data/drive/hay-kot/ktrlr/{rel}")))
+}
+
+#[test]
+fn two_machines_drive_mkdir() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let (remote_disk, local_disk) = drive_disks(&machines);
+
+    let made = local.json(&["drive", "mkdir", "box/drive/hay-kot/ktrlr", "archive/old"]);
+    assert_eq!(made, json!({"project": "box/drive/hay-kot/ktrlr", "path": "archive/old", "created": ["archive", "archive/old"]}));
+    assert!(remote_disk("archive/old").is_dir() && !local_disk("archive").exists(), "the folder is made on the box only");
+    let exists = local.run(&["drive", "mkdir", "box/drive/hay-kot/ktrlr", "archive"]);
+    assert_eq!(exists.status.code(), Some(2), "{}", stderr(&exists));
+    assert!(stderr(&exists).contains("already exists in hay-kot/ktrlr") && !stderr(&exists).contains("local/drive"), "{}", stderr(&exists));
+
+    let here = local.json(&["drive", "mkdir", "local/drive/shared", "mine"]);
+    assert_eq!(here["project"], "local/drive/shared", "{here}");
+    assert!(local.path("data/drive/shared/mine").is_dir() && !machines.remote.path("data/drive/shared/mine").exists());
+    let bare = local.run(&["drive", "mkdir", "shared", "x"]);
+    assert_eq!(bare.status.code(), Some(2), "a bare project names no machine: {}", stderr(&bare));
+}
+
+#[test]
+fn two_machines_drive_move() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let (mut events, _) = subscribe_to(local, &["drive"]);
+    let (remote_disk, local_disk) = drive_disks(&machines);
+
+    let moved = local.json(&["drive", "move", "box/drive/hay-kot/ktrlr", "plans/drive.md", "archive/old/drive.md"]);
+    assert_eq!(moved, json!({"project": "box/drive/hay-kot/ktrlr", "from": "plans/drive.md", "to": "archive/old/drive.md", "kind": "markdown", "moved": true}));
+    assert!(remote_disk("archive/old/drive.md").is_file() && !remote_disk("plans/drive.md").exists());
+    assert!(!local_disk("archive").exists(), "the local disk is untouched");
+    let event = events
+        .next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "drive.changed" && line["params"]["data"].get("moves").is_some())
+        .expect("a drive.changed with moves from box");
+    assert_eq!(event["params"]["machine"], REMOTE, "{event}");
+    assert_eq!(event["params"]["data"], json!({"machine": REMOTE, "project": "box/drive/hay-kot/ktrlr", "paths": ["plans/drive.md", "archive/old/drive.md"], "moves": [{"from": "plans/drive.md", "to": "archive/old/drive.md"}]}), "{event}");
+
+    let renamed = local.json(&["drive", "move", "box/drive/hay-kot/ktrlr", "archive/old/drive.md", "archive/old/renamed", "--rename"]);
+    assert_eq!(renamed["to"], "archive/old/renamed.md", "{renamed}");
+    let gone = local.run(&["drive", "move", "box/drive/hay-kot/ktrlr", "plans/drive.md", "x.md"]);
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+    assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
+}
+
+#[test]
+fn two_machines_drive_delete() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let (remote_disk, local_disk) = drive_disks(&machines);
+
+    local.json(&["drive", "mkdir", "box/drive/hay-kot/ktrlr", "archive/old"]);
+    let refused = local.run(&["drive", "delete", "box/drive/hay-kot/ktrlr", "archive"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("is not empty"), "{}", stderr(&refused));
+
+    let deleted = local.json(&["drive", "delete", "box/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert_eq!(deleted, json!({"project": "box/drive/hay-kot/ktrlr", "path": "plans/drive.md", "kind": "markdown"}));
+    assert!(!remote_disk("plans/drive.md").exists());
+    assert!(!local_disk("plans").exists() && !local_disk("archive").exists(), "the local disk is untouched");
+    let gone = local.run(&["drive", "delete", "box/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+    assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
+    let unknown = local.run(&["drive", "delete", "nowhere/drive/shared", "notes.md"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn a_drive_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
+    let machines = drive_machines();
+    assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    machines.local.wait_for_link(REMOTE, "offline");
+
+    let output = machines.local.run(&["drive", "mkdir", "box/drive/shared", "nope"]);
+    assert_eq!(output.status.code(), Some(5), "unavailable: {}", stderr(&output));
+    assert!(stderr(&output).contains("box is offline; nothing changed"), "{}", stderr(&output));
+}
+
 #[test]
 fn two_machines_drive_show() {
     let machines = drive_machines();

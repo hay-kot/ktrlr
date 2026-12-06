@@ -18,7 +18,7 @@ use crate::{Caller, Inner};
 pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
     match method {
         "drive.projects" => projects(inner, caller, params),
-        "drive.list" | "drive.read" | "drive.file" => by_project(inner, method, params),
+        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" => by_project(inner, method, params),
         _ => Routed::Here(params),
     }
 }

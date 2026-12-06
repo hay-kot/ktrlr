@@ -3541,7 +3541,8 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     }
 
     let listed = conn.call("drive.projects", json!({"machine": "local"})).unwrap();
-    assert_eq!(listed["projects"][0], json!({"id": "local/drive/hay-kot/ktrlr", "machine": "local", "kind": "repo", "name": "hay-kot/ktrlr", "documents": 1}));
+    let folder = root.join("hay-kot/ktrlr").to_string_lossy().into_owned();
+    assert_eq!(listed["projects"][0], json!({"id": "local/drive/hay-kot/ktrlr", "machine": "local", "kind": "repo", "name": "hay-kot/ktrlr", "documents": 1, "root": folder}));
 
     let entries = conn.call("drive.list", json!({"project": "local/drive/hay-kot/ktrlr"})).unwrap();
     assert_eq!(entries["project"], "local/drive/hay-kot/ktrlr");
@@ -3557,6 +3558,149 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     assert_eq!(read(&mut conn, "local/drive/hay-kot/ktrlr", "plans/none.md"), "not_found");
     assert_eq!(read(&mut conn, "box/drive/hay-kot/ktrlr", "plans/x.md"), "not_found", "box is no linked machine");
     assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
+}
+
+fn drive_write_harness() -> (Harness, PathBuf) {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("vault");
+    drive_doc(&root, "hay-kot/ktrlr/plans/x.md", "# X\n");
+    drive_doc(&root, "shared/y.md", "# Y\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while drive_project_ids(&mut conn).is_empty() {
+        assert!(Instant::now() < deadline, "the daemon never read the new root");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (h, root)
+}
+
+#[test]
+fn drive_writes_make_move_and_delete_and_echo_the_project_as_given() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    let folder = root.join("hay-kot/ktrlr");
+
+    let made = conn.call("drive.mkdir", json!({"project": project, "path": " archive/2026/ "})).unwrap();
+    assert_eq!(made, json!({"project": project, "path": " archive/2026/ ", "created": ["archive", "archive/2026"]}));
+    assert!(folder.join("archive/2026").is_dir());
+
+    let moved = conn.call("drive.move", json!({"project": project, "path": "plans/x.md", "to": "archive/2026/x"})).unwrap();
+    assert_eq!(moved, json!({"project": project, "from": "plans/x.md", "to": "archive/2026/x.md", "kind": "markdown", "moved": true}));
+    assert!(!folder.join("plans/x.md").exists() && folder.join("archive/2026/x.md").is_file());
+
+    let renamed = conn.call("drive.move", json!({"project": project, "path": "archive/2026/x.md", "to": "archive/2026/z.md", "rename": true})).unwrap();
+    assert_eq!((renamed["to"].as_str(), renamed["moved"].as_bool()), (Some("archive/2026/z.md"), Some(true)));
+    let same = conn.call("drive.move", json!({"project": project, "path": "archive/2026/z.md", "to": "archive/2026/z.md"})).unwrap();
+    assert_eq!(same["moved"], false);
+
+    let deleted = conn.call("drive.delete", json!({"project": project, "path": "archive/2026/z.md"})).unwrap();
+    assert_eq!(deleted, json!({"project": project, "path": "archive/2026/z.md", "kind": "markdown"}));
+    let emptied = conn.call("drive.delete", json!({"project": project, "path": "archive/2026"})).unwrap();
+    assert_eq!((emptied["kind"].as_str(), emptied["project"].as_str()), (Some("dir"), Some(project)));
+    assert!(!folder.join("archive/2026").exists() && folder.join("archive").is_dir());
+}
+
+#[test]
+fn drive_writes_refuse_with_the_right_error_kind() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    drive_doc(&root, "hay-kot/ktrlr/full/a.md", "# A\n");
+    drive_doc(&root, "hay-kot/ktrlr/plans/y.html", "<p>y</p>");
+
+    let mut fails = |method: &str, params: Value, want: &str, text: &str| {
+        let error = conn.call(method, params.clone()).unwrap_err();
+        assert_eq!(kind(&error), want, "{method} {params}: {error}");
+        let message = error["message"].as_str().unwrap_or_default();
+        assert!(message.contains(text), "{method} {params}: {error}");
+    };
+    fails("drive.mkdir", json!({"project": project, "path": "plans"}), "invalid", "already exists in hay-kot/ktrlr");
+    fails("drive.mkdir", json!({"project": project, "path": "plans/x.md"}), "invalid", "already exists");
+    fails("drive.mkdir", json!({"project": project, "path": "plans/x.md/deeper"}), "invalid", "is a file, not a folder");
+    fails("drive.mkdir", json!({"project": project, "path": "../out"}), "invalid", "");
+    fails("drive.mkdir", json!({"project": project, "path": ".hidden"}), "invalid", "");
+    fails("drive.mkdir", json!({"project": project, "path": " "}), "invalid", "");
+    fails("drive.mkdir", json!({"project": "local/drive/nobody/none", "path": "a"}), "not_found", "");
+    fails("drive.mkdir", json!({"project": "hay-kot/ktrlr", "path": "a"}), "invalid", "is not a project id");
+    fails("drive.mkdir", json!({"project": "box/drive/hay-kot/ktrlr", "path": "a"}), "not_found", "box");
+
+    fails("drive.move", json!({"project": project, "path": "plans/x.md", "to": "full/a.md"}), "invalid", "already exists");
+    fails("drive.move", json!({"project": project, "path": "plans/x.md", "to": "plans/x.html", "rename": true}), "invalid", "would change its kind");
+    fails("drive.move", json!({"project": project, "path": "plans/x.md", "to": "sub/z", "rename": true}), "invalid", "");
+    fails("drive.move", json!({"project": project, "path": "plans", "to": "plans/inner"}), "invalid", "cannot move \"plans\" into itself");
+    fails("drive.move", json!({"project": project, "path": "plans/none.md", "to": "plans/q.md"}), "not_found", "");
+    fails("drive.move", json!({"project": project, "path": "", "to": "q"}), "invalid", "the project folder cannot be renamed or moved");
+    fails("drive.move", json!({"project": "hay-kot/ktrlr", "path": "plans/x.md", "to": "q.md"}), "invalid", "is not a project id");
+    fails("drive.move", json!({"project": "box/drive/hay-kot/ktrlr", "path": "plans/x.md", "to": "q.md"}), "not_found", "box");
+
+    fails("drive.delete", json!({"project": project, "path": "full"}), "invalid", "folder \"full\" is not empty; move or delete what is in it first");
+    fails("drive.delete", json!({"project": project, "path": "plans/none.md"}), "not_found", "");
+    fails("drive.delete", json!({"project": project, "path": ""}), "invalid", "the project folder cannot be deleted");
+    fails("drive.delete", json!({"project": "hay-kot/ktrlr", "path": "plans/x.md"}), "invalid", "is not a project id");
+    fails("drive.delete", json!({"project": "box/drive/hay-kot/ktrlr", "path": "plans/x.md"}), "not_found", "box");
+
+    assert!(root.join("hay-kot/ktrlr/plans/x.md").is_file() && root.join("hay-kot/ktrlr/full/a.md").is_file());
+    assert!(!root.join("hay-kot/ktrlr/out").exists() && !root.join("hay-kot/ktrlr/plans/inner").exists());
+}
+
+#[test]
+fn a_drive_write_sends_drive_changed_before_the_watcher_does_and_a_move_carries_moves() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let project = "local/drive/hay-kot/ktrlr";
+
+    conn.call("drive.move", json!({"project": project, "path": "plans/x.md", "to": "moved/x.md"})).unwrap();
+    let first = sub.event_until(|kind, _| kind == "drive.changed");
+    assert_eq!(first, json!({"machine": "local", "project": project, "paths": ["plans/x.md", "moved/x.md"], "moves": [{"from": "plans/x.md", "to": "moved/x.md"}]}));
+    assert!(root.join("hay-kot/ktrlr/moved/x.md").is_file());
+
+    conn.call("drive.mkdir", json!({"project": project, "path": "a/b"})).unwrap();
+    let made = sub.event_until(|kind, event| kind == "drive.changed" && event.get("moves").is_none() && event["paths"] == json!(["a", "a/b"]));
+    assert_eq!(made["project"], project);
+
+    conn.call("drive.delete", json!({"project": project, "path": "a/b"})).unwrap();
+    let deleted = sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["a/b"]));
+    assert!(deleted.get("moves").is_none(), "{deleted}");
+
+    conn.call("drive.move", json!({"project": project, "path": "moved/x.md", "to": "moved/x.md"})).unwrap();
+    conn.call("drive.mkdir", json!({"project": project, "path": "after"})).unwrap();
+    let next = sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["after"]));
+    assert!(next.get("moves").is_none(), "a no-op move sent no moves event: {next}");
+}
+
+#[test]
+fn a_drive_write_after_a_root_edit_lands_in_the_new_root() {
+    let (h, first) = drive_write_harness();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let second = h.dir.path().join("second");
+    drive_doc(&second, "shared/z.md", "# Z\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+
+    conn.call("drive.mkdir", json!({"project": "local/drive/shared", "path": "made"})).unwrap();
+    assert!(second.join("shared/made").is_dir() && !first.join("shared/made").exists());
+    let listed = conn.call("drive.projects", json!({})).unwrap();
+    assert_eq!(listed["projects"][0]["root"], second.join("shared").to_string_lossy().as_ref());
+}
+
+#[test]
+fn a_drive_write_retried_with_the_same_op_id_runs_once() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let params = json!({"project": "local/drive/shared", "path": "y.md", "op_id": "11111111-2222-4333-8444-555555555555"});
+
+    let first = conn.call("drive.delete", params.clone()).unwrap();
+    let again = conn.call("drive.delete", params).unwrap();
+    assert_eq!(first, again, "the retry gets the first reply, not not_found");
+    assert!(!root.join("shared/y.md").exists());
+    let other = conn.call("drive.delete", json!({"project": "local/drive/shared", "path": "y.md", "op_id": "11111111-2222-4333-8444-555555555556"}));
+    assert_eq!(kind(&other.unwrap_err()), "not_found", "a new key runs again");
 }
 
 #[test]

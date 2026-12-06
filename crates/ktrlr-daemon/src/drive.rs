@@ -15,7 +15,7 @@ use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
-use ktrlr_ops::core::drive::{DriveEntry, DriveFile, DriveFileOut, DriveList, DriveListOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -180,7 +180,16 @@ fn changes(roots: &[PathBuf], paths: &[PathBuf]) -> BTreeMap<Option<String>, Vec
 }
 
 fn publish(inner: &Inner, project: Option<String>, paths: Vec<String>) {
-    inner.state().hub.publish(Topic::Drive, "drive.changed", json!({ "machine": LOCAL, "project": project, "paths": paths }));
+    publish_with(inner, project, paths, &[]);
+}
+
+/// `moves` is added only for a move: a client cannot tell a rename from a delete and a create by the paths alone.
+fn publish_with(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
+    let mut data = json!({ "machine": LOCAL, "project": project, "paths": paths });
+    if !moves.is_empty() {
+        data["moves"] = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
+    }
+    inner.state().hub.publish(Topic::Drive, "drive.changed", data);
 }
 
 /// The folder `drive.root` names, or `drive` in the data home.
@@ -282,11 +291,15 @@ pub fn drive_handlers(router: &mut Router) {
         if let Some(machine) = input.machine.as_deref() {
             only_local(machine)?;
         }
-        let projects = root(inner)
+        let drive = root(inner);
+        let projects = drive
             .projects()
             .map_err(error)?
             .into_iter()
-            .map(|p| DriveProject { id: project_id(&p.path), machine: LOCAL.to_owned(), kind: project_kind(p.kind), name: p.name, documents: p.documents })
+            .map(|p| {
+                let folder = drive.project_path(&p.path).ok().map(|path| path.to_string_lossy().into_owned());
+                DriveProject { id: project_id(&p.path), machine: LOCAL.to_owned(), kind: project_kind(p.kind), name: p.name, documents: p.documents, root: folder }
+            })
             .collect();
         Ok(DriveProjectsOut { projects, machines: Vec::new() })
     });
@@ -309,6 +322,29 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveFile>(|inner, _, input| {
         let file = root(inner).file(local_project(&input.project)?, &input.path).map_err(error)?;
         Ok(DriveFileOut { project: input.project, path: input.path, mime: file.mime.to_owned(), size: file.bytes.len() as u64, modified: file.modified, data: BASE64.encode(&file.bytes) })
+    });
+
+    router.bind_free::<DriveMkdir>(|inner, _, input| {
+        let project = local_project(&input.project)?;
+        let created = root(inner).mkdir(project, &input.path).map_err(error)?;
+        publish_with(inner, Some(project_id(project)), created.clone(), &[]);
+        Ok(DriveMkdirOut { project: input.project, path: input.path, created })
+    });
+
+    router.bind_free::<DriveMove>(|inner, _, input| {
+        let project = local_project(&input.project)?;
+        let moved = root(inner).move_to(project, &input.path, &input.to, input.rename).map_err(error)?;
+        if moved.moved {
+            publish_with(inner, Some(project_id(project)), vec![moved.from.clone(), moved.to.clone()], &[(moved.from.clone(), moved.to.clone())]);
+        }
+        Ok(DriveMoveOut { project: input.project, from: moved.from, to: moved.to, kind: entry_kind(moved.kind), moved: moved.moved })
+    });
+
+    router.bind_free::<DriveDelete>(|inner, _, input| {
+        let project = local_project(&input.project)?;
+        let deleted = root(inner).delete(project, &input.path).map_err(error)?;
+        publish_with(inner, Some(project_id(project)), vec![deleted.path.clone()], &[]);
+        Ok(DriveDeleteOut { project: input.project, path: deleted.path, kind: entry_kind(deleted.kind) })
     });
 
     router.bind_free::<DriveShow>(|inner, caller, input| {
