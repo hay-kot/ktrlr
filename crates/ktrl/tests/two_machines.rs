@@ -3196,6 +3196,58 @@ fn two_machines_inbox_refresh() {
 }
 
 #[test]
+fn two_machines_inbox_sheet_get() {
+    let machines = inbox_machines();
+    let there = machines.local.json(&["inbox", "sheet", "get", "box/work"]);
+    assert_eq!((there["id"].as_str(), there["machine"].as_str(), there["text"].as_str(), there["error"].clone()), (Some("work"), Some(REMOTE), Some(INBOX_SHEET), Value::Null), "{there}");
+    machines.remote.write_file("config/inbox/work.yaml", &format!("# box only\n{INBOX_SHEET}"));
+    wait_for("the edit to reach the remote sheet", || machines.remote.json(&["inbox", "sheet", "get", "work"])["text"].as_str().is_some_and(|text| text.starts_with("# box only")));
+    let here = machines.local.json(&["inbox", "sheet", "get", "work"]);
+    assert_eq!((here["machine"].as_str(), here["text"].as_str()), (Some("local"), Some(INBOX_SHEET)), "the local sheet is its own: {here}");
+
+    let none = machines.local.run(&["inbox", "sheet", "get", "box/nowhere"]);
+    assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
+    let clash = machines.local.run(&["inbox", "sheet", "get", "box/work", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+}
+
+#[test]
+fn two_machines_inbox_sheet_put() {
+    let machines = inbox_machines();
+    let text = INBOX_SHEET.replace("My PRs", "Box only");
+    let put = machines.local.json(&["inbox", "sheet", "put", "box/extra", "--text", &text]);
+    assert_eq!((put["id"].as_str(), put["machine"].as_str(), put["created"].clone()), (Some("extra"), Some(REMOTE), json!(true)), "{put}");
+    assert_eq!(std::fs::read_to_string(machines.remote.path("config/inbox/extra.yaml")).unwrap(), text, "the remote wrote its own file");
+    assert!(!machines.local.path("config/inbox/extra.yaml").exists(), "nothing was written here");
+    let listed = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
+    assert!(listed["sheets"].as_array().unwrap().iter().any(|sheet| sheet["id"] == "extra"), "applied on the remote at once: {listed}");
+    assert_eq!(machines.local.run(&["inbox", "sheet", "get", "extra"]).status.code(), Some(3));
+
+    let bad = machines.local.run(&["inbox", "sheet", "put", "box/extra", "--text", "nodes: ["]);
+    assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
+    assert_eq!(machines.local.json(&["inbox", "sheet", "get", "box/extra"])["text"], text.as_str(), "a refused text writes nothing");
+    let local = machines.local.json(&["inbox", "sheet", "put", "mine", "--text", &INBOX_SHEET.replace("My PRs", "Local only")]);
+    assert_eq!((local["machine"].as_str(), local["created"].clone()), (Some("local"), json!(true)), "no machine means local: {local}");
+    assert!(machines.local.path("config/inbox/mine.yaml").exists());
+}
+
+#[test]
+fn two_machines_inbox_preview() {
+    let machines = inbox_machines();
+    let there = machines.local.json(&["inbox", "preview", "box/work"]);
+    assert_eq!((there["machine"].as_str(), there["sheet"].as_str()), (Some(REMOTE), Some("work")), "{there}");
+    assert_eq!(there["nodes"][0]["emitted"][0]["sample"][0]["title"], "Box PR", "the remote's own last poll: {there}");
+    assert_eq!(there["nodes"][1]["items"], json!(["acme/app#7"]));
+    let here = machines.local.json(&["inbox", "preview", "work"]);
+    assert_eq!((here["machine"].as_str(), here["nodes"][0]["emitted"][0]["sample"][0]["title"].as_str()), (Some("local"), Some("Local PR")), "{here}");
+
+    let input = machines.local.json(&["inbox", "preview", "box/work", "--input", r#"{"prs": [{"id": "acme/app#40", "title": "Given"}]}"#]);
+    assert_eq!(input["nodes"][1]["items"], json!(["acme/app#40"]), "{input}");
+    let none = machines.local.run(&["inbox", "preview", "box/nowhere"]);
+    assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
+}
+
+#[test]
 fn two_machines_inbox_item_archive() {
     let machines = inbox_machines();
     let archived = machines.local.json(&["inbox", "item", "archive", "box/i-same0001"]);

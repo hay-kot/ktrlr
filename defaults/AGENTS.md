@@ -3026,12 +3026,68 @@ wires:
   - { from: my-prs, to: mine }
 ```
 
-Only a wire from a `github` node to an `inbox` node is valid in this version,
-and an unknown key or node type is an error. The daemon reads edits live. A
+An unknown key or node type is an error. The daemon reads edits live. A
 file it refuses leaves the last good sheet running, writes the reason to
 `inbox/<sheet>.error` and sends `config.invalid` with `file` set to
 `inbox/<sheet>.yaml`; a good file removes the `.error` file and sends
 `inbox.sheet`.
+
+A `script` node sits between a source and an inbox and decides where each item
+goes. Its `code` is the body of `function (msg, node, state, kv) { ... }`, run
+in QuickJS (no network, no files, no `require`). Filter and transform nodes are
+scripts: there are no declarative ones. A wire leaves a script from output
+port `out` (default 0), and a script has `outputs` ports (1 to 16, default 1).
+`timeout` is `500ms`, `5s` or `1m` (100 ms to 60 s, default 5 s).
+
+```yaml
+nodes:
+  - { id: prs, type: github, query: "is:open is:pr author:@me" }
+  - id: by-repo
+    type: script
+    outputs: 2
+    code: |
+      if (msg.labels.includes('wip')) return null;       // drop it
+      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];
+  - { id: app, type: inbox, title: App }
+  - { id: rest, type: inbox, title: Everything else }
+wires:
+  - { from: prs, to: by-repo }
+  - { from: by-repo, out: 0, to: app }
+  - { from: by-repo, out: 1, to: rest }
+```
+
+- `msg` is one item as a plain object: the GitHub fields (`id` like
+  `acme/app#7`, `kind`, `repo`, `num`, `title`, `author`, `state`, `labels`,
+  `branch`, `ci`, `review`, `additions`, `deletions`, `updatedAt`, `url`).
+  `node` is `{ id, sheet }`. `state` is an object that lives until the sheet
+  loads again, one per node. Each call gets one message, and a source's whole
+  snapshot goes through the graph in order after each poll.
+- Return `null` or nothing to drop the message. Return an object to send it out
+  of port 0. Return an array to use index `i` as port `i`: each element is a
+  message, an array of messages, or `null`. A port with no wire drops what it
+  gets, and a port with several wires sends each of them its own copy.
+- A script may change fields of `msg`: the inbox stores the message that
+  reaches it, and when two branches send the same item the last one to arrive
+  wins. A script may set a new `id`: that makes a separate item of the same
+  source kind and host. A message that reaches an inbox with no string `id` is
+  dropped.
+- `kv` keeps values between calls and restarts, per node, in `inbox.db`:
+  `kv.get(key)` (undefined when unset), `kv.has(key)`, `kv.set(key, value,
+  { ttl })` with `ttl` in whole seconds (0 or none: no expiry),
+  `kv.delete(key)` and `kv.keys(prefix)`. Keys are at most 512 bytes and a
+  value is JSON of at most 4096 bytes. Writes are kept only when the call
+  returns without an error. A dedupe looks like
+  `if (kv.has(msg.id)) return null; kv.set(msg.id, 1, { ttl: 86400 }); return msg;`.
+- `console.log` goes to the preview. A call that throws, runs past `timeout`,
+  uses more than 32 MiB for the sheet or returns something that is not a
+  message drops that message, shows the error on the node (a `script` row in
+  `inbox list` sources), and the other messages still run.
+- An item a script drops is handled like one the search stopped returning: it
+  is looked up, and leaves the inbox unless it was archived.
+- A wire must name nodes of the sheet, `out` must exist on its node, a `github`
+  node takes no wire in, an `inbox` node has none out, and wires cannot make a
+  cycle. A script that does not compile is a sheet error, so the last good
+  version keeps running. Each machine runs its own sheets and scripts.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in its inboxes. An item the search no
@@ -3074,6 +3130,21 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
   sheet or node goes, so a file that comes back finds them. `inbox list` shows
   each inbox's `tags` and `folder_tags` and a `folders` list. A folder name
   has no `/`: a sheet with one is refused.
+- `ktrl inbox sheet get [<machine>/]<sheet>` prints the sheet file as written
+  (`text`) with its `error`. `ktrl inbox sheet put [<machine>/]<sheet> --text
+  <yaml>` checks the text in full (YAML, wires and the code of every script)
+  and, only if it is good, writes the file in one step and applies it at once.
+  A bad text is `invalid` with the first problem and writes nothing. It makes
+  the sheet when none has that name; `local` is not a sheet name.
+- `ktrl inbox preview [<machine>/]<sheet> [--text <yaml>] [--input <json>]`
+  runs the sheet, or the unsaved `--text`, and commits nothing: no items, no
+  memberships and no `kv` writes (those stay in memory for the run, and `state`
+  starts empty). Each github node's input is its last poll, or one `gh` call
+  when it has none; `--input '{"<source node>": [msg, ...]}'` replaces a
+  source's messages. The answer lists `nodes` in run order, each with
+  `received`, `emitted` (per port: `count` and up to 20 `sample` messages),
+  `dropped`, `logs`, `error` and, for an inbox node, the `items` ids that would
+  land.
 - `ktrl inbox seen <machine>/<sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
   time (default now).
 - `ktrl inbox refresh [--sheet <machine>/<sheet> | --inbox <machine>/<sheet>/<node>]`

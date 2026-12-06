@@ -4805,13 +4805,13 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     assert_eq!(earlier["unread"], 1, "a mark before the newer item makes it unread again: {earlier}");
 
     // A bad edit keeps the last good sheet, writes the error beside the file and says so on the config topic.
-    write_sheet(&h, "work", "nodes:\n  - {id: prs, type: script}\n");
+    write_sheet(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
     let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == "inbox/work.yaml");
-    assert!(invalid["error"].as_str().unwrap().contains("script"), "{invalid}");
+    assert!(invalid["error"].as_str().unwrap().contains("bogus"), "{invalid}");
     let error_file = h.paths.config_home.join("inbox/work.error");
-    assert!(std::fs::read_to_string(&error_file).unwrap().contains("script"));
+    assert!(std::fs::read_to_string(&error_file).unwrap().contains("bogus"));
     let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert!(listed["sheets"][0]["error"].as_str().unwrap().contains("script"), "{listed}");
+    assert!(listed["sheets"][0]["error"].as_str().unwrap().contains("bogus"), "{listed}");
     assert_eq!((listed["sheets"][0]["name"].as_str(), listed["inboxes"].as_array().unwrap().len(), listed["inboxes"][0]["open"].clone()), (Some("Work"), 1, json!(2)), "the last good sheet still runs");
 
     write_sheet(&h, "work", INBOX_SHEET);
@@ -5112,4 +5112,165 @@ fn terminal_hc_runs_hc_with_the_terminal_after_the_command_and_answers_its_code_
     );
     assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "nope", "args": ["read"]})).unwrap_err()), "not_found");
     assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "s", "machine": "local", "args": ["read"]})).unwrap_err()), "invalid");
+}
+
+// ---- inbox script nodes ----------------------------------------------------------
+
+/// A search answer of pull requests in several repositories: `(repo, number, title)`.
+fn repo_answer(nodes: &[(&str, u32, &str)]) -> String {
+    let nodes: Vec<Value> = nodes
+        .iter()
+        .map(|(repo, num, title)| json!({"__typename": "PullRequest", "number": num, "title": title, "url": format!("https://github.com/{repo}/pull/{num}"), "state": "OPEN", "isDraft": false, "updatedAt": "2026-12-05T10:00:00Z",
+            "additions": 4, "deletions": 1, "headRefName": format!("feat/{num}"), "reviewDecision": "REVIEW_REQUIRED", "author": {"login": "hay"}, "repository": {"nameWithOwner": repo},
+            "labels": {"nodes": []}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}}))
+        .collect();
+    json!({"data": {"search": {"nodes": nodes}}}).to_string()
+}
+
+fn split_sheet(code: &str) -> String {
+    let indented: String = code.lines().map(|line| format!("      {line}\n")).collect();
+    format!("name: Work\nnodes:\n  - {{id: prs, type: github, query: \"is:open is:pr\"}}\n  - id: by-repo\n    type: script\n    outputs: 2\n    code: |\n{indented}  - {{id: app, type: inbox, title: App}}\n  - {{id: other, type: inbox, title: Other}}\nwires:\n  - {{from: prs, to: by-repo}}\n  - {{from: by-repo, out: 0, to: app}}\n  - {{from: by-repo, out: 1, to: other}}\n")
+}
+
+const SPLIT_BY_REPO: &str = "return msg.repo === 'acme/app' ? [msg, null] : [null, msg];";
+
+fn inbox_count(conn: &mut Conn, inbox: &str) -> usize {
+    conn.call("inbox_item.list", json!({"inbox": inbox})).map_or(0, |listed| listed["items"].as_array().unwrap().len())
+}
+
+fn gh_polls(h: &Harness) -> usize {
+    std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).map_or(0, |log| log.matches("api graphql").count())
+}
+
+fn start_split(h: &Harness, conn: &mut Conn, code: &str) {
+    fake_search_gh(h, &repo_answer(&[("acme/app", 7, "Add inbox"), ("acme/lib", 3, "Bump"), ("acme/app", 8, "Fix poll")]));
+    write_sheet(h, "work", &split_sheet(code));
+    wait_until("the split inboxes to fill", || inbox_count(conn, "work/app") == 2 && inbox_count(conn, "work/other") == 1);
+}
+
+#[test]
+fn a_script_node_splits_one_search_into_two_inboxes_and_an_edit_reroutes_at_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    start_split(&h, &mut conn, SPLIT_BY_REPO);
+    assert_eq!(item_titles(&mut conn, "work/other"), ["Bump"]);
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let script = listed["sources"].as_array().unwrap().iter().find(|row| row["kind"] == "script").unwrap();
+    assert_eq!((script["id"].as_str(), script["error"].clone()), (Some("local/work/by-repo"), Value::Null), "{listed}");
+
+    // A script may change the payload an inbox stores, and set a new id, which makes another item of the same source kind.
+    let renamed = split_sheet("msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];");
+    let put = conn.call("inbox_sheet.put", json!({"sheet": "work", "text": renamed})).unwrap();
+    assert_eq!((put["id"].as_str(), put["created"].clone()), (Some("work"), json!(false)), "{put}");
+    wait_until("the edit to reroute", || inbox_count(&mut conn, "work/other") == 0 && item_titles(&mut conn, "work/app").contains(&"T: Add inbox".to_owned()));
+    let rows = conn.call("inbox_item.list", json!({"inbox": "work/app"})).unwrap();
+    let copy = rows["items"].as_array().unwrap().iter().find(|row| row["payload"]["id"] == "acme/app#7-copy").unwrap_or_else(|| panic!("{rows}"));
+    let shown = conn.call("inbox_item.show", json!({"item": copy["id"]})).unwrap();
+    assert_eq!((shown["key_kind"].as_str(), shown["key_scope"].as_str(), shown["key_id"].as_str()), (Some("github"), Some("github.com"), Some("acme/app#7-copy")), "{shown}");
+}
+
+#[test]
+fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_never_replaces_the_sheet() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    start_split(&h, &mut conn, SPLIT_BY_REPO);
+
+    let throwing = split_sheet("if (msg.repo === 'acme/lib') throw new Error('no lib for ' + msg.id);\nreturn [msg, null];");
+    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": throwing})).unwrap();
+    wait_until("the thrown message to leave", || inbox_count(&mut conn, "work/other") == 0 && inbox_count(&mut conn, "work/app") == 2);
+    wait_until("the node to show the error", || {
+        let listed = conn.call("inbox.list", json!({})).unwrap();
+        listed["sources"].as_array().unwrap().iter().any(|row| row["kind"] == "script" && row["error"].as_str().is_some_and(|e| e.contains("no lib for acme/lib#3")))
+    });
+
+    // A file edit with a script that does not compile: the last good sheet stays, and the error file and config.invalid say why.
+    write_sheet(&h, "work", &split_sheet("return (;"));
+    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == "inbox/work.yaml");
+    assert!(invalid["error"].as_str().unwrap().contains("by-repo"), "{invalid}");
+    assert!(std::fs::read_to_string(h.paths.config_home.join("inbox/work.error")).unwrap().contains("by-repo"));
+    assert_eq!(inbox_count(&mut conn, "work/app"), 2, "the last good sheet still runs");
+
+    // The same text through the op is refused before it is written.
+    write_sheet(&h, "work", &throwing);
+    wait_until("the good file to clear the error", || !h.paths.config_home.join("inbox/work.error").exists());
+    let bad = conn.call("inbox_sheet.put", json!({"sheet": "work", "text": split_sheet("return (;")})).unwrap_err();
+    assert_eq!(kind(&bad), "invalid", "{bad}");
+    assert!(bad["message"].as_str().unwrap().contains("by-repo"), "{bad}");
+    assert_eq!(std::fs::read_to_string(h.paths.config_home.join("inbox/work.yaml")).unwrap(), throwing);
+}
+
+#[test]
+fn inbox_sheet_put_and_get_round_trip_the_file_and_make_a_sheet_that_is_not_there() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
+    assert_eq!(kind(&conn.call("inbox_sheet.get", json!({"sheet": "fresh"})).unwrap_err()), "not_found");
+
+    let text = format!("# my sheet\n{}", INBOX_SHEET.replace("work", "fresh"));
+    let made = conn.call("inbox_sheet.put", json!({"sheet": "fresh", "text": text})).unwrap();
+    assert_eq!((made["id"].as_str(), made["machine"].as_str(), made["created"].clone()), (Some("fresh"), Some("local"), json!(true)), "{made}");
+    // Applied at once: the sheet is listed when the call returns, and nothing waits for the watcher.
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"][0]["id"], "fresh");
+    for name in ["fresh", "local/fresh"] {
+        let got = conn.call("inbox_sheet.get", json!({"sheet": name})).unwrap();
+        assert_eq!((got["text"].as_str(), got["error"].clone(), got["id"].as_str(), got["machine"].as_str()), (Some(text.as_str()), Value::Null, Some("fresh"), Some("local")), "{got}");
+    }
+    wait_until("the new sheet to fill", || inbox_count(&mut conn, "fresh/mine") == 1);
+    let again = conn.call("inbox_sheet.put", json!({"sheet": "fresh", "text": text.clone()})).unwrap();
+    assert_eq!(again["created"], false);
+
+    for (sheet, body) in [("local", text.as_str()), ("fresh", "nodes: ["), ("fresh", "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n")] {
+        let refused = conn.call("inbox_sheet.put", json!({"sheet": sheet, "text": body})).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{sheet} {body}: {refused}");
+    }
+    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "fresh"})).unwrap()["text"], text.as_str(), "a refused text writes nothing");
+    let leftovers: Vec<String> = std::fs::read_dir(h.paths.config_home.join("inbox")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(leftovers, ["fresh.yaml"], "no temporary file stays");
+}
+
+#[test]
+fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    start_split(&h, &mut conn, SPLIT_BY_REPO);
+    let polls = gh_polls(&h);
+
+    let preview = conn.call("inbox.preview", json!({"sheet": "work"})).unwrap();
+    assert_eq!(gh_polls(&h), polls, "the last poll is the input: gh is not asked again");
+    let node = |preview: &Value, id: &str| preview["nodes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap_or_else(|| panic!("{preview}"));
+    let split = node(&preview, "by-repo");
+    assert_eq!((split["kind"].as_str(), split["received"].clone(), split["emitted"][0]["count"].clone(), split["emitted"][1]["count"].clone(), split["dropped"].clone()), (Some("script"), json!(3), json!(2), json!(1), json!(0)), "{preview}");
+    assert_eq!(split["emitted"][1]["sample"][0]["id"], "acme/lib#3");
+    assert_eq!((node(&preview, "app")["items"].clone(), node(&preview, "other")["items"].clone()), (json!(["acme/app#7", "acme/app#8"]), json!(["acme/lib#3"])), "{preview}");
+    assert_eq!(preview["nodes"][0]["id"], "prs", "nodes come in the order they ran");
+
+    // Input replaces a source's messages, and an unsaved text runs instead of the file. `kv` writes of the run stay in memory for it.
+    let dedupe = split_sheet("if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1, {ttl: 60});\nconsole.log('new', msg.id);\nreturn [msg, null];");
+    for _ in 0..2 {
+        let run = conn.call("inbox.preview", json!({"sheet": "work", "text": dedupe, "input": {"prs": [{"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#51", "repo": "acme/app"}]}})).unwrap();
+        let split = node(&run, "by-repo");
+        assert_eq!((split["received"].clone(), split["dropped"].clone(), split["logs"].clone()), (json!(3), json!(1), json!(["new acme/app#50", "new acme/app#51"])), "{run}");
+        assert_eq!(node(&run, "app")["items"], json!(["acme/app#50", "acme/app#51"]));
+    }
+
+    // Nothing landed: the inboxes and the stored sheet are as they were, and the real poll still sees an empty kv.
+    assert_eq!((inbox_count(&mut conn, "work/app"), inbox_count(&mut conn, "work/other")), (2, 1));
+    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"], split_sheet(SPLIT_BY_REPO).as_str());
+    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": split_sheet("if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1);\nreturn [msg, null];")})).unwrap();
+    wait_until("the first real poll to take every item", || inbox_count(&mut conn, "work/app") == 3 && inbox_count(&mut conn, "work/other") == 0);
+    conn.call("inbox.refresh", json!({"sheet": "work"})).unwrap();
+    wait_until("the second real poll to find every id in kv", || inbox_count(&mut conn, "work/app") == 0);
+
+    // A text that would poll a source the daemon has no snapshot for asks gh once and keeps nothing.
+    let polls = gh_polls(&h);
+    let new_source = "nodes:\n  - {id: other-search, type: github, query: \"is:open label:x\"}\n  - {id: in, type: inbox, title: In}\nwires: [{from: other-search, to: in}]\n";
+    let run = conn.call("inbox.preview", json!({"sheet": "scratch", "text": new_source})).unwrap();
+    assert_eq!((gh_polls(&h), node(&run, "in")["items"].as_array().unwrap().len()), (polls + 1, 3), "{run}");
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"].as_array().unwrap().len(), 1, "an unsaved sheet is not a sheet");
+
+    assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "nowhere"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "work", "text": split_sheet("return (;")})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "work", "input": {"by-repo": []}})).unwrap_err()), "invalid");
 }

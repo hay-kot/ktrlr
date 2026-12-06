@@ -10,6 +10,7 @@ edition.workspace = true
 name = "inbox"
 
 [dependencies]
+ktrlr-flows = { path = "../flows" }
 getrandom = "0.3"
 jiff = "1.0"
 rusqlite = { version = "0.43", features = ["bundled"] }

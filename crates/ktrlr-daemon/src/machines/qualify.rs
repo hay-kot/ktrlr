@@ -422,7 +422,7 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
-    "inbox.list", "inbox.refresh", "inbox.seen", "inbox_item.archive", "inbox_item.list", "inbox_item.show",
+    "inbox.list", "inbox.preview", "inbox.refresh", "inbox.seen", "inbox_sheet.get", "inbox_sheet.put", "inbox_item.archive", "inbox_item.list", "inbox_item.show",
     "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.reply", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
     "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.comment", "drive.comments", "drive.comments_sent", "drive.projects", "drive.search", "drive.send_comments", "drive.show", "drive.uncomment", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
@@ -455,7 +455,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
     } else if method.starts_with("review.") {
         review_reply(machine, method, reply);
-    } else if method.starts_with("inbox.") || method.starts_with("inbox_item.") {
+    } else if method.starts_with("inbox.") || method.starts_with("inbox_item.") || method.starts_with("inbox_sheet.") {
         inbox_reply(machine, method, reply);
     } else if method.starts_with("diff.") {
         if let Some(slot) = reply.get_mut("machine") {

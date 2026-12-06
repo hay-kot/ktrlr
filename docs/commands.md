@@ -68,6 +68,20 @@ Mark a session (default: the shown one) with a color: a theme token such as ansi
 | `id` | no |
 | `color` | no |
 
+## `sound.set`
+
+Choose the one sound every notification plays: path is a sound file (.wav .aiff .aif .mp3 .m4a .caf). It is copied into the app home's sounds/ folder, so it survives the original moving, and settings.json `sounds.file` and `sounds.enabled: true` are written. macOS plays all of them; Linux needs ffplay or mpv for mp3 and m4a (paplay and pw-play play wav and aiff); Windows plays wav and mp3. A file that cannot play falls back to Ktrlr's sound and Settings says why. Without path (or null) it goes back to Ktrlr's own sounds and deletes the copy.
+
+| Argument | Required |
+|---|---|
+| `path` | no |
+
+## `sound.preview`
+
+Play the notification sound once: the chosen file, or Ktrlr's own. Nothing when sounds are off.
+
+No arguments.
+
 ## `session.notify`
 
 Set how a session notifies you (default: the shown one): default (the Notifications settings), always (a desktop notification also while Ktrlr is in front, unless you look at it) or mute (nothing is delivered; the history keeps the rows). A daemon session keeps the mode with the session.
@@ -77,6 +91,14 @@ Set how a session notifies you (default: the shown one): default (the Notificati
 | `id` | no |
 | `mode` | yes |
 
+## `session.dismiss_setup`
+
+Dismiss the "setup failed" note of an active session whose setup commands failed (default: the shown one). The session keeps the run it dismissed in its props (ktrlr.setup_seen), so the note stays gone in every window, and a later run's failure shows again. A click on the note opens the log and dismisses it too.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
 ## `session.edit`
 
 Open Edit for a daemon session or chat (default: the shown one): its name and its tags in one dialog, saved as one session.update. space.rename with no name opens it for a daemon session too.
@@ -84,6 +106,23 @@ Open Edit for a daemon session or chat (default: the shown one): its name and it
 | Argument | Required |
 |---|---|
 | `id` | no |
+
+## `terminal.edit`
+
+Open Edit for a terminal (by pane or terminal address; default: the focused one): its name (empty: the automatic one) and its tags, which live on the daemon of the terminal's machine (tag.edit) and end with the terminal.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `terminal` | no |
+
+## `task.edit`
+
+Open Edit for a task or epic: its title and its tags in one dialog, saved as one task.update.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
 
 ## `session.tags`
 
@@ -154,6 +193,236 @@ Remove a machine the daemon links to: it closes the link and herdr-core forgets 
 | `machine` | yes |
 | `confirmed` | no |
 
+## `diff.open`
+
+Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a changed-files rail, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+
+## `file.edit`
+
+Open a file of a session's checkout (path relative to it, as diff.changes names it) at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.
+
+| Argument | Required |
+|---|---|
+| `session` | yes |
+| `path` | yes |
+| `line` | no |
+| `pane` | no |
+
+## `diff.target`
+
+Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab.
+
+| Argument | Required |
+|---|---|
+| `base` | no |
+| `against` | no |
+| `commit` | no |
+| `pane` | no |
+
+## `diff.next_file`
+
+In a diff pane, scroll to the next file (in an isolated diff, show the next file).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.prev_file`
+
+In a diff pane, scroll to the previous file (in an isolated diff, show the previous file).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.next_hunk`
+
+In a diff pane, scroll to the next hunk, across files.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.prev_hunk`
+
+In a diff pane, scroll to the previous hunk, across files.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.prev_commit`
+
+In a diff pane, show the commit before the one shown (older); from any other target, the branch's newest commit.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.next_commit`
+
+In a diff pane, show the commit after the one shown (newer); from any other target, the branch's newest commit.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.isolate`
+
+In a diff pane, show only the file at the top, or every file again.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.fold`
+
+In a diff pane, fold or unfold the file at the top to its header.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.rail`
+
+In a diff pane, hide or show the changed-files rail.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.split`
+
+In a diff pane, show the old and new sides side by side, or in one column again. The pane keeps it with the tab.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.viewed`
+
+In a diff pane, mark the file at the top viewed (it folds, and the next file not viewed comes up) or clear its mark. The mark is the session's (review.viewed) and stops counting once the file's diff changes.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.hide_viewed`
+
+In a diff pane, leave viewed files out of the stream and the rail, or show them again. The pane keeps it with the tab.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.overview`
+
+In a diff pane, open or close the Overview page: what is compared with Walk, the files, each open agent review with its summary and Dismiss all, and every comment in order (a click opens it in the diff). While a walk is on, it replies to the walk's comment. Answers `overview`.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.walk`
+
+In a diff pane, start a walk through the open agent comments in the rail's file order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.next_comment`
+
+In a diff pane, go to the next comment of the walk. Nothing happens outside a walk.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.prev_comment`
+
+In a diff pane, go to the previous comment of the walk. Nothing happens outside a walk.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.dismiss`
+
+In a diff pane, dismiss the walk's comment and move on to the next. It needs a walk; a card's own X dismisses any comment.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.stop_walk`
+
+In a diff pane, close the Overview page when it shows, else end the walk and leave the comments as they are.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `diff.comment`
+
+In a diff pane, open a comment box for your own comment (a draft the agent gets with Send). Default: lines, on the rows you dragged over, else the row at the top of the view; path and line (end_line, side additions or deletions) name the rows from a script. kind file comments on a file (path, default the file at the top); for the changes as a whole, send with a note. With text it saves at once instead of leaving the box open; Cmd+Enter (Ctrl+Enter) saves and Escape cancels the open box. It answers `composer` (lines, file, reply or edit; null when none is open) and `draft` (your comments so far).
+
+| Argument | Required |
+|---|---|
+| `kind` | no |
+| `path` | no |
+| `line` | no |
+| `end_line` | no |
+| `side` | no |
+| `text` | no |
+| `pane` | no |
+
+## `diff.note`
+
+In a diff pane, open a box for a comment on a whole file (default: the file at the top); with text it saves at once.
+
+| Argument | Required |
+|---|---|
+| `path` | no |
+| `text` | no |
+| `pane` | no |
+
+## `diff.reply`
+
+In a diff pane, open a reply box under an open agent comment (default: the walk's comment; r does this during a walk). The reply goes out under that comment with Send. With text it saves at once.
+
+| Argument | Required |
+|---|---|
+| `comment` | no |
+| `text` | no |
+| `pane` | no |
+
+## `diff.send`
+
+In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), terminal another terminal of this session. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to) and open note the box for a note, as their clicks do, instead of sending.
+
+| Argument | Required |
+|---|---|
+| `note` | no |
+| `to` | no |
+| `terminal` | no |
+| `open` | no |
+| `pane` | no |
+
+## `diff.search`
+
+In a diff pane, put the keyboard in the search field. With query, search the shown rows for it (case-insensitive unless it has a capital) and go to the first match; step 1 or -1 goes to the next or previous match. It answers the match count and which one is shown. Escape in the field clears it.
+
+| Argument | Required |
+|---|---|
+| `query` | no |
+| `step` | no |
+| `pane` | no |
+
 ## `run.open`
 
 Open a run (a background command the daemon ran, such as a session's create) as a tab: its steps with status and duration, and its log, live while it runs. A tab that shows the run already is shown instead. The id is a session's `run_id`, or `ktrl run list`'s.
@@ -198,12 +467,139 @@ Start an ended run again (a failed session create repeats itself on the same ses
 
 ## `drive.open`
 
-Show the Drive page: a project picker over every machine's Drive projects, the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
+Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
 
 | Argument | Required |
 |---|---|
 | `project` | no |
 | `path` | no |
+| `pick` | no |
+
+## `drive.snapshot`
+
+Write a PNG of the page an HTML document shows in a Drive pane. pane is a pane id (default: the first Drive pane on screen that shows an HTML document); out is an absolute path ending in .png. It answers { snapshot: out } once the file is written, or fails with "no HTML document on screen". Only macOS shows HTML as a page. A web view is a hole in the window's own frame (`ktrlr shot`, `just shot`), so this is the only way to see what a page draws; the pane's chrome and overlays are not in it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `out` | yes |
+
+## `drive.diagrams`
+
+Report the Mermaid fences of the Markdown document in a Drive pane, in order. pane is a pane id (default: the first Drive pane on screen that shows a Markdown document). It answers { diagrams: [{ index, line, state, width?, height?, error?, error_line? }] }: state is ready (width and height are the diagram's own size in px), pending (still rendering: ask again) or failed (error is Mermaid's message, error_line the 1-based line inside the fence when it names one). out (an absolute folder) also writes diagram-<index>.svg for each ready one: the SVG the card draws. Fails with "no Markdown document on screen".
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `out` | no |
+
+## `drive.diagram`
+
+Show the index-th Mermaid diagram (from 0, as drive.diagrams numbers them) of the Markdown document in a Drive pane full screen, in a modal overlay at 94% of the window with the card's zoom and pan controls. pane is a pane id (default: the first Drive pane on screen that shows a Markdown document). It answers { overlay: id }; opening it again replaces it, and Escape or overlay.close closes it. Fails with "no diagram <index>" or "no Markdown document on screen". The overlay keeps the diagram's text from when it opened and does not follow later edits.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `index` | yes |
+
+## `drive.mkdir`
+
+Make a folder in a Drive project, and every missing folder above it. path is the folder, like plans/new, relative to the project; project defaults to the one the Drive view shows (an id from drive.projects), and pane to the first Drive view on screen (a pane id, or page for the Drive page). It answers { project, path, created } with each folder made, or the daemon's refusal: a name that is empty, hidden (starts with a dot) or has .., a path that exists already, a file in the way. A person's call with no path opens the New folder dialog inside folder `in` (default: the top of the project); an agent's call without path fails. A project on a machine that is offline fails and says nothing changed.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `in` | no |
+
+## `drive.rename`
+
+Rename a document or folder of a Drive project, in the folder it is in. path defaults to the open document, and name is the new name alone, with no slash and no leading dot. A document keeps its kind: a name without its extension gets it (b becomes b.md), and a name with the other kind's extension is refused. Answers { project, from, to, kind, moved }; a rename to the same name has moved false and changes nothing. The open document follows in every pane and window that shows it. A person's call with no name opens the Rename dialog; an agent's call without name fails. It does not move between folders.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `name` | no |
+
+## `drive.move`
+
+Move a document or folder of a Drive project to another folder, or to a new path. path defaults to the open document, and to is its new path in the same project, including its name, like plans/old/a.md; missing folders above it are made. A document keeps its kind: a name without its extension gets it. Answers { project, from, to, kind, moved }; a move onto its own path has moved false and changes nothing. A folder cannot move into itself, nothing is overwritten, and the project folder cannot move. The open document follows in every pane and window that shows it. A person's call with no to opens the Move to dialog; an agent's call without to fails. Use drive.rename to change only the name.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `to` | no |
+
+## `drive.comment`
+
+Comment on a Markdown document in a Drive pane: the comment is added to the document's draft, kept on the document's machine, and shows in the reader's comments column. It is on quote when given (text that occurs in the document's Markdown), else on the text selected in the reader, else on the whole document. text is the comment. path defaults to the open document and must be it; the document must be Markdown. Answers { project, path, comments: [{ id, text, quote }] } with every comment of the draft. A person's call with no text opens the composer on the selection (or quote) and answers { asked }; an agent's call without text fails. Read the comments with ktrl drive comments.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `text` | no |
+| `quote` | no |
+
+## `drive.send_comments`
+
+Send the draft comments on a Markdown document in a Drive pane to an agent: they are typed into the session's agent as a Document Feedback message, with each comment's quote, and the draft is marked sent. path defaults to the open document and must be it. session is a session or chat id from the sessions list, on any machine (box/s-1a2b); an agent that waits on a prompt is refused. note is a comment on the whole document, typed first and not kept in the draft. Answers { project, path, session, sent }. A person's call with no session opens the Send comments dialog and answers { asked: "session" }; an agent's call without session fails. With no comments in the draft it fails.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `session` | no |
+| `note` | no |
+
+## `drive.delete`
+
+Delete a document or an empty folder of a Drive project for good: there is no trash. path defaults to the open document. A folder that holds anything is refused, and so is the project folder itself. Answers { project, path, kind }. A person confirms first unless confirmed is true; an agent's call deletes at once. A pane that was opened for the document closes with it, and any other pane clears it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `confirmed` | no |
+
+## `drive.reveal`
+
+Show a Drive item in the system's file manager (selected in Finder on macOS, its folder elsewhere). path defaults to the open document, else the project folder. Answers { path } with the absolute path. Only the computer you sit at has the file: a project on another machine fails with "On <machine>".
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+
+## `drive.copy_path`
+
+Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+
+## `drive.send`
+
+Send an agent a line that points at a Drive document: "Read <absolute path>", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with "The document is on <machine>"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: "session" }; an agent's call without session fails.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `session` | no |
 
 ## `runs.open`
 
@@ -213,6 +609,108 @@ Show the Runs page: every run the daemon has, newest first, with a status and a 
 |---|---|
 | `id` | no |
 | `session` | no |
+
+## `inbox.open`
+
+Open an inbox as a tab: the inbox view with its items newest first under Today, Yesterday, This week and Older, and the selected item's details. inbox is `<machine>/<sheet>/<node>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `inbox` | no |
+
+## `inbox.refresh`
+
+Poll the inbox sources now (`inbox.refresh` of the daemon): the sources that feed inbox (`<machine>/<sheet>/<node>`), or those of sheet (`<machine>/<sheet>`), or without either the focused inbox tab's inbox (the `r` key), else every sheet the panel lists, on every machine. It answers at once; the items come in as the poll finishes. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `inbox` | no |
+| `sheet` | no |
+
+## `inbox.archive`
+
+Archive an inbox item, or bring it back: it leaves the inbox's open list for its Archived group (`inbox_item.archive` of the daemon). item is `<machine>/i-xxxx` as `ktrl inbox item list` shows it (default: the selected item of the focused inbox tab); archived false unarchives (default: the opposite of what the item is now). The `e` key in an inbox tab does the same. It answers at once. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `item` | no |
+| `archived` | no |
+
+## `inbox.next`
+
+In an inbox tab, select the next item of the open list as the rows show it (after a search and the sort), and scroll to it. With nothing selected it takes the first. It stops at the last. The `j` and down keys do it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `inbox.prev`
+
+In an inbox tab, select the previous item of the open list. It stops at the first. The `k` and up keys do it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `inbox.open_url`
+
+In an inbox tab, open the selected item's link in the browser. The `o` and Enter keys do it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `inbox.seen`
+
+Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<sheet>/<node>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once.
+
+| Argument | Required |
+|---|---|
+| `inbox` | no |
+| `pane` | no |
+
+## `inbox.search`
+
+In an inbox tab, put the keyboard in the search box, or with query set the search: `author:octo repo:acme/app kind:pr state:open is:unread`, `-` negates, a comma lists values, and other words match the title or `repo#num`. It filters the loaded open and archived items; the tab keeps it. The `/` key does it.
+
+| Argument | Required |
+|---|---|
+| `query` | no |
+| `pane` | no |
+
+## `inbox.sort`
+
+In an inbox tab, order the open list: order is newest (default), oldest or unread (newest first, unread ahead of read inside each day divider). Without order it goes to the next one. The tab keeps it.
+
+| Argument | Required |
+|---|---|
+| `order` | no |
+| `pane` | no |
+
+## `inbox.escape`
+
+In an inbox tab, clear the search; with no search, clear the selection. The Esc key does it.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `inbox.tags`
+
+Open Edit for an inbox's or a folder's tags (`tag.edit` of the daemon). kind is inbox (id `<machine>/<sheet>/<node>`, the default) or folder (id `<machine>/<sheet>/<folder>`, as `inbox.list` shows it). The Inbox panel's right-click menu does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `kind` | no |
+
+## `inbox.panel`
+
+Swap the Code sidebar between its sessions sections and the Inbox section alone. show is inbox or sessions; without it the sidebar flips. The tab keeps the sections it had and gets them back. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `show` | no |
 
 ## `run.cancel`
 
@@ -251,12 +749,13 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, it goes to the plain terminals space (`terminals`), which holds terminals no session owns and is made with its first tab.
+Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several).
 
 | Argument | Required |
 |---|---|
 | `name` | no |
 | `space` | no |
+| `machine` | no |
 | `folder` | no |
 | `argv` | no |
 | `launcher` | no |
@@ -817,7 +1316,7 @@ Toggle a mod as the overlay its mod.json describes; calling again closes it. A p
 
 ## `overlay.close`
 
-Close an overlay (default: the top dialog or popup).
+Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.
 
 | Argument | Required |
 |---|---|
@@ -851,7 +1350,7 @@ Toggle the command palette: every command and place by name, with its key; calli
 
 ## `app.settings`
 
-Open Settings. Sections are look, features, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings (default: setup). Sections are setup, look, features, machines, alerts, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|
@@ -927,6 +1426,14 @@ Open a copy of a page tab (default: the shown one), with its name, view and quer
 | Argument | Required |
 |---|---|
 | `id` | no |
+
+## `link.open`
+
+Open a ktrlr://file/<machine>/<path> link: the file at that absolute path of the machine (local: this computer), read through its daemon, in a Drive reader tab of the active session. Markdown and HTML show as in Drive, other text read-only. A tab that shows the file already comes forward instead. The system opens ktrlr: links a browser or another app hands it the same way.
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
 
 ## `view.list`
 
@@ -1053,7 +1560,7 @@ No arguments.
 
 ## `app.theme`
 
-Use a theme (a preset or themes/<name>.json).
+Use a theme (a preset or themes/<name>.json) for the half of its lightness: a light theme shows while the appearance is light, a dark one while it is dark (settings.json appearance).
 
 | Argument | Required |
 |---|---|
@@ -1076,6 +1583,14 @@ No arguments.
 Back to normal size.
 
 No arguments.
+
+## `app.copy`
+
+Copy text to the clipboard.
+
+| Argument | Required |
+|---|---|
+| `text` | yes |
 
 ## `app.update`
 

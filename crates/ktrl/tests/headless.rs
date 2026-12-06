@@ -25,7 +25,9 @@ fn ktrl_does_not_depend_on_the_app_or_its_ui_stack() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let forbidden = ["gpui", "ghostty", "quickjs", "wgpu", "ktrlr-shell"];
+    // The daemon runs the inbox script nodes in plain QuickJS (`ktrlr-flows`), so `quickjs-jit` is allowed. The app's engine host,
+    // `ktrlr-shell`, and everything it pulls in besides the interpreter stay out.
+    let forbidden = ["gpui", "ghostty", "wgpu", "ktrlr-shell", "quickjs-jit-runtime", "quickjs-jit-stdlib", "rquickjs-jit"];
     let offenders: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.split_whitespace().next())

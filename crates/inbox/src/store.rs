@@ -45,6 +45,11 @@ CREATE TABLE item_events (
   summary TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE UNIQUE INDEX item_events_occurrence ON item_events(item_id, occurrence_key) WHERE occurrence_key IS NOT NULL;
 CREATE INDEX item_events_item ON item_events(item_id, created_at, id);
+", "
+CREATE TABLE node_kv (
+  sheet TEXT NOT NULL, node TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, expires_at INTEGER,
+  PRIMARY KEY (sheet, node, key));
+CREATE INDEX node_kv_expires ON node_kv(expires_at) WHERE expires_at IS NOT NULL;
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -312,22 +317,31 @@ impl InboxStore {
     /// it is no longer wired to, goes away, except for an item in `keep`, which stays in the inboxes it already is in (an archived
     /// item that left the search). Returns the inboxes whose items changed.
     pub fn replace_source(&mut self, source: &str, inboxes: &[String], items: &[String], keep: &[String]) -> Result<Vec<String>, InboxError> {
+        let routes: Vec<(String, Vec<String>)> = inboxes.iter().map(|inbox| (inbox.clone(), items.to_vec())).collect();
+        self.replace_source_routed(source, &routes, keep)
+    }
+
+    /// Like `replace_source`, for a source whose sheet sends different items to different inboxes: each route is an inbox and the
+    /// items `source` puts into it. An inbox with no route is one the source no longer reaches.
+    pub fn replace_source_routed(&mut self, source: &str, routes: &[(String, Vec<String>)], keep: &[String]) -> Result<Vec<String>, InboxError> {
         let tx = self.conn.transaction()?;
         let mut changed: Vec<String> = Vec::new();
         let existing: Vec<(String, String)> = {
             let mut statement = tx.prepare("SELECT inbox, item_id FROM memberships WHERE source = ?")?;
             statement.query_map(params![source], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?
         };
+        let wanted = |inbox: &str, item: &str| routes.iter().any(|(i, items)| i == inbox && items.iter().any(|it| it == item));
         for (inbox, item) in &existing {
-            if !(inboxes.contains(inbox) && (items.contains(item) || keep.contains(item))) {
+            let routed = routes.iter().any(|(i, _)| i == inbox);
+            if !(routed && (wanted(inbox, item) || keep.iter().any(|k| k == item))) {
                 tx.execute("DELETE FROM memberships WHERE source = ? AND inbox = ? AND item_id = ?", params![source, inbox, item])?;
                 note(&mut changed, inbox);
             }
         }
-        for inbox in inboxes {
+        for (inbox, items) in routes {
             for item in items {
                 if !existing.iter().any(|(i, it)| i == inbox && it == item) {
-                    tx.execute("INSERT INTO memberships (inbox, item_id, source) VALUES (?, ?, ?)", params![inbox, item, source])?;
+                    tx.execute("INSERT OR IGNORE INTO memberships (inbox, item_id, source) VALUES (?, ?, ?)", params![inbox, item, source])?;
                     note(&mut changed, inbox);
                 }
             }
@@ -352,6 +366,61 @@ impl InboxStore {
         }
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// The JSON text a script node stored under `key`, if it is set and has not expired at `now`.
+    pub fn kv_get(&self, sheet: &str, node: &str, key: &str, now: i64) -> Result<Option<String>, InboxError> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM node_kv WHERE sheet = ? AND node = ? AND key = ? AND (expires_at IS NULL OR expires_at > ?)", params![sheet, node, key, now], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// The live keys of a script node that start with `prefix`, sorted. At most `limit + 1` come back, so a caller can tell a cut.
+    pub fn kv_keys(&self, sheet: &str, node: &str, prefix: &str, now: i64, limit: usize) -> Result<Vec<String>, InboxError> {
+        let mut statement = self.conn.prepare(
+            "SELECT key FROM node_kv WHERE sheet = ? AND node = ? AND substr(key, 1, ?) = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT ?",
+        )?;
+        let keys = statement.query_map(params![sheet, node, prefix.chars().count() as i64, prefix, now, limit as i64 + 1], |row| row.get(0))?;
+        Ok(keys.collect::<Result<_, _>>()?)
+    }
+
+    /// Writes the staged `kv` changes of one successful call in one transaction. A write is `(node, key, value, expires_at)`; a
+    /// `None` value deletes the key.
+    pub fn kv_commit(&mut self, sheet: &str, writes: &[(String, String, Option<String>, Option<i64>)]) -> Result<(), InboxError> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (node, key, value, expires_at) in writes {
+            match value {
+                Some(value) => tx.execute(
+                    "INSERT INTO node_kv (sheet, node, key, value, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (sheet, node, key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at",
+                    params![sheet, node, key, value, expires_at],
+                )?,
+                None => tx.execute("DELETE FROM node_kv WHERE sheet = ? AND node = ? AND key = ?", params![sheet, node, key])?,
+            };
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes the `kv` rows of the nodes of `sheet` that are not in `live`: a script node left the sheet file, or the sheet is gone.
+    pub fn kv_retain_nodes(&mut self, sheet: &str, live: &[String]) -> Result<usize, InboxError> {
+        let nodes: Vec<String> = {
+            let mut statement = self.conn.prepare("SELECT DISTINCT node FROM node_kv WHERE sheet = ?")?;
+            statement.query_map(params![sheet], |row| row.get(0))?.collect::<Result<_, _>>()?
+        };
+        let mut removed = 0;
+        for node in nodes.iter().filter(|node| !live.contains(node)) {
+            removed += self.conn.execute("DELETE FROM node_kv WHERE sheet = ? AND node = ?", params![sheet, node])?;
+        }
+        Ok(removed)
+    }
+
+    /// Deletes the `kv` rows that expired before `now`.
+    pub fn kv_prune(&mut self, now: i64) -> Result<usize, InboxError> {
+        Ok(self.conn.execute("DELETE FROM node_kv WHERE expires_at IS NOT NULL AND expires_at <= ?", params![now])?)
     }
 
     pub fn get(&self, id: &str) -> Result<Item, InboxError> {
@@ -758,5 +827,32 @@ mod tests {
         assert_eq!(kept.len(), 5);
         assert_eq!(kept[0].created_at, 3006, "the newest are the ones kept");
         assert_eq!(store.prune(now, ARCHIVED_RETENTION_MS, 5).unwrap(), Pruned::default());
+    }
+
+    #[test]
+    fn kv_rows_expire_survive_a_reopen_and_leave_with_their_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.db");
+        let writes = |rows: &[(&str, &str, Option<&str>, Option<i64>)]| -> Vec<(String, String, Option<String>, Option<i64>)> { rows.iter().map(|(n, k, v, t)| ((*n).into(), (*k).into(), v.map(Into::into), *t)).collect() };
+        {
+            let mut store = InboxStore::open(&path).unwrap();
+            store.kv_commit("w", &writes(&[("a", "seen/1", Some("1"), None), ("a", "seen/2", Some("2"), Some(1000)), ("b", "x", Some("{}"), None)])).unwrap();
+            store.kv_commit("other", &writes(&[("a", "seen/1", Some("9"), None)])).unwrap();
+        }
+        let mut store = InboxStore::open(&path).unwrap();
+        assert_eq!(store.kv_get("w", "a", "seen/1", 500).unwrap().as_deref(), Some("1"));
+        assert_eq!(store.kv_keys("w", "a", "seen/", 500, 10).unwrap(), ["seen/1", "seen/2"]);
+        assert_eq!(store.kv_get("w", "a", "seen/2", 1000).unwrap(), None, "a row is gone at its expiry time");
+        assert_eq!(store.kv_keys("w", "a", "seen/", 1000, 10).unwrap(), ["seen/1"]);
+        store.kv_commit("w", &writes(&[("a", "seen/1", Some("3"), None), ("a", "seen/2", None, None)])).unwrap();
+        assert_eq!(store.kv_get("w", "a", "seen/1", 0).unwrap().as_deref(), Some("3"), "a set replaces");
+        assert_eq!(store.kv_get("w", "a", "seen/2", 0).unwrap(), None, "a delete removes");
+        assert_eq!(store.kv_prune(10_000).unwrap(), 0);
+        store.kv_commit("w", &writes(&[("a", "gone", Some("1"), Some(5))])).unwrap();
+        assert_eq!(store.kv_prune(10_000).unwrap(), 1, "expired rows are deleted");
+        assert_eq!(store.kv_retain_nodes("w", &["a".to_owned()]).unwrap(), 1, "node b left the sheet");
+        assert_eq!(store.kv_get("w", "b", "x", 0).unwrap(), None);
+        assert_eq!(store.kv_get("other", "a", "seen/1", 0).unwrap().as_deref(), Some("9"), "another sheet's rows stay");
+        assert_eq!(store.kv_keys("w", "a", "", 0, 1).unwrap().len(), 1);
     }
 }

@@ -5,17 +5,21 @@
 //! The sheets, their source statuses and the store sit in `State`, so one lock covers every read and write and a handler never
 //! holds two. `gh` runs with the lock released.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ::inbox::route::{self, NodeReport};
 use ::inbox::sheet::{self, Github, Node, NodeKind, Sheet};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
-use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
+use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
+use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxPreview, InboxPreviewIn, InboxPreviewOut, InboxSheetGet, InboxSheetGetIn, InboxSheetGetOut, InboxSheetPut, InboxSheetPutIn, InboxSheetPutOut, PreviewNode, PreviewPort, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -53,6 +57,10 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
     // Free: the wake takes no state lock, and the poller must not find the lock held when it runs.
     router.bind_free::<InboxRefresh>(|inner, _, input| refresh(inner, &input));
+    // Free: a preview polls `gh` and runs scripts, and `inbox_sheet.put` reloads the sheets, which takes the lock itself.
+    router.bind_free::<InboxSheetGet>(|inner, _, input| sheet_get(inner, &input));
+    router.bind_free::<InboxSheetPut>(|inner, _, input| sheet_put(inner, &input));
+    router.bind_free::<InboxPreview>(|inner, _, input| preview(inner, &input));
 }
 
 /// What the daemon keeps of the inbox beside the store.
@@ -66,11 +74,17 @@ pub(crate) struct InboxState {
     read_text: BTreeMap<String, String>,
     /// By source address, `<sheet>/<node>`.
     sources: BTreeMap<String, SourceStatus>,
+    /// By script node address, `<sheet>/<node>`: what its last calls did.
+    scripts: BTreeMap<String, ScriptStatus>,
+    /// How many times each sheet was loaded, so the poller knows when to compile its scripts again.
+    generations: BTreeMap<String, u64>,
+    /// What each source returned in its last poll, by source address, for `inbox.preview`. The settings it was polled with come first.
+    snapshots: BTreeMap<String, (String, Vec<Value>)>,
 }
 
 impl InboxState {
     pub(crate) fn new(store: InboxStore) -> Self {
-        InboxState { store, sheets: BTreeMap::new(), errors: BTreeMap::new(), read_text: BTreeMap::new(), sources: BTreeMap::new() }
+        InboxState { store, sheets: BTreeMap::new(), errors: BTreeMap::new(), read_text: BTreeMap::new(), sources: BTreeMap::new(), scripts: BTreeMap::new(), generations: BTreeMap::new(), snapshots: BTreeMap::new() }
     }
 
     pub(crate) fn in_memory() -> Self {
@@ -81,7 +95,7 @@ impl InboxState {
         self.sheets.values().flat_map(|sheet| {
             sheet.nodes.iter().filter_map(move |node| match &node.kind {
                 NodeKind::Inbox(inbox) => Some((sheet, node, inbox)),
-                NodeKind::Github(_) => None,
+                NodeKind::Github(_) | NodeKind::Script(_) => None,
             })
         })
     }
@@ -94,6 +108,13 @@ impl InboxState {
     pub(crate) fn has_folder(&self, address: &str) -> bool {
         self.inbox_nodes().any(|(sheet, _, inbox)| inbox.folder.as_deref().is_some_and(|folder| format!("{}/{folder}", sheet.id) == address))
     }
+}
+
+/// A script node's last run: when a message last reached it, and the last error of a call (cleared by a run without one).
+#[derive(Default)]
+struct ScriptStatus {
+    last_run_at: Option<i64>,
+    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -190,6 +211,10 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
                         None => Vec::new(),
                     };
                     inboxes.push(InboxRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), title: inbox.title.clone(), folder: inbox.folder.clone(), unread: counts.unread, open: counts.open, tags, folder_tags });
+                }
+                NodeKind::Script(_) => {
+                    let status = state.inbox.scripts.get(&address);
+                    sources.push(SourceRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), kind: "script".to_owned(), last_poll_at: status.and_then(|s| s.last_run_at), error: status.and_then(|s| s.error.clone()) });
                 }
                 NodeKind::Github(_) => {
                     let status = state.inbox.sources.get(&address);
@@ -353,7 +378,7 @@ fn reload(inner: &Arc<Inner>) {
         if inner.state().inbox.read_text.get(stem) == Some(&text) {
             continue;
         }
-        match sheet::parse(stem, &text) {
+        match check_sheet(stem, &text) {
             Ok(sheet) => accept(inner, &folder, sheet, text),
             Err(error) => refuse(inner, stem, &format!("inbox/{stem}.{SHEET_EXTENSION}: {error}"), Some(text)),
         }
@@ -372,6 +397,14 @@ fn reload(inner: &Arc<Inner>) {
     }
 }
 
+/// A sheet text in full: it parses, its wires make a graph, and every script compiles. The poller compiles the scripts again for its
+/// own thread; this makes sure a bad one never gets that far.
+fn check_sheet(id: &str, text: &str) -> Result<Sheet, String> {
+    let sheet = sheet::parse(id, text)?;
+    route::compile(&sheet)?;
+    Ok(sheet)
+}
+
 fn error_file(folder: &Path, stem: &str) -> PathBuf {
     folder.join(format!("{stem}.error"))
 }
@@ -380,8 +413,14 @@ fn accept(inner: &Arc<Inner>, folder: &Path, sheet: Sheet, text: String) {
     let _ = std::fs::remove_file(error_file(folder, &sheet.id));
     let id = sheet.id.clone();
     let live: Vec<String> = sheet.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Github(_))).map(|node| sheet.address(&node.id)).collect();
+    let scripts: Vec<String> = sheet.scripts().map(|(node, _)| node.id.clone()).collect();
     {
         let mut state = inner.state();
+        *state.inbox.generations.entry(id.clone()).or_default() += 1;
+        state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{id}/")) || scripts.iter().any(|node| *address == format!("{id}/{node}")));
+        if let Err(e) = state.inbox.store.kv_retain_nodes(&id, &scripts) {
+            tracing::warn!(error = %e, sheet = %id, "cannot drop the kv rows of script nodes that left a sheet");
+        }
         state.inbox.errors.remove(&id);
         state.inbox.read_text.insert(id.clone(), text);
         state.inbox.sheets.insert(id.clone(), sheet);
@@ -416,12 +455,138 @@ fn remove(inner: &Arc<Inner>, folder: &Path, stem: &str) {
     state.inbox.sheets.remove(stem);
     state.inbox.errors.remove(stem);
     state.inbox.read_text.remove(stem);
+    state.inbox.generations.remove(stem);
+    state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{stem}/")));
+    if let Err(e) = state.inbox.store.kv_retain_nodes(stem, &[]) {
+        tracing::warn!(error = %e, sheet = stem, "cannot drop the kv rows of a removed sheet");
+    }
     sync_sources(&mut state.inbox);
     match state.inbox.store.retain_sources(stem, &[]) {
         Ok(lost) => lost.iter().for_each(|inbox| publish_changed(&mut state, inbox)),
         Err(e) => tracing::warn!(error = %e, sheet = stem, "cannot drop the items of a removed sheet"),
     }
     state.hub.publish(Topic::Inbox, "inbox.sheet", json!({ "machine": LOCAL, "sheet": stem, "error": null }));
+}
+
+// ---- sheet ops ---------------------------------------------------------------
+
+fn sheet_file(inner: &Inner, id: &str) -> PathBuf {
+    dir(inner).join(format!("{id}.{SHEET_EXTENSION}"))
+}
+
+/// The sheet name of an op's `sheet` input. The hub strips the machine part; one that is still there means the machine is this one.
+fn sheet_name(input: &str) -> &str {
+    input.strip_prefix(&format!("{LOCAL}/")).unwrap_or(input)
+}
+
+fn invalid_sheet(error: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, error).hint("inbox_sheet.get shows a sheet's file; the docs list the node types")
+}
+
+fn no_sheet(id: &str) -> RpcError {
+    RpcError::new(ErrorKind::NotFound, format!("no inbox sheet {id:?}")).hint("inbox.list shows the sheets")
+}
+
+fn sheet_get(inner: &Arc<Inner>, input: &InboxSheetGetIn) -> Result<InboxSheetGetOut, RpcError> {
+    let id = sheet_name(&input.sheet);
+    if !sheet::valid_id(id) {
+        return Err(no_sheet(id));
+    }
+    let text = std::fs::read_to_string(sheet_file(inner, id)).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            no_sheet(id)
+        } else {
+            RpcError::new(ErrorKind::Unavailable, format!("cannot read the sheet file: {e}"))
+        }
+    })?;
+    let error = inner.state().inbox.errors.get(id).cloned();
+    Ok(InboxSheetGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), text, error })
+}
+
+fn sheet_put(inner: &Arc<Inner>, input: &InboxSheetPutIn) -> Result<InboxSheetPutOut, RpcError> {
+    let id = sheet_name(&input.sheet);
+    check_sheet(id, &input.text).map_err(invalid_sheet)?;
+    let folder = dir(inner);
+    std::fs::create_dir_all(&folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the sheet folder: {e}")))?;
+    let path = sheet_file(inner, id);
+    let created = !path.exists();
+    // The temporary name starts with a dot and ends in `.tmp`: the reload skips it and the watcher only reacts to `.yaml`.
+    let temporary = folder.join(format!(".{id}.{SHEET_EXTENSION}.tmp"));
+    std::fs::write(&temporary, &input.text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        RpcError::new(ErrorKind::Unavailable, format!("cannot write the sheet file: {e}"))
+    })?;
+    reload(inner);
+    Ok(InboxSheetPutOut { id: id.to_owned(), machine: LOCAL.to_owned(), created })
+}
+
+fn preview(inner: &Arc<Inner>, input: &InboxPreviewIn) -> Result<InboxPreviewOut, RpcError> {
+    let id = sheet_name(&input.sheet);
+    let sheet = match &input.text {
+        Some(text) => check_sheet(id, text).map_err(invalid_sheet)?,
+        None => inner.state().inbox.sheets.get(id).cloned().ok_or_else(|| no_sheet(id))?,
+    };
+    if let Some(unknown) = input.input.iter().flat_map(|input| input.keys()).find(|node| !matches!(sheet.node(node).map(|node| &node.kind), Some(NodeKind::Github(_)))) {
+        return Err(invalid_sheet(format!("input names {unknown:?}, which is not a github node of the sheet")));
+    }
+    let runtime = route::compile(&sheet).map_err(invalid_sheet)?;
+
+    let mut sources: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut source_errors: BTreeMap<String, String> = BTreeMap::new();
+    for node in &sheet.nodes {
+        let NodeKind::Github(github) = &node.kind else { continue };
+        let given = input.input.as_ref().and_then(|input| input.get(&node.id));
+        let messages = match given {
+            Some(messages) => messages.as_array().cloned().unwrap_or_default(),
+            None => {
+                let settings = format!("{github:?}");
+                let cached = inner.state().inbox.snapshots.get(&sheet.address(&node.id)).filter(|(polled_with, _)| *polled_with == settings).map(|(_, messages)| messages.clone());
+                match cached {
+                    Some(messages) => messages,
+                    // Nothing polled yet, or the unsaved text changed the search: ask once and keep the answer to this call.
+                    None => match fetch(&inner.options.gh_program, github) {
+                        Ok(observations) => observations.into_iter().map(|observation| observation.payload).collect(),
+                        Err(error) => {
+                            source_errors.insert(node.id.clone(), error);
+                            Vec::new()
+                        }
+                    },
+                }
+            }
+        };
+        sources.insert(node.id.clone(), messages);
+    }
+
+    let (overlay, kv) = OverlayKv::over(Rc::new(RefCell::new(StoreKv { inner: inner.clone(), sheet: sheet.id.clone() })));
+    let run = route::run(&sheet, &runtime, &sources, &kv, &mut |writes| overlay.borrow_mut().apply(writes));
+
+    let nodes = sheet
+        .topological_order()
+        .into_iter()
+        .map(|node| {
+            let report = run.reports.get(&node.id).cloned().unwrap_or_default();
+            let (kind, items) = match &node.kind {
+                NodeKind::Github(_) => ("github", Vec::new()),
+                NodeKind::Script(_) => ("script", Vec::new()),
+                NodeKind::Inbox(_) => {
+                    let mut ids: Vec<String> = run.landed.get(&node.id).into_iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
+                    ids.dedup();
+                    ("inbox", ids)
+                }
+            };
+            PreviewNode {
+                id: node.id.clone(),
+                kind: kind.to_owned(),
+                received: report.received,
+                emitted: report.emitted.into_iter().map(|port| PreviewPort { count: port.count, sample: port.sample }).collect(),
+                dropped: report.dropped,
+                logs: report.logs,
+                error: report.error.or_else(|| source_errors.get(&node.id).cloned()),
+                items,
+            }
+        })
+        .collect();
+    Ok(InboxPreviewOut { machine: LOCAL.to_owned(), sheet: sheet.id, nodes })
 }
 
 enum Signal {
@@ -501,6 +666,10 @@ fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::Recomm
 struct Job {
     address: String,
     github: Github,
+    /// The sheet as it was when the job was made, with its graph.
+    sheet: Sheet,
+    node: String,
+    generation: u64,
     inboxes: Vec<String>,
     signature: String,
 }
@@ -517,13 +686,15 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 continue;
             }
             let address = sheet.address(&node.id);
-            let signature = format!("{github:?}{inboxes:?}");
+            let scripts: Vec<_> = sheet.scripts().map(|(node, script)| (&node.id, script)).collect();
+            let signature = format!("{github:?}{inboxes:?}{scripts:?}{:?}", sheet.wires);
             let status = inbox.sources.entry(address.clone()).or_default();
             if status.signature != signature {
                 status.signature.clone_from(&signature);
                 status.force = true;
             }
-            jobs.push(Job { address, github: github.clone(), inboxes, signature });
+            let generation = inbox.generations.get(&sheet.id).copied().unwrap_or_default();
+            jobs.push(Job { address, github: github.clone(), sheet: sheet.clone(), node: node.id.clone(), generation, inboxes, signature });
         }
     }
     inbox.sources.retain(|address, _| jobs.iter().any(|job| job.address == *address));
@@ -560,6 +731,9 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("inbox-poll".into()).spawn(move || {
         let mut next_retention = i64::MIN;
+        // Script runtimes cannot leave the thread that made them, so the poller keeps them: one per sheet, made again when the sheet
+        // loads again, which also resets the `state` of its nodes.
+        let mut runtimes: HashMap<String, (u64, ScriptRuntime)> = HashMap::new();
         loop {
             let Some(inner) = reach.upgrade() else { return };
             if inner.stopping.load(Ordering::SeqCst) {
@@ -572,8 +746,9 @@ pub(crate) fn start(inner: &Arc<Inner>) {
                 if inner.stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                poll(&inner, job);
+                poll(&inner, job, &mut runtimes);
             }
+            runtimes.retain(|id, _| inner.state().inbox.sheets.contains_key(id));
             drop(inner);
             if !wait_for_wake(&rx, wait.clamp(SHORTEST_NAP, LONGEST_NAP)) {
                 return;
@@ -630,6 +805,9 @@ fn expire(inner: &Arc<Inner>, next: &mut i64) {
         return;
     }
     *next = now.saturating_add(RETENTION_EVERY_MS);
+    if let Err(error) = inner.state().inbox.store.kv_prune(now) {
+        tracing::warn!(%error, "inbox kv expiry failed");
+    }
     match inner.state().inbox.store.prune(now, ARCHIVED_RETENTION_MS, EVENTS_PER_ITEM) {
         Ok(pruned) if pruned.items + pruned.events > 0 => tracing::info!(items = pruned.items, events = pruned.events, "inbox retention removed old rows"),
         Ok(_) => {}
@@ -637,10 +815,100 @@ fn expire(inner: &Arc<Inner>, next: &mut i64) {
     }
 }
 
-fn poll(inner: &Arc<Inner>, job: &Job) {
+/// `kv` as a script reads it, from the store. Each read takes the state lock for its own length and no longer, so a script never
+/// runs under it.
+struct StoreKv {
+    inner: Arc<Inner>,
+    sheet: String,
+}
+
+impl StoreKv {
+    fn now(&self) -> i64 {
+        (self.inner.options.clock)().timestamp().as_millisecond()
+    }
+
+    fn commit(&self, writes: &[KvWrite]) {
+        let now = self.now();
+        let rows: Vec<_> = writes.iter().map(|write| (write.node.clone(), write.key.clone(), write.value.clone(), write.ttl.map(|ttl| now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX))))).collect();
+        if let Err(error) = self.inner.state().inbox.store.kv_commit(&self.sheet, &rows) {
+            tracing::warn!(sheet = %self.sheet, %error, "cannot write the kv rows of a script call");
+        }
+    }
+}
+
+impl KvBackend for StoreKv {
+    fn get(&mut self, node: &str, key: &str) -> Option<String> {
+        let now = self.now();
+        self.inner.state().inbox.store.kv_get(&self.sheet, node, key, now).unwrap_or_else(|error| {
+            tracing::warn!(sheet = %self.sheet, %error, "cannot read a kv row");
+            None
+        })
+    }
+
+    fn keys(&mut self, node: &str, prefix: &str) -> Vec<String> {
+        let now = self.now();
+        self.inner.state().inbox.store.kv_keys(&self.sheet, node, prefix, now, 1000).unwrap_or_else(|error| {
+            tracing::warn!(sheet = %self.sheet, %error, "cannot list kv keys");
+            Vec::new()
+        })
+    }
+}
+
+fn github_scope(github: &Github) -> &str {
+    github.account.as_deref().unwrap_or(::inbox::github::DEFAULT_HOST)
+}
+
+/// What a poll's answer becomes after the sheet's graph: the items that reach an inbox, once each (when two branches send one id,
+/// the message that arrived last decides its payload), and the item keys each inbox node takes.
+struct Routed {
+    items: Vec<Observation>,
+    routes: Vec<(String, Vec<String>)>,
+    run: route::Run,
+}
+
+fn route_snapshot(inner: &Arc<Inner>, job: &Job, runtime: &ScriptRuntime, messages: Vec<Value>) -> Routed {
+    let store = Rc::new(RefCell::new(StoreKv { inner: inner.clone(), sheet: job.sheet.id.clone() }));
+    let kv: Kv = store.clone();
+    let sources = BTreeMap::from([(job.node.clone(), messages)]);
+    let run = route::run(&job.sheet, runtime, &sources, &kv, &mut |writes| store.borrow().commit(writes));
+    let mut items: Vec<Observation> = Vec::new();
+    let mut routes = Vec::new();
+    for address in &job.inboxes {
+        let node = address.strip_prefix(&format!("{}/", job.sheet.id)).unwrap_or(address);
+        let mut keys: Vec<String> = Vec::new();
+        for message in run.landed.get(node).into_iter().flatten() {
+            let observation = match route::observation(message, "github", github_scope(&job.github)) {
+                Ok(observation) => observation,
+                Err(error) => {
+                    tracing::warn!(inbox = %address, %error, "inbox dropped a message");
+                    continue;
+                }
+            };
+            if !keys.contains(&observation.key_id) {
+                keys.push(observation.key_id.clone());
+            }
+            match items.iter_mut().find(|known| known.key_id == observation.key_id) {
+                Some(known) => *known = observation,
+                None => items.push(observation),
+            }
+        }
+        routes.push((address.clone(), keys));
+    }
+    Routed { items, routes, run }
+}
+
+fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>) {
     let answer = fetch(&inner.options.gh_program, &job.github);
-    let verdicts = match &answer {
-        Ok(observations) => confirm_absences(inner, job, observations),
+    let routed = match answer {
+        Ok(observations) => compiled(runtimes, job).map(|runtime| {
+            let messages: Vec<Value> = observations.into_iter().map(|observation| observation.payload).collect();
+            inner.state().inbox.snapshots.insert(job.address.clone(), (format!("{:?}", job.github), messages.clone()));
+            route_snapshot(inner, job, runtime, messages)
+        }),
+        Err(error) => Err(error),
+    };
+    let verdicts = match &routed {
+        Ok(routed) => confirm_absences(inner, job, &routed.items),
         Err(_) => HashMap::new(),
     };
     let mut state = inner.state();
@@ -649,13 +917,36 @@ fn poll(inner: &Arc<Inner>, job: &Job) {
         return;
     }
     let now = now_ms();
-    let outcome = answer.and_then(|observations| apply(&mut state, job, &observations, &verdicts, now));
+    if let Ok(routed) = &routed {
+        record_scripts(&mut state.inbox, &job.sheet, &routed.run.reports, now);
+    }
+    let outcome = routed.and_then(|routed| apply(&mut state, job, &routed, &verdicts, now));
     if let Err(error) = &outcome {
         tracing::warn!(source = %job.address, %error, "inbox poll failed");
     }
     if let Some(status) = state.inbox.sources.get_mut(&job.address) {
         status.last_poll_at = Some(now);
         status.error = outcome.err();
+    }
+}
+
+/// The sheet's compiled scripts, made again when the sheet loaded since.
+fn compiled<'a>(runtimes: &'a mut HashMap<String, (u64, ScriptRuntime)>, job: &Job) -> Result<&'a ScriptRuntime, String> {
+    let current = runtimes.get(&job.sheet.id).is_some_and(|(generation, _)| *generation == job.generation);
+    if !current {
+        runtimes.insert(job.sheet.id.clone(), (job.generation, route::compile(&job.sheet).map_err(|error| format!("scripts: {error}"))?));
+    }
+    Ok(&runtimes[&job.sheet.id].1)
+}
+
+/// Keeps what a run did to each script node: the time it last took a message, and its last error, which a run that reached it without
+/// one clears.
+fn record_scripts(inbox: &mut InboxState, sheet: &Sheet, reports: &BTreeMap<String, NodeReport>, now: i64) {
+    for (node, _) in sheet.scripts() {
+        let Some(report) = reports.get(&node.id).filter(|report| report.received > 0) else { continue };
+        let status = inbox.scripts.entry(sheet.address(&node.id)).or_default();
+        status.last_run_at = Some(now);
+        status.error.clone_from(&report.error);
     }
 }
 
@@ -697,7 +988,7 @@ fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation])
     }
 }
 
-fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
+pub(crate) fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
     let mut command = Command::new(gh);
     command.args(::inbox::github::search_args(&github.query, github.limit, github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
     let answer = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER).map_err(|e| format!("gh did not run: {e}"))?;
@@ -706,7 +997,7 @@ fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
         let reason = stderr.trim().lines().next().unwrap_or_default();
         return Err(if reason.is_empty() { format!("gh exited with code {}", answer.code) } else { format!("gh: {reason}") });
     }
-    ::inbox::github::parse_search(&String::from_utf8_lossy(&answer.stdout), github.account.as_deref().unwrap_or(::inbox::github::DEFAULT_HOST))
+    ::inbox::github::parse_search(&String::from_utf8_lossy(&answer.stdout), github_scope(github))
 }
 
 /// Writes one poll's snapshot: the items, then the source's memberships replaced by the snapshot. A snapshot that fails halfway
@@ -715,12 +1006,14 @@ fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
 /// An item the search no longer returns keeps its membership while it is archived (it shows in the archived list), and while the
 /// source has not said what became of it. `verdicts` is that answer: its state goes through the classifier like any observation, so a
 /// merged item archives; an item still open, or one the source cannot find, leaves the inbox.
-fn apply(state: &mut State, job: &Job, observations: &[Observation], verdicts: &HashMap<String, Option<String>>, now: i64) -> Result<(), String> {
+fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<String, Option<String>>, now: i64) -> Result<(), String> {
     let store_failed = |e: InboxError| e.to_string();
     let mut ids: Vec<String> = Vec::new();
+    let mut key_ids: HashMap<&str, String> = HashMap::new();
     let mut changed: Vec<String> = Vec::new();
-    for observation in observations {
+    for observation in &routed.items {
         let (id, outcome) = state.inbox.store.upsert(observation, now).map_err(store_failed)?;
+        key_ids.insert(&observation.key_id, id.clone());
         if ids.contains(&id) {
             continue;
         }
@@ -743,7 +1036,8 @@ fn apply(state: &mut State, job: &Job, observations: &[Observation], verdicts: &
             keep.push(item.id);
         }
     }
-    let mut touched = state.inbox.store.replace_source(&job.address, &job.inboxes, &ids, &keep).map_err(store_failed)?;
+    let routes: Vec<(String, Vec<String>)> = routed.routes.iter().map(|(inbox, keys)| (inbox.clone(), keys.iter().filter_map(|key| key_ids.get(key.as_str()).cloned()).collect())).collect();
+    let mut touched = state.inbox.store.replace_source_routed(&job.address, &routes, &keep).map_err(store_failed)?;
     for id in &changed {
         let inboxes = state.inbox.store.inboxes_of(id).map_err(store_failed)?;
         for inbox in &inboxes {

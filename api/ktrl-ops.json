@@ -4993,6 +4993,159 @@
       "toolset": "inbox"
     },
     {
+      "effect": "read",
+      "guidance": "Runs the sheet, or the unsaved `text`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "input": {
+            "additionalProperties": true,
+            "description": "Messages to run instead of the sources' last polls: a JSON object of source node to a list of messages.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sheet": {
+            "description": "The sheet, as `<sheet>` or `<machine>/<sheet>`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "Run this text instead of the sheet's file. It is not saved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sheet"
+        ],
+        "title": "InboxPreviewIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.preview",
+      "output_schema": {
+        "$defs": {
+          "PreviewNode": {
+            "properties": {
+              "dropped": {
+                "description": "Messages in that produced no message out: dropped by the script, or lost to its error.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "emitted": {
+                "description": "One entry per output port: a source has one, a script its `outputs`, an inbox none.",
+                "items": {
+                  "$ref": "#/$defs/PreviewPort"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "The last error of a script call. The message that caused it was dropped and the others still ran.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The node's id in the sheet.",
+                "type": "string"
+              },
+              "items": {
+                "description": "For an inbox node: the ids (`owner/repo#7`) of the items that would be in it. Empty for other nodes.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "`github`, `script` or `inbox`.",
+                "type": "string"
+              },
+              "logs": {
+                "description": "What `console.log` wrote, at most 200 lines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "received": {
+                "description": "How many messages the node took in. A source takes none.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "received",
+              "emitted",
+              "dropped",
+              "logs",
+              "items"
+            ],
+            "type": "object"
+          },
+          "PreviewPort": {
+            "properties": {
+              "count": {
+                "description": "How many messages left through this port.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample": {
+                "description": "The first 20 of them.",
+                "items": true,
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "sample"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "nodes": {
+            "description": "The nodes in the order they ran.",
+            "items": {
+              "$ref": "#/$defs/PreviewNode"
+            },
+            "type": "array"
+          },
+          "sheet": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "sheet",
+          "nodes"
+        ],
+        "title": "InboxPreviewOut",
+        "type": "object"
+      },
+      "summary": "Run an inbox sheet without saving anything",
+      "toolset": "inbox"
+    },
+    {
       "effect": "write",
       "guidance": "Wakes the poller for every source of a sheet or every source that feeds an inbox, whatever their interval. Without either, it wakes every source.",
       "input_schema": {
@@ -5507,6 +5660,121 @@
         "type": "object"
       },
       "summary": "Show one inbox item with its payload, its archive and its recent events",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put. A sheet whose newest text was refused answers that text with its error.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sheet": {
+            "description": "The sheet, as `<sheet>` or `<machine>/<sheet>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet"
+        ],
+        "title": "InboxSheetGetIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_sheet.get",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "error": {
+            "description": "Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The sheet's name, the file name without `.yaml`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "text": {
+            "description": "The file as it is on disk, comments and all.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "text"
+        ],
+        "title": "InboxSheetGetOut",
+        "type": "object"
+      },
+      "summary": "Read the YAML text of an inbox sheet",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "Checks the text first: the YAML, the wires and the code of every script node. A text that does not pass is refused as `invalid` with the first problem, and nothing is written. A good text replaces the file in one step and takes effect at once, as if the file was edited.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sheet": {
+            "description": "The sheet, as `<sheet>` or `<machine>/<sheet>`. A sheet that does not exist is made. `local` is not a sheet name.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The whole file, as YAML.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "text"
+        ],
+        "title": "InboxSheetPutIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_sheet.put",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "created": {
+            "description": "True when no file of this name existed before.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "created"
+        ],
+        "title": "InboxSheetPutOut",
+        "type": "object"
+      },
+      "summary": "Write an inbox sheet and apply it now",
       "toolset": "inbox"
     },
     {

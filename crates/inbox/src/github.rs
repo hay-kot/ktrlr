@@ -147,7 +147,7 @@ fn review(node: &Value) -> &'static str {
 }
 
 /// 0 for a time that does not parse: the store then stamps the item with the time it was seen.
-fn millis(rfc3339: &str) -> i64 {
+pub fn millis(rfc3339: &str) -> i64 {
     jiff::Timestamp::from_str(rfc3339).map_or(0, |at| at.as_millisecond())
 }
 

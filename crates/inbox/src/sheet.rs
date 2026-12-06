@@ -15,6 +15,9 @@
 //!   - { from: my-prs, to: mine }
 //! ```
 //!
+//! A `script` node sits between a source and an inbox: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
+//! is how many ports it has, and a wire names the port it leaves from with `out` (default 0).
+//!
 //! Decoding is strict: an unknown key in a node is an error, so a typo never reads as a default.
 
 use std::collections::BTreeMap;
@@ -27,6 +30,7 @@ pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 100;
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
 pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
+pub use flows::{DEFAULT_TIMEOUT, MAX_OUTPUTS, MAX_TIMEOUT, MIN_TIMEOUT};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sheet {
@@ -47,7 +51,16 @@ pub struct Node {
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeKind {
     Github(Github),
+    Script(Script),
     Inbox(InboxNode),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Script {
+    /// The body of `function (msg, node, state, kv) { ... }`.
+    pub code: String,
+    pub outputs: usize,
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +81,8 @@ pub struct InboxNode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wire {
     pub from: String,
+    /// The output port of `from` the wire leaves from.
+    pub out: usize,
     pub to: String,
 }
 
@@ -81,9 +96,45 @@ impl Sheet {
         format!("{}/{node}", self.id)
     }
 
-    /// The inbox nodes a source node feeds.
+    /// The inbox nodes a source node can reach, through script nodes or not, in the order of the nodes.
     pub fn inboxes_of(&self, source: &str) -> Vec<&Node> {
-        self.wires.iter().filter(|wire| wire.from == source).filter_map(|wire| self.node(&wire.to)).collect()
+        let mut seen: Vec<&str> = vec![source];
+        let mut pending: Vec<&str> = vec![source];
+        while let Some(from) = pending.pop() {
+            for wire in self.wires.iter().filter(|wire| wire.from == from) {
+                if !seen.contains(&wire.to.as_str()) {
+                    seen.push(&wire.to);
+                    pending.push(&wire.to);
+                }
+            }
+        }
+        self.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Inbox(_)) && seen.contains(&node.id.as_str())).collect()
+    }
+
+    /// The nodes in an order where every wire goes from an earlier node to a later one. Sheet parsing refuses cycles, so every
+    /// node is in the answer.
+    pub fn topological_order(&self) -> Vec<&Node> {
+        let mut waiting: Vec<usize> = self.nodes.iter().map(|node| self.wires.iter().filter(|wire| wire.to == node.id).count()).collect();
+        let mut order: Vec<&Node> = Vec::new();
+        let mut done = vec![false; self.nodes.len()];
+        while let Some(next) = (0..self.nodes.len()).find(|&i| !done[i] && waiting[i] == 0) {
+            done[next] = true;
+            order.push(&self.nodes[next]);
+            for wire in self.wires.iter().filter(|wire| wire.from == self.nodes[next].id) {
+                if let Some(target) = self.nodes.iter().position(|node| node.id == wire.to) {
+                    waiting[target] -= 1;
+                }
+            }
+        }
+        order
+    }
+
+    /// The script nodes, with their code.
+    pub fn scripts(&self) -> impl Iterator<Item = (&Node, &Script)> {
+        self.nodes.iter().filter_map(|node| match &node.kind {
+            NodeKind::Script(script) => Some((node, script)),
+            _ => None,
+        })
     }
 }
 
@@ -112,6 +163,14 @@ struct RawGithub {
     limit: Option<usize>,
     interval: Option<String>,
     account: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScript {
+    code: String,
+    outputs: Option<usize>,
+    timeout: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,15 +204,26 @@ pub fn parse(id: &str, text: &str) -> Result<Sheet, String> {
     for (index, wire) in raw.wires.into_iter().enumerate() {
         let find = |name: &str| nodes.iter().find(|node| node.id == name).ok_or_else(|| format!("wires[{index}]: no node {name:?}"));
         let (from, to) = (find(&wire.from)?, find(&wire.to)?);
-        if !matches!((&from.kind, &to.kind), (NodeKind::Github(_), NodeKind::Inbox(_))) {
-            return Err(format!("wires[{index}]: {} -> {}: a wire goes from a github node to an inbox node", wire.from, wire.to));
+        let out = wire.out.unwrap_or(0) as usize;
+        let outputs = match &from.kind {
+            NodeKind::Github(_) => 1,
+            NodeKind::Script(script) => script.outputs,
+            NodeKind::Inbox(_) => return Err(format!("wires[{index}]: {} -> {}: an inbox node has no output", wire.from, wire.to)),
+        };
+        if matches!(to.kind, NodeKind::Github(_)) {
+            return Err(format!("wires[{index}]: {} -> {}: a github node takes no input", wire.from, wire.to));
         }
-        if wire.out.is_some_and(|out| out != 0) {
-            return Err(format!("wires[{index}]: a github node has one output, 0"));
+        if out >= outputs {
+            return Err(format!("wires[{index}]: {} has {outputs} {}, so out {out} does not exist", wire.from, if outputs == 1 { "output" } else { "outputs" }));
         }
-        wires.push(Wire { from: wire.from, to: wire.to });
+        wires.push(Wire { from: wire.from, out, to: wire.to });
     }
-    Ok(Sheet { id: id.to_owned(), name: raw.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| id.to_owned()), nodes, wires })
+    let sheet = Sheet { id: id.to_owned(), name: raw.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| id.to_owned()), nodes, wires };
+    if sheet.topological_order().len() != sheet.nodes.len() {
+        let stuck: Vec<&str> = sheet.nodes.iter().filter(|node| !sheet.topological_order().iter().any(|done| done.id == node.id)).map(|node| node.id.as_str()).collect();
+        return Err(format!("the wires make a cycle through {}", stuck.join(", ")));
+    }
+    Ok(sheet)
 }
 
 fn parse_node(value: Value) -> Result<Node, String> {
@@ -167,8 +237,9 @@ fn parse_node(value: Value) -> Result<Node, String> {
     let rest = Value::Mapping(fields);
     let kind = match kind.as_str() {
         "github" => NodeKind::Github(github(rest).map_err(|e| format!("node {id:?}: {e}"))?),
+        "script" => NodeKind::Script(script(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "inbox" => NodeKind::Inbox(inbox(rest).map_err(|e| format!("node {id:?}: {e}"))?),
-        other => return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, inbox)")),
+        other => return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, script, inbox)")),
     };
     Ok(Node { id, pos, kind })
 }
@@ -207,6 +278,40 @@ fn github(rest: Value) -> Result<Github, String> {
     }
     let account = raw.account.map(|account| account.trim().to_owned()).filter(|account| !account.is_empty());
     Ok(Github { query: raw.query.trim().to_owned(), limit, interval, account })
+}
+
+fn script(rest: Value) -> Result<Script, String> {
+    let raw: RawScript = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    if raw.code.trim().is_empty() {
+        return Err("code is empty".into());
+    }
+    let outputs = raw.outputs.unwrap_or(1);
+    if outputs == 0 || outputs > MAX_OUTPUTS {
+        return Err(format!("outputs is between 1 and {MAX_OUTPUTS}"));
+    }
+    let timeout = match raw.timeout {
+        None => DEFAULT_TIMEOUT,
+        Some(text) => parse_timeout(&text)?,
+    };
+    if !(MIN_TIMEOUT..=MAX_TIMEOUT).contains(&timeout) {
+        return Err(format!("timeout is between {} ms and {} s", MIN_TIMEOUT.as_millis(), MAX_TIMEOUT.as_secs()));
+    }
+    Ok(Script { code: raw.code, outputs, timeout })
+}
+
+/// `500ms`, `5s` or `1m`.
+pub fn parse_timeout(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let count: u64 = digits.parse().map_err(|_| format!("timeout {text:?} is a number and a unit: 500ms, 5s or 1m"))?;
+    let millis = match unit {
+        "ms" => 1,
+        "s" => 1000,
+        "m" => 60_000,
+        _ => return Err(format!("timeout {text:?} is a number and a unit: 500ms, 5s or 1m")),
+    };
+    count.checked_mul(millis).map(Duration::from_millis).ok_or_else(|| format!("timeout {text:?} is too long"))
 }
 
 fn inbox(rest: Value) -> Result<InboxNode, String> {
@@ -274,7 +379,17 @@ mod tests {
     #[test]
     fn what_this_version_does_not_read_is_refused_with_the_place() {
         let cases = [
-            ("nodes:\n  - {id: a, type: script}\n", "nodes[0]"),
+            ("nodes:\n  - {id: a, type: script}\n", "code"),
+            ("nodes:\n  - {id: a, type: script, code: x, outputs: 0}\n", "outputs"),
+            ("nodes:\n  - {id: a, type: script, code: x, outputs: 17}\n", "outputs"),
+            ("nodes:\n  - {id: a, type: script, code: x, timeout: 10ms}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: script, code: x, timeout: 2m}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: script, code: x, timeout: soon}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: script, code: \" \"}\n", "empty"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x}\nwires: [{from: b, to: a}]\n", "takes no input"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x, outputs: 2}\n  - {id: c, type: inbox, title: T}\nwires: [{from: a, to: b}, {from: b, out: 2, to: c}]\n", "does not exist"),
+            ("nodes:\n  - {id: a, type: script, code: x}\n  - {id: b, type: script, code: x}\nwires: [{from: a, to: b}, {from: b, to: a}]\n", "cycle"),
+            ("nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n", "cycle"),
             ("nodes:\n  - {id: a, type: github, query: x, extra: 1}\n", "extra"),
             ("nodes:\n  - {id: a, type: inbox, title: T, query: x}\n", "query"),
             ("nodes:\n  - {id: a, type: github}\n", "query"),
@@ -285,8 +400,8 @@ mod tests {
             ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: a, type: inbox, title: T}\n", "two nodes"),
             ("nodes:\n  - {id: a/b, type: inbox, title: T}\n", "node id"),
             ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, to: c}]\n", "no node \"c\""),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: b, to: a}]\n", "github node to an inbox"),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, out: 1, to: b}]\n", "one output"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: b, to: a}]\n", "no output"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, out: 1, to: b}]\n", "does not exist"),
             ("nodes: []\nextra: 1\n", "extra"),
             ("nodes: [", "line"),
         ];
@@ -295,6 +410,21 @@ mod tests {
             assert!(error.contains(expect), "{text:?} gave {error:?}, wanted {expect:?}");
         }
         assert!(parse("local", GOOD).is_err() && parse("a/b", GOOD).is_err() && parse(".x", GOOD).is_err());
+    }
+
+    const ROUTED: &str = "nodes:\n  - {id: src, type: github, query: x}\n  - {id: split, type: script, outputs: 2, timeout: 500ms, code: \"return [msg, null];\"}\n  - {id: a, type: inbox, title: A}\n  - {id: b, type: inbox, title: B}\nwires:\n  - {from: src, to: split}\n  - {from: split, out: 0, to: a}\n  - {from: split, out: 1, to: b}\n";
+
+    #[test]
+    fn a_script_node_sits_between_a_source_and_inboxes() {
+        let sheet = parse("w", ROUTED).unwrap();
+        let NodeKind::Script(script) = &sheet.nodes[1].kind else { panic!("a script node") };
+        assert_eq!((script.outputs, script.timeout, script.code.as_str()), (2, Duration::from_millis(500), "return [msg, null];"));
+        assert_eq!(sheet.wires[2], Wire { from: "split".into(), out: 1, to: "b".into() });
+        assert_eq!(sheet.inboxes_of("src").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(sheet.topological_order().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["src", "split", "a", "b"]);
+        let defaults = parse("w", "nodes:\n  - {id: s, type: script, code: x}\n").unwrap();
+        let NodeKind::Script(script) = &defaults.nodes[0].kind else { panic!() };
+        assert_eq!((script.outputs, script.timeout), (1, DEFAULT_TIMEOUT));
     }
 
     #[test]

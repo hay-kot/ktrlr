@@ -7,7 +7,7 @@ use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -395,6 +395,193 @@ impl Op for InboxRefresh {
     };
     type In = InboxRefreshIn;
     type Out = InboxRefreshOut;
+}
+
+fn parse_input(text: &str) -> Result<Map<String, Value>, String> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => Err("input must be a JSON object of source node to messages, for example '{\"prs\": [{\"id\": \"acme/app#1\"}]}'".to_string()),
+        Err(e) => Err(format!("input is not valid JSON: {e}")),
+    }
+}
+
+fn check_sheet(sheet: &str) -> Result<(), RpcError> {
+    let name = sheet.rsplit('/').next().unwrap_or_default();
+    if name.is_empty() || sheet.split('/').count() > 2 {
+        return Err(invalid(format!("sheet {sheet:?} is <sheet> or <machine>/<sheet>, as inbox.list shows it")));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxSheetGetIn {
+    /// The sheet, as `<sheet>` or `<machine>/<sheet>`.
+    #[arg(index = 1)]
+    pub sheet: String,
+    /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxSheetGetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_sheet(&self.sheet)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxSheetGetOut {
+    /// The sheet's name, the file name without `.yaml`.
+    pub id: String,
+    pub machine: String,
+    /// The file as it is on disk, comments and all.
+    pub text: String,
+    /// Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.
+    pub error: Option<String>,
+}
+
+pub struct InboxSheetGet;
+
+impl Op for InboxSheetGet {
+    const SPEC: Spec = Spec {
+        name: "inbox_sheet.get",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read the YAML text of an inbox sheet",
+        guidance: "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put. A sheet whose newest text was refused answers that text with its error.",
+    };
+    type In = InboxSheetGetIn;
+    type Out = InboxSheetGetOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxSheetPutIn {
+    /// The sheet, as `<sheet>` or `<machine>/<sheet>`. A sheet that does not exist is made. `local` is not a sheet name.
+    #[arg(index = 1)]
+    pub sheet: String,
+    /// The whole file, as YAML.
+    #[arg(long)]
+    pub text: String,
+    /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxSheetPutIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_sheet(&self.sheet)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxSheetPutOut {
+    pub id: String,
+    pub machine: String,
+    /// True when no file of this name existed before.
+    pub created: bool,
+}
+
+pub struct InboxSheetPut;
+
+impl Op for InboxSheetPut {
+    const SPEC: Spec = Spec {
+        name: "inbox_sheet.put",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Write an inbox sheet and apply it now",
+        guidance: "Checks the text first: the YAML, the wires and the code of every script node. A text that does not pass is refused as `invalid` with the first problem, and nothing is written. A good text replaces the file in one step and takes effect at once, as if the file was edited.",
+    };
+    type In = InboxSheetPutIn;
+    type Out = InboxSheetPutOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxPreviewIn {
+    /// The sheet, as `<sheet>` or `<machine>/<sheet>`.
+    #[arg(index = 1)]
+    pub sheet: String,
+    /// Run this text instead of the sheet's file. It is not saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub text: Option<String>,
+    /// Messages to run instead of the sources' last polls: a JSON object of source node to a list of messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_input)]
+    pub input: Option<Map<String, Value>>,
+    /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxPreviewIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_sheet(&self.sheet)?;
+        if let Some(input) = &self.input
+            && let Some((node, _)) = input.iter().find(|(_, messages)| !messages.as_array().is_some_and(|list| list.iter().all(Value::is_object)))
+        {
+            return Err(invalid(format!("input for {node:?} is a list of message objects")));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PreviewPort {
+    /// How many messages left through this port.
+    pub count: usize,
+    /// The first 20 of them.
+    pub sample: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PreviewNode {
+    /// The node's id in the sheet.
+    pub id: String,
+    /// `github`, `script` or `inbox`.
+    pub kind: String,
+    /// How many messages the node took in. A source takes none.
+    pub received: usize,
+    /// One entry per output port: a source has one, a script its `outputs`, an inbox none.
+    pub emitted: Vec<PreviewPort>,
+    /// Messages in that produced no message out: dropped by the script, or lost to its error.
+    pub dropped: usize,
+    /// What `console.log` wrote, at most 200 lines.
+    pub logs: Vec<String>,
+    /// The last error of a script call. The message that caused it was dropped and the others still ran.
+    pub error: Option<String>,
+    /// For an inbox node: the ids (`owner/repo#7`) of the items that would be in it. Empty for other nodes.
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxPreviewOut {
+    pub machine: String,
+    pub sheet: String,
+    /// The nodes in the order they ran.
+    pub nodes: Vec<PreviewNode>,
+}
+
+pub struct InboxPreview;
+
+impl Op for InboxPreview {
+    const SPEC: Spec = Spec {
+        name: "inbox.preview",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Run an inbox sheet without saving anything",
+        guidance: "Runs the sheet, or the unsaved `text`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
+    };
+    type In = InboxPreviewIn;
+    type Out = InboxPreviewOut;
 }
 
 fn archive_default() -> bool {
