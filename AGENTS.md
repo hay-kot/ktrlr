@@ -33,7 +33,7 @@ Builds share one machine with other sessions. Several checkouts that built at on
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. It is disabled on GitHub (`gh workflow disable ci`): Actions runs only `release-platforms.yml`, which adds the Linux app and static Linux ktrl to each published release and to its `latest.json` (Hayden, #181 and #29), and `site.yml`. Its build-only `workflow_dispatch` builds any ref and publishes nothing, and also builds and tests on Windows: run it (`gh workflow run release-platforms.yml -f ref=main`) to check Windows work, since there is no Windows machine here (#34). Add no workflow that runs on push or pull requests, and do not enable `ci`. Commits are signed.
 
-Releases: `KTRLR_RELEASE_NOTES=<file> just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). The notes are for people: `### Features`, `### Fixes`, `### Improvements`, plain sentences, internal chores left out. It pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
+Releases: `KTRLR_RELEASE_NOTES=<file> just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). The notes are for people: `### Features`, `### Fixes`, `### Improvements`, plain sentences, internal chores left out. Between releases, add your lines under `## [Unreleased]` at the top of `CHANGELOG.md`, never under a released version: the release turns that section into the version's entry. It pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
 
 Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Add a body that says why when the change is not mechanical.
 

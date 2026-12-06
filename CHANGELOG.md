@@ -1,5 +1,12 @@
 # ktrlr changelog
 
+## [Unreleased]
+
+### Improvements
+
+- Drive documents read larger and brighter: 15 pt text in full-strength ink, 1.6 line spacing, a shorter line and more room between paragraphs, after comparing Hive, Tailwind's prose and GitHub. Inline code is a tinted chip in its own ink, so it stands out in both light and dark themes. Settings > Drive sets the text size, line spacing, paragraph spacing and line length, and a change shows at once in open documents. Try it: `drive.reader.text_size` in settings.json.
+- The + in a workflow's or an inbox's tab bar makes a new workflow or inbox instead of a terminal. Right-click + for the other kinds of tab, such as a terminal.
+
 ## [0.1.103] - 2026-12-06
 
 ### Features
@@ -8,9 +15,7 @@
 
 ### Improvements
 
-- Drive documents read larger and brighter: 15 pt text in full-strength ink, 1.6 line spacing, a shorter line and more room between paragraphs, after comparing Hive, Tailwind's prose and GitHub. Inline code is a tinted chip in its own ink, so it stands out in both light and dark themes. Settings > Drive sets the text size, line spacing, paragraph spacing and line length, and a change shows at once in open documents. Try it: `drive.reader.text_size` in settings.json.
 - Text sizes, corner radii and fades follow one scale across the app, so the same kind of text, control or faded row looks the same in every view. Mods lose the `micro` and `label` text sizes from `shell().text`.
-- The + in a workflow's or an inbox's tab bar makes a new workflow or inbox instead of a terminal. Right-click + for the other kinds of tab, such as a terminal.
 
 ## [0.1.102] - 2026-12-06
 
@@ -19,10 +24,6 @@
 - Create, rename, move and delete inboxes and folders from the Inbox section, and rename workflows from the Workflows section. New inbox and New folder ask which machine when you have more than one. Deleting an inbox that a workflow still delivers to asks again before it goes.
 - In the workflow editor, a deliver node's inbox is a searchable list of the inboxes on the workflow's machine, with New inbox... at the end.
 - [UI coming] Drive tells where a document's wikilinks and relative links point, so the reader can open them and mark broken ones. Try it: `ktrl drive resolve --project <project> --from <path> --name <wikilink>`
-
-### Improvements
-
-- Text sizes, corner radii and fades follow one scale across the app: form labels, hints and tooltips are a touch larger, and a control that can't act now or a row that is offline or stale dims the same amount in every view.
 
 ## [0.1.101] - 2026-12-06
 

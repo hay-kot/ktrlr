@@ -505,4 +505,13 @@ mod tests {
         assert!(!notes[1].items[0].fixed);
         assert_eq!(parse(include_str!("../CHANGELOG.md"))[0].version, env!("CARGO_PKG_VERSION"));
     }
+
+    /// Sessions write notes under [Unreleased] between releases, and scripts/release turns it into the version's entry.
+    /// Until then What's New must not show those lines, under no version or under the last one.
+    #[test]
+    fn unreleased_lines_are_not_notes() {
+        let notes = parse("# changelog\n\n## [Unreleased]\n\n### Fixes\n\n- Not shipped yet.\n\n## [1.2.0] - 2026-01-02\n\n### Features\n\n- Shipped.\n");
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].version.as_str(), notes[0].items.len(), notes[0].items[0].markdown.as_str()), ("1.2.0", 1, "Shipped."));
+    }
 }

@@ -5,11 +5,13 @@
 #   scripts/release 0.1.1 <sha>     release only if <sha> is still main's head
 #
 # 1. Needs a clean main. Fast-forwards it to origin/main.
-# 2. Sets the version in Cargo.toml and Cargo.lock, adds the version's entry
-#    to CHANGELOG.md from KTRLR_RELEASE_NOTES (an entry already in
+# 2. Sets the version in Cargo.toml and Cargo.lock, turns the
+#    "## [Unreleased]" section of CHANGELOG.md into the version's entry and
+#    puts an empty "## [Unreleased]" back on top (an entry already in
 #    CHANGELOG.md is kept), commits "chore: release v<version>" on main's head
-#    and pushes it to main. The app ships CHANGELOG.md as What's New, and a
-#    test checks its top entry is the Cargo version. Regenerates
+#    and pushes it to main. The app ships CHANGELOG.md as What's New and skips
+#    [Unreleased], and a test checks its top dated entry is the Cargo version.
+#    Regenerates
 #    THIRD-PARTY-NOTICES, which records the Cargo.toml hash and so changes
 #    with every bump.
 # 3. Builds the release app with scripts/package (KTRLR_APP_RELEASE set,
@@ -33,8 +35,11 @@
 # another push lands before the version commit does. Nothing is tagged then:
 # test the new head and release that.
 #
-# Release notes are for people, not commit subjects. KTRLR_RELEASE_NOTES names
-# a file with the entry's body: "### Features", "### Fixes" and
+# Release notes are for people, not commit subjects. Between releases,
+# sessions add their lines under "## [Unreleased]". The entry's body is those
+# lines, or, when KTRLR_RELEASE_NOTES names a file, that file: then the file
+# replaces the [Unreleased] lines (the release prints them), so it must carry
+# what they say. Either way the body is "### Features", "### Fixes" and
 # "### Improvements" sections (only those that apply) of plain "- " sentences,
 # with no feat:/fix: prefixes and no internal chores. Backend work is listed
 # too, marked: an item with no UI yet starts with "[CLI only]",
@@ -98,6 +103,9 @@ if [[ -n $from ]]; then
   fi
 fi
 
+# The lines under "## [Unreleased]", where sessions add notes between releases.
+unreleased_body() { awk '/^## \[Unreleased\]/ { on=1; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md; }
+
 # The version's CHANGELOG.md entry, without its "## [version]" line.
 version_entry() { awk -v v="## [$version]" 'index($0, v) == 1 { on=1; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md; }
 
@@ -155,15 +163,34 @@ else
     cargo update --offline --quiet --workspace
   fi
   if ! grep -q "^## \[$version\]" CHANGELOG.md; then
-    [[ -n $notes ]] || fail "write the release notes for people and pass them as KTRLR_RELEASE_NOTES=<file> (see the top of scripts/release)"
+    unreleased=$(unreleased_body)
+    if [[ -n $notes ]]; then
+      body=$(cat "$notes")
+      if grep -q '^- ' <<<"$unreleased"; then
+        say "KTRLR_RELEASE_NOTES replaces these [Unreleased] lines; it must carry what they say:"
+        grep '^- ' <<<"$unreleased" | cut -c1-120
+      fi
+    elif grep -q '^- ' <<<"$unreleased"; then
+      body=$unreleased
+    else
+      fail "CHANGELOG.md has no [Unreleased] notes: write them there, or pass KTRLR_RELEASE_NOTES=<file> (see the top of scripts/release)"
+    fi
     say "adding $version to CHANGELOG.md"
     entry=$(mktemp)
     {
-      printf '## [%s] - %s\n\n' "$version" "$(date -u +%F)"
-      cat "$notes"
+      printf '## [Unreleased]\n\n## [%s] - %s\n\n' "$version" "$(date -u +%F)"
+      awk 'NF { started=1 } started' <<<"$body"
       echo
     } > "$entry"
-    awk -v entry="$entry" '!done && /^## \[/ { while ((getline line < entry) > 0) print line; done=1 } { print } END { if (!done) while ((getline line < entry) > 0) print line }' CHANGELOG.md > CHANGELOG.md.new
+    # The new entry takes the place of the [Unreleased] section, and an empty
+    # [Unreleased] goes back on top for the next release's lines.
+    awk -v entry="$entry" '
+      /^## \[Unreleased\]/ { skip=1; next }
+      skip && /^## \[/ { skip=0 }
+      skip { next }
+      !done && /^## \[/ { while ((getline line < entry) > 0) print line; done=1 }
+      { print }
+      END { if (!done) while ((getline line < entry) > 0) print line }' CHANGELOG.md > CHANGELOG.md.new
     mv CHANGELOG.md.new CHANGELOG.md
     rm -f "$entry"
   fi
