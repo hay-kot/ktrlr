@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use gpui::HighlightStyle;
 
-use super::data::{ChangedFile, FileDiff, RowKind};
+use super::data::{ChangedFile, FileDiff, Hunk, Row, RowKind};
 
 /// Files `diff.files` reads at once, as Hive's `READ_WINDOW` (the op's own limit).
 pub const WINDOW: usize = 200;
@@ -14,6 +14,8 @@ pub const WINDOW: usize = 200;
 /// background executor for seconds and the diff reads fine plain.
 const HIGHLIGHT_ROWS: usize = 20_000;
 const TAB: &str = "    ";
+/// Lines one click shows after a file's last hunk, where the end of the file is unknown.
+pub const MORE_LINES: u32 = 20;
 
 /// One line of the stream. Files are indexes into `Changes.files`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +25,10 @@ pub enum Item {
     /// File, hunk, row in hunk.
     Row(usize, usize, usize),
     Note(usize, Note),
+    /// Unchanged lines that are not shown: file, gap. Gap k sits before hunk k; gap `hunks.len()` follows the last.
+    Expand(usize, usize),
+    /// An unchanged line opened in a gap: file, gap, line in it.
+    Opened(usize, usize, usize),
     /// Space after a file, before the next one's header.
     Gap(usize),
 }
@@ -30,7 +36,7 @@ pub enum Item {
 impl Item {
     pub fn file(&self) -> usize {
         match self {
-            Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Note(f, _) | Item::Gap(f) => *f,
+            Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
         }
     }
 }
@@ -73,9 +79,47 @@ fn note_of(diff: &FileDiff) -> Option<Note> {
     }
 }
 
+/// Unchanged lines a person opened, by path and gap.
+pub type Expanded = HashMap<(String, usize), Opened>;
+
+/// The lines of one gap read with `diff.context`, and their syntax colors.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opened {
+    pub rows: Vec<Row>,
+    pub spans: Vec<Vec<(Range<usize>, HighlightStyle)>>,
+    /// Nothing is left to open: a gap between hunks reads whole, the last gap until a read comes back short.
+    pub complete: bool,
+}
+
+/// `@@ -a,b +c,d @@`: the newer side's first line and line count.
+fn new_side(hunk: &Hunk) -> Option<(u32, u32)> {
+    let plus = hunk.header.split_whitespace().find(|w| w.starts_with('+'))?;
+    let mut parts = plus[1..].splitn(2, ',');
+    let start = parts.next()?.parse().ok()?;
+    let count = parts.next().map_or(Some(1), |c| c.parse().ok())?;
+    Some((start, count))
+}
+
+/// The newer side's lines in gap `gap` that are not shown yet, first to last. The last gap's
+/// end is unknown, so it offers `MORE_LINES` past what is open.
+pub fn gap_lines(hunks: &[Hunk], gap: usize, opened: Option<&Opened>) -> Option<(u32, u32)> {
+    let end_of = |h: &Hunk| new_side(h).map(|(start, count)| if count == 0 { start } else { start + count - 1 });
+    let (from, to) = if gap == hunks.len() {
+        let after = opened.and_then(|o| o.rows.last()).map(|r| r.new_line).or_else(|| end_of(hunks.last()?))?;
+        (after + 1, after + MORE_LINES)
+    } else {
+        let from = if gap == 0 { 1 } else { end_of(&hunks[gap - 1])? + 1 };
+        let (start, count) = new_side(&hunks[gap])?;
+        // A hunk that only removes lines sits after line `start`.
+        let to = if count == 0 { start } else { start - 1 };
+        (from, to)
+    };
+    (from <= to && !opened.is_some_and(|o| o.complete)).then_some((from, to))
+}
+
 /// The stream: each shown file's header, then its hunks' rows unless it is folded. `isolate`
 /// shows one file alone.
-pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, folded: &HashSet<String>, isolate: Option<&str>) -> Vec<Item> {
+pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>) -> Vec<Item> {
     let mut items = Vec::new();
     for (f, file) in files.iter().enumerate() {
         if isolate.is_some_and(|only| only != file.path) {
@@ -88,9 +132,25 @@ pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, folded: 
                 Some(diff) => match note_of(diff) {
                     Some(note) => items.push(Item::Note(f, note)),
                     None => {
-                        for (h, hunk) in diff.hunks.iter().enumerate() {
-                            items.push(Item::Hunk(f, h));
-                            items.extend((0..hunk.rows.len()).map(|r| Item::Row(f, h, r)));
+                        // A new or deleted file is all hunk: there is nothing unchanged to open.
+                        let opens = !matches!(file.status.as_str(), "added" | "untracked" | "deleted");
+                        for gap in 0..=diff.hunks.len() {
+                            if opens {
+                                let opened = expanded.get(&(file.path.clone(), gap));
+                                if gap == diff.hunks.len() {
+                                    items.extend((0..opened.map_or(0, |o| o.rows.len())).map(|i| Item::Opened(f, gap, i)));
+                                }
+                                if gap_lines(&diff.hunks, gap, opened).is_some() {
+                                    items.push(Item::Expand(f, gap));
+                                }
+                                if gap < diff.hunks.len() {
+                                    items.extend((0..opened.map_or(0, |o| o.rows.len())).map(|i| Item::Opened(f, gap, i)));
+                                }
+                            }
+                            if let Some(hunk) = diff.hunks.get(gap) {
+                                items.push(Item::Hunk(f, gap));
+                                items.extend((0..hunk.rows.len()).map(|r| Item::Row(f, gap, r)));
+                            }
                         }
                     }
                 },
@@ -210,6 +270,13 @@ pub fn highlight(diff: &FileDiff, styles: &ktrlr_shell::SyntaxStyles) -> Option<
     Some(spans)
 }
 
+/// Syntax colors for opened lines, highlighted as one text.
+pub fn highlight_rows(path: &str, rows: &[Row], styles: &ktrlr_shell::SyntaxStyles) -> Vec<Vec<(Range<usize>, HighlightStyle)>> {
+    let lines: Vec<String> = rows.iter().map(|r| shown_text(&r.text)).collect();
+    let spans = ktrlr_shell::highlight_code(&crate::drive_view::reader::language_of(path), &lines.join("\n"), styles);
+    per_line(&lines, &spans)
+}
+
 /// Splits ranges over `lines.join("\n")` into ranges over each line.
 fn per_line(lines: &[String], spans: &[(Range<usize>, HighlightStyle)]) -> Vec<Vec<(Range<usize>, HighlightStyle)>> {
     let mut out = Vec::with_capacity(lines.len());
@@ -257,7 +324,7 @@ mod tests {
             ("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x"), row(RowKind::Addition, "y")]])),
             ("b.png".to_owned(), FileDiff { path: "b.png".into(), state: "binary".into(), ..FileDiff::default() }),
         ]);
-        let items = items(&files, &loaded, &HashSet::new(), None);
+        let items = items(&files, &loaded, &Expanded::new(), &HashSet::new(), None);
         assert_eq!(
             items,
             [Item::Header(0), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Row(0, 0, 1), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Binary), Item::Gap(1), Item::Header(2), Item::Note(2, Note::Loading), Item::Gap(2)]
@@ -269,8 +336,42 @@ mod tests {
         let files = [file("a.rs"), file("c.rs")];
         let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x")]]))]);
         let folded = HashSet::from(["a.rs".to_owned()]);
-        assert_eq!(items(&files, &loaded, &folded, None), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
-        assert_eq!(items(&files, &loaded, &HashSet::new(), Some("c.rs")), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &loaded, &Expanded::new(), &folded, None), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs")), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+    }
+
+    fn hunk(header: &str) -> Hunk {
+        Hunk { header: header.into(), rows: vec![row(RowKind::Addition, "x")] }
+    }
+
+    #[test]
+    fn gaps_lie_between_the_newer_sides_hunks_and_the_last_one_reads_on_in_steps() {
+        let hunks = [hunk("@@ -1,3 +5,4 @@ fn a()"), hunk("@@ -20,2 +30,3 @@"), hunk("@@ -40,2 +50,0 @@")];
+        assert_eq!(gap_lines(&hunks, 0, None), Some((1, 4)), "before the first hunk");
+        assert_eq!(gap_lines(&hunks, 1, None), Some((9, 29)));
+        assert_eq!(gap_lines(&hunks, 2, None), Some((33, 50)), "a hunk that only removes sits after its line");
+        assert_eq!(gap_lines(&hunks, 3, None), Some((51, 50 + MORE_LINES)), "after the last, a step at a time");
+        let read = Opened { rows: vec![Row { new_line: 70, ..Row::default() }], ..Opened::default() };
+        assert_eq!(gap_lines(&hunks, 3, Some(&read)), Some((71, 70 + MORE_LINES)), "the next step starts after what is open");
+        assert_eq!(gap_lines(&hunks, 1, Some(&Opened { complete: true, ..Opened::default() })), None);
+        assert_eq!(gap_lines(&[hunk("@@ -1 +1 @@")], 0, None), None, "a hunk on line 1 has nothing above it");
+    }
+
+    #[test]
+    fn opened_lines_sit_in_their_gap_and_new_files_have_no_gaps() {
+        let mut files = [file("a.rs"), ChangedFile { status: "added".into(), ..file("n.rs") }];
+        let diff = FileDiff { hunks: vec![hunk("@@ -3 +3 @@")], ..text_diff("a.rs", vec![]) };
+        let new = FileDiff { hunks: vec![hunk("@@ -0,0 +1 @@")], ..text_diff("n.rs", vec![]) };
+        let loaded = HashMap::from([("a.rs".to_owned(), diff), ("n.rs".to_owned(), new)]);
+        let opened = Opened { rows: vec![Row::default(), Row::default()], complete: true, ..Opened::default() };
+        let expanded = Expanded::from([(("a.rs".to_owned(), 0), opened)]);
+        let items = items(&files, &loaded, &expanded, &HashSet::new(), None);
+        assert_eq!(
+            items,
+            [Item::Header(0), Item::Opened(0, 0, 0), Item::Opened(0, 0, 1), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Expand(0, 1), Item::Gap(0), Item::Header(1), Item::Hunk(1, 0), Item::Row(1, 0, 0), Item::Gap(1)]
+        );
+        files[1].status = "modified".into();
+        assert!(super::items(&files, &loaded, &Expanded::new(), &HashSet::new(), None).contains(&Item::Expand(1, 1)));
     }
 
     #[test]

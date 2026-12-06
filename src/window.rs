@@ -757,7 +757,7 @@ pub struct AppWindow {
     pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
-    diff_views: HashMap<String, Entity<crate::diff_view::DiffView>>,
+    diff_views: HashMap<String, (Entity<crate::diff_view::DiffView>, Subscription)>,
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
     workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
@@ -1810,8 +1810,13 @@ impl AppWindow {
                 continue;
             }
             let source: std::sync::Arc<dyn crate::diff_view::data::DiffSource> = if cfg!(test) { std::sync::Arc::new(crate::diff_view::data::NoDaemon) } else { std::sync::Arc::new(crate::diff_view::data::DaemonSource) };
-            let view = cx.new(|cx| crate::diff_view::DiffView::from_props(&props, source, cx));
-            self.diff_views.insert(pane, view);
+            let view = cx.new(|cx| crate::diff_view::DiffView::from_props(&props, source, window, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::diff_view::DiffEvent, window, cx| {
+                let crate::diff_view::DiffEvent::Target(target) = event;
+                let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                this.diff_target_changed(&pane, target, window, cx);
+            });
+            self.diff_views.insert(pane, (view, subscription));
         }
         let workspaces = self.view_blocks(crate::workspace_view::VIEW);
         self.workspace_views.retain(|id, _| workspaces.iter().any(|(p, _)| p == id));
@@ -2286,6 +2291,30 @@ impl AppWindow {
         self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true);
         self.sync_pane_views(window, cx);
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// Keeps a diff pane's comparison in its props, so the tab reopens on it.
+    fn diff_target_changed(&mut self, pane: &str, target: &crate::diff_view::data::Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
+        let Some(tab) = self.model.tab_mut(&tab) else { return };
+        if let Some(props) = tab.root.find_mut(pane).and_then(Node::view_props_mut) {
+            if !props.is_object() {
+                *props = json!({});
+            }
+            props["target"] = json!(target);
+        }
+        self.flush_documents(false, window, cx);
+        self.publish_model(cx);
+    }
+
+    /// The diff pane a `diff.*` command acts on: `pane` when given, else the focused pane, else the only one.
+    fn diff_view_for(&self, a: &Value) -> Result<Entity<crate::diff_view::DiffView>, String> {
+        if let Some(pane) = a["pane"].as_str() {
+            return self.diff_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a diff"));
+        }
+        let focused = self.model.focused_pane().and_then(|p| self.diff_views.get(&p));
+        let only = (self.diff_views.len() == 1).then(|| self.diff_views.values().next()).flatten();
+        focused.or(only).map(|(v, _)| v.clone()).ok_or_else(|| "no diff pane has the keyboard: open one with diff.open, or name its pane".to_owned())
     }
 
     /// A session's diff tab: the one its space shows already, else a new one in its space.
@@ -5890,6 +5919,10 @@ impl AppWindow {
             }
             "diff.open" => {
                 let r = self.open_diff(Self::owned(a, "session"), window, cx);
+                self.answer(r);
+            }
+            n if n.starts_with("diff.") => {
+                let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, cx)));
                 self.answer(r);
             }
             "drive.open" => {
@@ -11678,7 +11711,7 @@ mod tests {
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
-        view.update_in(cx, |this, window, cx| {
+        let (opened, pane) = view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
@@ -11688,6 +11721,15 @@ mod tests {
             let content = this.model.tab(opened["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()).cloned();
             assert!(matches!(&content, Some(Content::View { view, props }) if view == "diff" && props["session"] == "s-1"), "the pane names its session: {content:?}");
             assert!(this.diff_views.contains_key(&pane), "the pane has its diff view");
+            let moved = this.run_as("diff.target", json!({ "base": "staged" }), false, window, cx);
+            assert_eq!(moved["target"]["base"], "staged", "{moved}");
+            assert!(this.run_as("diff.target", json!({ "base": "nope" }), false, window, cx)["error"].as_str().is_some_and(|e| e.contains("last_commit")));
+            (opened, pane)
+        });
+        // The view's event reaches the window when the update above ends.
+        view.update_in(cx, |this, window, cx| {
+            let content = this.model.tab(opened["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()).cloned();
+            assert!(matches!(&content, Some(Content::View { props, .. }) if props["target"]["base"] == "staged"), "the pane keeps the target: {content:?}");
 
             let again = this.run_as("diff.open", json!({}), false, window, cx);
             assert_eq!(again["pane"], opened["pane"], "the shown session's diff tab is shown again, not a second one");

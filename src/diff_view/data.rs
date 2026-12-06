@@ -18,6 +18,48 @@ pub enum Base {
     Commit,
 }
 
+impl Base {
+    pub const ALL: [Base; 6] = [Base::Branch, Base::Uncommitted, Base::Staged, Base::Unstaged, Base::LastCommit, Base::Commit];
+
+    /// The wire name, also the picker's item value.
+    pub fn name(self) -> &'static str {
+        match self {
+            Base::Branch => "branch",
+            Base::Uncommitted => "uncommitted",
+            Base::Staged => "staged",
+            Base::Unstaged => "unstaged",
+            Base::LastCommit => "last_commit",
+            Base::Commit => "commit",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Base> {
+        Base::ALL.into_iter().find(|b| b.name() == name)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Base::Branch => "Branch",
+            Base::Uncommitted => "Uncommitted",
+            Base::Staged => "Staged",
+            Base::Unstaged => "Unstaged",
+            Base::LastCommit => "Last commit",
+            Base::Commit => "A commit",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Base::Branch => "Everything the branch changed, committed or not",
+            Base::Uncommitted => "The work tree against the last commit",
+            Base::Staged => "What is staged, against the last commit",
+            Base::Unstaged => "The work tree against what is staged",
+            Base::LastCommit => "The last commit on its own",
+            Base::Commit => "One commit of the branch on its own",
+        }
+    }
+}
+
 /// A diff to read: the pane's props keep it, so a tab reopens on the same comparison.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -136,6 +178,10 @@ pub struct FileDiff {
 pub trait DiffSource: Send + Sync + 'static {
     fn changes(&self, session: &str, target: &Target) -> Result<Changes, String>;
     fn files(&self, session: &str, target: &Target, paths: &[String]) -> Result<Vec<FileDiff>, String>;
+    /// Lines `from` to `to` of `path`'s newer side, every one as context.
+    fn context(&self, session: &str, target: &Target, path: &str, from: u32, to: u32) -> Result<Vec<Row>, String>;
+    /// The checkout's branch refs, local and remote, for a branch diff's `against`.
+    fn branches(&self, session: &str) -> Result<Vec<String>, String>;
 }
 
 pub struct DaemonSource;
@@ -159,6 +205,24 @@ impl DiffSource for DaemonSource {
         params["paths"] = json!(paths);
         read::<Files>("diff.files", params).map(|f| f.files)
     }
+
+    fn context(&self, session: &str, target: &Target, path: &str, from: u32, to: u32) -> Result<Vec<Row>, String> {
+        #[derive(Deserialize)]
+        struct Context {
+            rows: Vec<Row>,
+        }
+        let mut params = target.params(session);
+        (params["path"], params["from"], params["to"]) = (json!(path), json!(from), json!(to));
+        read::<Context>("diff.context", params).map(|c| c.rows)
+    }
+
+    fn branches(&self, session: &str) -> Result<Vec<String>, String> {
+        #[derive(Deserialize)]
+        struct Branches {
+            refs: Vec<String>,
+        }
+        read::<Branches>("diff.branches", json!({ "session": session })).map(|b| b.refs)
+    }
 }
 
 /// A window test's source: there is no daemon to ask.
@@ -170,6 +234,14 @@ impl DiffSource for NoDaemon {
     }
 
     fn files(&self, _: &str, _: &Target, _: &[String]) -> Result<Vec<FileDiff>, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn context(&self, _: &str, _: &Target, _: &str, _: u32, _: u32) -> Result<Vec<Row>, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn branches(&self, _: &str) -> Result<Vec<String>, String> {
         Err("no daemon in tests".into())
     }
 }
@@ -184,6 +256,10 @@ mod tests {
         assert_eq!(target.params("box/s-1"), json!({ "base": "commit", "commit": "abc", "session": "box/s-1" }));
         assert_eq!(Target::from_props(&json!({ "target": { "base": "last_commit" } })).base, Base::LastCommit);
         assert_eq!(Target::from_props(&json!({})), Target::default(), "a pane without a target reads the branch");
+        for base in Base::ALL {
+            assert_eq!(serde_json::to_value(base).unwrap(), json!(base.name()), "the picker's values are the wire names");
+            assert_eq!(Base::from_name(base.name()), Some(base));
+        }
     }
 
     #[test]

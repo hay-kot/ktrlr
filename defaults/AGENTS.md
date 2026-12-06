@@ -789,7 +789,8 @@ shortcuts must then be added by hand.
 ```
 
 - Sections: `global`, `layout:<name>` (while `layouts/<name>.json` shows),
-  `terminal` (a terminal has focus), `mod:<name>`. The more specific section
+  `terminal` (a terminal has focus), `mod:<name>`, `view:<kind>` (a Rust view
+  of that kind has the keyboard: `view:diff`). The more specific section
   wins: `layout:terminals` over `global`, `terminal` over both.
 - An action is a command (`name`, or `name:value`: the value fills the
   command's first argument), `send:<text>` (types into the terminal),
@@ -917,7 +918,18 @@ The main ones:
   reverted and unreadable files say so in place. It reads again when the
   checkout changes (the daemon's `diff.changed`), with no polling. Review only:
   no stage, unstage or commit. A chat or a session without a checkout shows why
-  it has nothing to show.
+  it has nothing to show. The toolbar's two pickers choose what it compares:
+  Branch (against the default branch or a ref from `ktrl diff branches`),
+  Uncommitted, Staged, Unstaged, Last commit or A commit of the branch; the tab
+  keeps the choice. `diff.target {base?, against?, commit?, pane?}` does the
+  same from a script. "Show N unchanged lines" between hunks opens the lines in
+  between (`ktrl diff context`), and after the last hunk 20 more at a time.
+  Keys (`view:diff` in keys.json, while the rail or the stream has the
+  keyboard): `j`/`k` `diff.next_file`/`diff.prev_file`, `n`/`shift-n`
+  `diff.next_hunk`/`diff.prev_hunk`, `[`/`]` `diff.prev_commit` (older) and
+  `diff.next_commit` (newer), `f` `diff.isolate` (one file at a time; `j`/`k`
+  then show the next file alone), `o` `diff.fold` and `b` `diff.rail` (hide the
+  rail). Each takes `pane`; without it, the focused diff pane, else the only one.
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status

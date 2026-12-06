@@ -77,5 +77,16 @@
     "cmd-left": "send:\u0001",
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
+  },
+  "view:diff": {
+    "j": "diff.next_file",
+    "k": "diff.prev_file",
+    "n": "diff.next_hunk",
+    "shift-n": "diff.prev_hunk",
+    "[": "diff.prev_commit",
+    "]": "diff.next_commit",
+    "f": "diff.isolate",
+    "o": "diff.fold",
+    "b": "diff.rail"
   }
 }

@@ -5,7 +5,8 @@
 //!   "global":   { "ctrl-shift-t": "tab.new", "ctrl-1": "tab.select:1" },
 //!   "terminal": { "ctrl-left": "send:\u001bb", "ctrl-shift-t": "terminal" },
 //!   "layout:terminals": { "ctrl-]": "space.next" },
-//!   "mod:editor": { "ctrl-s": "editor.save" }
+//!   "mod:editor": { "ctrl-s": "editor.save" },
+//!   "view:diff": { "j": "diff.next_file" }
 //! }
 //! ```
 //!
@@ -179,11 +180,13 @@ fn tab(section: &str) -> Result<KeyBindingContextPredicate, String> {
     match section {
         "global" => Ok(Identifier("Ktrlr".into())),
         "terminal" => Ok(Identifier("Terminal".into())),
-        s => match (s.strip_prefix("mod:"), s.strip_prefix("layout:")) {
-            (Some(p), _) if !p.is_empty() => Ok(Equal("mod".into(), p.to_owned().into())),
+        s => match (s.strip_prefix("mod:"), s.strip_prefix("layout:"), s.strip_prefix("view:")) {
+            (Some(p), ..) if !p.is_empty() => Ok(Equal("mod".into(), p.to_owned().into())),
             // While layouts/<name>.json is shown (the window's tab says which).
-            (_, Some(l)) if !l.is_empty() => Ok(Equal("layout".into(), l.to_owned().into())),
-            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"layout:<name>\" or \"mod:<name>\"")),
+            (_, Some(l), _) if !l.is_empty() => Ok(Equal("layout".into(), l.to_owned().into())),
+            // While a Rust view of that kind has the keyboard (`View view=<kind>`, set by the view).
+            (.., Some(v)) if !v.is_empty() => Ok(Equal("view".into(), v.to_owned().into())),
+            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"layout:<name>\", \"mod:<name>\" or \"view:<kind>\"")),
         },
     }
 }
