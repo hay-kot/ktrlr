@@ -4663,6 +4663,7 @@
                 "type": "string"
               },
               "open": {
+                "description": "Items that are not archived.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -4674,7 +4675,7 @@
                 "type": "string"
               },
               "unread": {
-                "description": "Items newer than the inbox's seen mark.",
+                "description": "Open items newer than the inbox's seen mark.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -5020,11 +5021,90 @@
       "toolset": "inbox"
     },
     {
-      "effect": "read",
-      "guidance": "Each item says whether it is unread: newer than the inbox's seen mark (inbox.seen). Page with limit and the next cursor of the answer.",
+      "effect": "write",
+      "guidance": "An archived item leaves the open list and its inbox's counts, and shows with inbox_item.list archived. New activity does not bring a manual archive back: only the item being reopened at its source does. Archived items are deleted 90 days after they were archived.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "archived": {
+            "default": true,
+            "description": "True (the default) archives the item, false brings it back and clears any archive, whoever made it.",
+            "type": "boolean"
+          },
+          "item": {
+            "description": "The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "InboxItemArchiveIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.archive",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "archived": {
+            "description": "Whether the item is archived now.",
+            "type": "boolean"
+          },
+          "archived_actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archived_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "archived_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "archived"
+        ],
+        "title": "InboxItemArchiveOut",
+        "type": "object"
+      },
+      "summary": "Archive an inbox item by hand, or bring it back",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "read",
+      "guidance": "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. Each open item says whether it is unread: newer than the inbox's seen mark (inbox.seen). Page with limit and the next cursor of the answer.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "archived": {
+            "description": "List the archived items, newest archived first, instead of the open ones.",
+            "type": "boolean"
+          },
           "before": {
             "description": "Items older than this cursor: the `next` of the last call. Default: from the newest.",
             "type": [
@@ -5065,6 +5145,28 @@
         "$defs": {
           "InboxItemRow": {
             "properties": {
+              "archived_actor": {
+                "description": "Who archived it: `system` when it ended at its source (merged or closed), `manual` for `inbox_item.archive`. Null for an open item.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "archived_at": {
+                "description": "When the item was archived, in milliseconds since the Unix epoch. Null for an open item.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "archived_reason": {
+                "description": "`merged` or `closed` for a system archive, `manual` for a manual one. Null for an open item.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "id": {
                 "description": "The item's id: `local/i-1a2b3c4d` for the hub's own, `box/i-1a2b3c4d` for another machine's.",
                 "type": "string"
@@ -5092,7 +5194,7 @@
                 "type": "string"
               },
               "unread": {
-                "description": "Newer than the inbox's seen mark.",
+                "description": "Newer than the inbox's seen mark. An archived item is never unread.",
                 "type": "boolean"
               },
               "url": {
@@ -5119,7 +5221,7 @@
             "type": "string"
           },
           "items": {
-            "description": "Newest first by `last_event_at`.",
+            "description": "Newest first by `last_event_at`, or newest archived first with `archived`.",
             "items": {
               "$ref": "#/$defs/InboxItemRow"
             },
@@ -5149,7 +5251,7 @@
     },
     {
       "effect": "read",
-      "guidance": "",
+      "guidance": "The events say what changed: it was observed, updated, relabeled, merged, closed or reopened. Merging or closing archives the item; reopening brings it back.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -5174,8 +5276,72 @@
       "layer": "core",
       "name": "inbox_item.show",
       "output_schema": {
+        "$defs": {
+          "InboxItemEvent": {
+            "properties": {
+              "attention": {
+                "description": "`activity` or `trivial`.",
+                "type": "string"
+              },
+              "created_at": {
+                "description": "When the daemon wrote the event, in milliseconds since the Unix epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "detail": {
+                "description": "The state and times behind the event, with the previous state and labels when there were any."
+              },
+              "kind": {
+                "description": "`observed`, `updated`, `labels`, `merged`, `closed` or `reopened`.",
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "transition": {
+                "description": "`none`, `entered-terminal` or `left-terminal`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "transition",
+              "attention",
+              "summary",
+              "detail",
+              "created_at"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "archived_actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archived_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "archived_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "description": "What happened to the item, newest first, at most 100.",
+            "items": {
+              "$ref": "#/$defs/InboxItemEvent"
+            },
+            "type": "array"
+          },
           "first_seen_at": {
             "format": "int64",
             "type": "integer"
@@ -5234,12 +5400,13 @@
           "first_seen_at",
           "last_event_at",
           "payload",
-          "inboxes"
+          "inboxes",
+          "events"
         ],
         "title": "InboxItemShowOut",
         "type": "object"
       },
-      "summary": "Show one inbox item with its payload and the inboxes it is in",
+      "summary": "Show one inbox item with its payload, its archive and its recent events",
       "toolset": "inbox"
     },
     {

@@ -3022,9 +3022,21 @@ file it refuses leaves the last good sheet running, writes the reason to
 `inbox.sheet`.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
-Each source's poll replaces what it put in its inboxes: an item that leaves
-the search leaves the inbox. A failed poll shows its error on the source and
-changes nothing. Item ids look like `local/i-1a2b3c4d` or `box/i-1a2b3c4d`,
+Each source's poll replaces what it put in its inboxes. An item the search no
+longer returns is looked up at GitHub (one `gh` call per poll, at most 50
+items): one that was merged or closed is archived and stays in the inbox's
+archived list, one that is still open leaves the inbox, and a failed lookup
+changes nothing until a later poll. A failed poll shows its error on the
+source and changes nothing.
+
+Every item keeps a history of events: `observed` when it first shows up,
+`updated`, `labels`, and `merged`, `closed` or `reopened` when its state
+changes. Merging or closing archives the item (`archived_actor: system`);
+reopening brings it back. Archived items leave the open list and the `open` and
+`unread` counts. You can archive an item by hand too (`manual`): new activity
+does not bring a manual archive back, only a merge, close or reopen at the
+source does. The daemon deletes archived items 90 days after they were archived
+and keeps the newest 500 events per item. Item ids look like `local/i-1a2b3c4d` or `box/i-1a2b3c4d`,
 and inbox and source ids like `local/work/mine` or `box/work/mine`
 (`<machine>/<sheet>/<node>`). An id with a machine part picks that machine; a
 bare id (`i-1a2b3c4d`, `work/mine`) is this machine's, unless `--machine` says
@@ -3035,9 +3047,14 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
   of their last poll, of every machine. Each row has a `machine`, and
   `machines` says which machine answered; one that is offline has no rows.
 - `ktrl inbox item list <machine>/<sheet>/<node> [--limit 100] [--before <cursor>]`
-  lists items newest first, each with `unread` and the source's `payload`;
-  `next` in the answer is the cursor for the next page.
-- `ktrl inbox item show <item>` shows one item and the inboxes it is in.
+  lists open items newest first, each with `unread` and the source's `payload`;
+  `next` in the answer is the cursor for the next page. `--archived` lists the
+  archived items instead, newest archived first, each with `archived_at`,
+  `archived_actor` and `archived_reason`.
+- `ktrl inbox item show <item>` shows one item, the inboxes it is in, its
+  archive and its 100 newest events.
+- `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
+  or with `--archived false` brings it back and clears any archive.
 - `ktrl inbox seen <machine>/<sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
   time (default now).
 - `ktrl inbox refresh [--sheet <machine>/<sheet> | --inbox <machine>/<sheet>/<node>]`

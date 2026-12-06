@@ -4,6 +4,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::classify::{self, Classification, Transition};
+
 const ID_PREFIX: &str = "i-";
 const ID_LENGTH: usize = 8;
 const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -30,7 +32,25 @@ CREATE INDEX memberships_item ON memberships(item_id);
 CREATE TABLE marks (
   machine TEXT NOT NULL, inbox TEXT NOT NULL, seen_up_to INTEGER NOT NULL,
   PRIMARY KEY (machine, inbox));
+", "
+ALTER TABLE items ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE items ADD COLUMN archived_at INTEGER;
+ALTER TABLE items ADD COLUMN archived_actor TEXT;
+ALTER TABLE items ADD COLUMN archived_reason TEXT;
+UPDATE items SET lifecycle = CASE state WHEN 'open' THEN 'active' WHEN 'closed' THEN 'terminal' WHEN 'merged' THEN 'terminal' ELSE 'unknown' END;
+CREATE INDEX items_archived ON items(archived_at, id);
+CREATE TABLE item_events (
+  id INTEGER PRIMARY KEY, item_id TEXT NOT NULL, kind TEXT NOT NULL,
+  transition TEXT NOT NULL, attention TEXT NOT NULL, occurrence_key TEXT,
+  summary TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX item_events_occurrence ON item_events(item_id, occurrence_key) WHERE occurrence_key IS NOT NULL;
+CREATE INDEX item_events_item ON item_events(item_id, created_at, id);
 "];
+
+/// Archived items older than this are deleted with their events and memberships.
+pub const ARCHIVED_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+/// The newest events kept per item.
+pub const EVENTS_PER_ITEM: i64 = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum InboxError {
@@ -78,6 +98,40 @@ pub struct Item {
     pub payload: Value,
     pub first_seen_at: i64,
     pub last_event_at: i64,
+    /// `active`, `terminal` or `unknown`, from the state.
+    pub lifecycle: String,
+    /// When the item was archived, in ms. None for an open item.
+    pub archived_at: Option<i64>,
+    /// `system` (it ended at its source) or `manual`.
+    pub archived_actor: Option<String>,
+    /// `merged` or `closed` for a system archive, `manual` for a manual one.
+    pub archived_reason: Option<String>,
+}
+
+/// One thing that happened to an item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemEvent {
+    pub kind: String,
+    pub transition: String,
+    pub attention: String,
+    pub occurrence_key: Option<String>,
+    pub summary: String,
+    pub detail: Value,
+    pub created_at: i64,
+}
+
+/// What `prune` removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pruned {
+    pub items: usize,
+    pub events: usize,
+}
+
+/// Whether `set_archived` changed anything, and the item as it is now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Archive {
+    pub item: Item,
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,10 +147,11 @@ pub struct Counts {
     pub open: u64,
 }
 
-/// Where the next page of an inbox's items starts: after this item in newest-first order.
+/// Where the next page of an inbox's items starts: after this item in newest-first order. `at` is the `last_event_at` of an open
+/// list and the `archived_at` of an archived one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
-    pub last_event_at: i64,
+    pub at: i64,
     pub id: String,
 }
 
@@ -106,13 +161,13 @@ impl Cursor {
         if id.is_empty() {
             return None;
         }
-        Some(Cursor { last_event_at: at.parse().ok()?, id: id.to_owned() })
+        Some(Cursor { at: at.parse().ok()?, id: id.to_owned() })
     }
 }
 
 impl std::fmt::Display for Cursor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.last_event_at, self.id)
+        write!(f, "{}:{}", self.at, self.id)
     }
 }
 
@@ -120,7 +175,7 @@ pub struct InboxStore {
     conn: Connection,
 }
 
-const ITEM_COLUMNS: &str = "id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at";
+const ITEM_COLUMNS: &str = "id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at, lifecycle, archived_at, archived_actor, archived_reason";
 
 impl InboxStore {
     pub fn open(path: &Path) -> Result<Self, InboxError> {
@@ -149,41 +204,42 @@ impl InboxStore {
         Ok(InboxStore { conn })
     }
 
-    /// Writes what a source saw. A thing whose title, link, kind, state and payload are the same as stored writes nothing, so a
-    /// poll that finds no change leaves every row (and the `last_event_at` the unread count reads) as it was.
-    /// Returns the item's id.
+    /// Writes what a source saw and classifies the change against what was stored. A thing whose title, link, kind, state and payload are
+    /// the same as stored writes nothing, so a poll that finds no change leaves every row (and the `last_event_at` the unread count
+    /// reads) as it was. A change that is a state change or activity adds an event; entering a terminal state archives the item as
+    /// `system` and leaving it clears the archive, whoever made it. Returns the item's id.
     pub fn upsert(&mut self, observation: &Observation, now: i64) -> Result<(String, Outcome), InboxError> {
         let payload = observation.payload.to_string();
         let seen_at = if observation.updated_at > 0 { observation.updated_at } else { now };
         let tx = self.conn.transaction()?;
-        let stored: Option<(String, String, String, String, String, String, i64)> = tx
-            .query_row(
-                "SELECT id, title, url, kind, state, payload, last_event_at FROM items WHERE machine = ? AND key_kind = ? AND key_scope = ? AND key_id = ?",
-                params![LOCAL, observation.key_kind, observation.key_scope, observation.key_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
-            )
-            .optional()?;
+        let stored = tx.query_row(&format!("SELECT {ITEM_COLUMNS} FROM items WHERE machine = ? AND key_kind = ? AND key_scope = ? AND key_id = ?"), params![LOCAL, observation.key_kind, observation.key_scope, observation.key_id], row_to_item).optional()?;
         let result = match stored {
             None => {
                 let id = new_id();
+                let class = classify::github(None, observation);
                 tx.execute(
-                    &format!("INSERT INTO items ({ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-                    params![id, LOCAL, observation.key_kind, observation.key_scope, observation.key_id, observation.title, observation.url, observation.kind, observation.state, payload, now, seen_at],
+                    &format!("INSERT INTO items ({ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)"),
+                    params![id, LOCAL, observation.key_kind, observation.key_scope, observation.key_id, observation.title, observation.url, observation.kind, observation.state, payload, now, seen_at, class.lifecycle.as_str()],
                 )?;
+                write_event(&tx, &id, &class, now)?;
                 (id, Outcome::Created)
             }
-            Some((id, title, url, kind, state, old_payload, last_event_at)) => {
+            Some(item) => {
                 // An older `updated_at` never moves the item back: a source that serves a stale copy must not make it unread again.
-                let event_at = last_event_at.max(seen_at);
-                let same = title == observation.title && url == observation.url && kind == observation.kind && state == observation.state && old_payload == payload && event_at == last_event_at;
+                let event_at = item.last_event_at.max(seen_at);
+                let same = item.title == observation.title && item.url == observation.url && item.kind == observation.kind && item.state == observation.state && item.payload == observation.payload && event_at == item.last_event_at;
                 if same {
-                    (id, Outcome::Unchanged)
+                    (item.id, Outcome::Unchanged)
                 } else {
+                    let before = Observation { key_kind: item.key_kind.clone(), key_scope: item.key_scope.clone(), key_id: item.key_id.clone(), title: item.title.clone(), url: item.url.clone(), kind: item.kind.clone(), state: item.state.clone(), updated_at: item.last_event_at, payload: item.payload.clone() };
+                    let class = classify::github(Some(&before), observation);
+                    let (archived_at, actor, reason) = archive_after(&item, &class, now);
                     tx.execute(
-                        "UPDATE items SET title = ?, url = ?, kind = ?, state = ?, payload = ?, last_event_at = ? WHERE id = ?",
-                        params![observation.title, observation.url, observation.kind, observation.state, payload, event_at, id],
+                        "UPDATE items SET title = ?, url = ?, kind = ?, state = ?, payload = ?, last_event_at = ?, lifecycle = ?, archived_at = ?, archived_actor = ?, archived_reason = ? WHERE id = ?",
+                        params![observation.title, observation.url, observation.kind, observation.state, payload, event_at, class.lifecycle.as_str(), archived_at, actor, reason, item.id],
                     )?;
-                    (id, Outcome::Updated)
+                    write_event(&tx, &item.id, &class, now)?;
+                    (item.id, Outcome::Updated)
                 }
             }
         };
@@ -191,9 +247,71 @@ impl InboxStore {
         Ok(result)
     }
 
+    /// Feeds a state learned by asking the source about one item, as an observation of the item with that state and the time `now`.
+    /// An item that already has the state writes nothing.
+    pub fn confirm_state(&mut self, id: &str, state: &str, now: i64) -> Result<Outcome, InboxError> {
+        let item = self.get(id)?;
+        if item.state == state {
+            return Ok(Outcome::Unchanged);
+        }
+        let mut payload = item.payload.clone();
+        payload["state"] = Value::String(state.to_owned());
+        let observation = Observation { key_kind: item.key_kind, key_scope: item.key_scope, key_id: item.key_id, title: item.title, url: item.url, kind: item.kind, state: state.to_owned(), updated_at: now, payload };
+        Ok(self.upsert(&observation, now)?.1)
+    }
+
+    /// Archives an item by hand, or brings it back. An item that is archived already keeps its actor and reason.
+    pub fn set_archived(&mut self, id: &str, archived: bool, now: i64) -> Result<Archive, InboxError> {
+        let item = self.get(id)?;
+        let changed = archived != item.archived_at.is_some();
+        if changed {
+            if archived {
+                self.conn.execute("UPDATE items SET archived_at = ?, archived_actor = 'manual', archived_reason = 'manual' WHERE id = ?", params![now, id])?;
+            } else {
+                self.conn.execute("UPDATE items SET archived_at = NULL, archived_actor = NULL, archived_reason = NULL WHERE id = ?", params![id])?;
+            }
+        }
+        Ok(Archive { item: self.get(id)?, changed })
+    }
+
+    /// An item's events, newest first.
+    pub fn events(&self, id: &str, limit: usize) -> Result<Vec<ItemEvent>, InboxError> {
+        let mut statement = self.conn.prepare("SELECT kind, transition, attention, occurrence_key, summary, detail, created_at FROM item_events WHERE item_id = ? ORDER BY created_at DESC, id DESC LIMIT ?")?;
+        let rows = statement.query_map(params![id, limit as i64], |row| {
+            let detail: String = row.get(5)?;
+            Ok(ItemEvent { kind: row.get(0)?, transition: row.get(1)?, attention: row.get(2)?, occurrence_key: row.get(3)?, summary: row.get(4)?, detail: serde_json::from_str(&detail).unwrap_or(Value::Null), created_at: row.get(6)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The items `source` puts into some inbox that are not in `present`, which a poll did not return.
+    pub fn absent_members(&self, source: &str, present: &[String]) -> Result<Vec<Item>, InboxError> {
+        let mut statement = self.conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM items WHERE id IN (SELECT item_id FROM memberships WHERE source = ?) ORDER BY key_id"))?;
+        let items: Vec<Item> = statement.query_map(params![source], row_to_item)?.collect::<Result<_, _>>()?;
+        Ok(items.into_iter().filter(|item| !present.contains(&item.id)).collect())
+    }
+
+    /// Deletes archived items older than `retention_ms` with their events and memberships, and the events of an item beyond its
+    /// newest `events_per_item`.
+    pub fn prune(&mut self, now: i64, retention_ms: i64, events_per_item: i64) -> Result<Pruned, InboxError> {
+        let tx = self.conn.transaction()?;
+        let cutoff = now.saturating_sub(retention_ms);
+        let old = "SELECT id FROM items WHERE archived_at IS NOT NULL AND archived_at < ?";
+        let mut events = tx.execute(&format!("DELETE FROM item_events WHERE item_id IN ({old})"), params![cutoff])?;
+        tx.execute(&format!("DELETE FROM memberships WHERE item_id IN ({old})"), params![cutoff])?;
+        let items = tx.execute("DELETE FROM items WHERE archived_at IS NOT NULL AND archived_at < ?", params![cutoff])?;
+        events += tx.execute(
+            "DELETE FROM item_events WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY created_at DESC, id DESC) AS place FROM item_events) WHERE place > ?)",
+            params![events_per_item],
+        )?;
+        tx.commit()?;
+        Ok(Pruned { items, events })
+    }
+
     /// Makes `source` put exactly `items` into each of `inboxes`. A row for an item the source no longer returns, or for an inbox
-    /// it is no longer wired to, goes away. Returns the inboxes whose items changed.
-    pub fn replace_source(&mut self, source: &str, inboxes: &[String], items: &[String]) -> Result<Vec<String>, InboxError> {
+    /// it is no longer wired to, goes away, except for an item in `keep`, which stays in the inboxes it already is in (an archived
+    /// item that left the search). Returns the inboxes whose items changed.
+    pub fn replace_source(&mut self, source: &str, inboxes: &[String], items: &[String], keep: &[String]) -> Result<Vec<String>, InboxError> {
         let tx = self.conn.transaction()?;
         let mut changed: Vec<String> = Vec::new();
         let existing: Vec<(String, String)> = {
@@ -201,7 +319,7 @@ impl InboxStore {
             statement.query_map(params![source], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?
         };
         for (inbox, item) in &existing {
-            if !(inboxes.contains(inbox) && items.contains(item)) {
+            if !(inboxes.contains(inbox) && (items.contains(item) || keep.contains(item))) {
                 tx.execute("DELETE FROM memberships WHERE source = ? AND inbox = ? AND item_id = ?", params![source, inbox, item])?;
                 note(&mut changed, inbox);
             }
@@ -249,22 +367,24 @@ impl InboxStore {
         Ok(statement.query_map(params![id], |row| row.get(0))?.collect::<Result<_, _>>()?)
     }
 
-    /// The items of one inbox, newest first by `last_event_at`, after `before` when given.
-    pub fn list(&self, inbox: &str, limit: usize, before: Option<&Cursor>) -> Result<Vec<ItemRow>, InboxError> {
+    /// The open items of one inbox, newest first by `last_event_at`, or with `archived` its archived items, newest archived first,
+    /// after `before` when given.
+    pub fn list(&self, inbox: &str, archived: bool, limit: usize, before: Option<&Cursor>) -> Result<Vec<ItemRow>, InboxError> {
         let seen = self.seen_up_to(LOCAL, inbox)?;
-        let (at, id) = before.map_or((i64::MAX, String::from("\u{10ffff}")), |c| (c.last_event_at, c.id.clone()));
+        let (at, id) = before.map_or((i64::MAX, String::from("\u{10ffff}")), |c| (c.at, c.id.clone()));
+        let (filter, key) = if archived { ("archived_at IS NOT NULL", "archived_at") } else { ("archived_at IS NULL", "last_event_at") };
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {ITEM_COLUMNS} FROM items WHERE id IN (SELECT item_id FROM memberships WHERE inbox = ?1) AND (last_event_at < ?2 OR (last_event_at = ?2 AND id < ?3)) ORDER BY last_event_at DESC, id DESC LIMIT ?4"
+            "SELECT {ITEM_COLUMNS} FROM items WHERE id IN (SELECT item_id FROM memberships WHERE inbox = ?1) AND {filter} AND ({key} < ?2 OR ({key} = ?2 AND id < ?3)) ORDER BY {key} DESC, id DESC LIMIT ?4"
         ))?;
         let rows = statement.query_map(params![inbox, at, id, limit as i64], row_to_item)?;
-        rows.map(|item| item.map(|item| ItemRow { unread: item.last_event_at > seen, item })).collect::<Result<_, _>>().map_err(Into::into)
+        rows.map(|item| item.map(|item| ItemRow { unread: !archived && item.last_event_at > seen, item })).collect::<Result<_, _>>().map_err(Into::into)
     }
 
-    /// Items in the inbox and how many of them are newer than its mark.
+    /// The open items in the inbox and how many of them are newer than its mark. An archived item is neither.
     pub fn counts(&self, inbox: &str) -> Result<Counts, InboxError> {
         let seen = self.seen_up_to(LOCAL, inbox)?;
         let (open, unread): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(last_event_at > ?2), 0) FROM items WHERE id IN (SELECT item_id FROM memberships WHERE inbox = ?1)",
+            "SELECT COUNT(*), COALESCE(SUM(last_event_at > ?2), 0) FROM items WHERE archived_at IS NULL AND id IN (SELECT item_id FROM memberships WHERE inbox = ?1)",
             params![inbox, seen],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
@@ -283,6 +403,28 @@ impl InboxStore {
         )?;
         Ok(())
     }
+}
+
+/// The archive an item has after a change: a terminal transition archives it as `system` (a manual archive stays) and the way
+/// back clears any archive. Anything else, a new comment included, leaves the archive as it is.
+fn archive_after(item: &Item, class: &Classification, now: i64) -> (Option<i64>, Option<String>, Option<String>) {
+    match class.transition {
+        Transition::EnteredTerminal if item.archived_actor.as_deref() == Some("manual") && item.archived_at.is_some() => (item.archived_at, item.archived_actor.clone(), item.archived_reason.clone()),
+        Transition::EnteredTerminal => (Some(now), Some("system".to_owned()), class.archived_reason.clone()),
+        Transition::LeftTerminal => (None, None, None),
+        Transition::None => (item.archived_at, item.archived_actor.clone(), item.archived_reason.clone()),
+    }
+}
+
+fn write_event(tx: &rusqlite::Transaction<'_>, item_id: &str, class: &Classification, now: i64) -> Result<(), InboxError> {
+    if !class.is_event() {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO item_events (item_id, kind, transition, attention, occurrence_key, summary, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        params![item_id, class.kind, class.transition.as_str(), class.attention.as_str(), class.occurrence_key, class.summary, class.detail.to_string(), now],
+    )?;
+    Ok(())
 }
 
 fn note(list: &mut Vec<String>, inbox: &str) {
@@ -306,6 +448,10 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         payload: serde_json::from_str(&payload).map_err(|e| rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e)))?,
         first_seen_at: row.get(10)?,
         last_event_at: row.get(11)?,
+        lifecycle: row.get(12)?,
+        archived_at: row.get(13)?,
+        archived_actor: row.get(14)?,
+        archived_reason: row.get(15)?,
     })
 }
 
@@ -368,12 +514,12 @@ mod tests {
         let mut store = InboxStore::open_in_memory().unwrap();
         let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
         let (two, _) = store.upsert(&observation("a/b#2", "Two", 2000), 1).unwrap();
-        let changed = store.replace_source("w/prs", &inboxes(&["w/mine", "w/all"]), &[one.clone(), two.clone()]).unwrap();
+        let changed = store.replace_source("w/prs", &inboxes(&["w/mine", "w/all"]), &[one.clone(), two.clone()], &[]).unwrap();
         assert_eq!(changed, ["w/mine", "w/all"]);
         assert_eq!(store.counts("w/mine").unwrap().open, 2);
-        assert!(store.replace_source("w/prs", &inboxes(&["w/mine", "w/all"]), &[one.clone(), two.clone()]).unwrap().is_empty(), "the same snapshot changes nothing");
+        assert!(store.replace_source("w/prs", &inboxes(&["w/mine", "w/all"]), &[one.clone(), two.clone()], &[]).unwrap().is_empty(), "the same snapshot changes nothing");
 
-        let changed = store.replace_source("w/prs", &inboxes(&["w/mine"]), std::slice::from_ref(&two)).unwrap();
+        let changed = store.replace_source("w/prs", &inboxes(&["w/mine"]), std::slice::from_ref(&two), &[]).unwrap();
         assert_eq!(changed, ["w/mine", "w/all"], "one item left, and one inbox is no longer wired");
         assert_eq!(store.counts("w/mine").unwrap().open, 1);
         assert_eq!(store.counts("w/all").unwrap().open, 0);
@@ -385,9 +531,9 @@ mod tests {
     fn two_sources_into_one_inbox_keep_each_others_items() {
         let mut store = InboxStore::open_in_memory().unwrap();
         let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
-        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&one)).unwrap();
-        store.replace_source("w/b", &inboxes(&["w/in"]), std::slice::from_ref(&one)).unwrap();
-        store.replace_source("w/a", &inboxes(&["w/in"]), &[]).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&one), &[]).unwrap();
+        store.replace_source("w/b", &inboxes(&["w/in"]), std::slice::from_ref(&one), &[]).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in"]), &[], &[]).unwrap();
         assert_eq!(store.counts("w/in").unwrap().open, 1, "source b still holds it");
     }
 
@@ -395,8 +541,8 @@ mod tests {
     fn a_source_that_left_the_sheet_loses_its_memberships_and_other_sheets_keep_theirs() {
         let mut store = InboxStore::open_in_memory().unwrap();
         let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
-        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&one)).unwrap();
-        store.replace_source("w2/a", &inboxes(&["w2/in"]), std::slice::from_ref(&one)).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&one), &[]).unwrap();
+        store.replace_source("w2/a", &inboxes(&["w2/in"]), std::slice::from_ref(&one), &[]).unwrap();
         assert_eq!(store.retain_sources("w", &[]).unwrap(), ["w/in"]);
         assert_eq!((store.counts("w/in").unwrap().open, store.counts("w2/in").unwrap().open), (0, 1));
         assert!(store.retain_sources("w2", &inboxes(&["w2/a"])).unwrap().is_empty());
@@ -407,13 +553,13 @@ mod tests {
         let mut store = InboxStore::open_in_memory().unwrap();
         let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
         let (two, _) = store.upsert(&observation("a/b#2", "Two", 2000), 1).unwrap();
-        store.replace_source("w/a", &inboxes(&["w/in", "w/other"]), &[one, two.clone()]).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in", "w/other"]), &[one, two.clone()], &[]).unwrap();
         assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 2, open: 2 }, "no mark: everything is unread");
 
         store.set_seen("w/in", 1000).unwrap();
         assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 1, open: 2 }, "an item at the mark is read");
         assert_eq!(store.counts("w/other").unwrap().unread, 2, "each inbox has its own mark");
-        let rows = store.list("w/in", 10, None).unwrap();
+        let rows = store.list("w/in", false, 10, None).unwrap();
         assert_eq!(rows.iter().map(|r| (r.item.title.as_str(), r.unread)).collect::<Vec<_>>(), [("Two", true), ("One", false)]);
 
         store.upsert(&observation("a/b#1", "One again", 3000), 5).unwrap();
@@ -431,12 +577,12 @@ mod tests {
             let (id, _) = store.upsert(&observation(&format!("a/b#{n}"), &format!("T{n}"), 1000 + (n / 2) * 10), 1).unwrap();
             ids.push(id);
         }
-        store.replace_source("w/a", &inboxes(&["w/in"]), &ids).unwrap();
-        let first = store.list("w/in", 2, None).unwrap();
-        let cursor = Cursor { last_event_at: first[1].item.last_event_at, id: first[1].item.id.clone() };
+        store.replace_source("w/a", &inboxes(&["w/in"]), &ids, &[]).unwrap();
+        let first = store.list("w/in", false, 2, None).unwrap();
+        let cursor = Cursor { at: first[1].item.last_event_at, id: first[1].item.id.clone() };
         assert_eq!(Cursor::parse(&cursor.to_string()), Some(cursor.clone()));
-        let second = store.list("w/in", 2, Some(&cursor)).unwrap();
-        let third = store.list("w/in", 2, Some(&Cursor { last_event_at: second[1].item.last_event_at, id: second[1].item.id.clone() })).unwrap();
+        let second = store.list("w/in", false, 2, Some(&cursor)).unwrap();
+        let third = store.list("w/in", false, 2, Some(&Cursor { at: second[1].item.last_event_at, id: second[1].item.id.clone() })).unwrap();
         let seen: Vec<&str> = first.iter().chain(&second).chain(&third).map(|r| r.item.id.as_str()).collect();
         assert_eq!(seen.len(), 5);
         let mut unique = seen.clone();
@@ -459,5 +605,158 @@ mod tests {
         drop(reopened);
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 99u32).unwrap();
         assert!(matches!(InboxStore::open(&path), Err(InboxError::TooNew)));
+    }
+
+    fn with_state(key: &str, state: &str, updated_at: i64, labels: &[&str]) -> Observation {
+        let mut o = observation(key, "T", updated_at);
+        o.state = state.into();
+        o.payload = json!({"title": "T", "state": state, "labels": labels});
+        o
+    }
+
+    fn event_kinds(store: &InboxStore, id: &str) -> Vec<String> {
+        store.events(id, 100).unwrap().into_iter().map(|e| e.kind).collect()
+    }
+
+    #[test]
+    fn a_new_item_has_an_observed_event_and_an_unchanged_poll_adds_none() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 5000).unwrap();
+        store.upsert(&with_state("a/b#1", "open", 1000, &[]), 6000).unwrap();
+        let events = store.events(&id, 10).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!((events[0].kind.as_str(), events[0].attention.as_str(), events[0].transition.as_str(), events[0].created_at), ("observed", "activity", "none", 5000));
+        assert_eq!(events[0].occurrence_key.as_deref(), Some("a/b#1:open:1000"));
+    }
+
+    #[test]
+    fn a_merge_archives_as_system_and_a_reopen_brings_the_item_back() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 5000).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&id), &[]).unwrap();
+        assert_eq!(store.upsert(&with_state("a/b#1", "merged", 2000, &[]), 6000).unwrap().1, Outcome::Updated);
+        let item = store.get(&id).unwrap();
+        assert_eq!((item.archived_at, item.archived_actor.as_deref(), item.archived_reason.as_deref(), item.lifecycle.as_str()), (Some(6000), Some("system"), Some("merged"), "terminal"));
+        assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 0, open: 0 });
+        assert!(store.list("w/in", false, 10, None).unwrap().is_empty());
+        assert_eq!(store.list("w/in", true, 10, None).unwrap().len(), 1);
+
+        store.upsert(&with_state("a/b#1", "open", 3000, &[]), 7000).unwrap();
+        let item = store.get(&id).unwrap();
+        assert_eq!((item.archived_at, item.archived_actor, item.archived_reason, item.lifecycle.as_str()), (None, None, None, "active"));
+        assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 1, open: 1 });
+        assert_eq!(event_kinds(&store, &id), ["reopened", "merged", "observed"]);
+        let transitions: Vec<String> = store.events(&id, 10).unwrap().into_iter().map(|e| e.transition).collect();
+        assert_eq!(transitions, ["left-terminal", "entered-terminal", "none"]);
+    }
+
+    #[test]
+    fn a_manual_archive_stays_through_activity_and_only_a_terminal_transition_clears_it() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 5000).unwrap();
+        let archived = store.set_archived(&id, true, 6000).unwrap();
+        assert_eq!((archived.changed, archived.item.archived_actor.as_deref(), archived.item.archived_reason.as_deref()), (true, Some("manual"), Some("manual")));
+        assert!(!store.set_archived(&id, true, 6500).unwrap().changed);
+
+        store.upsert(&with_state("a/b#1", "open", 2000, &["bug"]), 7000).unwrap();
+        assert_eq!(store.get(&id).unwrap().archived_at, Some(6000), "new activity does not resurface it");
+        store.upsert(&with_state("a/b#1", "merged", 3000, &["bug"]), 8000).unwrap();
+        let item = store.get(&id).unwrap();
+        assert_eq!((item.archived_at, item.archived_actor.as_deref()), (Some(6000), Some("manual")), "a manual archive wins over entering terminal");
+        store.upsert(&with_state("a/b#1", "open", 4000, &["bug"]), 9000).unwrap();
+        assert_eq!(store.get(&id).unwrap().archived_at, None, "leaving terminal clears it");
+
+        assert!(store.set_archived(&id, true, 10_000).unwrap().changed);
+        assert!(store.set_archived(&id, false, 11_000).unwrap().changed);
+        assert_eq!(store.get(&id).unwrap().archived_at, None);
+        assert!(!store.set_archived(&id, false, 12_000).unwrap().changed);
+        assert!(matches!(store.set_archived("i-nothere0", true, 1), Err(InboxError::NotFound(_))));
+    }
+
+    #[test]
+    fn labels_and_newer_updates_write_events_and_a_repeat_of_one_occurrence_writes_none() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 5000).unwrap();
+        store.upsert(&with_state("a/b#1", "open", 1500, &["bug"]), 6000).unwrap();
+        store.upsert(&with_state("a/b#1", "open", 2000, &["bug"]), 7000).unwrap();
+        assert_eq!(event_kinds(&store, &id), ["updated", "labels", "observed"]);
+
+        // The same occurrence seen again (state and time as before, but another payload) adds nothing.
+        let mut again = with_state("a/b#1", "open", 2000, &["bug"]);
+        again.payload["extra"] = json!(1);
+        assert_eq!(store.upsert(&again, 8000).unwrap().1, Outcome::Updated);
+        assert_eq!(event_kinds(&store, &id).len(), 3);
+        store.conn.execute("INSERT OR IGNORE INTO item_events (item_id, kind, transition, attention, occurrence_key, summary, detail, created_at) VALUES (?, 'x', 'none', 'activity', 'a/b#1:open:2000', '', 'null', 1)", params![id]).unwrap();
+        assert_eq!(event_kinds(&store, &id).len(), 3, "the unique key refuses a duplicate");
+    }
+
+    #[test]
+    fn a_confirmed_state_runs_through_the_classifier() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 5000).unwrap();
+        assert_eq!(store.confirm_state(&id, "open", 6000).unwrap(), Outcome::Unchanged);
+        assert_eq!(store.confirm_state(&id, "merged", 7000).unwrap(), Outcome::Updated);
+        let item = store.get(&id).unwrap();
+        assert_eq!((item.state.as_str(), item.payload["state"].as_str(), item.archived_reason.as_deref(), item.title.as_str()), ("merged", Some("merged"), Some("merged"), "T"));
+        assert_eq!(event_kinds(&store, &id), ["merged", "observed"]);
+    }
+
+    #[test]
+    fn the_archived_list_is_newest_archived_first_and_pages() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            let (id, _) = store.upsert(&with_state(&format!("a/b#{n}"), "open", 1000 + n, &[]), 5000).unwrap();
+            ids.push(id);
+        }
+        store.replace_source("w/a", &inboxes(&["w/in"]), &ids, &[]).unwrap();
+        store.set_archived(&ids[1], true, 9000).unwrap();
+        store.set_archived(&ids[0], true, 9500).unwrap();
+        let first = store.list("w/in", true, 1, None).unwrap();
+        assert_eq!(first[0].item.id, ids[0]);
+        let next = store.list("w/in", true, 5, Some(&Cursor { at: 9500, id: ids[0].clone() })).unwrap();
+        assert_eq!(next.iter().map(|r| r.item.id.clone()).collect::<Vec<_>>(), [ids[1].clone()]);
+        assert_eq!(store.list("w/in", false, 5, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_kept_item_stays_when_the_source_no_longer_returns_it() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (one, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 1).unwrap();
+        let (two, _) = store.upsert(&with_state("a/b#2", "open", 1000, &[]), 1).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in"]), &[one.clone(), two.clone()], &[]).unwrap();
+        let absent = store.absent_members("w/a", std::slice::from_ref(&two)).unwrap();
+        assert_eq!(absent.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), [one.clone()]);
+        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&two), std::slice::from_ref(&one)).unwrap();
+        assert_eq!(store.inboxes_of(&one).unwrap(), ["w/in"]);
+        store.replace_source("w/a", &inboxes(&["w/other"]), std::slice::from_ref(&two), std::slice::from_ref(&one)).unwrap();
+        assert_eq!(store.inboxes_of(&one).unwrap(), Vec::<String>::new(), "an inbox the source left drops even a kept item");
+    }
+
+    #[test]
+    fn retention_deletes_old_archived_items_with_their_events_and_caps_events_per_item() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (old, _) = store.upsert(&with_state("a/b#1", "open", 1000, &[]), 1000).unwrap();
+        let (fresh, _) = store.upsert(&with_state("a/b#2", "open", 1000, &[]), 1000).unwrap();
+        let (open, _) = store.upsert(&with_state("a/b#3", "open", 1000, &[]), 1000).unwrap();
+        store.replace_source("w/a", &inboxes(&["w/in"]), &[old.clone(), fresh.clone(), open.clone()], &[]).unwrap();
+        store.set_archived(&old, true, 2000).unwrap();
+        store.set_archived(&fresh, true, 90_000).unwrap();
+        let now = 2000 + ARCHIVED_RETENTION_MS + 1;
+        for n in 0..7 {
+            store.upsert(&with_state("a/b#3", "open", 2000 + n, &[]), 3000 + n).unwrap();
+        }
+        assert_eq!(store.events(&open, 100).unwrap().len(), 8);
+
+        let pruned = store.prune(now, ARCHIVED_RETENTION_MS, 5).unwrap();
+        assert_eq!(pruned.items, 1);
+        assert_eq!(pruned.events, 1 + 3, "the old item's one event and the three oldest of the open item's eight");
+        assert!(matches!(store.get(&old), Err(InboxError::NotFound(_))));
+        assert_eq!(store.inboxes_of(&old).unwrap(), Vec::<String>::new());
+        assert!(store.get(&fresh).is_ok(), "archived 90 days ago minus a bit is kept");
+        let kept = store.events(&open, 100).unwrap();
+        assert_eq!(kept.len(), 5);
+        assert_eq!(kept[0].created_at, 3006, "the newest are the ones kept");
+        assert_eq!(store.prune(now, ARCHIVED_RETENTION_MS, 5).unwrap(), Pruned::default());
     }
 }

@@ -161,6 +161,7 @@ impl Catalog {
                 info::<core::inbox::InboxList>(),
                 info::<core::inbox::InboxItemList>(),
                 info::<core::inbox::InboxItemShow>(),
+                info::<core::inbox::InboxItemArchive>(),
                 info::<core::inbox::InboxSeen>(),
                 info::<core::inbox::InboxRefresh>(),
                 info::<core::kv::KvGet>(),

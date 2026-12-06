@@ -157,6 +157,7 @@ fn every_op_takes_a_machine_or_a_machine_qualified_target() {
 
 /// Tables whose rows belong to a parent row and so to its machine.
 const CHILD_TABLES: &[(&str, &str)] = &[
+    ("item_events", "what happened to an inbox item"),
     ("log_lines", "lines of a run"),
     ("memberships", "the inboxes an inbox item is in"),
     ("review_comments", "comments of a review"),

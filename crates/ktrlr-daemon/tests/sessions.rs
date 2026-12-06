@@ -4718,7 +4718,7 @@ fn search_answer(nodes: &[(u32, &str, &str)]) -> String {
 /// A `gh` that logs its arguments and prints `gh-answer.json` of the data home, or fails while `gh-fail` exists there.
 fn fake_search_gh(h: &Harness, answer: &str) {
     let path = h.paths.data_home.join("fake-gh");
-    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncat \"$d/gh-answer.json\"\n";
+    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *issueOrPullRequest*) if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\ncat \"$d/gh-answer.json\"\n";
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     set_search_answer(h, answer);
@@ -4872,4 +4872,163 @@ fn an_inbox_key_in_daemon_json_is_refused_like_any_unknown_key() {
     let refused = set_config(&h, &mut sub, json!({"inbox": {"home": "box"}}));
     assert!(refused["error"].as_str().unwrap().contains("inbox"), "{refused}");
     assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"], json!([]), "the last good config keeps running");
+}
+
+fn state_answer(prs: &[(u32, &str, &str, &[&str])]) -> String {
+    let nodes: Vec<Value> = prs
+        .iter()
+        .map(|(num, state, updated, labels)| {
+            json!({"__typename": "PullRequest", "number": num, "title": format!("PR {num}"), "url": format!("https://github.com/acme/app/pull/{num}"), "state": state, "isDraft": false, "updatedAt": updated,
+                "additions": 4, "deletions": 1, "headRefName": format!("feat/{num}"), "reviewDecision": "APPROVED", "author": {"login": "hay"}, "repository": {"nameWithOwner": "acme/app"},
+                "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()}, "commits": {"nodes": []}})
+        })
+        .collect();
+    json!({"data": {"search": {"nodes": nodes}}}).to_string()
+}
+
+fn set_lookup_answer(h: &Harness, states: &[Option<&str>]) {
+    let data: serde_json::Map<String, Value> = states.iter().enumerate().map(|(i, state)| (format!("a{i}"), state.map_or(Value::Null, |s| json!({"issueOrPullRequest": {"state": s}})))).collect();
+    std::fs::write(h.paths.data_home.join("gh-lookup.json"), json!({"data": data}).to_string()).unwrap();
+}
+
+fn open_count(conn: &mut Conn) -> usize {
+    conn.call("inbox_item.list", json!({"inbox": "work/mine"})).map_or(0, |listed| listed["items"].as_array().unwrap().len())
+}
+
+fn archived_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
+    let listed = conn.call("inbox_item.list", json!({"inbox": inbox, "archived": true})).unwrap();
+    listed["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_owned()).collect()
+}
+
+fn refresh_and_wait(h: &Harness, conn: &mut Conn) {
+    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api graphql").count();
+    conn.call("inbox.refresh", json!({"inbox": "work/mine"})).unwrap();
+    wait_until("the poll to finish", || {
+        std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api graphql").count() > before && conn.call("inbox.list", json!({})).unwrap()["sources"][0]["last_poll_at"].is_i64()
+    });
+}
+
+#[test]
+fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
+    let h = Harness::start();
+    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
+    write_sheet(&h, "work", INBOX_SHEET);
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 1);
+    let id = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
+
+    set_search_answer(&h, &state_answer(&[(7, "MERGED", "2026-12-05T11:00:00Z", &[])]));
+    conn.call("inbox.refresh", json!({})).unwrap();
+    let item_event = sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    assert_eq!(item_event["inboxes"], json!(["local/work/mine"]));
+    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 0);
+    assert_eq!(changed["unread"], 0, "{changed}");
+    assert_eq!(item_titles(&mut conn, "work/mine"), Vec::<String>::new());
+    assert_eq!(archived_titles(&mut conn, "work/mine"), ["PR 7"]);
+    let shown = conn.call("inbox_item.show", json!({"item": id})).unwrap();
+    assert_eq!((shown["archived_actor"].as_str(), shown["archived_reason"].as_str(), shown["archived_at"].is_i64()), (Some("system"), Some("merged"), true), "{shown}");
+    let kinds: Vec<&str> = shown["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["merged", "observed"], "newest first: {shown}");
+    assert_eq!(shown["events"][0]["transition"], "entered-terminal");
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"], 0);
+
+    set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T12:00:00Z", &[])]));
+    conn.call("inbox.refresh", json!({})).unwrap();
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 1);
+    assert_eq!(item_titles(&mut conn, "work/mine"), ["PR 7"]);
+    let shown = conn.call("inbox_item.show", json!({"item": id})).unwrap();
+    let kinds: Vec<&str> = shown["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!((kinds, shown["archived_at"].clone()), (vec!["reopened", "merged", "observed"], Value::Null), "{shown}");
+}
+
+#[test]
+fn an_item_the_search_dropped_is_looked_up_so_a_merge_archives_and_an_open_one_leaves() {
+    let h = Harness::start();
+    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[]), (8, "OPEN", "2026-12-05T10:30:00Z", &[]), (9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
+    let mut conn = h.conn();
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("three items", || open_count(&mut conn) == 3);
+
+    // The search returns only #9 now. #7 merged, #8 is still open (it no longer matches the query), and the lookup lists them by item id.
+    set_search_answer(&h, &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
+    set_lookup_answer(&h, &[Some("MERGED"), Some("OPEN")]);
+    refresh_and_wait(&h, &mut conn);
+    wait_until("the merge to archive", || archived_titles(&mut conn, "work/mine") == ["PR 7"]);
+    assert_eq!(item_titles(&mut conn, "work/mine"), ["PR 9"], "the open one that left the search leaves the inbox, the archived one keeps its place in the archived list");
+    let log = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
+    assert_eq!(log.matches("a0: repository").count(), 1, "one lookup for the whole poll: {log}");
+
+    // An archived item is not looked up again.
+    refresh_and_wait(&h, &mut conn);
+    let log = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
+    assert_eq!(log.matches("a0: repository").count(), 1, "{log}");
+    assert_eq!(archived_titles(&mut conn, "work/mine"), ["PR 7"]);
+}
+
+#[test]
+fn a_failed_lookup_keeps_the_items_the_search_dropped() {
+    let h = Harness::start();
+    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[]), (9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
+    let mut conn = h.conn();
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("two items", || open_count(&mut conn) == 2);
+    set_search_answer(&h, &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
+    std::fs::write(h.paths.data_home.join("gh-lookup.json"), "not json").unwrap();
+    refresh_and_wait(&h, &mut conn);
+    assert_eq!(item_titles(&mut conn, "work/mine").len(), 2, "nothing was confirmed, so nothing left");
+    set_lookup_answer(&h, &[Some("CLOSED")]);
+    refresh_and_wait(&h, &mut conn);
+    wait_until("the close to archive", || archived_titles(&mut conn, "work/mine") == ["PR 7"]);
+    let shown = conn.call("inbox_item.list", json!({"inbox": "work/mine", "archived": true})).unwrap();
+    assert_eq!(shown["items"][0]["archived_reason"], "closed");
+}
+
+#[test]
+fn a_manual_archive_fires_events_stays_through_new_activity_and_unarchive_clears_it() {
+    let h = Harness::start();
+    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
+    write_sheet(&h, "work", INBOX_SHEET);
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 1);
+    let id = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
+
+    let archived = conn.call("inbox_item.archive", json!({"item": id})).unwrap();
+    assert_eq!((archived["archived"].clone(), archived["archived_actor"].as_str(), archived["archived_reason"].as_str()), (json!(true), Some("manual"), Some("manual")), "{archived}");
+    sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 0);
+
+    set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T13:00:00Z", &["bug"])]));
+    refresh_and_wait(&h, &mut conn);
+    wait_until("the new activity to land", || conn.call("inbox_item.show", json!({"item": id})).unwrap()["events"].as_array().unwrap().len() == 2);
+    assert_eq!(archived_titles(&mut conn, "work/mine"), ["PR 7"], "activity does not resurface a manual archive");
+
+    let back = conn.call("inbox_item.archive", json!({"item": id, "archived": false})).unwrap();
+    assert_eq!((back["archived"].clone(), back["archived_at"].clone()), (json!(false), Value::Null));
+    assert_eq!(item_titles(&mut conn, "work/mine"), ["PR 7"]);
+    assert_eq!(kind(&conn.call("inbox_item.archive", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn archived_items_expire_after_ninety_days_on_the_daemons_clock() {
+    let h = Harness::start();
+    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[]), (8, "OPEN", "2026-12-05T10:30:00Z", &[])]));
+    let mut conn = h.conn();
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("two items", || open_count(&mut conn) == 2);
+    let items = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap();
+    let (old, open) = (items["items"][1]["id"].as_str().unwrap().to_owned(), items["items"][0]["id"].as_str().unwrap().to_owned());
+    conn.call("inbox_item.archive", json!({"item": old})).unwrap();
+
+    // The archive was stamped with the real time, so the clock moves from there.
+    *h.clock.lock().unwrap() = jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(24 * 120)).unwrap().in_tz("UTC").unwrap();
+    wait_until("the retention pass to run", || kind_of(conn.call("inbox_item.show", json!({"item": old}))) == Some("not_found".into()));
+    assert!(conn.call("inbox_item.show", json!({"item": open})).is_ok(), "an open item is never expired");
+}
+
+fn kind_of(result: Result<Value, Value>) -> Option<String> {
+    result.err().map(|e| kind(&e).to_owned())
 }

@@ -72,8 +72,9 @@ pub struct InboxRow {
     pub title: String,
     /// The group the sheet gives the inbox, if any.
     pub folder: Option<String>,
-    /// Items newer than the inbox's seen mark.
+    /// Open items newer than the inbox's seen mark.
     pub unread: u64,
+    /// Items that are not archived.
     pub open: u64,
 }
 
@@ -136,6 +137,10 @@ pub struct InboxItemListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
+    /// List the archived items, newest archived first, instead of the open ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub archived: bool,
 }
 
 impl Validate for InboxItemListIn {
@@ -162,8 +167,14 @@ pub struct InboxItemRow {
     pub state: String,
     /// When the item last changed at its source, in milliseconds since the Unix epoch.
     pub last_event_at: i64,
-    /// Newer than the inbox's seen mark.
+    /// Newer than the inbox's seen mark. An archived item is never unread.
     pub unread: bool,
+    /// When the item was archived, in milliseconds since the Unix epoch. Null for an open item.
+    pub archived_at: Option<i64>,
+    /// Who archived it: `system` when it ended at its source (merged or closed), `manual` for `inbox_item.archive`. Null for an open item.
+    pub archived_actor: Option<String>,
+    /// `merged` or `closed` for a system archive, `manual` for a manual one. Null for an open item.
+    pub archived_reason: Option<String>,
     /// The source's fields. For GitHub: id, kind, repo, num, title, author, state, updatedAt, labels, branch, ci, review, additions, deletions, url.
     pub payload: Value,
 }
@@ -172,7 +183,7 @@ pub struct InboxItemRow {
 pub struct InboxItemListOut {
     pub machine: String,
     pub inbox: String,
-    /// Newest first by `last_event_at`.
+    /// Newest first by `last_event_at`, or newest archived first with `archived`.
     pub items: Vec<InboxItemRow>,
     /// Pass it as `before` for the next page. Null when this page is the last.
     pub next: Option<String>,
@@ -187,7 +198,8 @@ impl Op for InboxItemList {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "List the items of one inbox, newest first",
-        guidance: "Each item says whether it is unread: newer than the inbox's seen mark (inbox.seen). \
+        guidance: "Lists the open items. An item that was merged or closed at its source is archived by the system, and one archived with inbox_item.archive by hand; both show only with archived. \
+                   Each open item says whether it is unread: newer than the inbox's seen mark (inbox.seen). \
                    Page with limit and the next cursor of the answer.",
     };
     type In = InboxItemListIn;
@@ -232,6 +244,26 @@ pub struct InboxItemShowOut {
     pub payload: Value,
     /// The inboxes the item is in, as `<machine>/<sheet>/<node>`.
     pub inboxes: Vec<String>,
+    pub archived_at: Option<i64>,
+    pub archived_actor: Option<String>,
+    pub archived_reason: Option<String>,
+    /// What happened to the item, newest first, at most 100.
+    pub events: Vec<InboxItemEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemEvent {
+    /// `observed`, `updated`, `labels`, `merged`, `closed` or `reopened`.
+    pub kind: String,
+    /// `none`, `entered-terminal` or `left-terminal`.
+    pub transition: String,
+    /// `activity` or `trivial`.
+    pub attention: String,
+    pub summary: String,
+    /// The state and times behind the event, with the previous state and labels when there were any.
+    pub detail: Value,
+    /// When the daemon wrote the event, in milliseconds since the Unix epoch.
+    pub created_at: i64,
 }
 
 pub struct InboxItemShow;
@@ -242,8 +274,8 @@ impl Op for InboxItemShow {
         effect: Effect::Read,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Show one inbox item with its payload and the inboxes it is in",
-        guidance: "",
+        summary: "Show one inbox item with its payload, its archive and its recent events",
+        guidance: "The events say what changed: it was observed, updated, relabeled, merged, closed or reopened. Merging or closing archives the item; reopening brings it back.",
     };
     type In = InboxItemShowIn;
     type Out = InboxItemShowOut;
@@ -346,4 +378,60 @@ impl Op for InboxRefresh {
     };
     type In = InboxRefreshIn;
     type Out = InboxRefreshOut;
+}
+
+fn archive_default() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxItemArchiveIn {
+    /// The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.
+    #[arg(index = 1)]
+    pub item: String,
+    /// True (the default) archives the item, false brings it back and clears any archive, whoever made it.
+    #[serde(default = "archive_default")]
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub archived: bool,
+    /// The machine that holds the item. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxItemArchiveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.item.trim().is_empty() {
+            return Err(invalid("give the item's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemArchiveOut {
+    pub id: String,
+    pub machine: String,
+    /// Whether the item is archived now.
+    pub archived: bool,
+    pub archived_at: Option<i64>,
+    pub archived_actor: Option<String>,
+    pub archived_reason: Option<String>,
+}
+
+pub struct InboxItemArchive;
+
+impl Op for InboxItemArchive {
+    const SPEC: Spec = Spec {
+        name: "inbox_item.archive",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Archive an inbox item by hand, or bring it back",
+        guidance: "An archived item leaves the open list and its inbox's counts, and shows with inbox_item.list archived. New activity does not bring a manual archive back: only the item being reopened at its source does. \
+                   Archived items are deleted 90 days after they were archived.",
+    };
+    type In = InboxItemArchiveIn;
+    type Out = InboxItemArchiveOut;
 }

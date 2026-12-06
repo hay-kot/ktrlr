@@ -2996,12 +2996,13 @@ fn seed_inbox(scratch: &Scratch, title: &str) {
         let mut store = inbox::InboxStore::open(&database).unwrap();
         let seen = inbox::github::parse_search(&answer, "github.com").unwrap();
         let (id, _) = store.upsert(&seen[0], 1).unwrap();
-        store.replace_source("work/prs", &["work/mine".to_owned()], &[id]).unwrap();
+        store.replace_source("work/prs", &["work/mine".to_owned()], &[id], &[]).unwrap();
     }
     // Ids are random, and the point is two machines that hold the same one.
     let db = rusqlite::Connection::open(&database).unwrap();
     db.execute("UPDATE items SET id = 'i-same0001'", []).unwrap();
     db.execute("UPDATE memberships SET item_id = 'i-same0001'", []).unwrap();
+    db.execute("UPDATE item_events SET item_id = 'i-same0001'", []).unwrap();
 }
 
 fn inbox_machines() -> Machines {
@@ -3156,4 +3157,31 @@ fn two_machines_inbox_refresh() {
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
     let none = machines.local.run(&["inbox", "refresh", "--sheet", "box/nowhere"]);
     assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
+}
+
+#[test]
+fn two_machines_inbox_item_archive() {
+    let machines = inbox_machines();
+    let archived = machines.local.json(&["inbox", "item", "archive", "box/i-same0001"]);
+    assert_eq!((archived["id"].as_str(), archived["machine"].as_str(), archived["archived"].as_bool(), archived["archived_actor"].as_str()), (Some("box/i-same0001"), Some(REMOTE), Some(true), Some("manual")), "{archived}");
+    let all = machines.local.json(&["inbox", "list"]);
+    assert_eq!((all["inboxes"][0]["open"].as_u64(), all["inboxes"][1]["open"].as_u64()), (Some(1), Some(0)), "only box's inbox lost the item: {all}");
+    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), Vec::<&str>::new());
+    assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "work/mine"])), ["Local PR"]);
+    let listed = machines.local.json(&["inbox", "item", "list", "box/work/mine", "--archived"]);
+    assert_eq!((item_titles(&listed), listed["items"][0]["id"].as_str(), listed["items"][0]["archived_reason"].as_str()), (vec!["Box PR"], Some("box/i-same0001"), Some("manual")), "{listed}");
+    let shown = machines.local.json(&["inbox", "item", "show", "box/i-same0001"]);
+    assert_eq!(shown["archived_actor"], "manual", "{shown}");
+
+    let back = machines.local.json(&["inbox", "item", "archive", "i-same0001", "--archived", "false", "--machine", REMOTE]);
+    assert_eq!((back["id"].as_str(), back["archived"].as_bool()), (Some("box/i-same0001"), Some(false)), "{back}");
+    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), ["Box PR"]);
+
+    let here = machines.local.json(&["inbox", "item", "archive", "i-same0001"]);
+    assert_eq!((here["id"].as_str(), here["machine"].as_str()), (Some("local/i-same0001"), Some("local")), "a bare id is local: {here}");
+    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), ["Box PR"], "box is untouched");
+    let clash = machines.local.run(&["inbox", "item", "archive", "box/i-same0001", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+    let missing = machines.local.run(&["inbox", "item", "archive", "box/i-nothere0"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }

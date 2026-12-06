@@ -163,8 +163,13 @@ impl Scratch {
     /// `set_gh_answer` changes what it prints.
     pub fn install_gh(&self, answer: &str) {
         std::fs::create_dir_all(self.path("bin")).unwrap();
-        self.write_executable("bin/gh", "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/gh-args.log\"\ncat \"$d/gh-answer.json\"\n");
+        self.write_executable("bin/gh", "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/gh-args.log\"\ncase \"$*\" in *issueOrPullRequest*) if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\ncat \"$d/gh-answer.json\"\n");
         self.set_gh_answer(answer);
+    }
+
+    /// What the stub `gh` prints for the lookup of the state of items the search no longer returns.
+    pub fn set_gh_lookup(&self, answer: &str) {
+        self.write_file("bin/gh-lookup.json", answer);
     }
 
     pub fn set_gh_answer(&self, answer: &str) {

@@ -5,7 +5,7 @@
 //! The sheets, their source statuses and the store sit in `State`, so one lock covers every read and write and a handler never
 //! holds two. `gh` runs with the lock released.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::inbox::sheet::{self, Github, Node, NodeKind, Sheet};
-use ::inbox::{Cursor, InboxError, InboxStore, Observation, Outcome};
-use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
+use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
+use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -34,11 +34,19 @@ const MAX_ANSWER: usize = 4 << 20;
 /// The poller looks again at least this often, so it notices a stop, and the sheet folder appearing, without a wake.
 const LONGEST_NAP: Duration = Duration::from_secs(1);
 const SHORTEST_NAP: Duration = Duration::from_millis(50);
+/// How often the poller deletes expired archived items and surplus events.
+const RETENTION_EVERY_MS: i64 = 5 * 60 * 1000;
+/// Items a poll asks the source about when the search no longer returns them: more would make one oversized query, and the
+/// rest wait for the next poll.
+const MAX_ABSENCE_LOOKUPS: usize = 50;
+/// The events `inbox_item.show` returns.
+const SHOWN_EVENTS: usize = 100;
 
 pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxList>(|ctx: &mut Ctx, input| list(ctx.state, &input));
     router.bind::<InboxItemList>(|ctx: &mut Ctx, input| item_list(ctx.state, &input));
     router.bind::<InboxItemShow>(|ctx: &mut Ctx, input| item_show(ctx.state, &input));
+    router.bind::<InboxItemArchive>(|ctx: &mut Ctx, input| archive(ctx.state, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
     // Free: the wake takes no state lock, and the poller must not find the lock held when it runs.
     router.bind_free::<InboxRefresh>(|inner, _, input| refresh(inner, &input));
@@ -181,13 +189,14 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
         None => None,
         Some(text) => Some(Cursor::parse(text).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("before {text:?} is not a cursor")).hint("pass the next of the previous answer"))?),
     };
-    let mut rows = state.inbox.store.list(&input.inbox, limit + 1, before.as_ref()).map_err(store_error)?;
+    let mut rows = state.inbox.store.list(&input.inbox, input.archived, limit + 1, before.as_ref()).map_err(store_error)?;
     let more = rows.len() > limit;
     rows.truncate(limit);
-    let next = more.then(|| rows.last().map(|row| Cursor { last_event_at: row.item.last_event_at, id: row.item.id.clone() }.to_string())).flatten();
+    let sort_key = |item: &Item| if input.archived { item.archived_at.unwrap_or_default() } else { item.last_event_at };
+    let next = more.then(|| rows.last().map(|row| Cursor { at: sort_key(&row.item), id: row.item.id.clone() }.to_string())).flatten();
     let items = rows
         .into_iter()
-        .map(|row| InboxItemRow { id: row.item.id, machine: LOCAL.to_owned(), title: row.item.title, url: row.item.url, kind: row.item.kind, state: row.item.state, last_event_at: row.item.last_event_at, unread: row.unread, payload: row.item.payload })
+        .map(|row| InboxItemRow { id: row.item.id, machine: LOCAL.to_owned(), title: row.item.title, url: row.item.url, kind: row.item.kind, state: row.item.state, last_event_at: row.item.last_event_at, unread: row.unread, archived_at: row.item.archived_at, archived_actor: row.item.archived_actor, archived_reason: row.item.archived_reason, payload: row.item.payload })
         .collect();
     Ok(InboxItemListOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), items, next })
 }
@@ -195,6 +204,8 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
 fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShowOut, RpcError> {
     let item = state.inbox.store.get(&input.item).map_err(store_error)?;
     let inboxes = state.inbox.store.inboxes_of(&item.id).map_err(store_error)?;
+    let events = state.inbox.store.events(&item.id, SHOWN_EVENTS).map_err(store_error)?;
+    let events = events.into_iter().map(|e| InboxItemEvent { kind: e.kind, transition: e.transition, attention: e.attention, summary: e.summary, detail: e.detail, created_at: e.created_at }).collect();
     Ok(InboxItemShowOut {
         id: item.id,
         machine: LOCAL.to_owned(),
@@ -209,7 +220,29 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
         last_event_at: item.last_event_at,
         payload: item.payload,
         inboxes,
+        archived_at: item.archived_at,
+        archived_actor: item.archived_actor,
+        archived_reason: item.archived_reason,
+        events,
     })
+}
+
+fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArchiveOut, RpcError> {
+    let done = state.inbox.store.set_archived(&input.item, input.archived, now_ms()).map_err(store_error)?;
+    if done.changed {
+        announce_item(state, &done.item.id).map_err(store_error)?;
+    }
+    let item = done.item;
+    Ok(InboxItemArchiveOut { id: item.id, machine: LOCAL.to_owned(), archived: item.archived_at.is_some(), archived_at: item.archived_at, archived_actor: item.archived_actor, archived_reason: item.archived_reason })
+}
+
+/// Tells subscribers an item changed and what the counts of its inboxes are now. Published under the state lock, like every
+/// inbox event.
+fn announce_item(state: &mut State, id: &str) -> Result<(), InboxError> {
+    let inboxes = state.inbox.store.inboxes_of(id)?;
+    state.hub.publish(Topic::Inbox, "inbox.item", json!({ "machine": LOCAL, "item": id, "inboxes": inboxes }));
+    inboxes.iter().for_each(|inbox| publish_changed(state, inbox));
+    Ok(())
 }
 
 fn seen(state: &mut State, input: &InboxSeenIn) -> Result<InboxSeenOut, RpcError> {
@@ -504,12 +537,14 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     *lock(&inner.inbox.wake) = Some(tx);
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("inbox-poll".into()).spawn(move || {
+        let mut next_retention = i64::MIN;
         loop {
             let Some(inner) = reach.upgrade() else { return };
             if inner.stopping.load(Ordering::SeqCst) {
                 return;
             }
             follow_folder(&inner);
+            expire(&inner, &mut next_retention);
             let (jobs, wait) = due(&mut inner.state());
             for job in &jobs {
                 if inner.stopping.load(Ordering::SeqCst) {
@@ -566,21 +601,77 @@ pub(crate) fn wake(inner: &Inner) {
     }
 }
 
+/// Deletes expired archived items and surplus events, once per `RETENTION_EVERY_MS` of the daemon's clock.
+fn expire(inner: &Arc<Inner>, next: &mut i64) {
+    let now = (inner.options.clock)().timestamp().as_millisecond();
+    if now < *next {
+        return;
+    }
+    *next = now.saturating_add(RETENTION_EVERY_MS);
+    match inner.state().inbox.store.prune(now, ARCHIVED_RETENTION_MS, EVENTS_PER_ITEM) {
+        Ok(pruned) if pruned.items + pruned.events > 0 => tracing::info!(items = pruned.items, events = pruned.events, "inbox retention removed old rows"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "inbox retention failed"),
+    }
+}
+
 fn poll(inner: &Arc<Inner>, job: &Job) {
     let answer = fetch(&inner.options.gh_program, &job.github);
+    let verdicts = match &answer {
+        Ok(observations) => confirm_absences(inner, job, observations),
+        Err(_) => HashMap::new(),
+    };
     let mut state = inner.state();
     // A sheet reloaded while `gh` ran: its answer is for settings that are gone, and the reload already queued a new poll.
     if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
         return;
     }
     let now = now_ms();
-    let outcome = answer.and_then(|observations| apply(&mut state, job, &observations, now));
+    let outcome = answer.and_then(|observations| apply(&mut state, job, &observations, &verdicts, now));
     if let Err(error) = &outcome {
         tracing::warn!(source = %job.address, %error, "inbox poll failed");
     }
     if let Some(status) = state.inbox.sources.get_mut(&job.address) {
         status.last_poll_at = Some(now);
         status.error = outcome.err();
+    }
+}
+
+/// The state at the source of the items this source held and the search no longer returns, by item id: `Some` for one the source
+/// answered for, `None` for one it could not find. An item the lookup did not cover has no entry. The lookup is one `gh` call for at
+/// most `MAX_ABSENCE_LOOKUPS` items, and a failed call is no answer for any of them.
+fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation]) -> HashMap<String, Option<String>> {
+    let present: Vec<String> = observations.iter().map(|o| o.key_id.clone()).collect();
+    let candidates: Vec<(String, String)> = {
+        let state = inner.state();
+        if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
+            return HashMap::new();
+        }
+        match state.inbox.store.absent_members(&job.address, &[]) {
+            Ok(items) => items.into_iter().filter(|item| item.archived_at.is_none() && !present.contains(&item.key_id)).map(|item| (item.id, item.key_id)).collect(),
+            Err(error) => {
+                tracing::warn!(source = %job.address, %error, "cannot read the items a poll did not return");
+                return HashMap::new();
+            }
+        }
+    };
+    let refs: Vec<(&str, (&str, &str, u64))> = candidates.iter().filter_map(|(id, key)| ::inbox::github::parse_key(key).map(|parts| (id.as_str(), parts))).take(MAX_ABSENCE_LOOKUPS).collect();
+    if refs.is_empty() {
+        return HashMap::new();
+    }
+    let parts: Vec<(&str, &str, u64)> = refs.iter().map(|(_, parts)| *parts).collect();
+    let mut command = Command::new(&inner.options.gh_program);
+    command.args(::inbox::github::lookup_args(&parts, job.github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
+    let states = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER)
+        .map_err(|e| format!("gh did not run: {e}"))
+        .and_then(|answer| if answer.code == 0 { Ok(String::from_utf8_lossy(&answer.stdout).into_owned()) } else { Err(format!("gh exited with code {}", answer.code)) })
+        .and_then(|text| ::inbox::github::parse_lookup(&text, parts.len()));
+    match states {
+        Ok(states) => refs.iter().zip(states).map(|((id, _), state)| ((*id).to_owned(), state)).collect(),
+        Err(error) => {
+            tracing::warn!(source = %job.address, %error, "inbox absence lookup failed");
+            HashMap::new()
+        }
     }
 }
 
@@ -598,11 +689,16 @@ fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
 
 /// Writes one poll's snapshot: the items, then the source's memberships replaced by the snapshot. A snapshot that fails halfway
 /// leaves the memberships as they were, because they are written last.
-fn apply(state: &mut State, job: &Job, observations: &[Observation], now: i64) -> Result<(), String> {
+///
+/// An item the search no longer returns keeps its membership while it is archived (it shows in the archived list), and while the
+/// source has not said what became of it. `verdicts` is that answer: its state goes through the classifier like any observation, so a
+/// merged item archives; an item still open, or one the source cannot find, leaves the inbox.
+fn apply(state: &mut State, job: &Job, observations: &[Observation], verdicts: &HashMap<String, Option<String>>, now: i64) -> Result<(), String> {
+    let store_failed = |e: InboxError| e.to_string();
     let mut ids: Vec<String> = Vec::new();
     let mut changed: Vec<String> = Vec::new();
     for observation in observations {
-        let (id, outcome) = state.inbox.store.upsert(observation, now).map_err(|e| e.to_string())?;
+        let (id, outcome) = state.inbox.store.upsert(observation, now).map_err(store_failed)?;
         if ids.contains(&id) {
             continue;
         }
@@ -611,9 +707,23 @@ fn apply(state: &mut State, job: &Job, observations: &[Observation], now: i64) -
         }
         ids.push(id);
     }
-    let mut touched = state.inbox.store.replace_source(&job.address, &job.inboxes, &ids).map_err(|e| e.to_string())?;
+    let mut keep: Vec<String> = Vec::new();
+    for item in state.inbox.store.absent_members(&job.address, &ids).map_err(store_failed)? {
+        let verdict = verdicts.get(&item.id);
+        if let Some(Some(source_state)) = verdict
+            && state.inbox.store.confirm_state(&item.id, source_state, now).map_err(store_failed)? != Outcome::Unchanged
+        {
+            changed.push(item.id.clone());
+        }
+        let archived = state.inbox.store.get(&item.id).map_err(store_failed)?.archived_at.is_some();
+        // No verdict: the lookup failed or did not reach this item, so it stays until a later poll can ask.
+        if archived || verdict.is_none() {
+            keep.push(item.id);
+        }
+    }
+    let mut touched = state.inbox.store.replace_source(&job.address, &job.inboxes, &ids, &keep).map_err(store_failed)?;
     for id in &changed {
-        let inboxes = state.inbox.store.inboxes_of(id).map_err(|e| e.to_string())?;
+        let inboxes = state.inbox.store.inboxes_of(id).map_err(store_failed)?;
         for inbox in &inboxes {
             if !touched.contains(inbox) {
                 touched.push(inbox.clone());
