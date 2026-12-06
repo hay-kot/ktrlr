@@ -238,6 +238,72 @@ pub struct WriteError {
     pub message: String,
 }
 
+/// One comment on a Markdown document, from `drive.comments` or a write op's `DocState`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocComment {
+    pub id: String,
+    pub text: String,
+    /// The text commented on, as the Markdown source reads. Empty for a comment on the whole document.
+    pub quote: String,
+    /// Part of a review already sent to an agent.
+    pub sent: bool,
+}
+
+impl DocComment {
+    fn from_json(v: &Value, sent: bool) -> Option<DocComment> {
+        Some(DocComment { id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(), text: v["text"].as_str().unwrap_or_default().to_owned(), quote: v["quote"].as_str().unwrap_or_default().to_owned(), sent })
+    }
+}
+
+/// A document's comments: the unsent draft, then those of reviews sent already, newest review first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocComments {
+    pub draft: Vec<DocComment>,
+    pub sent: Vec<DocComment>,
+}
+
+impl DocComments {
+    /// Reads a `DocState` (`draft`, `sent`) or a `drive.comments` answer (`draft`, `reviews`).
+    pub fn from_json(v: &Value) -> DocComments {
+        let comments = |review: &Value, sent: bool| -> Vec<DocComment> { review["comments"].as_array().into_iter().flatten().filter_map(|c| DocComment::from_json(c, sent)).collect() };
+        let draft = v.get("draft").filter(|d| !d.is_null()).map(|d| comments(d, false)).unwrap_or_default();
+        let reviews = v.get("sent").or_else(|| v.get("reviews"));
+        let sent = reviews.and_then(Value::as_array).into_iter().flatten().filter(|r| r["status"].as_str().is_none_or(|s| s == "sent")).flat_map(|r| comments(r, true)).collect();
+        DocComments { draft, sent }
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &DocComment> {
+        self.draft.iter().chain(&self.sent)
+    }
+}
+
+/// What `drive.comment` is asked: a new comment, or with `id` a new text for a draft comment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewComment {
+    pub text: String,
+    pub quote: String,
+    /// 1-based lines of the Markdown body the reader shows (not of the file), first and last.
+    pub lines: Option<(u32, u32)>,
+    pub id: Option<String>,
+}
+
+impl NewComment {
+    fn params(&self, project: &str, path: &str) -> Value {
+        let mut params = json!({ "project": project, "path": path, "text": self.text });
+        if !self.quote.is_empty() {
+            params["quote"] = json!(self.quote);
+        }
+        if let Some((start, end)) = self.lines {
+            params["start_line"] = json!(start);
+            params["end_line"] = json!(end);
+        }
+        if let Some(id) = &self.id {
+            params["id"] = json!(id);
+        }
+        params
+    }
+}
+
 /// What `drive.move` answers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
@@ -269,6 +335,21 @@ pub trait Backend: Send + Sync + 'static {
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
         let _ = (project, query);
         Err(ReadError::Other(no_daemon().message))
+    }
+    /// The comments on a Markdown document (`drive.comments`).
+    fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
+        let _ = (project, path);
+        Err(no_daemon())
+    }
+    /// Adds a comment to the document's draft, or changes one (`drive.comment`). Answers the document's comments.
+    fn comment(&self, project: &str, path: &str, comment: &NewComment) -> Result<DocComments, WriteError> {
+        let _ = (project, path, comment);
+        Err(no_daemon())
+    }
+    /// Deletes a draft comment (`drive.uncomment`). Answers the document's comments.
+    fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
+        let _ = (project, path, id);
+        Err(no_daemon())
     }
     /// The file at the absolute `path` of `machine`, outside Drive (`file.read`). Its `project` is the
     /// file's folder as a `file_folder` id and its `path` the file's name, so a page loads the files beside it.
@@ -366,6 +447,18 @@ impl Backend for DaemonBackend {
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
         let reply = crate::daemon::call("drive.search", json!({ "query": query, "project": project })).map_err(|e| ReadError::Other(e.message))?;
         Ok(Found { hits: reply["hits"].as_array().into_iter().flatten().filter_map(Hit::from_json).collect(), indexing: reply["indexing"].as_bool().unwrap_or(false) })
+    }
+
+    fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
+        write("drive.comments", json!({ "project": project, "path": path })).map(|v| DocComments::from_json(&v))
+    }
+
+    fn comment(&self, project: &str, path: &str, comment: &NewComment) -> Result<DocComments, WriteError> {
+        write("drive.comment", comment.params(project, path)).map(|v| DocComments::from_json(&v))
+    }
+
+    fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
+        write("drive.uncomment", json!({ "project": project, "path": path, "id": id })).map(|v| DocComments::from_json(&v))
     }
 
     fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
@@ -568,5 +661,27 @@ mod tests {
         let both = [p.clone(), local];
         let order: Vec<&str> = grouped(&both).iter().map(|p| p.machine.as_str()).collect();
         assert_eq!(order, ["local", "box"]);
+    }
+
+    #[test]
+    fn a_doc_state_gives_the_draft_and_the_sent_reviews_and_a_comments_answer_reads_the_same() {
+        let comment = |id: &str, quote: &str| json!({ "id": id, "text": format!("on {id}"), "quote": quote, "start_line": 3, "end_line": 3 });
+        let state = json!({ "machine": "box", "project": "box/drive/p", "path": "a.md", "draft": { "status": "draft", "comments": [comment("box/rc-1", "alpha"), comment("box/rc-2", "")] }, "sent": [{ "status": "sent", "comments": [comment("box/rc-3", "beta")] }] });
+        let read = DocComments::from_json(&state);
+        let ids = |list: &[DocComment]| list.iter().map(|c| (c.id.clone(), c.quote.clone(), c.sent)).collect::<Vec<_>>();
+        assert_eq!(ids(&read.draft), [("box/rc-1".into(), "alpha".into(), false), ("box/rc-2".into(), String::new(), false)]);
+        assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)]);
+        let answer = json!({ "project": "box/drive/p", "path": "a.md", "reviews": [{ "status": "sent", "comments": [comment("box/rc-3", "beta")] }, { "status": "dismissed", "comments": [comment("box/rc-4", "gone")] }] });
+        let read = DocComments::from_json(&answer);
+        assert!(read.draft.is_empty());
+        assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)], "a dismissed review is not a comment to show");
+    }
+
+    #[test]
+    fn a_new_comment_sends_only_what_it_has() {
+        let whole = NewComment { text: "Why?".into(), ..NewComment::default() };
+        assert_eq!(whole.params("local/drive/p", "a.md"), json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?" }));
+        let lined = NewComment { text: "Why?".into(), quote: "alpha".into(), lines: Some((2, 3)), id: None };
+        assert_eq!(lined.params("local/drive/p", "a.md"), json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?", "quote": "alpha", "start_line": 2, "end_line": 3 }));
     }
 }

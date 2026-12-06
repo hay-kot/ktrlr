@@ -2176,6 +2176,13 @@ impl AppWindow {
                     None => done(Err("drive.send needs session: the agent to send to".to_owned())),
                 }
             }
+            "drive.comment" => {
+                let text = Self::owned(args, "text");
+                if person && text.is_none() && !shows {
+                    return done(Err("the pane shows another project: leave project out to be asked for a comment".to_owned()));
+                }
+                view.update(cx, |view, cx| view.comment_command(project, path, text, Self::owned(args, "quote"), person, done, toast, window, cx));
+            }
             "drive.delete" => {
                 let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.delete needs path: no document is open".to_owned())) };
                 if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
@@ -6229,7 +6236,7 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" => {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();
@@ -12646,6 +12653,8 @@ mod tests {
         view.read_with(cx, |this, cx| assert!(this.drive_views[&pane].0.read(cx).dialog_open()));
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+        command(cx, "drive.comment", json!({ "pane": pane, "text": "Why?" }), false);
+        assert_eq!(last(), Err("drive.comment needs a Markdown document open in the pane".to_owned()), "this window has no document to comment on");
         command(cx, "drive.send", json!({ "pane": pane }), false);
         assert_eq!(last(), Err("drive.send needs session: the agent to send to".to_owned()), "an agent cannot be asked for a session");
         view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));

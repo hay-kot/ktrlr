@@ -1094,6 +1094,20 @@ The main ones:
   Without `path` they use the open document, else the project folder. The
   open document follows a rename or move in every pane, and is closed or
   cleared when it is deleted.
+  A Markdown document takes comments, kept by the daemon on the document's
+  machine (`ktrl drive comments`): select text in the reader and press `c` or
+  the top bar's Comment button (nothing selected: the whole document), write in
+  the composer at the top of the column and save with Cmd+Enter (Ctrl+Enter off
+  macOS; Esc cancels). The comments column at the reader's right edge lists a
+  card per comment in document order (Edit and Delete on the draft's, a Sent
+  chip on those already sent, outdated ones last), and the commented text is
+  marked with the `comment_mark` theme token. The count chip beside the button
+  folds the column. HTML and code documents fade the control with the reason.
+  `drive.comment {path?, text?, quote?}` comments on `quote` (text in the
+  document's Markdown), else on the reader's selection, else on the whole
+  document, and answers `{project, path, comments: [{id, text, quote}]}`; a
+  person's call with no `text` opens the composer, an agent's call without it
+  fails.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, machine?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message; machine without space: that machine's

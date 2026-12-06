@@ -1,17 +1,16 @@
 //! The Drive pane's search: a field above the tree, a debounced `drive.search` of the shown project, and
 //! the hits drawn in the tree's well in place of Recent and Files. Opening a hit keeps the query's words, and
-//! the reader paints them once the document's parse has landed.
+//! the reader paints them once the document's parse has landed (`comments::paint_marks`, which also paints comments).
 
 use std::ops::Range;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::RangeHighlight;
 use gpui_base::input::{InputEvent, InputState};
 
 use super::data::{Found, Hit};
-use super::{DriveView, Load, header, note, reader};
+use super::{DriveView, note};
 use crate::settings::{color as c, z};
 use crate::ui;
 
@@ -57,12 +56,13 @@ impl Search {
 
 /// What an open from search keeps: the words to paint in the document, once it has rendered.
 pub(super) struct Find {
-    terms: Vec<String>,
+    pub(super) terms: Vec<String>,
     path: String,
-    applied: bool,
+    /// The first word has been scrolled to.
+    pub(super) applied: bool,
     /// What was painted, for tests: the reader's state does not expose its highlights.
     #[cfg(test)]
-    painted: Vec<Range<usize>>,
+    pub(super) painted: Vec<Range<usize>>,
 }
 
 impl Find {
@@ -122,7 +122,7 @@ impl DriveView {
     }
 
     /// Esc: the field empties and the tree comes back.
-    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.input.update(cx, |input, cx| input.set_value("", window, cx));
         // `set_value` sends no change event.
         self.query_changed(window, cx);
@@ -161,43 +161,9 @@ impl DriveView {
     }
 
     pub(super) fn drop_find(&mut self, cx: &mut Context<Self>) {
-        if self.find.take().is_none() {
-            return;
-        }
-        if let Some(state) = &self.markdown {
-            state.update(cx, |s, cx| s.clear_range_highlights(cx));
-        }
-    }
-
-    /// Paints the query's words in the open document and scrolls to the first, once. The reader's rendered text
-    /// follows its last landed parse, so this waits until that parse is of the text this view holds.
-    pub(super) fn apply_find(&mut self, cx: &mut Context<Self>) {
-        let Some(find) = &self.find else { return };
-        if find.applied || self.path.as_deref() != Some(find.path.as_str()) {
-            return;
-        }
-        let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return };
-        let expected = reader::with_header(&header(doc), &doc.body);
-        let terms = find.terms.clone();
-        let painted = state.update(cx, |state, cx| {
-            let rendered = state.rendered_text();
-            if rendered.source() != expected {
-                return None;
-            }
-            let ranges = find_ranges(rendered.as_str(), &terms);
-            let highlights = ranges.iter().map(|r| RangeHighlight::new(r.clone(), c("search_match")));
-            state.set_range_highlights(highlights, cx).ok()?;
-            if let Some(first) = ranges.first() {
-                state.reveal_range(first.clone(), cx).ok();
-            }
-            Some(ranges)
-        });
-        if let (Some(_ranges), Some(find)) = (painted, &mut self.find) {
-            find.applied = true;
-            #[cfg(test)]
-            {
-                find.painted = _ranges;
-            }
+        if self.find.take().is_some() {
+            self.comments.mark_dirty();
+            self.paint_marks(cx);
         }
     }
 

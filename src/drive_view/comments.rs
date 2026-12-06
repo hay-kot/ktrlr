@@ -1,0 +1,642 @@
+//! A person's comments on a Markdown document in the Drive reader: a column at the reader's right edge with one
+//! card per comment, a composer for a new one, and marks over the commented text. The comments live in the
+//! daemon (`drive.comments`, `drive.comment`, `drive.uncomment`), on the document's machine; the view holds the
+//! last reply and reads again when the document changes, after each write and on `drive.comments_changed`.
+
+use std::ops::Range;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{InputEvent, TextareaState};
+use gpui_base::{RangeHighlight, RenderedText};
+use serde_json::{Value, json};
+
+use super::data::{DocComment, DocComments, Kind, NewComment, WriteError};
+use super::{DriveView, Load, Reply, header, reader, search};
+use crate::settings::{color as c, z};
+use crate::ui::{self, Icon, Tone};
+
+const COLUMN_WIDTH: f32 = 300.0;
+const NOT_MARKDOWN: &str = "Only Markdown documents take comments";
+
+/// What the reader has selected, as a comment's quote and the lines it covers.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Quoted {
+    pub quote: String,
+    /// 1-based lines of the body, first and last.
+    pub lines: (u32, u32),
+}
+
+/// The selection `range` of the reader's source (a header block, then the body, which starts at `prefix`) as a
+/// quote of the body with its lines. Surrounding white space is left out, so the quote reads as it was selected
+/// and its last character is on its last line. None when nothing but the header or white space is selected.
+pub(super) fn quoted(body: &str, source: Range<usize>, prefix: usize) -> Option<Quoted> {
+    let start = source.start.saturating_sub(prefix).min(body.len());
+    let end = source.end.saturating_sub(prefix).min(body.len());
+    let selected = body.get(start..end)?;
+    let picked = selected.trim();
+    let start = start + selected.len() - selected.trim_start().len();
+    let end = start + picked.len();
+    let last = end - picked.chars().next_back()?.len_utf8();
+    let line = |at: usize| body[..at].matches('\n').count() as u32 + 1;
+    Some(Quoted { quote: picked.to_owned(), lines: (line(start), line(last)) })
+}
+
+/// Where a comment sits in the document now.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Place {
+    /// On the whole document.
+    Whole,
+    /// Its quote's first occurrence in the body.
+    At(Range<usize>),
+    /// Its quote is no longer in the body.
+    Outdated,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Placed<'a> {
+    pub comment: &'a DocComment,
+    pub place: Place,
+}
+
+/// The comments in the order the column lists them: those on the whole document, then by where the quote is in
+/// the body, then the outdated ones, each group in the order given. The first occurrence is used because the
+/// daemon's lines count the file with its front matter, which the reader does not have.
+pub(super) fn arrange<'a>(comments: &[&'a DocComment], body: &str) -> Vec<Placed<'a>> {
+    let mut placed: Vec<Placed<'a>> = comments
+        .iter()
+        .map(|comment| {
+            let place = if comment.quote.is_empty() {
+                Place::Whole
+            } else {
+                match body.find(&comment.quote) {
+                    Some(at) => Place::At(at..at + comment.quote.len()),
+                    None => Place::Outdated,
+                }
+            };
+            Placed { comment, place }
+        })
+        .collect();
+    placed.sort_by_key(|p| match &p.place {
+        Place::Whole => (0, 0),
+        Place::At(range) => (1, range.start),
+        Place::Outdated => (2, 0),
+    });
+    placed
+}
+
+pub(super) struct Composer {
+    pub(super) input: Entity<TextareaState>,
+    quote: String,
+    lines: Option<(u32, u32)>,
+    /// The draft comment being changed.
+    editing: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) saving: bool,
+    _submit: Subscription,
+}
+
+/// What the view keeps of a document's comments.
+pub(super) struct Comments {
+    /// The document the rest is about, as (project, path). None for anything that takes no comments.
+    key: Option<(String, String)>,
+    pub(super) data: DocComments,
+    folded: bool,
+    pub(super) composer: Option<Composer>,
+    /// The `drive.comments_changed` count when the comments were last read.
+    seen: u64,
+    /// Whether the reader had a selection when it last changed, so the view redraws its Comment control only then.
+    selecting: bool,
+    /// The marks must be set again even for the text they were set for.
+    dirty: bool,
+    /// The rendered text the marks were last set for.
+    painted: Option<RenderedText>,
+    scroll: ScrollHandle,
+    /// What was set last, for tests: the reader's state does not expose its highlights.
+    #[cfg(test)]
+    marks: (Vec<Range<usize>>, Vec<Range<usize>>),
+}
+
+impl Comments {
+    pub(super) fn new() -> Comments {
+        Comments {
+            key: None,
+            data: DocComments::default(),
+            folded: false,
+            composer: None,
+            seen: 0,
+            selecting: false,
+            dirty: true,
+            painted: None,
+            scroll: ScrollHandle::new(),
+            #[cfg(test)]
+            marks: Default::default(),
+        }
+    }
+
+    fn reset(&mut self, key: Option<(String, String)>) {
+        self.key = key;
+        self.data = DocComments::default();
+        self.composer = None;
+        self.dirty = true;
+    }
+
+    pub(super) fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn visible(&self) -> bool {
+        self.key.is_some() && (self.composer.is_some() || (!self.folded && self.data.all().next().is_some()))
+    }
+}
+
+enum Call {
+    Add(NewComment),
+    Remove(String),
+}
+
+impl DriveView {
+    fn can_comment(&self) -> bool {
+        self.file.is_none() && self.comments.key.is_some() && self.markdown_body().is_some()
+    }
+
+    /// Follows the shown document: its comments are read when it is a Markdown document of a project that is not the
+    /// one they are for, and dropped when nothing is shown that takes any.
+    pub(super) fn sync_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = match (&self.project, &self.path, &self.document) {
+            (Some(project), Some(path), Some(Load::Ready(doc))) if doc.kind == Kind::Markdown && self.file.is_none() && doc.path == *path => Some((project.clone(), path.clone())),
+            _ => None,
+        };
+        if want == self.comments.key {
+            return;
+        }
+        self.comments.reset(want);
+        self.paint_marks(cx);
+        self.fetch_comments(window, cx);
+    }
+
+    pub(super) fn forget_comments(&mut self, cx: &mut Context<Self>) {
+        self.comments.reset(None);
+        self.paint_marks(cx);
+    }
+
+    /// Reads the shown document's comments again when the daemon has said they changed.
+    pub(super) fn comments_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, path)) = &self.comments.key else { return };
+        if crate::daemon::drive_comment_changes(project, path) != self.comments.seen {
+            self.fetch_comments(window, cx);
+        }
+    }
+
+    pub(super) fn fetch_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, path)) = self.comments.key.clone() else { return };
+        self.comments.seen = crate::daemon::drive_comment_changes(&project, &path);
+        let asked = (project.clone(), path.clone());
+        self.load(window, cx, move |b| b.comments(&project, &path), move |this, result, _, cx| {
+            if this.comments.key.as_ref() != Some(&asked) {
+                return;
+            }
+            // A failed read keeps what is shown: the next event or document change tries again.
+            match result {
+                Ok(data) => this.set_comments(data, cx),
+                Err(e) => tracing::debug!(project = %asked.0, path = %asked.1, error = %e.message, "cannot read the document's comments"),
+            }
+        });
+    }
+
+    fn set_comments(&mut self, data: DocComments, cx: &mut Context<Self>) {
+        self.comments.data = data;
+        self.comments.dirty = true;
+        self.paint_marks(cx);
+        cx.notify();
+    }
+
+    fn run_comment(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<DocComments, WriteError>, &mut Window, &mut Context<Self>) + 'static) {
+        let Some((project, path)) = self.comments.key.clone() else { return };
+        let asked = (project.clone(), path.clone());
+        self.load(
+            window,
+            cx,
+            move |b| match call {
+                Call::Add(comment) => b.comment(&project, &path, &comment),
+                Call::Remove(id) => b.uncomment(&project, &path, &id),
+            },
+            move |this, result, window, cx| {
+                if this.comments.key.as_ref() == Some(&asked)
+                    && let Ok(data) = &result
+                {
+                    this.comments.seen = crate::daemon::drive_comment_changes(&asked.0, &asked.1);
+                    this.set_comments(data.clone(), cx);
+                }
+                done(this, result, window, cx);
+            },
+        );
+    }
+
+    /// What the reader has selected in the body, if anything.
+    fn selection(&self, cx: &App) -> Option<Quoted> {
+        let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return None };
+        let state = state.read(cx);
+        let prefix = reader::with_header(&header(doc), "").len();
+        // The selection belongs to the text of the last parse, which trails a document that was just read again.
+        if state.rendered_text().source().len() != prefix + doc.body.len() {
+            return None;
+        }
+        quoted(&doc.body, state.selected_source_range()?, prefix)
+    }
+
+    /// The reader's selection changed or text was parsed: sets the marks, and redraws when the selection came or went,
+    /// since the Comment control says which of the two it will comment on.
+    pub(super) fn reader_changed(&mut self, cx: &mut Context<Self>) {
+        self.paint_marks(cx);
+        let selecting = self.markdown.as_ref().is_some_and(|state| state.read(cx).selected_source_range().is_some());
+        if selecting != self.comments.selecting {
+            self.comments.selecting = selecting;
+            cx.notify();
+        }
+    }
+
+    /// Sets the reader's highlights: the commented quotes and the words a search opened the document with. This is the
+    /// only place that sets them, so neither clobbers the other. The reader's rendered text follows its last landed
+    /// parse, so this waits until that parse is of the text this view holds.
+    pub(super) fn paint_marks(&mut self, cx: &mut Context<Self>) {
+        let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return };
+        if doc.kind != Kind::Markdown {
+            return;
+        }
+        let state = state.clone();
+        let rendered = state.read(cx).rendered_text();
+        if !self.comments.dirty && self.comments.painted.as_ref() == Some(&rendered) {
+            return;
+        }
+        let expected = reader::with_header(&header(doc), &doc.body);
+        if rendered.source() != expected {
+            return;
+        }
+        let prefix = expected.len() - doc.body.len();
+        let path = doc.path.clone();
+        let finds = match &self.find {
+            Some(find) if find.is_for(&path) => search::find_ranges(rendered.as_str(), &find.terms),
+            _ => Vec::new(),
+        };
+        let shown = self.project.clone().map(|project| (project, path.clone()));
+        let comments: Vec<&DocComment> = if self.comments.key == shown { self.comments.data.draft.iter().collect() } else { Vec::new() };
+        let marks: Vec<Range<usize>> = arrange(&comments, &doc.body)
+            .into_iter()
+            .filter_map(|p| match p.place {
+                Place::At(at) => rendered.range_for_source(prefix + at.start..prefix + at.end),
+                _ => None,
+            })
+            .collect();
+        let first_find = finds.first().cloned().filter(|_| self.find.as_ref().is_some_and(|f| !f.applied));
+        let highlights = marks.iter().map(|r| RangeHighlight::new(r.clone(), c("comment_mark"))).chain(finds.iter().map(|r| RangeHighlight::new(r.clone(), c("search_match"))));
+        let set = state.update(cx, |state, cx| {
+            state.set_range_highlights(highlights, cx).ok()?;
+            if let Some(first) = first_find {
+                state.reveal_range(first, cx).ok();
+            }
+            Some(())
+        });
+        if set.is_none() {
+            return;
+        }
+        self.comments.painted = Some(rendered);
+        self.comments.dirty = false;
+        #[cfg(test)]
+        {
+            self.comments.marks = (marks, finds.clone());
+        }
+        if let Some(find) = &mut self.find
+            && find.is_for(&path)
+        {
+            find.applied = true;
+            #[cfg(test)]
+            {
+                find.painted = finds;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn comment_marks(&self) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+        self.comments.marks.clone()
+    }
+
+    /// The Comment control and the `c` key: on the reader's selection, else on the whole document.
+    pub(super) fn open_composer_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.selection(cx);
+        self.open_composer(selection.as_ref().map(|q| q.quote.clone()).unwrap_or_default(), selection.map(|q| q.lines), None, window, cx);
+    }
+
+    pub(super) fn open_composer(&mut self, quote: String, lines: Option<(u32, u32)>, editing: Option<&DocComment>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_comment() {
+            return;
+        }
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a comment").auto_grow(3, 10));
+        if let Some(comment) = editing {
+            input.update(cx, |s, cx| s.set_value(comment.text.clone(), window, cx));
+        }
+        // Enter types a newline; Cmd+Enter (Ctrl+Enter off macOS) saves.
+        let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
+                this.save_comment(window, cx);
+            }
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.comments.composer = Some(Composer { input, quote, lines, editing: editing.map(|c| c.id.clone()), error: None, saving: false, _submit: submit });
+        cx.notify();
+    }
+
+    fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comments.composer.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composer) = &mut self.comments.composer else { return };
+        let field = composer.input.read(cx);
+        let text = crate::tasks_view::without_newline_before(&field.value(), field.cursor()).trim().to_owned();
+        if composer.saving || text.is_empty() {
+            return;
+        }
+        composer.saving = true;
+        composer.error = None;
+        let comment = match &composer.editing {
+            Some(id) => NewComment { text, id: Some(id.clone()), ..NewComment::default() },
+            None => NewComment { text, quote: composer.quote.clone(), lines: composer.lines, id: None },
+        };
+        self.run_comment(Call::Add(comment), window, cx, |this, result, window, cx| match result {
+            Ok(_) => this.close_composer(window, cx),
+            Err(e) => {
+                if let Some(composer) = &mut this.comments.composer {
+                    composer.saving = false;
+                    composer.error = Some(e.message);
+                }
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn delete_comment(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_comment(Call::Remove(id), window, cx, |this, result, _, cx| {
+            if let Err(e) = result {
+                this.notice("Couldn't delete the comment", &e.message, true, cx);
+            }
+        });
+    }
+
+    /// Keys for comments, from the view's keystroke interceptor. Returns whether the key was taken.
+    pub(super) fn comment_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if keystroke.modifiers.modified() {
+            return false;
+        }
+        let composing = self.comments.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window));
+        match keystroke.key.as_str() {
+            "escape" if composing => self.close_composer(window, cx),
+            "c" if !composing && self.can_comment() && self.dialog.is_none() && self.reader_has_keys(window, cx) => self.open_composer_here(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The reader has the keyboard when the view does and no field in it (the picker, the search) holds it.
+    fn reader_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx) && !self.picker.read(cx).has_focus(window, cx) && !self.search.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// `drive.comment`: an agent's call comments on `quote`, else on the reader's selection, else on the whole
+    /// document. A person's call with no `text` opens the composer.
+    pub fn comment_command(&mut self, project: String, path: Option<String>, text: Option<String>, quote: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((shown_project, shown_path)) = self.comments.key.clone().filter(|_| self.can_comment()) else {
+            return done(Err("drive.comment needs a Markdown document open in the pane".to_owned()));
+        };
+        if project != shown_project {
+            return done(Err(format!("the pane shows {shown_project}, not {project}")));
+        }
+        if path.as_ref().is_some_and(|p| *p != shown_path) {
+            return done(Err(format!("drive.comment comments on the open document, {shown_path}: open the other one first")));
+        }
+        let quote = quote.filter(|q| !q.is_empty());
+        let selection = if quote.is_none() { self.selection(cx) } else { None };
+        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+            if !person {
+                return done(Err("drive.comment needs text: the comment".to_owned()));
+            }
+            self.open_composer(quote.or(selection.as_ref().map(|q| q.quote.clone())).unwrap_or_default(), selection.map(|q| q.lines), None, window, cx);
+            return done(Ok(json!({ "asked": "text" })));
+        };
+        let comment = match (quote, selection) {
+            (Some(quote), _) => NewComment { text, quote, ..NewComment::default() },
+            (None, Some(selected)) => NewComment { text, quote: selected.quote, lines: Some(selected.lines), id: None },
+            (None, None) => NewComment { text, ..NewComment::default() },
+        };
+        self.run_comment(Call::Add(comment), window, cx, move |this, result, _, cx| match result {
+            Ok(data) => {
+                let drafts: Vec<Value> = data.draft.iter().map(|c| json!({ "id": c.id, "text": c.text, "quote": c.quote })).collect();
+                done(Ok(json!({ "project": shown_project, "path": shown_path, "comments": drafts })));
+            }
+            Err(e) => {
+                if toast {
+                    this.notice("Couldn't comment", &e.message, true, cx);
+                }
+                done(Err(e.message));
+            }
+        });
+    }
+
+    /// The count chip and the Comment control for the reader's top bar. Both keep their place for any document: they
+    /// fade, with the reason as a tooltip, when there is nothing to do.
+    pub(super) fn render_comment_controls(&self, doc: &super::Document, cx: &mut Context<Self>) -> AnyElement {
+        let markdown = doc.kind == Kind::Markdown;
+        let count = self.comments.data.all().count();
+        let has_cards = markdown && (count > 0 || self.comments.composer.is_some());
+        let label = match count {
+            0 => "No comments".to_owned(),
+            1 => "1 comment".to_owned(),
+            n => format!("{n} comments"),
+        };
+        let selected = markdown && self.selection(cx).is_some();
+        let chip_tip = if !markdown { NOT_MARKDOWN } else if has_cards { "Show or hide the comments" } else { "No comments yet" };
+        let button_tip = if !markdown { NOT_MARKDOWN } else if selected { "Comment on the selected text (c)" } else { "Comment on the whole document (select text to comment on it)" };
+        let tip = |text: &'static str| move |_: &mut Window, cx: &mut App| -> AnyView { cx.new(|_| ui::Tip(text.into())).into() };
+        let chip = div()
+            .id("drive-comments-chip")
+            .debug_selector(|| "drive-comments-chip".into())
+            .child(ui::chip(label, None, Tone::Neutral))
+            .when(has_cards, |d| {
+                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.comments.folded = !this.comments.folded;
+                    cx.notify();
+                }))
+            })
+            .when(!has_cards, |d| d.opacity(0.4))
+            .tooltip(tip(chip_tip));
+        let button = div()
+            .id("drive-comment-button")
+            .debug_selector(|| "drive-comment-button".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(5.0))
+            .h(z(24.0))
+            .px(z(8.0))
+            .rounded(z(6.0))
+            .border_1()
+            .border_color(c("border"))
+            .text_size(z(12.0))
+            .text_color(c("foreground"))
+            .child(ui::icon(Icon::Chat, 13.0, c("muted")))
+            .child("Comment")
+            .when(markdown, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, window, cx| this.open_composer_here(window, cx))))
+            .when(!markdown, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
+            .tooltip(tip(button_tip));
+        div().flex().flex_none().items_center().gap(z(6.0)).child(chip).child(button).into_any_element()
+    }
+
+    pub(super) fn comments_visible(&self) -> bool {
+        self.comments.visible()
+    }
+
+    /// The column at the reader's right edge: the composer, then a card per comment in document order, then the
+    /// outdated ones under their own label.
+    pub(super) fn render_comments_column(&self, body: &str, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(composer) = &self.comments.composer {
+            composer.input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        }
+        let all: Vec<&DocComment> = self.comments.data.all().collect();
+        let placed = arrange(&all, body);
+        let mut cards: Vec<AnyElement> = Vec::new();
+        let mut outdated_label = false;
+        for (ix, p) in placed.iter().enumerate() {
+            if p.place == Place::Outdated && !outdated_label {
+                outdated_label = true;
+                cards.push(div().debug_selector(|| "drive-comments-outdated".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Outdated")).into_any_element());
+            }
+            cards.push(self.render_comment(ix, p, cx));
+        }
+        div()
+            .id("drive-comments")
+            .debug_selector(|| "drive-comments".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(z(COLUMN_WIDTH))
+            .h_full()
+            .border_l_1()
+            .border_color(c("border"))
+            .child(
+                div()
+                    .id("drive-comments-list")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(z(8.0))
+                    .p(z(10.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.comments.scroll)
+                    .children(self.render_composer())
+                    .children(cards),
+            )
+            .into_any_element()
+    }
+
+    fn render_composer(&self) -> Option<AnyElement> {
+        let composer = self.comments.composer.as_ref()?;
+        let hint = format!("{} to save, Esc to cancel", if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" });
+        Some(
+            card("drive-composer")
+                .when(!composer.quote.is_empty(), |d| d.child(quote_text(&composer.quote)))
+                .child(ui::text_area(&composer.input, hint))
+                .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(11.5)).text_color(ui::danger()).child(error)))
+                .into_any_element(),
+        )
+    }
+
+    fn render_comment(&self, ix: usize, placed: &Placed, cx: &mut Context<Self>) -> AnyElement {
+        let comment = placed.comment;
+        let (edit, delete) = (comment.clone(), comment.id.clone());
+        card(("drive-comment", ix))
+            .debug_selector(move || format!("drive-comment-{ix}"))
+            .when(comment.sent, |d| d.opacity(0.6))
+            .when(!comment.quote.is_empty(), |d| d.child(quote_text(&comment.quote)))
+            .child(div().text_size(z(12.5)).text_color(c("foreground")).child(comment.text.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(4.0))
+                    .h(z(24.0))
+                    .child(if comment.sent { ui::chip("Sent", None, Tone::Neutral).into_any_element() } else { div().into_any_element() })
+                    .child(div().flex_1())
+                    .when(!comment.sent, |d| {
+                        d.child(
+                            ui::icon_button(("drive-comment-edit", ix), Icon::Pencil, false)
+                                .tooltip(|_, cx| cx.new(|_| ui::Tip("Edit".into())).into())
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_composer(edit.quote.clone(), None, Some(&edit), window, cx))),
+                        )
+                        .child(
+                            ui::icon_button(("drive-comment-delete", ix), Icon::Trash, false)
+                                .tooltip(|_, cx| cx.new(|_| ui::Tip("Delete".into())).into())
+                                .on_click(cx.listener(move |this, _, window, cx| this.delete_comment(delete.clone(), window, cx))),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+fn card(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id.into()).flex().flex_col().flex_none().gap(z(6.0)).p(z(10.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("surface"))
+}
+
+/// The commented text, quiet, clipped to two lines, with a bar in the mark's color.
+fn quote_text(quote: &str) -> Div {
+    div().pl(z(8.0)).border_l_2().border_color(c("comment_mark")).text_size(z(11.5)).text_color(c("muted")).line_clamp(2).child(quote.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DocComment, Place, arrange, quoted};
+
+    fn comment(id: &str, quote: &str) -> DocComment {
+        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false }
+    }
+
+    #[test]
+    fn a_selection_becomes_a_quote_with_the_body_lines_of_its_first_and_last_character() {
+        let body = "# Plan\n\nAlpha beta\ngamma delta\n\nomega\n";
+        let at = |needle: &str| body.find(needle).unwrap();
+        let (start, end) = (at("beta"), at("delta") + "delta".len());
+        let q = quoted(body, start..end, 0).unwrap();
+        assert_eq!((q.quote.as_str(), q.lines), ("beta\ngamma delta", (3, 4)));
+        let q = quoted(body, at("omega")..body.len(), 0).unwrap();
+        assert_eq!((q.quote.as_str(), q.lines), ("omega", (6, 6)), "the newline after the text is not the quote");
+        let q = quoted(body, at("gamma")..at("omega"), 0).unwrap();
+        assert_eq!((q.quote.as_str(), q.lines), ("gamma delta", (4, 4)), "blank lines around it do not stretch it");
+    }
+
+    #[test]
+    fn the_header_block_before_the_body_is_not_part_of_a_selection() {
+        let body = "one two\n";
+        let prefix = 40;
+        assert_eq!(quoted(body, 0..prefix + 3, prefix).map(|q| q.quote), Some("one".to_owned()), "a selection from the top starts at the body");
+        assert_eq!(quoted(body, 0..prefix, prefix), None);
+        assert_eq!(quoted(body, prefix + 3..prefix + 4, prefix), None, "white space alone is no quote");
+        assert_eq!(quoted("åäö", prefix..prefix + 4, prefix).map(|q| q.quote), Some("åä".to_owned()));
+    }
+
+    #[test]
+    fn comments_list_whole_document_first_then_by_position_then_outdated() {
+        let body = "alpha\n\nbeta\n\ngamma\n";
+        let (a, b, g, gone, whole, twice) = (comment("a", "alpha"), comment("b", "beta"), comment("g", "gamma"), comment("x", "deleted text"), comment("w", ""), comment("t", "beta"));
+        let order: Vec<(&str, Place)> = arrange(&[&g, &gone, &b, &whole, &a, &twice], body).into_iter().map(|p| (p.comment.id.as_str(), p.place)).collect();
+        let ids: Vec<&str> = order.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["w", "a", "b", "t", "g", "x"], "equal places keep the order given");
+        assert_eq!(order[1].1, Place::At(0..5));
+        assert_eq!(order[5].1, Place::Outdated);
+    }
+}

@@ -137,7 +137,7 @@ pub(crate) fn blocked(item: &Value, children: usize) -> bool {
 /// The comment field's text without the newline Cmd+Enter typed at `cursor`
 /// on its way to posting: the vendored input inserts one before it reports
 /// the key (`HERDR (B22)` in gpui-kit's input state).
-fn without_newline_before(text: &str, cursor: usize) -> String {
+pub(crate) fn without_newline_before(text: &str, cursor: usize) -> String {
     match cursor.checked_sub(1).filter(|at| text.get(*at..cursor) == Some("\n")) {
         Some(at) => format!("{}{}", &text[..at], &text[cursor..]),
         None => text.to_owned(),

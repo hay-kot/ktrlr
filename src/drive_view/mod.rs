@@ -7,6 +7,7 @@
 
 mod actions;
 mod browser;
+mod comments;
 pub mod data;
 mod dialogs;
 mod export;
@@ -107,6 +108,7 @@ pub struct DriveView {
     markdown_watch: Option<Subscription>,
     search: search::Search,
     find: Option<search::Find>,
+    comments: comments::Comments,
     /// A file that is not Markdown, by its path: a new path gets a new editor, for its language.
     code: Option<(String, Entity<gpui_base::input::EditorState>)>,
     picker: Entity<Select>,
@@ -258,7 +260,7 @@ impl DriveView {
                     cx.stop_propagation();
                     return;
                 }
-                if this.update(cx, |this, cx| this.search_key(&event.keystroke, window, cx)) {
+                if this.update(cx, |this, cx| this.search_key(&event.keystroke, window, cx) || this.comment_key(&event.keystroke, window, cx)) {
                     cx.stop_propagation();
                 }
             }),
@@ -294,6 +296,7 @@ impl DriveView {
             markdown_watch: None,
             search,
             find: None,
+            comments: comments::Comments::new(),
             code: None,
             picker,
             menu: None,
@@ -401,6 +404,7 @@ impl DriveView {
             self.markdown = None;
             self.markdown_watch = None;
             self.find = None;
+            self.forget_comments(cx);
             self.code = None;
             self.web = None;
             self.fill_picker(cx);
@@ -458,8 +462,14 @@ impl DriveView {
             }
             match result {
                 Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
-                Ok(doc) => this.show_document(doc, window, cx),
-                Err(Some(e)) => this.document = Some(Load::Failed(e.message().to_owned())),
+                Ok(doc) => {
+                    this.show_document(doc, window, cx);
+                    this.sync_comments(window, cx);
+                }
+                Err(Some(e)) => {
+                    this.document = Some(Load::Failed(e.message().to_owned()));
+                    this.forget_comments(cx);
+                }
             }
             cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
             cx.notify();
@@ -473,6 +483,7 @@ impl DriveView {
         self.markdown = None;
         self.code = None;
         self.web = None;
+        self.forget_comments(cx);
         self.load_entries(window, cx);
         cx.emit(DriveEvent::Gone { project: project.clone(), path });
         cx.emit(DriveEvent::Opened { project, path: None, title: None });
@@ -998,7 +1009,7 @@ impl DriveView {
                     Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
                     None => {
                         let state = reader::state(&text, cx);
-                        self.markdown_watch = Some(cx.observe(&state, |this, _, cx| this.apply_find(cx)));
+                        self.markdown_watch = Some(cx.observe(&state, |this, _, cx| this.reader_changed(cx)));
                         self.markdown = Some(state);
                     }
                 }
@@ -1008,7 +1019,7 @@ impl DriveView {
         let markdown = doc.kind == Kind::Markdown;
         self.document = Some(Load::Ready(doc));
         if markdown {
-            self.apply_find(cx);
+            self.paint_marks(cx);
         }
     }
 
@@ -1209,6 +1220,7 @@ impl DriveView {
         if let Some(path) = self.path.clone() {
             self.read(path, window, cx);
         }
+        self.fetch_comments(window, cx);
         cx.notify();
     }
 
@@ -1237,6 +1249,7 @@ impl DriveView {
         if root_moved || matches!(self.projects, Load::Failed(_)) || unreachable_came_back(&self.projects, crate::daemon::machine_connected) {
             self.load_projects(window, cx);
         }
+        self.comments_event(window, cx);
         let Some(project) = self.project.clone() else { return };
         // A read that failed (the daemon was still starting, a machine was offline) is tried again on the next change.
         let failed = matches!(self.entries, Load::Failed(_)) || matches!(self.document, Some(Load::Failed(_)));
@@ -1464,7 +1477,7 @@ impl DriveView {
                     Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
-                return div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), None, None, None)).child(body).into_any_element();
+                return div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), None, None, None, None)).child(body).into_any_element();
             }
         };
         let target = Target::Document(doc.path.clone());
@@ -1507,15 +1520,19 @@ impl DriveView {
             Some((machine, path)) => (None, Some(if machine == crate::daemon::LOCAL_MACHINE { path.clone() } else { format!("{machine}:{path}") })),
             None => (Some(more), None),
         };
-        div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), more)).child(div().flex_1().min_h_0().child(body)).into_any_element()
+        // A linked file is no Drive document either, so it takes no comments.
+        let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
+        let column = (self.file.is_none() && doc.kind == Kind::Markdown && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
+        let reading = div().flex().size_full().child(div().flex_1().min_w_0().h_full().child(body)).children(column);
+        div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), controls, more)).child(div().flex_1().min_h_0().child(reading)).into_any_element()
     }
 }
 
 /// The document's name, its folder and how long ago it changed, in a row that stays put.
-/// The toggle for the tree, then the document's name, folder and age, and at the end its More actions button
-/// while a document is open, in a row that stays put.
+/// The toggle for the tree, then the document's name, folder and age, and at the end the comment controls and its More
+/// actions button while a document is open, in a row that stays put.
 /// `shown` replaces the document's project path: a linked file shows its machine and absolute path.
-fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<&str>, more: Option<Stateful<Div>>) -> Div {
+fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<&str>, comments: Option<AnyElement>, more: Option<Stateful<Div>>) -> Div {
     let path = shown.unwrap_or_else(|| doc.map_or("", |d| d.path.as_str()));
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
@@ -1537,6 +1554,7 @@ fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
         .when(!age.is_empty(), |d| d.child(quiet(age)))
         .child(div().flex_1())
+        .children(comments)
         .children(more)
 }
 
@@ -2477,6 +2495,9 @@ mod tests {
         hits: Mutex<Vec<super::data::Hit>>,
         /// The body every read answers with, when set.
         body: Mutex<Option<String>>,
+        /// The document's comments as the daemon keeps them, and what the comment ops were asked.
+        comments: Mutex<super::data::DocComments>,
+        comment_calls: Mutex<Vec<String>>,
     }
 
     impl Shelf {
@@ -2539,6 +2560,32 @@ mod tests {
         fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
             self.writes.lock().unwrap().push(format!("send {session} {text}"));
             self.refusal()
+        }
+
+        fn comments(&self, _: &str, _: &str) -> Result<super::data::DocComments, WriteError> {
+            Ok(self.comments.lock().unwrap().clone())
+        }
+
+        fn comment(&self, _: &str, _: &str, comment: &super::data::NewComment) -> Result<super::data::DocComments, WriteError> {
+            self.comment_calls.lock().unwrap().push(format!("comment quote={:?} lines={:?} text={:?} id={:?}", comment.quote, comment.lines, comment.text, comment.id));
+            self.refusal()?;
+            let mut all = self.comments.lock().unwrap();
+            match &comment.id {
+                Some(id) => all.draft.iter_mut().filter(|c| c.id == *id).for_each(|c| c.text = comment.text.clone()),
+                None => {
+                    let id = format!("local/rc-{}", all.draft.len() + 1);
+                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false });
+                }
+            }
+            Ok(all.clone())
+        }
+
+        fn uncomment(&self, _: &str, _: &str, id: &str) -> Result<super::data::DocComments, WriteError> {
+            self.comment_calls.lock().unwrap().push(format!("uncomment {id}"));
+            self.refusal()?;
+            let mut all = self.comments.lock().unwrap();
+            all.draft.retain(|c| c.id != id);
+            Ok(all.clone())
         }
     }
 
@@ -3428,5 +3475,204 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert!(v.painted().is_none(), "another document opens without them"));
+    }
+
+    fn remark(id: &str, quote: &str, sent: bool) -> super::data::DocComment {
+        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent }
+    }
+
+    /// A reader on `plans/a.md` with `body` drawn and its comments read.
+    fn commented<'a>(cx: &'a mut gpui::TestAppContext, body: &str, draft: Vec<super::data::DocComment>, sent: Vec<super::data::DocComment>) -> (Arc<Shelf>, gpui::Entity<DriveView>, &'a mut gpui::VisualTestContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/a.md", "plans/other.md", "plans/b.md"]);
+        *shelf.body.lock().unwrap() = Some(body.to_owned());
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft, sent };
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        draw(cx);
+        draw(cx);
+        (shelf, view, cx)
+    }
+
+    fn type_comment(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
+        let input = view.read_with(cx, |v, _| v.comments.composer.as_ref().expect("the composer is open").input.clone());
+        input.update_in(cx, |s, window, cx| s.set_value(text.to_owned(), window, cx));
+    }
+
+    #[gpui::test]
+    fn a_selection_opens_the_composer_and_saves_its_quote_with_the_body_lines(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n\nAlpha beta\ngamma delta\n", vec![], vec![]);
+        let state = view.read_with(cx, |v, _| v.markdown.clone().expect("the reader has a text view"));
+        state.update(cx, |s, cx| s.select_all(cx));
+        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comments").is_some(), "the composer opens the column");
+        type_comment(&view, "Say why", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        assert_eq!(*shelf.comment_calls.lock().unwrap(), [r##"comment quote="# Plan\n\nAlpha beta\ngamma delta" lines=Some((1, 4)) text="Say why" id=None"##], "the header block in front of the body is not part of the quote or its lines");
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none() && v.comments.data.draft.len() == 1, "the reply fills the column and closes the composer"));
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comment-0").is_some());
+    }
+
+    #[gpui::test]
+    fn a_comment_without_a_selection_is_on_the_whole_document_and_edit_sends_its_id(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n\nAlpha\n", vec![remark("local/rc-1", "Alpha", false)], vec![]);
+        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
+        type_comment(&view, "Overall", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        let edit = view.read_with(cx, |v, _| v.comments.data.draft[0].clone());
+        view.update_in(cx, |v, window, cx| v.open_composer(edit.quote.clone(), None, Some(&edit), window, cx));
+        type_comment(&view, "Better words", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        assert_eq!(*shelf.comment_calls.lock().unwrap(), [r#"comment quote="" lines=None text="Overall" id=None"#, r#"comment quote="" lines=None text="Better words" id=Some("local/rc-1")"#]);
+        view.update_in(cx, |v, window, cx| v.delete_comment("local/rc-1".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(shelf.comment_calls.lock().unwrap().last().map(String::as_str), Some("uncomment local/rc-1"));
+        view.read_with(cx, |v, _| assert_eq!(v.comments.data.draft.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["local/rc-2"]));
+    }
+
+    #[gpui::test]
+    fn a_refused_comment_keeps_the_composer_and_its_text_with_the_ops_words(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n", vec![], vec![]);
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Invalid, message: "the text changed since you selected it".into() });
+        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
+        type_comment(&view, "Keep me", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let composer = v.comments.composer.as_ref().expect("still open");
+            assert_eq!((composer.error.as_deref(), composer.saving, composer.input.read(cx).value().to_string()), (Some("the text changed since you selected it"), false, "Keep me".to_owned()));
+        });
+    }
+
+    #[gpui::test]
+    fn the_column_lists_cards_in_document_order_and_collects_outdated_ones_under_a_label(cx: &mut gpui::TestAppContext) {
+        let body = "# Plan\n\nalpha one\n\nbeta two\n\ngamma three\n";
+        let (_, view, cx) = commented(cx, body, vec![remark("g", "gamma three", false), remark("x", "text that is gone", false), remark("a", "alpha one", false), remark("w", "", false)], vec![remark("b", "beta two", true)]);
+        draw(cx);
+        let order: Vec<String> = view.read_with(cx, |v, _| {
+            let all: Vec<&super::data::DocComment> = v.comments.data.all().collect();
+            super::comments::arrange(&all, body).into_iter().map(|p| p.comment.id.clone()).collect()
+        });
+        assert_eq!(order, ["w", "a", "b", "g", "x"]);
+        let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("nothing drawn as {selector}")).origin.y;
+        let tops: Vec<_> = (0..5).map(|ix| top(cx, Box::leak(format!("drive-comment-{ix}").into_boxed_str()))).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "cards run down the column in that order: {tops:?}");
+        assert!(cx.debug_bounds("drive-comment-5").is_none());
+        let label = top(cx, "drive-comments-outdated");
+        assert!(tops[3] < label && label < tops[4], "the Outdated label sits between the last placed card and the first outdated one");
+    }
+
+    #[gpui::test]
+    fn the_count_chip_folds_the_column_and_a_document_without_comments_keeps_both_controls_in_place(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n\nalpha one\n", vec![], vec![]);
+        for selector in ["drive-comments-chip", "drive-comment-button"] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn with no comments");
+        }
+        assert!(cx.debug_bounds("drive-comments").is_none(), "no comments: the column is folded");
+        let before = cx.debug_bounds("drive-comment-button").unwrap();
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "alpha one", false), remark("b", "alpha one", false)], sent: vec![] };
+        crate::daemon::count_drive_comment_change_for_test(LOCAL, "plans/a.md");
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comments").is_some(), "a drive.comments_changed for the shown document reads them again");
+        assert_eq!(cx.debug_bounds("drive-comment-button").unwrap().origin.y, before.origin.y);
+        let at = center_of(cx, "drive-comments-chip");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comments").is_none(), "the chip folds the column");
+        let at = center_of(cx, "drive-comments-chip");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comments").is_some(), "and opens it again");
+    }
+
+    #[gpui::test]
+    fn a_comment_event_for_another_document_reads_nothing(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n", vec![], vec![]);
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![] };
+        crate::daemon::count_drive_comment_change_for_test(LOCAL, "plans/elsewhere.md");
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.comments.data.draft.is_empty()));
+    }
+
+    #[gpui::test]
+    fn commented_quotes_and_search_words_are_painted_together_and_each_survives_the_other_going(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md", "plans/b.md"]);
+        *shelf.body.lock().unwrap() = Some("The Rollout plan and the **launch** notes\n".into());
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "**launch**", false), remark("gone", "not in it", false)], sent: vec![] };
+        *shelf.hits.lock().unwrap() = vec![hit("plans/b.md", "Rollout", &[(0, 7)])];
+        type_query(&view, "rollout", cx);
+        settle_debounce(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        let (marks, finds) = view.read_with(cx, |v, _| v.comment_marks());
+        assert_eq!((marks.len(), finds.len()), (1, 1), "one commented quote (the outdated one has no mark) and the searched word");
+        assert_eq!(view.read_with(cx, |v, _| v.painted()).map(|p| p.len()), Some(1));
+        view.update_in(cx, |v, window, cx| v.clear_search(window, cx));
+        draw(cx);
+        let (marks, finds) = view.read_with(cx, |v, _| v.comment_marks());
+        assert_eq!((marks.len(), finds.len()), (1, 0), "clearing the search leaves the comment marks");
+    }
+
+    #[gpui::test]
+    fn a_document_that_is_not_markdown_keeps_the_controls_faded_and_comments_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("src/main.rs", Kind::Other)]), body: Mutex::new("fn main() {}\n".into()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake;
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({ "project": "local/drive/hay-kot/ktrlr", "path": "src/main.rs" }), window, cx));
+        cx.run_until_parked();
+        draw(cx);
+        for selector in ["drive-comments-chip", "drive-comment-button"] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} stays in the bar");
+        }
+        let at = center_of(cx, "drive-comment-button");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none() && !v.comments_visible()));
+    }
+
+    #[gpui::test]
+    fn c_comments_on_the_selection_only_while_the_reader_has_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (_, view, cx) = commented(cx, "# Plan\n\nalpha one\n", vec![], vec![]);
+        let focus = view.read_with(cx, |v, _| v.focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.simulate_keystrokes("c");
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_some(), "c opens the composer"));
+        cx.simulate_keystrokes("c");
+        view.read_with(cx, |v, cx| assert_eq!(v.comments.composer.as_ref().unwrap().input.read(cx).value().to_string(), "c", "typed in the composer, it is text"));
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none(), "Esc cancels"));
+        view.update_in(cx, |v, window, cx| v.open_picker(window, cx));
+        cx.simulate_keystrokes("c");
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none(), "with the picker open the key is for the picker"));
+    }
+
+    #[gpui::test]
+    fn the_comment_command_comments_on_the_quote_or_the_selection_and_a_person_without_text_is_asked(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n\nalpha one\nbeta\n", vec![], vec![]);
+        let answers: Rc<std::cell::RefCell<Vec<Result<serde_json::Value, String>>>> = Rc::default();
+        let call = |cx: &mut gpui::VisualTestContext, project: &str, path: Option<&str>, text: Option<&str>, quote: Option<&str>, person: bool| {
+            let log = answers.clone();
+            let (project, path, text, quote) = (project.to_owned(), path.map(str::to_owned), text.map(str::to_owned), quote.map(str::to_owned));
+            view.update_in(cx, |v, window, cx| v.comment_command(project, path, text, quote, person, Box::new(move |r| log.borrow_mut().push(r)), false, window, cx));
+            cx.run_until_parked();
+            answers.borrow().last().cloned().expect("an answer")
+        };
+        let reply = call(cx, LOCAL, None, Some("Why?"), Some("beta"), false).unwrap();
+        assert_eq!(reply["comments"][0]["quote"], "beta");
+        assert_eq!(shelf.comment_calls.lock().unwrap()[0], r#"comment quote="beta" lines=None text="Why?" id=None"#, "a quote given: the daemon finds its lines");
+        call(cx, LOCAL, None, Some("All of it"), None, false).unwrap();
+        assert_eq!(shelf.comment_calls.lock().unwrap()[1], r#"comment quote="" lines=None text="All of it" id=None"#, "no quote and no selection: the whole document");
+        assert_eq!(call(cx, LOCAL, None, None, None, false), Err("drive.comment needs text: the comment".to_owned()));
+        assert_eq!(call(cx, LOCAL, Some("plans/b.md"), Some("x"), None, false), Err("drive.comment comments on the open document, plans/a.md: open the other one first".to_owned()));
+        assert_eq!(call(cx, "box/drive/shared", None, Some("x"), None, false), Err(format!("the pane shows {LOCAL}, not box/drive/shared")));
+        assert_eq!(call(cx, LOCAL, None, None, None, true), Ok(json!({ "asked": "text" })));
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_some()));
     }
 }

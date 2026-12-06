@@ -470,6 +470,13 @@ opens the dialog and a delete asks first; `shot` shows them. Without the variabl
 fails and nothing runs. Read the result with
 `ktrl drive list <project>`.
 
+A Markdown document takes comments: a person selects text in the reader and presses `c` (or the Comment
+button in the top bar; with nothing selected it comments on the whole document), writes in the composer and saves
+with Cmd+Enter (Ctrl+Enter off macOS). The comments column at the reader's right edge lists them in document order;
+the count chip in the top bar folds it. `ktrlr do drive.comment '{"text":"Say why","quote":"the old way"}'` comments on
+that quote (without `quote`: on the reader's selection, else on the whole document) and answers the draft's comments;
+a person's call with no `text` opens the composer. Read them with `ktrl drive comments <project> <path>`.
+
 `ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that
 long (default 10 fps) and encodes them with ffmpeg, which must be installed.
 It prints the video's path and a poster PNG's path beside it. When a frame

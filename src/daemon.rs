@@ -651,6 +651,8 @@ struct Shared {
     drive_changes: HashMap<Option<String>, u64>,
     /// How many `inbox.*` events came, from any machine: the inbox panel and the inbox views read again when it moves.
     inbox_changes: u64,
+    /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
+    drive_comment_changes: HashMap<(String, String), u64>,
     /// How many `diff.changed` events named each session, by the app's session id.
     diff_changes: HashMap<String, u64>,
     /// How many `file.changed` events named each watched file, by machine and absolute path.
@@ -674,7 +676,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -748,6 +750,10 @@ impl Shared {
         } else if kind == "drive.changed" {
             *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
             self.note_drive_moves(&data);
+        } else if kind == "drive.comments_changed" {
+            if let (Some(project), Some(path)) = (data["project"].as_str(), data["path"].as_str()) {
+                *self.drive_comment_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1;
+            }
         } else if kind == "file.changed" {
             if let Some(path) = data["path"].as_str() {
                 *self.file_changes.entry((machine.clone(), path.to_owned())).or_default() += 1;
@@ -976,6 +982,17 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
 pub fn drive_changes(project: Option<&str>) -> u64 {
     shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
+}
+
+/// How many `drive.comments_changed` events named the document `path` of `project`.
+pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
+    shared().drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default()
+}
+
+/// Counts a `drive.comments_changed` without waking the watchers, which belong to views in other tests on other threads.
+#[cfg(test)]
+pub fn count_drive_comment_change_for_test(project: &str, path: &str) {
+    *shared().drive_comment_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1;
 }
 
 /// How many `file.changed` events named the file at `path` on `machine`: a file view reads it again when it moves.
