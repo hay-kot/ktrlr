@@ -4317,6 +4317,7 @@ fn review_put_refuses_every_bad_comment_at_once_and_stores_nothing() {
                 {"path": "keep.txt", "start_line": 2, "text": "fine"},
                 {"path": "missing.txt", "start_line": 1, "text": "not in the diff"},
                 {"path": "gone.txt", "start_line": 1, "text": "not in the diff either"},
+                {"path": "keep.txt", "start_line": 90, "text": "past the end"},
             ]}),
         )
         .unwrap_err();
@@ -4324,6 +4325,7 @@ fn review_put_refuses_every_bad_comment_at_once_and_stores_nothing() {
     let message = refused["message"].as_str().unwrap();
     assert!(message.contains("comment 2 (missing.txt): the file is not in the branch diff against main"), "{message}");
     assert!(message.contains("comment 3 (gone.txt): the file is not in the branch diff against main"), "{message}");
+    assert!(message.contains("comment 4 (keep.txt): L90 is not a run of rows"), "a file problem does not hide a line problem: {message}");
     assert!(!message.contains("comment 1"), "{message}");
 
     let pure = conn.call("review.put", json!({"session": id, "comments": [{"path": "keep.txt", "start_line": 0, "text": "no line 0"}, {"path": "keep.txt", "start_line": 2, "text": ""}]})).unwrap_err();

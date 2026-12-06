@@ -166,9 +166,6 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
         .filter(|(c, _)| !changed.contains(&c.path.as_str()))
         .map(|(c, n)| format!("comment {n} ({}): the file is not in the branch diff against {against}", c.path))
         .collect();
-    if !problems.is_empty() {
-        return Err(RpcError::new(ErrorKind::Invalid, problems.join("\n")));
-    }
 
     let mut line_paths: Vec<String> = comments.iter().filter(|(c, _)| c.kind == CommentKind::Lines).map(|(c, _)| c.path.clone()).collect();
     line_paths.sort();
@@ -180,7 +177,8 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
     };
 
     let mut stored = Vec::with_capacity(comments.len());
-    for (comment, number) in &comments {
+    // A file outside the diff was already listed as a problem; the rest are still checked, so one reply lists every problem.
+    for (comment, number) in comments.iter().filter(|(c, _)| changed.contains(&c.path.as_str())) {
         let label = format!("comment {number} ({})", comment.path);
         match comment.kind {
             CommentKind::File => stored.push(new_comment(comment, None, String::new(), String::new())),
