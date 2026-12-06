@@ -155,11 +155,17 @@ pub fn gap_lines(hunks: &[Hunk], gap: usize, opened: Option<&Opened>) -> Option<
     (from <= to && !opened.is_some_and(|o| o.complete)).then_some((from, to))
 }
 
-/// The stream: each shown file's header, then its hunks' rows unless it is folded. `isolate`
-/// shows one file alone; `split` pairs the old and new sides' rows.
-pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool) -> Vec<Item> {
+/// The files in the order the rail lists them, open folders or not, so the stream reads top to
+/// bottom as the rail does.
+pub fn file_order(files: &[ChangedFile], tree: bool) -> Vec<usize> {
+    rail_rows(files, tree, &HashSet::new()).into_iter().filter_map(|row| if let RailRow::File { file, .. } = row { Some(file) } else { None }).collect()
+}
+
+/// The stream: each shown file's header in `order`, then its hunks' rows unless it is folded.
+/// `isolate` shows one file alone; `split` pairs the old and new sides' rows.
+pub fn items(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool) -> Vec<Item> {
     let mut items = Vec::new();
-    for (f, file) in files.iter().enumerate() {
+    for (f, file) in order.iter().filter_map(|&f| Some((f, files.get(f)?))) {
         if isolate.is_some_and(|only| only != file.path) {
             continue;
         }
@@ -366,7 +372,7 @@ mod tests {
             ("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x"), row(RowKind::Addition, "y")]])),
             ("b.png".to_owned(), FileDiff { path: "b.png".into(), state: "binary".into(), ..FileDiff::default() }),
         ]);
-        let items = items(&files, &loaded, &Expanded::new(), &HashSet::new(), None, false);
+        let items = items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), None, false);
         assert_eq!(
             items,
             [Item::Header(0), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Row(0, 0, 1), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Binary), Item::Gap(1), Item::Header(2), Item::Note(2, Note::Loading), Item::Gap(2)]
@@ -378,8 +384,8 @@ mod tests {
         let files = [file("a.rs"), file("c.rs")];
         let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x")]]))]);
         let folded = HashSet::from(["a.rs".to_owned()]);
-        assert_eq!(items(&files, &loaded, &Expanded::new(), &folded, None, false), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
-        assert_eq!(items(&files, &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs"), false), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &folded, None, false), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs"), false), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
     }
 
     fn hunk(header: &str) -> Hunk {
@@ -407,13 +413,22 @@ mod tests {
         let loaded = HashMap::from([("a.rs".to_owned(), diff), ("n.rs".to_owned(), new)]);
         let opened = Opened { rows: vec![Row::default(), Row::default()], complete: true, ..Opened::default() };
         let expanded = Expanded::from([(("a.rs".to_owned(), 0), opened)]);
-        let items = items(&files, &loaded, &expanded, &HashSet::new(), None, false);
+        let items = items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &expanded, &HashSet::new(), None, false);
         assert_eq!(
             items,
             [Item::Header(0), Item::Opened(0, 0, 0), Item::Opened(0, 0, 1), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Expand(0, 1), Item::Gap(0), Item::Header(1), Item::Hunk(1, 0), Item::Row(1, 0, 0), Item::Gap(1)]
         );
         files[1].status = "modified".into();
-        assert!(super::items(&files, &loaded, &Expanded::new(), &HashSet::new(), None, false).contains(&Item::Expand(1, 1)));
+        assert!(super::items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), None, false).contains(&Item::Expand(1, 1)));
+    }
+
+    #[test]
+    fn the_stream_follows_the_rails_order() {
+        let files = [file("README.md"), file("src/b.rs"), file("src/a/x.rs")];
+        assert_eq!(file_order(&files, true), [2, 1, 0], "folders first, as the tree lists them");
+        assert_eq!(file_order(&files, false), [0, 1, 2]);
+        let headers: Vec<Item> = items(&files, &file_order(&files, true), &HashMap::new(), &Expanded::new(), &HashSet::new(), None, false).into_iter().filter(|i| matches!(i, Item::Header(_))).collect();
+        assert_eq!(headers, [Item::Header(2), Item::Header(1), Item::Header(0)]);
     }
 
     #[test]
@@ -423,7 +438,7 @@ mod tests {
         assert_eq!(pairs(&rows), [(Some(0), Some(0)), (Some(1), Some(3)), (Some(2), None), (Some(4), Some(4)), (None, Some(5)), (Some(6), None)]);
         let files = [file("a.rs")];
         let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(D, "x"), row(A, "y")]]))]);
-        let split = items(&files, &loaded, &Expanded::new(), &HashSet::new(), None, true);
+        let split = items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), None, true);
         assert_eq!(split, [Item::Header(0), Item::Hunk(0, 0), Item::Pair(0, 0, Some(0), Some(1)), Item::Gap(0)]);
         assert!(Item::Row(0, 0, 1).same_line(&split[2]) && split[2].same_line(&Item::Row(0, 0, 0)), "a pair is at the place of either of its rows");
         assert!(!Item::Row(0, 0, 2).same_line(&split[2]));

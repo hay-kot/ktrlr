@@ -385,7 +385,9 @@ impl DiffView {
             self.isolate = None;
         }
         let mut windows: Vec<usize> = changes.files.iter().enumerate().filter(|(_, f)| self.loaded.contains_key(&f.path)).map(|(i, _)| i / stream::WINDOW).collect();
-        windows.push(0);
+        // The file the stream starts with, which the rail's order may take from any window.
+        windows.extend(stream::file_order(&changes.files, self.tree).first().map(|f| f / stream::WINDOW));
+        windows.sort_unstable();
         windows.dedup();
         self.changes = Some(changes);
         self.asked.clear();
@@ -478,7 +480,8 @@ impl DiffView {
         let empty = HashMap::new();
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
-        let items = stream::items(files, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split);
+        let order = stream::file_order(files, self.tree);
+        let items = stream::items(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split);
         let place = anchor.and_then(|(item, path)| {
             let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
             match items.iter().position(|i| i.file() == file && i.same_line(&item)) {
@@ -656,12 +659,12 @@ impl DiffView {
 
     /// The next (`by` 1) or previous (-1) file; in an isolated stream, the one shown instead.
     fn step_file(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.files().len();
-        if count == 0 {
+        let order = stream::file_order(self.files(), self.tree);
+        if order.is_empty() {
             return;
         }
-        let current = self.key_file().unwrap_or(0);
-        let next = (current as isize + by).clamp(0, count as isize - 1) as usize;
+        let at = self.key_file().and_then(|f| order.iter().position(|&o| o == f)).unwrap_or(0);
+        let next = order[(at as isize + by).clamp(0, order.len() as isize - 1) as usize];
         if self.isolate.is_some() {
             self.isolate = self.path_of(next).map(str::to_owned);
             self.rebuild(cx);
@@ -911,11 +914,11 @@ impl DiffView {
                 ui::segmented()
                     .child(ui::segment("diff-tree", "Tree", None, self.tree).on_click(cx.listener(|this, _, _, cx| {
                         this.tree = true;
-                        cx.notify();
+                        this.rebuild(cx);
                     })))
                     .child(ui::segment("diff-flat", "Flat", None, !self.tree).on_click(cx.listener(|this, _, _, cx| {
                         this.tree = false;
-                        cx.notify();
+                        this.rebuild(cx);
                     }))),
             )
     }
@@ -1383,5 +1386,20 @@ mod tests {
         act(&view, cx, "diff.search", json!({ "query": "fn" }));
         assert_eq!(act(&view, cx, "diff.search", json!({}))["matches"], 900);
         assert_eq!(asked.lock().unwrap().len(), 3, "each window once");
+    }
+
+    #[gpui::test]
+    fn the_stream_and_the_keys_follow_the_rails_order(cx: &mut TestAppContext) {
+        let mut changes = changed(0);
+        changes.files = ["README.md", "src/a.rs"].map(|p| ChangedFile { path: p.into(), status: "modified".into(), ..ChangedFile::default() }).to_vec();
+        let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
+        let first = cx.read(|cx| view.read(cx).items.first().cloned());
+        assert_eq!(first, Some(Item::Header(1)), "src/ first, as the tree lists it");
+        assert_eq!(act(&view, cx, "diff.next_file", json!({}))["file"], "README.md");
+        view.update(cx, |v, cx| {
+            v.tree = false;
+            v.rebuild(cx);
+        });
+        assert_eq!(cx.read(|cx| view.read(cx).items.first().cloned()), Some(Item::Header(0)), "flat is the list's own order");
     }
 }

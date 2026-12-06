@@ -912,7 +912,8 @@ The main ones:
   session's machine through `ktrl diff changes` and `ktrl diff files`, against
   the branch by default: a toolbar with what it compares, the file count and
   +/-; a changed-files rail (Tree or Flat, a status letter and +/- per file; a
-  click scrolls to the file); and every file in one stream, its header stuck to
+  click scrolls to the file); and every file in one stream, in the rail's order
+  (folders first in Tree; `j`/`k` follow it), its header stuck to
   the top while you read it (a click folds the file), hunks with old and new
   line numbers, added and removed rows tinted (`diff_added_bg`,
   `diff_removed_bg`, `diff_hunk`) and syntax colors. Unified or Split in the
