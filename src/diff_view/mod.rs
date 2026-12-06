@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
+use crate::ui::side_width::{SideWidth, Spec};
 use crate::ui::{self, Icon, file_tree, shell, sidebar_icons};
 use card::CardHead;
 use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side, Target, ViewedMarks};
@@ -28,7 +29,9 @@ use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
 
 pub const VIEW: &str = "diff";
 
-const RAIL_WIDTH: f32 = 260.0;
+/// The changed-files tree on the pane's left: resizes and folds away as Drive's tree does, and
+/// every diff pane keeps the same width.
+const RAIL: Spec = Spec { key: "diff.rail", default: 260.0, min: 180.0, max_share: 0.5 };
 const HEADER: f32 = 32.0;
 
 /// What the view asks the window to do: the window owns the pane's props.
@@ -137,7 +140,7 @@ pub struct DiffView {
     items: Vec<Item>,
     list: ListState,
     tree: bool,
-    rail: bool,
+    rail: SideWidth,
     closed: HashSet<String>,
     folded: HashSet<String>,
     isolate: Option<String>,
@@ -344,7 +347,7 @@ impl DiffView {
             items: Vec::new(),
             list,
             tree: true,
-            rail: true,
+            rail: SideWidth::load(RAIL),
             closed: HashSet::new(),
             folded: HashSet::new(),
             isolate: None,
@@ -1678,7 +1681,7 @@ impl DiffView {
                 }
             }
             "diff.rail" => {
-                self.rail = !self.rail;
+                self.rail.toggle();
                 cx.notify();
             }
             "diff.split" => self.toggle_split(cx),
@@ -2203,8 +2206,8 @@ impl DiffView {
             .px(z(10.0))
             .border_b_1()
             .border_color(c("border"))
-            .child(ui::icon_button("diff-rail", Icon::Sidebar, self.rail).tooltip(|_, cx| cx.new(|_| ui::Tip("Changed files".into())).into()).on_click(cx.listener(|this, _, _, cx| {
-                this.rail = !this.rail;
+            .child(ui::icon_button("diff-rail", Icon::Sidebar, !self.rail.hidden()).tooltip(|_, cx| cx.new(|_| ui::Tip("Changed files".into())).into()).on_click(cx.listener(|this, _, _, cx| {
+                this.rail.toggle();
                 cx.notify();
             })))
             // In a narrow pane the pickers and the search field give way, down to what still reads, so the toggles and Send stay on screen.
@@ -2431,7 +2434,7 @@ impl DiffView {
                     if current == Some(file) { ui::quiet_selection(row).into_any_element() } else { row.hover(|s| s.bg(c("row_step"))).into_any_element() }
                 }
             }));
-        div().id("diff-rail").flex().flex_col().flex_none().w(z(RAIL_WIDTH)).h_full().border_r_1().border_color(c("border")).child(rows).child(footer)
+        self.rail.panel("diff-rail-edge", |v: &mut Self| &mut v.rail, cx).id("diff-rail").flex().flex_col().child(rows).child(footer)
     }
 
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2643,7 +2646,7 @@ impl Render for DiffView {
             )
         });
         let note = self.note_dialog(cx);
-        let shows_rail = self.rail && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
+        let shows_rail = !self.rail.hidden() && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
         let mut keys = KeyContext::default();
@@ -2660,6 +2663,7 @@ impl Render for DiffView {
             .child(self.toolbar(cx))
             .children(menu)
             .children(note)
+            .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
             .child(
                 // The keys live on the rail and stream, not the toolbar: typing in a picker's search must not move the diff.
                 div()
@@ -2877,6 +2881,20 @@ mod tests {
         view.update(cx, |v, cx| v.reveal(421, cx));
         cx.run_until_parked();
         assert_eq!(asked.lock().unwrap().len(), 2, "a window is read once per read of the change list");
+    }
+
+    /// The file tree's right edge resizes it while held. The drag ends without a release, so the
+    /// test keeps no width in shared.json.
+    #[gpui::test]
+    fn dragging_the_file_trees_edge_widens_it(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, Fake { changes: changed(2), ..Fake::default() });
+        let row = cx.debug_bounds("diff-rail-0").expect("the tree is open").size.width;
+        let edge = cx.debug_bounds("diff-rail-edge").expect("the tree has a resize edge").center();
+        cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_event(gpui::MouseMoveEvent { position: gpui::point(edge.x + gpui::px(80.0), edge.y), modifiers: Modifiers::none(), pressed_button: Some(gpui::MouseButton::Left) });
+        cx.run_until_parked();
+        let wider = cx.debug_bounds("diff-rail-0").unwrap().size.width;
+        assert!((wider - row - gpui::px(80.0)).abs() < gpui::px(1.0), "{row:?} -> {wider:?}");
     }
 
     #[gpui::test]

@@ -12,6 +12,7 @@ pub mod icons;
 pub mod query_field;
 pub mod select;
 pub mod shell;
+pub mod side_width;
 pub mod sidebar_icons;
 pub mod tag_input;
 pub mod time;

@@ -14,7 +14,6 @@ pub mod images;
 pub mod fences;
 pub mod mermaid;
 pub mod reader;
-mod resize;
 mod search;
 pub mod web;
 mod words;
@@ -31,6 +30,7 @@ use ktrlr_shell::action::ShellAction;
 use serde_json::{Value, json};
 
 use crate::settings::{color as c, z};
+use crate::ui::side_width::{SideWidth, Spec};
 use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
@@ -42,6 +42,9 @@ pub const VIEW: &str = "drive";
 
 /// A tree row: the Code sidebar's (`session_row` in `window/session_tree.rs`, `rows.js` in sheet-side).
 const ROW_HEIGHT: f32 = file_tree::ROW_HEIGHT;
+/// The tree folds away from the reader's top bar. Narrower than `min` and the project picker
+/// clips its name; the reader keeps at least 40% of the view.
+const TREE: Spec = Spec { key: "drive.tree", default: ui::shell::SIDEBAR, min: 180.0, max_share: 0.6 };
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
@@ -131,7 +134,7 @@ pub struct DriveView {
     pane_width: Rc<Cell<Pixels>>,
     /// The reader's text column, which sizes the diagram cards.
     column_width: mermaid::card::ColumnWidth,
-    tree: resize::TreeWidth,
+    tree: SideWidth,
     /// The tree's Recent and Files sections, folded to their headers.
     recent_folded: bool,
     files_folded: bool,
@@ -307,7 +310,7 @@ impl DriveView {
             connects: crate::daemon::connects(),
             pane_width: Rc::new(Cell::new(px(0.0))),
             column_width: mermaid::card::ColumnWidth::default(),
-            tree: resize::TreeWidth::load(),
+            tree: SideWidth::load(TREE),
             recent_folded: false,
             files_folded: false,
             scroll: ScrollHandle::new(),
@@ -1449,7 +1452,10 @@ impl DriveView {
     fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
         let toggle = ui::icon_button("drive-tree-toggle", Icon::Sidebar, false)
             .tooltip(|_, cx| cx.new(|_| ui::Tip("Show or hide files".into())).into())
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx)));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tree.toggle();
+                cx.notify();
+            }));
         let doc = match &self.document {
             Some(Load::Ready(doc)) => doc,
             other => {
@@ -1478,7 +1484,7 @@ impl DriveView {
                     web.surface.sync_look(&web::Look { dark: crate::settings::get().dark, background: c("background"), zoom: crate::settings::zoom(), blurred: self.window_blur }, cx);
                     // A page under the pointer swallows its mouse moves, which a GPUI drag (a tree row, a mod's
                     // panel) and the tree's own resize need to follow it across the pane.
-                    web.surface.element(cx.has_active_drag() || self.tree.resizing.is_some())
+                    web.surface.element(cx.has_active_drag() || self.tree.resizing())
                 }
                 None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
             },
@@ -1721,7 +1727,8 @@ impl Render for DriveView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let unreachable = banners(&self.projects, crate::daemon::machine_connected);
         let side = self
-            .tree_panel(cx)
+            .tree
+            .panel("drive-tree-edge", |v: &mut Self| &mut v.tree, cx)
             .flex()
             .flex_col()
             // The picker row is the Code sidebar's scope row: the section header band, a bottom line, then the well to the bottom.
@@ -1768,9 +1775,9 @@ impl Render for DriveView {
                     this.open_rename(path, window, cx);
                 }
             }))
-            .when(!self.tree.hidden && self.file.is_none(), |d| d.child(side))
+            .when(!self.tree.hidden() && self.file.is_none(), |d| d.child(side))
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
-            .when(self.tree.resizing.is_some(), |d| d.child(self.resize_listener(cx)))
+            .when(self.tree.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.tree, cx)))
             .children(menu)
     }
 }

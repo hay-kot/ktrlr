@@ -943,7 +943,8 @@ The main ones:
   `diff.next_hunk`/`diff.prev_hunk`, `[`/`]` `diff.prev_commit` (older) and
   `diff.next_commit` (newer), `f` `diff.isolate` (one file at a time; `j`/`k`
   then show the next file alone), `o` `diff.fold`, `b` `diff.rail` (hide the
-  rail), `s` `diff.split` and `/` (and Cmd+F on macOS) `diff.search` (the
+  rail; drag its right edge to resize it, double-click to reset; every diff pane
+  keeps its width and whether it is hidden), `s` `diff.split` and `/` (and Cmd+F on macOS) `diff.search` (the
   keyboard to the search field; `{query?, step?}` searches and steps from a
   script, and answers `matches` and `match`), `r` `diff.overview`, `w` `diff.walk`, `d` `diff.dismiss`,
   `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
