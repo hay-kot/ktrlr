@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.101] - 2026-12-06
+
+### Fixes
+
+- A dialog that deletes or ends something, such as deleting or recycling a session or closing a space, shows a red Delete button instead of a warm one.
+- A selected agent in the Agents section shows in the focus colour, and its duration no longer truncates when the pin button appears on hover.
+- The Runs page says when the run list failed to load instead of "No runs yet".
+
+### Improvements
+
+- Statuses look the same everywhere: an agent in error shows its mark on remote rows too, a finished agent uses the accent and blocked is amber in every view, a running run is green, and a closed pull request chip is red like its icon. A toast for an agent that needs you is amber, and a real error is red.
+- Mods can read the app's status colours and its text, radius and spacing scales, so they match the built-in views.
+
 ## [0.1.100] - 2026-12-06
 
 ### Features
