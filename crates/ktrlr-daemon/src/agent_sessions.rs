@@ -477,7 +477,8 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     let shell = login_shell();
     let mut specs = Vec::new();
     if let Some(agent) = &session.launch.agent {
-        specs.push(run_spec(&inner.machines.machine_id, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
+        let wired = wired_agent(inner, agent, log);
+        specs.push(run_spec(&inner.machines.machine_id, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &wired, prompt)));
     }
     specs.extend(session.launch.terminals.iter().map(|name| {
         let argv = session.launch.commands.get(name).map(|command| agent_argv(&shell, command, None)).unwrap_or_default();
@@ -495,6 +496,25 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
         }
     }
     failed
+}
+
+/// The agent's command with this machine's `agent_wiring` added. Wiring that cannot be written starts the agent
+/// without it: a session that runs beats one that fails over its extras.
+fn wired_agent(inner: &Arc<Inner>, agent: &str, log: &mut dyn FnMut(String)) -> String {
+    let wiring = lock(&inner.config).agent_wiring.clone();
+    if wiring.is_empty() {
+        return agent.to_owned();
+    }
+    let Ok(ktrl) = std::env::current_exe() else { return agent.to_owned() };
+    let skills = crate::skills::shipped_skills(&ktrlr_ops::Catalog::all(), &inner.options.paths.config_home);
+    match crate::agent_wiring::wired(agent, &wiring, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl, &skills) {
+        Ok(line) => line,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot write the agent's ktrl wiring; it starts without it");
+            log(format!("started the agent without ktrl wiring: {e}"));
+            agent.to_owned()
+        }
+    }
 }
 
 /// The session's terminals from core, once the watcher runs.

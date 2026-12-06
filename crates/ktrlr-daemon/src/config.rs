@@ -39,6 +39,34 @@ pub struct Config {
     pub agents: AgentsConfig,
     /// This machine's Drive.
     pub drive: DriveConfig,
+    /// What a session's agent gets of ktrl at start, per agent program (`claude`, `codex`, `pi`).
+    pub agent_wiring: BTreeMap<String, AgentWiring>,
+}
+
+/// One agent program's wiring: the `ktrl` MCP server and the shipped `ktrl-*` skills, added to its command line when a
+/// session starts it. Nothing is written into the person's own agent config.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentWiring {
+    pub mcp: bool,
+    pub skills: bool,
+}
+
+/// What each agent program can be given per session: claude takes both through one plugin, codex only the MCP server
+/// (its skills come from files in the checkout), pi only skills (its MCP servers come from its own config).
+pub const WIRABLE: [(&str, AgentWiring); 3] = [("claude", AgentWiring { mcp: true, skills: true }), ("codex", AgentWiring { mcp: true, skills: false }), ("pi", AgentWiring { mcp: false, skills: true })];
+
+pub fn check_wiring(agent: &str, wiring: AgentWiring) -> Result<(), String> {
+    let Some((_, can)) = WIRABLE.iter().find(|(name, _)| *name == agent) else {
+        return Err(format!("agent_wiring.{agent}: ktrlr can wire claude, codex and pi"));
+    };
+    if wiring.mcp && !can.mcp {
+        return Err(format!("agent_wiring.{agent}.mcp: {agent} takes MCP servers only from its own config"));
+    }
+    if wiring.skills && !can.skills {
+        return Err(format!("agent_wiring.{agent}.skills: {agent} takes skills only from files in the checkout"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -153,7 +181,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new() }
     }
 }
 
@@ -398,6 +426,9 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         return Err(format!("{}: drive.root {root:?} must be an absolute path or start with ~", path.display()));
     }
     crate::rules::validate(&config.rules, &config.agents).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    for (agent, wiring) in &config.agent_wiring {
+        check_wiring(agent, *wiring).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    }
     Ok(config)
 }
 
@@ -550,6 +581,19 @@ mod tests {
         let err = write_key(home.path(), "no_such_key", &serde_json::json!(1)).unwrap_err();
         assert!(err.contains("no_such_key"), "{err}");
         assert_eq!(fs::read_to_string(home.path().join(FILE)).unwrap(), "{\"log\": \"info\",\n  \"workspaces\": [\n    \"~/code\"\n  ]}");
+    }
+
+    #[test]
+    fn agent_wiring_parses_and_what_an_agent_cannot_take_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), r#"{"agent_wiring": {"claude": {"mcp": true, "skills": true}, "codex": {"mcp": true}, "pi": {"skills": true}}}"#);
+        let (config, error) = load_with_error(home.path(), &Config::default());
+        assert_eq!(error, None);
+        assert_eq!(config.agent_wiring["codex"], AgentWiring { mcp: true, skills: false });
+        for bad in [r#"{"agent_wiring": {"codex": {"skills": true}}}"#, r#"{"agent_wiring": {"pi": {"mcp": true}}}"#, r#"{"agent_wiring": {"goose": {}}}"#] {
+            write(home.path(), bad);
+            assert!(load_with_error(home.path(), &Config::default()).1.is_some_and(|e| e.contains("agent_wiring")), "{bad}");
+        }
     }
 
     #[test]

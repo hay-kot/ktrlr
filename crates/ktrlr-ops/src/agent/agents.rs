@@ -154,3 +154,57 @@ impl Op for AgentSet {
     type In = AgentSetIn;
     type Out = AgentSetOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AgentWireIn {
+    /// The agent program: claude (tools and skills), codex (tools) or pi (skills).
+    #[arg(index = 1)]
+    pub agent: String,
+    /// Give its sessions the ktrl MCP server. Unset: keep what is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub mcp: Option<bool>,
+    /// Give its sessions the ktrl-* skills. Unset: keep what is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub skills: Option<bool>,
+    /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for AgentWireIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        check_program(&self.agent)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentWireOut {
+    pub machine: String,
+    pub agent: String,
+    pub mcp: bool,
+    pub skills: bool,
+}
+
+pub struct AgentWire;
+
+impl Op for AgentWire {
+    const SPEC: Spec = Spec {
+        name: "agent.wire",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Give an agent's sessions the ktrl MCP server and skills",
+        guidance: "Writes agent_wiring.<agent> in that machine's daemon.json. Each session start then adds flags to the agent's command line \
+                   (claude: --plugin-dir, codex: -c mcp_servers.ktrl...., pi: --skill) and nothing is written into the person's own agent config. \
+                   claude takes both, codex only mcp and pi only skills; asking for one an agent cannot take is an error. \
+                   It applies to every session's next start, also of sessions created before.",
+    };
+    type In = AgentWireIn;
+    type Out = AgentWireOut;
+}

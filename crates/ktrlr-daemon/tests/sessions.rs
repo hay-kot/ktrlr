@@ -1234,6 +1234,31 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 }
 
 #[test]
+fn agent_wiring_edits_apply_to_the_next_session_start() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    let agent_line = |conn: &mut Conn, name: &str| {
+        let view = create(conn, json!({"name": name, "path": h.folder(name), "agent": "claude"})).unwrap();
+        let id = bare(view["id"].as_str().unwrap()).to_owned();
+        h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.space"] == id).unwrap().argv.join(" ")
+    };
+
+    std::fs::write(&file, json!({"agent_wiring": {"claude": {"mcp": true, "skills": true}}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    let plugin = h.paths.data_home.join("wiring/claude");
+    assert!(agent_line(&mut conn, "one").contains(&format!("claude --plugin-dir {}", plugin.display())), "applied without a restart");
+    assert!(plugin.join(".mcp.json").is_file() && plugin.join("skills/ktrlr-mcp/SKILL.md").is_file());
+
+    std::fs::write(&file, "{}").unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert!(!agent_line(&mut conn, "two").contains("--plugin-dir"), "turned off live");
+}
+
+#[test]
 fn an_async_create_answers_creating_then_becomes_active_with_its_run() {
     let h = Harness::start();
     let mut conn = h.conn();

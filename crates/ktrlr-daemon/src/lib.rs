@@ -3,6 +3,7 @@
 //! `ktrlr-ops` and bound to a handler here.
 
 mod agent_sessions;
+mod agent_wiring;
 mod agents;
 mod agent_workspaces;
 mod chats;

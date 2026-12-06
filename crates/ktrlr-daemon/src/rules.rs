@@ -107,7 +107,7 @@ fn profile_command(profile: &AgentProfile) -> String {
     env.chain(std::iter::once(profile.command.trim().to_owned())).chain(flags).collect::<Vec<_>>().join(" ")
 }
 
-fn shell_word(word: &str) -> String {
+pub(crate) fn shell_word(word: &str) -> String {
     let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
     if plain { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }

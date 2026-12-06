@@ -1,0 +1,156 @@
+//! Gives a session's agent the `ktrl` MCP server and the shipped `ktrl-*` skills when it starts, as flags on its command
+//! line and files under the data home. The person's own agent config is never touched, and the stored command stays
+//! theirs: the flags are added at each start, so a change of `agent_wiring` or of the `ktrl` binary reaches the next start.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ::workspaces::skills::RenderedSkill;
+use serde_json::json;
+
+use crate::config::AgentWiring;
+use crate::rules::shell_word;
+
+/// The skills a session agent gets: the ktrl command line per toolset, and the MCP tools when it has the server.
+fn session_skill(slug: &str, mcp: bool) -> bool {
+    slug.starts_with("ktrl-") || (mcp && slug == "ktrlr-mcp")
+}
+
+/// `command` with the wiring of its program added, and the files those flags name written under `dir`.
+/// A program with no wiring, or wiring that is all off, gets `command` back unchanged.
+pub(crate) fn wired(command: &str, wiring: &BTreeMap<String, AgentWiring>, dir: &Path, ktrl: &Path, skills: &[RenderedSkill]) -> io::Result<String> {
+    let program = crate::agent_sessions::agent_name(command);
+    let Some(w) = wiring.get(&program).copied().filter(|w| w.mcp || w.skills) else { return Ok(command.to_owned()) };
+    let skills: Vec<&RenderedSkill> = skills.iter().filter(|s| w.skills && session_skill(&s.slug, w.mcp)).collect();
+    let flags = match program.as_str() {
+        "claude" => claude(&dir.join("claude"), w, ktrl, &skills)?,
+        "codex" if w.mcp => codex(ktrl),
+        "pi" => pi(&dir.join("pi"), &skills)?,
+        _ => Vec::new(),
+    };
+    Ok(std::iter::once(command.trim_end().to_owned()).chain(flags).collect::<Vec<_>>().join(" "))
+}
+
+/// One plugin folder carries both: `.mcp.json` for the server and `skills/` for the skills (`--plugin-dir`).
+fn claude(plugin: &Path, w: AgentWiring, ktrl: &Path, skills: &[&RenderedSkill]) -> io::Result<Vec<String>> {
+    fs::create_dir_all(plugin.join(".claude-plugin"))?;
+    write_if_changed(&plugin.join(".claude-plugin/plugin.json"), &json!({"name": "ktrlr", "description": "ktrl's tools and skills for ktrlr sessions"}).to_string())?;
+    let mcp = plugin.join(".mcp.json");
+    if w.mcp {
+        write_if_changed(&mcp, &json!({"mcpServers": {"ktrl": {"command": ktrl, "args": ["mcp"]}}}).to_string())?;
+    } else {
+        remove_file(&mcp)?;
+    }
+    write_skills(&plugin.join("skills"), skills)?;
+    Ok(vec!["--plugin-dir".into(), shell_word(&plugin.to_string_lossy())])
+}
+
+/// codex filters the environment of an MCP server: `env_vars` lets the session's token through, so `ktrl mcp` acts as
+/// the session.
+fn codex(ktrl: &Path) -> Vec<String> {
+    let command = serde_json::to_string(&ktrl.to_string_lossy()).expect("a string is JSON");
+    [format!("mcp_servers.ktrl.command={command}"), r#"mcp_servers.ktrl.args=["mcp"]"#.to_owned(), r#"mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]"#.to_owned()]
+        .into_iter()
+        .flat_map(|setting| ["-c".to_owned(), shell_word(&setting)])
+        .collect()
+}
+
+fn pi(dir: &Path, skills: &[&RenderedSkill]) -> io::Result<Vec<String>> {
+    let root = dir.join("skills");
+    write_skills(&root, skills)?;
+    Ok(skills.iter().flat_map(|s| ["--skill".to_owned(), shell_word(&root.join(&s.slug).to_string_lossy())]).collect())
+}
+
+/// Makes `root` hold exactly `skills`, one `<slug>/SKILL.md` each.
+fn write_skills(root: &Path, skills: &[&RenderedSkill]) -> io::Result<()> {
+    if skills.is_empty() {
+        return match fs::remove_dir_all(root) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    fs::create_dir_all(root)?;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !skills.iter().any(|s| entry.file_name() == s.slug.as_str()) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    for skill in skills {
+        fs::create_dir_all(root.join(&skill.slug))?;
+        write_if_changed(&root.join(&skill.slug).join("SKILL.md"), &String::from_utf8_lossy(&skill.body))?;
+    }
+    Ok(())
+}
+
+/// Several sessions start at once: rewriting an unchanged file could cut one that an agent is reading.
+fn write_if_changed(path: &Path, text: &str) -> io::Result<()> {
+    if fs::read_to_string(path).ok().as_deref() == Some(text) {
+        return Ok(());
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = path.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    fs::write(&temp, text)?;
+    fs::rename(temp, path)
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Where the wiring files of this daemon live.
+pub(crate) fn dir(data_home: &Path) -> PathBuf {
+    data_home.join("wiring")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skills() -> Vec<RenderedSkill> {
+        ["ktrl-tasks", "ktrlr-mcp", "ktrlr-layouts"].map(|slug| RenderedSkill::new(slug, format!("---\nname: {slug}\n---\n"))).to_vec()
+    }
+
+    fn wiring(agent: &str, mcp: bool, skills: bool) -> BTreeMap<String, AgentWiring> {
+        [(agent.to_owned(), AgentWiring { mcp, skills })].into()
+    }
+
+    #[test]
+    fn claude_gets_one_plugin_with_the_server_and_the_session_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let ktrl = Path::new("/opt/ktrlr/ktrl");
+        let line = wired("claude --dangerously-skip-permissions", &wiring("claude", true, true), dir.path(), ktrl, &skills()).unwrap();
+        let plugin = dir.path().join("claude");
+        assert_eq!(line, format!("claude --dangerously-skip-permissions --plugin-dir {}", plugin.display()));
+        let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["ktrl"], json!({"command": "/opt/ktrlr/ktrl", "args": ["mcp"]}));
+        let mut names: Vec<_> = fs::read_dir(plugin.join("skills")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["ktrl-tasks", "ktrlr-mcp"], "the app's own config skills stay out of sessions");
+
+        wired("claude", &wiring("claude", false, true), dir.path(), ktrl, &skills()).unwrap();
+        assert!(!plugin.join(".mcp.json").exists() && !plugin.join("skills/ktrlr-mcp").exists(), "turning the server off removes it and its skill");
+    }
+
+    #[test]
+    fn codex_gets_the_server_with_the_session_env_and_pi_gets_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = wired("codex --no-daemon", &wiring("codex", true, false), dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
+        assert_eq!(line, r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'"#);
+        let line = wired("pi", &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
+        assert_eq!(line, format!("pi --skill {}", dir.path().join("pi/skills/ktrl-tasks").display()));
+    }
+
+    #[test]
+    fn unwired_programs_and_all_off_keep_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(wired("claude -c", &wiring("codex", true, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude -c");
+        assert_eq!(wired("claude", &wiring("claude", false, false), dir.path(), Path::new("/k"), &skills()).unwrap(), "claude");
+        assert!(fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
+    }
+}

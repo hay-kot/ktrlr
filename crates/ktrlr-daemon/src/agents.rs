@@ -1,6 +1,6 @@
 //! `agent.detect` and `agent.set`: the agents this machine can run, and their profiles in its daemon.json.
 
-use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentSet, AgentSetIn, AgentSetOut, DetectedAgent};
+use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentSet, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, DetectedAgent};
 use ktrlr_ops::agent::rules::{AgentProfile, AgentsConfig};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -61,9 +61,25 @@ fn set(inner: &Inner, input: AgentSetIn) -> Result<AgentSetOut, RpcError> {
     Ok(AgentSetOut { machine: LOCAL.to_owned(), name, profile, default })
 }
 
+fn wire(inner: &Inner, input: AgentWireIn) -> Result<AgentWireOut, RpcError> {
+    this_machine(&input.machine)?;
+    let mut all = lock(&inner.config).agent_wiring.clone();
+    let agent = input.agent.trim().to_owned();
+    let mut wiring = all.get(&agent).copied().unwrap_or_default();
+    wiring.mcp = input.mcp.unwrap_or(wiring.mcp);
+    wiring.skills = input.skills.unwrap_or(wiring.skills);
+    config::check_wiring(&agent, wiring).map_err(|e| RpcError::new(ErrorKind::Invalid, e))?;
+    all.insert(agent.clone(), wiring);
+    let value = serde_json::to_value(&all).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    let written = config::write_key(&inner.options.paths.config_home, "agent_wiring", &value).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    *lock(&inner.config) = written;
+    Ok(AgentWireOut { machine: LOCAL.to_owned(), agent, mcp: wiring.mcp, skills: wiring.skills })
+}
+
 pub fn agent_handlers(router: &mut Router) {
     router.bind_free::<AgentDetect>(|_, _, input| detect(input));
     router.bind_free::<AgentSet>(|inner, _, input| set(inner, input));
+    router.bind_free::<AgentWire>(|inner, _, input| wire(inner, input));
 }
 
 #[cfg(test)]

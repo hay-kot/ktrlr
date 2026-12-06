@@ -2177,6 +2177,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   machine's `daemon.json` (levels `ask`, `auto`, `full` for claude and codex
   replace the permission flags and keep the others); the rest of the file stays
   as written, and the change applies to sessions created after it.
+- `ktrl agent wire claude --mcp true --skills true [--machine box]` gives that
+  agent's sessions the `ktrl` MCP server and the `ktrl-*` skills: each session
+  start adds flags to its command line (claude `--plugin-dir`, codex
+  `-c mcp_servers.ktrl...`, pi `--skill`) and writes the files they name under
+  the data home's `wiring/`. Nothing goes into `~/.claude`, `~/.codex` or `~/.pi`,
+  so an agent started outside a session has none of it. claude takes both, codex
+  only `--mcp`, pi only `--skills`.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
@@ -2487,7 +2494,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   default `drive` in the data home, `~` expands, a change applies to the next call),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
   named agent launches; `agent` of `session.create` or of a rule names a
-  profile, and a name that is no profile is a command line) and `rules`
+  profile, and a name that is no profile is a command line), `agent_wiring`
+  (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:
+  what `ktrl agent wire` sets; applies at each session start) and `rules`
   (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in

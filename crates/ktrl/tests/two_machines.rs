@@ -712,6 +712,26 @@ fn two_machines_agent_set() {
 }
 
 #[test]
+fn two_machines_agent_wire() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let wired = machines.local.json(&["agent", "wire", "claude", "--mcp", "true", "--skills", "true", "--machine", REMOTE]);
+    assert!(wired["machine"] == REMOTE && wired["mcp"] == true && wired["skills"] == true, "{wired}");
+    let again = machines.remote.json(&["agent", "wire", "claude", "--skills", "false"]);
+    assert!(again["mcp"] == true && again["skills"] == false, "the remote's own daemon.json kept mcp: {again}");
+    let here = machines.local.json(&["agent", "wire", "codex", "--mcp", "true"]);
+    assert!(here["machine"] == "local" && here["skills"] == false, "{here}");
+
+    let nowhere = machines.local.run(&["agent", "wire", "claude", "--mcp", "true", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["agent", "wire", "codex", "--skills", "true"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_info() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);

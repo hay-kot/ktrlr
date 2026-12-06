@@ -176,6 +176,72 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Writes agent_wiring.<agent> in that machine's daemon.json. Each session start then adds flags to the agent's command line (claude: --plugin-dir, codex: -c mcp_servers.ktrl...., pi: --skill) and nothing is written into the person's own agent config. claude takes both, codex only mcp and pi only skills; asking for one an agent cannot take is an error. It applies to every session's next start, also of sessions created before.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program: claude (tools and skills), codex (tools) or pi (skills).",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to change. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "mcp": {
+            "description": "Give its sessions the ktrl MCP server. Unset: keep what is set.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "skills": {
+            "description": "Give its sessions the ktrl-* skills. Unset: keep what is set.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "title": "AgentWireIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.wire",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mcp": {
+            "type": "boolean"
+          },
+          "skills": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "agent",
+          "mcp",
+          "skills"
+        ],
+        "title": "AgentWireOut",
+        "type": "object"
+      },
+      "summary": "Give an agent's sessions the ktrl MCP server and skills",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the file's bytes as base64 and a MIME type from its extension. A file over 8 MiB is too large. The path is relative to the project; a path that leaves it, goes through a symlink or names a hidden folder or file is invalid. drive.read is the call for a document's text; this one is for images, styles and other files a document uses. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
