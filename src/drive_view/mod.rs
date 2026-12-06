@@ -12,7 +12,6 @@ mod dialogs;
 mod export;
 pub mod images;
 pub mod fences;
-pub mod icons;
 pub mod mermaid;
 pub mod reader;
 mod resize;
@@ -32,7 +31,7 @@ use ktrlr_shell::action::ShellAction;
 use serde_json::{Value, json};
 
 use crate::settings::{color as c, z};
-use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, sidebar_icons};
+use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
 use actions::{Action, Facts, Target};
@@ -42,7 +41,7 @@ use dialogs::{DialogEvent, MoveDialog, NameDialog, SendToAgentDialog};
 pub const VIEW: &str = "drive";
 
 /// A tree row: the Code sidebar's (`session_row` in `window/session_tree.rs`, `rows.js` in sheet-side).
-const ROW_HEIGHT: f32 = 30.0;
+const ROW_HEIGHT: f32 = file_tree::ROW_HEIGHT;
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
@@ -1387,7 +1386,7 @@ impl DriveView {
             .text_color(c("foreground"))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
-            .child(icons::image(icons::for_file(entry.name()), z(sidebar_icons::ROW_ICON)))
+            .child(file_tree::row_icon(file_tree::for_file(entry.name())))
             .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
             .child(slot)
             .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
@@ -1407,9 +1406,7 @@ impl DriveView {
         let selected = self.path.as_deref() == Some(entry.path.as_str());
         let dir = entry.kind == Kind::Dir;
         let open = !self.folded.contains(&entry.path);
-        // Files keep the chevron's place, so a file's icon lines up with its folder's.
-        let chevron = div().flex_none().w(z(sidebar_icons::CHEVRON)).when(dir, |d| d.child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim"))));
-        let icon = if dir { icons::for_folder(entry.name(), open) } else { icons::for_file(entry.name()) };
+        let icon = if dir { file_tree::for_folder(entry.name(), open) } else { file_tree::for_file(entry.name()) };
         let target = Target::of(entry);
         let menu_open = self.menu.as_ref().is_some_and(|m| m.target == target);
         let slot = div().flex_none().w(z(sidebar_icons::ROW_BUTTON)).debug_selector({
@@ -1417,26 +1414,15 @@ impl DriveView {
             move || format!("drive-row-slot-{path}")
         });
         let more = self.more_button_id(SharedString::from(format!("drive-row-more-{path}")), &format!("row-{path}"), target.clone(), ROW, cx);
-        let row = div()
+        let row = file_tree::row(entry.depth(), dir.then_some(open), file_tree::row_icon(icon), entry.label().to_owned())
             .id(SharedString::from(format!("drive-row-{path}")))
             .group(ROW)
             .debug_selector({
                 let path = path.clone();
                 move || format!("drive-row-{path}")
             })
-            .flex()
-            .items_center()
-            .gap(z(6.0))
-            .h(z(ROW_HEIGHT))
-            .pl(z(10.0 + 16.0 * entry.depth() as f32))
-            .pr(z(10.0))
-            .text_size(z(12.5))
-            .text_color(c("foreground"))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
-            .child(chevron)
-            .child(icons::image(icon, z(sidebar_icons::ROW_ICON)))
-            .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
             .child(slot.child(more))
             .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
             .on_click(cx.listener(move |this, _, window, cx| {

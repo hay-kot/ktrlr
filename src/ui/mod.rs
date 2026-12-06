@@ -5,6 +5,7 @@
 
 pub mod button;
 pub mod dialog;
+pub mod file_tree;
 pub mod filter;
 pub mod form;
 pub mod icons;

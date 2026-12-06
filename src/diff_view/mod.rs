@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
-use crate::ui::{self, Icon, shell};
+use crate::ui::{self, Icon, file_tree, shell, sidebar_icons};
 use card::CardHead;
 use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side, Target, ViewedMarks};
 use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
@@ -2400,16 +2400,11 @@ impl DiffView {
             .overflow_y_scroll()
             .text_size(z(12.5))
             .children(rows.into_iter().enumerate().map(|(i, row)| match row {
-                RailRow::Dir { key, label, depth, open } => div()
+                RailRow::Dir { key, label, depth, open } => {
+                    // A folder chain the rail joins ("src/ui") takes the icon of its last folder.
+                    let icon = file_tree::for_folder(label.rsplit('/').next().unwrap_or(&label), open);
+                    file_tree::row(depth, Some(open), file_tree::row_icon(icon), label)
                     .id(("diff-dir", i))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(z(6.0))
-                    .h(z(26.0))
-                    .pl(z(10.0 + 14.0 * depth as f32))
-                    .pr(z(10.0))
-                    .text_color(c("muted"))
                     .cursor_pointer()
                     .hover(|s| s.bg(c("row_step")))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2418,30 +2413,22 @@ impl DiffView {
                         }
                         cx.notify();
                     }))
-                    .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")))
-                    .child(ui::icon(Icon::Folder, 14.0, c("dim")))
-                    .child(div().min_w_0().truncate().child(label)),
+                    .into_any_element()
+                }
                 RailRow::File { file, depth } => {
                     let f = &files[file];
                     let name = if self.tree { f.path.rsplit('/').next().unwrap_or(&f.path).to_owned() } else { f.path.clone() };
-                    let row = div()
+                    let viewed = self.is_viewed(&f.path);
+                    // A viewed file shows the check in its icon's place, so nothing moves.
+                    let mark = if viewed { ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("accent")).into_any_element() } else { file_tree::row_icon(file_tree::for_file(f.path.rsplit('/').next().unwrap_or(&f.path))).into_any_element() };
+                    let row = file_tree::row(depth, None, mark, div().when(viewed, |d| d.text_color(c("dim"))).child(name))
                         .id(("diff-rail", file))
                         .debug_selector(move || format!("diff-rail-{file}"))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(z(6.0))
-                        .h(z(26.0))
-                        // A file sits where a folder's chevron would, so names line up under their folder's.
-                        .pl(z(10.0 + 14.0 * depth as f32 + if self.tree { 18.0 } else { 0.0 }))
-                        .pr(z(10.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.reveal(file, cx)))
-                        .child(if self.is_viewed(&f.path) { ui::icon(Icon::Check, 14.0, c("accent")) } else { ui::icon(Icon::Document, 14.0, c("dim")) })
-                        .child(div().flex_1().min_w_0().truncate().when(self.is_viewed(&f.path), |d| d.text_color(c("dim"))).child(name))
                         .child(counts(f, 11.5))
                         .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(11.5)).text_color(status_color(f)).child(f.letter()));
-                    if current == Some(file) { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) }
+                    if current == Some(file) { ui::quiet_selection(row).into_any_element() } else { row.hover(|s| s.bg(c("row_step"))).into_any_element() }
                 }
             }));
         div().id("diff-rail").flex().flex_col().flex_none().w(z(RAIL_WIDTH)).h_full().border_r_1().border_color(c("border")).child(rows).child(footer)
