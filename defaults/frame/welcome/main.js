@@ -8,6 +8,7 @@ const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
+const DISCORD = "https://discord.gg/MbjyQj9fGa";
 const MIGRATE = "Run `ktrl rules import-hive`, show me what it found in my Hive config, and add the agents and rules I pick to ~/.config/ktrlr/daemon.json.";
 const APPEARANCES = [
   [null, "System"],
@@ -502,6 +503,14 @@ export default class Welcome extends View {
           .bg(t.raised)
           .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Pages across the top"))
           .child(this.para(t, "Each tab up top is a page with its own sidebar. Settings \u203a Features turns more on. A page is a layout file: your agent can copy one and change anything.")),
+      )
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .text_size(13)
+          .child(div().text_color(t.muted).child("Questions or ideas?"))
+          .child(div().id("w-discord").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DISCORD)).child("Join the Discord")),
       );
   }
 

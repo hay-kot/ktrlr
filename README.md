@@ -110,6 +110,10 @@ Builds from source do not update themselves.
 No build sends usage telemetry: ktrlr has no telemetry server yet. Settings → Privacy shows what a report would hold.
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
+## Community
+
+Questions, ideas and show-and-tell: join the [ktrlr Discord](https://discord.gg/MbjyQj9fGa).
+
 ## Built on herdr
 
 [herdr-core](https://github.com/herdrdev/herdr-core) runs every terminal and agent in Ktrlr and keeps them alive.
