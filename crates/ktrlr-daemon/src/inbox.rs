@@ -41,7 +41,7 @@ use ktrlr_ops::core::workflow::{
     WorkflowGetIn, WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut,
     WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut,
     WorkflowPutIn, WorkflowPutOut, WorkflowRefresh, WorkflowRefreshIn, WorkflowRefreshOut,
-    WorkflowRow,
+    WorkflowRename, WorkflowRenameIn, WorkflowRow,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -84,6 +84,7 @@ pub fn inbox_handlers(router: &mut Router) {
     // Free: a preview polls `gh` and runs scripts, and `workflow.put` reloads the workflows, which takes the lock itself.
     router.bind_free::<WorkflowCreate>(|inner, _, input| workflow_create(inner, &input));
     router.bind_free::<WorkflowDelete>(|inner, _, input| workflow_delete(inner, &input));
+    router.bind_free::<WorkflowRename>(|inner, _, input| workflow_rename(inner, &input));
     router.bind_free::<WorkflowGet>(|inner, _, input| workflow_get(inner, &input));
     router.bind_free::<WorkflowPut>(|inner, _, input| workflow_put(inner, &input));
     router.bind_free::<WorkflowPreview>(|inner, _, input| preview(inner, &input));
@@ -945,6 +946,46 @@ fn workflow_delete(
     Ok(WorkflowDeleteOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
+    })
+}
+
+fn workflow_rename(
+    inner: &Arc<Inner>,
+    input: &WorkflowRenameIn,
+) -> Result<WorkflowCreateOut, RpcError> {
+    let id = own_id(&input.workflow);
+    if !workflow::valid_id(id) {
+        return Err(no_workflow(id));
+    }
+    let title = input.title.trim();
+    let path = workflow_file(inner, id);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            no_workflow(id)
+        } else {
+            RpcError::new(
+                ErrorKind::Unavailable,
+                format!("cannot read the workflow file: {e}"),
+            )
+        }
+    })?;
+    let renamed = graph::rename_text(&text, title).map_err(invalid_workflow)?;
+    // Same temporary name as `workflow.put`: the reload skips it and the watcher only reacts to `.yaml`.
+    let temporary = dir(inner).join(format!(".{id}.{WORKFLOW_EXTENSION}.tmp"));
+    std::fs::write(&temporary, &renamed)
+        .and_then(|()| std::fs::rename(&temporary, &path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            RpcError::new(
+                ErrorKind::Unavailable,
+                format!("cannot write the workflow file: {e}"),
+            )
+        })?;
+    reload(inner);
+    Ok(WorkflowCreateOut {
+        id: id.to_owned(),
+        machine: LOCAL.to_owned(),
+        title: title.to_owned(),
     })
 }
 

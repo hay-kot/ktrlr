@@ -3652,6 +3652,22 @@ fn two_machines_workflow_delete() {
 }
 
 #[test]
+fn two_machines_workflow_rename() {
+    let machines = inbox_machines();
+    let id = workflow_on_box(&machines, "On box");
+    let bare = id.strip_prefix("box/").unwrap();
+    let renamed = machines.local.json(&["workflow", "rename", &id, "Renamed on box"]);
+    assert_eq!((renamed["id"].as_str(), renamed["machine"].as_str(), renamed["title"].as_str()), (Some(id.as_str()), Some(REMOTE), Some("Renamed on box")), "{renamed}");
+    let text = std::fs::read_to_string(machines.remote.path(&format!("config/workflows/{bare}.yaml"))).unwrap();
+    assert!(text.contains("Renamed on box"), "the remote rewrote its own file: {text}");
+    wait_for("the new title to list", || machines.local.json(&["workflow", "list", "--machine", REMOTE])["workflows"].as_array().unwrap().iter().any(|row| row["id"] == id.as_str() && row["title"] == "Renamed on box"));
+    let none = machines.local.run(&["workflow", "rename", "box/nowhere", "X"]);
+    assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
+    let clash = machines.local.run(&["workflow", "rename", "box/work", "X", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+}
+
+#[test]
 fn two_machines_workflow_put() {
     let machines = inbox_machines();
     let text = WORKFLOW.replace("name: Work", "name: Box only");

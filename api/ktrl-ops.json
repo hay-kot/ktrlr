@@ -26763,6 +26763,62 @@
     },
     {
       "effect": "write",
+      "guidance": "Rewrites only the top-level `name:` of `workflows/<id>.yaml`, so comments and every other line stay as written. A file with no `name:` gets one. The id never changes. A file that does not pass the workflow checks can still be renamed. Answers the id, the machine and the title.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "The new title people see. It becomes the file's `name:`.",
+            "type": "string"
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow",
+          "title"
+        ],
+        "title": "WorkflowRenameIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.rename",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The generated id, `<machine>/wf-3k9x0abq`. It never changes.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "title"
+        ],
+        "title": "WorkflowCreateOut",
+        "type": "object"
+      },
+      "summary": "Change a workflow's title and keep the rest of its file",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
       "guidance": "Check on that machine that path is an absolute folder with an agent-workspace.yaml that is valid, outside the workspace root, and not registered yet. Then add it to external-workspaces.yml of the root. The folder is read-only here: workspace.update refuses it. The key of the workspace is its path. Fails with kind invalid when the folder is missing, has no manifest or is inside the root.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

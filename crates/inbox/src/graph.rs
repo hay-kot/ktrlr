@@ -252,6 +252,94 @@ fn block_safe(code: &str) -> bool {
         && body.split('\n').all(|line| line.is_empty() || !line.trim().is_empty())
 }
 
+/// `text` with its top-level `name:` set to `title`, and every other byte kept. Without a `name:` line, one goes before the first line
+/// that is not a leading comment, blank line or `---`. It works on text that fails the workflow checks, so a broken file can be
+/// renamed; only the name has to read back as `title`.
+pub fn rename_text(text: &str, title: &str) -> Result<String, String> {
+    let title = title.trim();
+    if title.contains(['\n', '\r']) {
+        return Err("a title is one line".to_owned());
+    }
+    let scalar = serde_yaml::to_string(title).map_err(|e| e.to_string())?;
+    let scalar = scalar.trim_end_matches('\n');
+    let name_line = format!("name: {scalar}");
+    let reads_back = |text: &str| {
+        serde_yaml::from_str::<serde_yaml::Value>(text)
+            .ok()
+            .and_then(|doc| doc.get("name").and_then(serde_yaml::Value::as_str).map(|name| name == title))
+    };
+    if reads_back(&name_line) != Some(true) {
+        return Err(format!("the title {title:?} does not read back as the same text"));
+    }
+
+    let mut offset = 0;
+    let mut insert_at = None;
+    let mut replace: Option<(usize, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        if let Some(rest) = content.strip_prefix("name:").filter(|rest| rest.is_empty() || rest.starts_with([' ', '\t'])) {
+            let value_start = offset + "name:".len() + (rest.len() - rest.trim_start().len());
+            let value = &content["name:".len() + (rest.len() - rest.trim_start().len())..];
+            let length = value_length(value).ok_or("the name: line is not one line of text this can rewrite")?;
+            replace = Some((value_start, value_start + length));
+            break;
+        }
+        if insert_at.is_none() && !(content.trim().is_empty() || content.starts_with('#') || content == "---") {
+            insert_at = Some(offset);
+        }
+        offset += line.len();
+    }
+
+    let renamed = match replace {
+        Some((start, end)) => {
+            let (before, after) = (&text[..start], &text[end..]);
+            let lead = if before.ends_with(':') { " " } else { "" };
+            let trail = if after.starts_with('#') { " " } else { "" };
+            format!("{before}{lead}{scalar}{trail}{after}")
+        }
+        None => {
+            let at = insert_at.unwrap_or(text.len());
+            let separator = if at == text.len() && !text.is_empty() && !text.ends_with('\n') { "\n" } else { "" };
+            format!("{}{separator}{name_line}\n{}", &text[..at], &text[at..])
+        }
+    };
+    if reads_back(&renamed).is_some_and(|ok| !ok) {
+        return Err(format!("the title {title:?} does not read back from the renamed file"));
+    }
+    Ok(renamed)
+}
+
+/// The length of the value at the start of `value`, up to a trailing comment or the end of the line. `None` for a block scalar, a
+/// quoted value that does not close on the line and anything else that spans lines.
+fn value_length(value: &str) -> Option<usize> {
+    let trimmed_end = value.trim_end().len();
+    match value.chars().next() {
+        None => Some(0),
+        Some('#') => Some(0),
+        Some('|' | '>') => None,
+        Some(quote @ ('"' | '\'')) => {
+            let mut chars = value.char_indices().skip(1).peekable();
+            while let Some((index, c)) = chars.next() {
+                match c {
+                    '\\' if quote == '"' => {
+                        chars.next();
+                    }
+                    '\'' if quote == '\'' && matches!(chars.peek(), Some((_, '\''))) => {
+                        chars.next();
+                    }
+                    c if c == quote => return Some(index + 1),
+                    _ => {}
+                }
+            }
+            None
+        }
+        Some(_) => {
+            let comment = value.match_indices('#').find(|(index, _)| value[..*index].ends_with([' ', '\t'])).map(|(index, _)| index);
+            Some(comment.map_or(trimmed_end, |index| value[..index].trim_end().len()))
+        }
+    }
+}
+
 /// A YAML scalar for text: plain when that reads back as the same text, a JSON string (which is a YAML double-quoted scalar) when not.
 fn scalar(text: &str) -> String {
     const WORDS: [&str; 11] = ["true", "false", "null", "yes", "no", "on", "off", "y", "n", "~", ""];
@@ -303,6 +391,48 @@ mod tests {
     use crate::workflow::{MAX_LIMIT, MAX_OUTPUTS};
 
     const SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n    limit: 30\n    interval: 2m\n    pos: [80, 120]\n  - id: split\n    type: script\n    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n    outputs: 2\n    timeout: 500ms\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: prs, to: split }\n  - { from: split, out: 1, to: mine }\n";
+
+    #[test]
+    fn rename_text_changes_only_the_name_value() {
+        let text = "# keep me\nname: Work  # trailing\nnodes: []\n# tail\n";
+        assert_eq!(rename_text(text, "  New  ").unwrap(), "# keep me\nname: New  # trailing\nnodes: []\n# tail\n");
+        assert_eq!(rename_text("name: 'Old'\nwires: []", "N").unwrap(), "name: N\nwires: []");
+        assert_eq!(rename_text("name: \"a \\\" b\" # c\n", "N").unwrap(), "name: N # c\n");
+        assert_eq!(rename_text("name:\nnodes: []\n", "N").unwrap(), "name: N\nnodes: []\n");
+        assert_eq!(rename_text("name: # c\n", "N").unwrap(), "name: N # c\n");
+        assert_eq!(rename_text("name: Work\r\nnodes: []\r\n", "N").unwrap(), "name: N\r\nnodes: []\r\n");
+    }
+
+    #[test]
+    fn rename_text_quotes_a_title_that_needs_it_and_reads_it_back() {
+        for title in ["a: b", "#x", "yes", "123", "- dash", "naïve \u{1F600} 名前", "it's \"q\""] {
+            let renamed = rename_text("name: Old\nnodes: []\n", title).unwrap();
+            let doc: serde_yaml::Value = serde_yaml::from_str(&renamed).unwrap();
+            assert_eq!(doc["name"].as_str(), Some(title), "{renamed}");
+            assert!(renamed.ends_with("\nnodes: []\n"));
+        }
+        assert!(rename_text("name: Old\n", "a\nb").is_err());
+    }
+
+    #[test]
+    fn rename_text_adds_a_name_after_the_leading_comments() {
+        assert_eq!(rename_text("# top\n\n# more\nnodes: []\n", "N").unwrap(), "# top\n\n# more\nname: N\nnodes: []\n");
+        assert_eq!(rename_text("---\nnodes: []\n", "N").unwrap(), "---\nname: N\nnodes: []\n");
+        assert_eq!(rename_text("", "N").unwrap(), "name: N\n");
+        assert_eq!(rename_text("# only", "N").unwrap(), "# only\nname: N\n");
+    }
+
+    #[test]
+    fn rename_text_leaves_an_indented_name_alone() {
+        let text = "nodes:\n  - id: a\n    name: inner\n    type: github\n";
+        assert_eq!(rename_text(text, "N").unwrap(), format!("name: N\n{text}"));
+    }
+
+    #[test]
+    fn rename_text_works_on_a_file_that_fails_the_workflow_checks() {
+        let text = "name: Broken\nnodes:\n  - id: a\n    type: nope\n";
+        assert_eq!(rename_text(text, "Fixed").unwrap(), "name: Fixed\nnodes:\n  - id: a\n    type: nope\n");
+    }
 
     #[test]
     fn a_workflow_text_is_a_graph_and_the_graph_writes_the_same_text_back() {

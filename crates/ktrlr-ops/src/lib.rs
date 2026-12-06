@@ -173,6 +173,7 @@ impl Catalog {
                 info::<core::workflow::WorkflowList>(),
                 info::<core::workflow::WorkflowCreate>(),
                 info::<core::workflow::WorkflowDelete>(),
+                info::<core::workflow::WorkflowRename>(),
                 info::<core::workflow::WorkflowGet>(),
                 info::<core::workflow::WorkflowPut>(),
                 info::<core::workflow::WorkflowRefresh>(),

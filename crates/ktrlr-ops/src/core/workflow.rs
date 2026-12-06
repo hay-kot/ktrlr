@@ -187,6 +187,47 @@ impl Op for WorkflowDelete {
     type Out = WorkflowDeleteOut;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkflowRenameIn {
+    /// The workflow, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub workflow: String,
+    /// The new title people see. It becomes the file's `name:`.
+    #[arg(index = 2)]
+    pub title: String,
+    /// The machine that holds the workflow. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for WorkflowRenameIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_workflow(&self.workflow)?;
+        if self.title.trim().is_empty() {
+            return Err(invalid("a workflow needs a title"));
+        }
+        Ok(())
+    }
+}
+
+pub struct WorkflowRename;
+
+impl Op for WorkflowRename {
+    const SPEC: Spec = Spec {
+        name: "workflow.rename",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Change a workflow's title and keep the rest of its file",
+        guidance: "Rewrites only the top-level `name:` of `workflows/<id>.yaml`, so comments and every other line stay as written. A file with no `name:` gets one. \
+                   The id never changes. A file that does not pass the workflow checks can still be renamed. Answers the id, the machine and the title.",
+    };
+    type In = WorkflowRenameIn;
+    type Out = WorkflowCreateOut;
+}
+
 fn parse_input(text: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(map)) => Ok(map),
