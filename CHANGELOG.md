@@ -1,5 +1,17 @@
 # ktrlr changelog
 
+## [0.1.73] - 2026-12-06
+
+### Features
+
+- Open a file of a session's diff at a line in your editor, also for a session on another machine. By default a pane beside the diff runs $VISUAL or $EDITOR on the session's machine. Set `editor` in settings.json to "zed" or "code" to open there instead, over ssh for a remote session.
+
+### Improvements
+
+- Delete and remove confirms use the danger color, so they look different from Save and Rename.
+- The palette's group headings and the Drive properties labels use sentence case.
+- Every menu marks the keyboard row the same way, and the page menu works with the arrow keys and Enter.
+
 ## [0.1.72] - 2026-12-06
 
 ### Features
