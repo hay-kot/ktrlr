@@ -1648,9 +1648,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(to_host(&Value::Array(list)))
         })
         .function("playSound", |a| {
-            crate::sound::play(a.string(0)?);
+            crate::sound::play_named(a.string(0)?);
             Ok(HostValue::Null)
         })
+        .function("soundProblem", |_| Ok(crate::sound::problem().map_or(HostValue::Null, HostValue::Str)))
         .function("run", |a| {
             let name = a.string(0)?.to_owned();
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);

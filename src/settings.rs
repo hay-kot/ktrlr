@@ -785,22 +785,20 @@ pub struct Settings {
     pub notifications: crate::sessions::notify::Notifications,
 }
 
-/// Attention sounds: when an agent needs you, and when one finished while you
-/// weren't looking. `done` / `blocked`: an MP3 file instead of the bundled one
-/// (absolute, or relative to ~/.config/ktrlr).
+/// The notification sound. `enabled` false is None. `file` is the chosen sound, relative to
+/// the app home (`sound.set` copies it into `sounds/`); without one, Ktrlr's bundled
+/// sounds play.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sounds {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub done: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked: Option<String>,
+    pub file: Option<String>,
 }
 
 impl Default for Sounds {
     fn default() -> Self {
-        Sounds { enabled: true, done: None, blocked: None }
+        Sounds { enabled: true, file: None }
     }
 }
 
@@ -1059,6 +1057,7 @@ fn parse_person(text: &str) -> Result<Person, String> {
     let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
     person.wsl = normalize_wsl(person.wsl);
     migrate_notify_on(&mut person, text);
+    migrate_sound_files(&mut person, text);
     if let Some(problem) = person.notifications.quiet_hours.as_ref().and_then(|q| q.problem()) {
         return Err(problem);
     }
@@ -1084,6 +1083,20 @@ fn migrate_notify_on(person: &mut Person, text: &str) {
     if let Some(old) = raw.get("notify_on").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()) {
         person.notifications.events = crate::sessions::notify::events_from_notify_on(&old);
     }
+}
+
+/// A settings.json written with `sounds.done` / `sounds.blocked` (one file each): the single
+/// `file` takes `blocked`, else `done`. The path stays where it pointed.
+fn migrate_sound_files(person: &mut Person, text: &str) {
+    if person.sounds.file.is_some() {
+        return;
+    }
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    person.sounds.file = ["blocked", "done"]
+        .iter()
+        .filter_map(|key| raw.pointer(&format!("/sounds/{key}")).and_then(serde_json::Value::as_str))
+        .find(|path| !path.is_empty())
+        .map(str::to_owned);
 }
 
 /// The value of settings.json's own `telemetry`, read even when the file has
@@ -1369,6 +1382,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sounds_default_round_trip_and_migrate_the_old_done_and_blocked() {
+        let default = parse_person("{}").unwrap().sounds;
+        assert_eq!(default, Sounds { enabled: true, file: None });
+
+        let chosen = parse_person(r#"{"sounds":{"enabled":false,"file":"sounds/ping.m4a"}}"#).unwrap();
+        assert_eq!(chosen.sounds, Sounds { enabled: false, file: Some("sounds/ping.m4a".into()) });
+        let saved = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(parse_person(&saved).unwrap().sounds, chosen.sounds);
+        assert!(!serde_json::to_string(&default).unwrap().contains("file"), "no file, no key");
+
+        let both = parse_person(r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#).unwrap();
+        assert_eq!(both.sounds.file.as_deref(), Some("/m/ask.wav"), "blocked wins");
+        let done = parse_person(r#"{"sounds":{"enabled":true,"done":"/m/done.wav"}}"#).unwrap();
+        assert_eq!(done.sounds.file.as_deref(), Some("/m/done.wav"));
+        let both_and_file = parse_person(r#"{"sounds":{"file":"sounds/x.wav","blocked":"/m/ask.wav"}}"#).unwrap();
+        assert_eq!(both_and_file.sounds.file.as_deref(), Some("sounds/x.wav"), "an explicit file wins");
+
+        let rewritten = person_text(&both, r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#).unwrap();
+        assert!(!rewritten.contains("blocked") && rewritten.contains("/m/ask.wav"), "{rewritten}");
+    }
 
     #[test]
     fn terminal_rtl_defaults_off_and_can_be_enabled() {

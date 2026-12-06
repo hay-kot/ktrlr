@@ -169,6 +169,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
         ("updates".into(), update),
+        ("soundProblem".into(), Value::Null),
         ("telemetry".into(), json!({"enabled":true,"setting":true,"sends":true,"off_because":null,"endpoint":"https://invalid.example", "draft":{},"queued":[],"last_sent":null})),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
         ("placement".into(), Value::Null),
@@ -2001,6 +2002,39 @@ fn settings_alerts_reads_the_saved_notifications_and_an_old_notify_on(cx: &mut T
     assert_eq!(checks(cx, "{}"), 3 + all_kinds, "every event and kind by default");
     assert_eq!(checks(cx, r#"{"notify_on":["blocked"]}"#), 1 + all_kinds, "an old notify_on stands in for events");
     assert_eq!(checks(cx, r#"{"notify_on":["blocked"],"notifications":{"events":["finished","stopped"],"kinds":["chat"]}}"#), 2 + 1, "events and kinds as saved");
+}
+
+#[gpui::test]
+fn settings_alerts_sound_row_in_its_three_states_and_the_fallback_reason(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let tree = |cx: &mut TestAppContext, person: &str, problem: Value| {
+        let mut p = props();
+        p["section"] = json!("alerts");
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("soundProblem".into(), problem);
+        let setup = format!("this.person = {person}; this.loaded = true;");
+        describe_with_values(cx, &staged, "frame/settings", values, Some(&setup)).unwrap()
+    };
+    let default = tree(cx, "{}", Value::Null);
+    for id in ["st-sound", "st-sound-preview", "st-sound-reset"] {
+        assert!(default.contains(id), "{id} missing: {default}");
+    }
+    assert!(default.contains("Ktrlr's own sounds."), "{default}");
+
+    let none = tree(cx, r#"{"sounds":{"enabled":false,"file":"sounds/ping.m4a"}}"#, Value::Null);
+    assert!(none.contains("No sound.") && !none.contains("ping.m4a"), "{none}");
+
+    let custom = tree(cx, r#"{"sounds":{"enabled":true,"file":"sounds/ping.m4a"}}"#, Value::Null);
+    assert!(custom.contains("Custom sound") && custom.contains("ping.m4a"), "{custom}");
+
+    let old = tree(cx, r#"{"sounds":{"done":"/music/done.wav","blocked":"/music/ask.wav"}}"#, Value::Null);
+    assert!(old.contains("ask.wav"), "an old settings.json shows its blocked file: {old}");
+
+    let broken = tree(cx, r#"{"sounds":{"file":"sounds/ping.m4a"}}"#, json!("ping.m4a is missing. Playing Ktrlr's sound."));
+    assert!(broken.contains("ping.m4a is missing. Playing Ktrlr's sound."), "{broken}");
+    let quiet = tree(cx, "{}", json!("ignored"));
+    assert!(!quiet.contains("ignored"), "a reason only shows for a custom file: {quiet}");
 }
 
 #[gpui::test]

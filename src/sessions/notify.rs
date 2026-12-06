@@ -249,7 +249,7 @@ pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
         };
     Delivery {
         // Finishing in front of the person is not news; needing them always is.
-        sound: at.sounds && row.event != Event::Raised && (row.event == Event::NeedsYou || !at.looking),
+        sound: at.sounds && (row.event == Event::NeedsYou || !at.looking),
         toast,
         desktop,
         // Away from the app the Dock may be all the person sees of a row that needs them.
@@ -344,11 +344,11 @@ mod tests {
     }
 
     #[test]
-    fn sounds_follow_the_sounds_setting_and_a_raised_row_has_none() {
+    fn sounds_follow_the_sounds_setting_and_a_raised_row_has_one() {
         let n = Notifications::default();
         let silent = Moment { sounds: false, ..away() };
         assert!(!delivery(&n, &row(Event::NeedsYou), &silent).sound);
-        assert!(!delivery(&n, &row(Event::Raised), &away()).sound);
+        assert!(delivery(&n, &row(Event::Raised), &away()).sound, "one sound for every notification");
     }
 
     #[test]

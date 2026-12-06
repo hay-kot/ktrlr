@@ -4021,7 +4021,7 @@ impl AppWindow {
         let looking = self.window_active && self.visible_addresses().iter().any(|a| a == addr);
         let delivery = self.delivery_for(row, Some(addr), looking);
         if delivery.sound {
-            crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
+            crate::sound::play(if alert == model::Alert::Blocked { crate::sound::Alert::Blocked } else { crate::sound::Alert::Done });
         }
         if delivery.bounce {
             crate::desktop_notify::attention();
@@ -4067,6 +4067,9 @@ impl AppWindow {
             _ => {}
         }
         let delivery = self.delivery_for(row, address.as_deref(), false);
+        if delivery.sound {
+            crate::sound::play(if needs { crate::sound::Alert::Blocked } else { crate::sound::Alert::Done });
+        }
         if delivery.bounce {
             crate::desktop_notify::attention();
         }
@@ -5520,6 +5523,22 @@ impl AppWindow {
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
+            "sound.set" => {
+                let dir = mods::app_dir();
+                let previous = self.person.sounds.file.clone();
+                let file = match a.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+                    Some(path) => match crate::sound::adopt(std::path::Path::new(path), &dir, previous.as_deref()) {
+                        Ok(file) => Some(file),
+                        Err(e) => return self.fail(e),
+                    },
+                    None => {
+                        crate::sound::discard(&dir, previous.as_deref());
+                        None
+                    }
+                };
+                self.write_person(|p| p.sounds = settings::Sounds { enabled: true, file }, window, cx);
+            }
+            "sound.preview" => crate::sound::play(crate::sound::Alert::Blocked),
             "session.notify" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to notify for") };
                 let Some(mode) = Self::notify_mode(a) else { return self.fail("session.notify needs mode (default, always or mute)") };
@@ -12733,6 +12752,41 @@ mod tests {
                 assert!(this.run_as("session.notify", args, false, window, cx)["error"].is_string(), "session.notify needs a known mode");
             }
         });
+    }
+
+    #[test]
+    fn sound_set_copies_the_file_writes_the_setting_and_reset_removes_the_copy() {
+        in_own_process("sound_set_round_trip");
+    }
+
+    #[gpui::test]
+    fn sound_set_round_trip(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("sound_set_round_trip") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let home = crate::mods::app_dir();
+        let source = home.join("elsewhere.wav");
+        std::fs::write(&source, b"RIFF").unwrap();
+        std::fs::write(home.join("notes.txt"), b"x").unwrap();
+        let saved = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
+        let run = |cx: &mut gpui::VisualTestContext, args: serde_json::Value| view.update_in(cx, |this, window, cx| this.run_as("sound.set", args, false, window, cx));
+
+        assert!(run(cx, json!({ "path": home.join("notes.txt") }))["error"].is_string(), "a bad extension is refused");
+        assert!(run(cx, json!({ "path": home.join("gone.wav") }))["error"].is_string(), "a missing file is refused");
+        assert!(!home.join("sounds").exists());
+
+        let reply = run(cx, json!({ "path": source }));
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(std::fs::read(home.join("sounds/elsewhere.wav")).unwrap(), b"RIFF");
+        assert_eq!(saved()["sounds"], json!({ "enabled": true, "file": "sounds/elsewhere.wav" }));
+        assert_eq!(crate::settings::get().sounds.file.as_deref(), Some("sounds/elsewhere.wav"), "live reload sees it");
+
+        run(cx, json!({ "path": null }));
+        assert!(!home.join("sounds/elsewhere.wav").exists(), "reset deletes the copy");
+        assert!(source.exists());
+        assert_eq!(saved()["sounds"], json!({ "enabled": true }));
+        assert_eq!(crate::settings::get().sounds.file, None);
     }
 
     #[test]

@@ -343,6 +343,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
 
     for name in [
         "playSound",
+        "soundProblem",
         "run",
         "setAgentOrder",
         "setSectionEmpty",

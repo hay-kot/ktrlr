@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, TagInput } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput } from "ktrlr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -38,6 +38,12 @@ const NOTIFY_DESKTOP = [
   { value: "background", label: "In the back" },
   { value: "always", label: "Always" },
   { value: "never", label: "Never" },
+];
+
+const SOUND_CHOICES = [
+  { value: "default", label: "Default" },
+  { value: "none", label: "None" },
+  { value: "custom", label: "Custom" },
 ];
 
 const NOTIFY_EVENTS = [
@@ -137,6 +143,15 @@ export default class Settings extends View {
       if (updates().checking) this.asked = Date.now();
       else if (Date.now() - this.asked >= 3000) this.asked = null;
       cx.notify();
+    });
+    // A player that fails shows up after the click, off the UI thread.
+    cx.timer.every(1000, (cx) => {
+      if (this.section !== "alerts") return;
+      const problem = soundProblem();
+      if (problem !== this.soundProblem) {
+        this.soundProblem = problem;
+        cx.notify();
+      }
     });
     cx.timer.every(3000, (cx) => {
       if (this.section !== "machines") return;
@@ -1145,20 +1160,50 @@ export default class Settings extends View {
     return this.group(t, "Notifications", rows, "Every notification stays in the history whatever you pick here. Mute one session or agent from its right-click menu.");
   }
 
-  alerts(t, cx) {
+  // One sound for every notification: Ktrlr's own, none, or a file the app copies into its home.
+  // The frame reads settings.json itself, so it applies the same old-shape fallback the app does.
+  soundChoice() {
     const sounds = this.person.sounds ?? {};
+    const file = sounds.file ?? sounds.blocked ?? sounds.done ?? null;
     const on = sounds.enabled !== false;
-    const file = (f) => (f ? f.split(/[\\/]/).pop() : "Ktrlr's sound");
+    return { file, value: !on ? "none" : file ? "custom" : "default" };
+  }
+
+  pickSound() {
+    pickFiles({ prompt: "Use this sound", multiple: false }).then((picked) => {
+      if (picked?.[0]) run("sound.set", { path: picked[0] });
+    });
+  }
+
+  chooseSound(value, cx) {
+    const { file, value: current } = this.soundChoice();
+    if (value === "default") run("sound.set", { path: null });
+    else if (value === "none") this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: false }), cx);
+    else if (file && current === "none") this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: true }), cx);
+    else this.pickSound();
+  }
+
+  alerts(t, cx) {
+    const { file, value } = this.soundChoice();
+    const problem = value === "custom" ? soundProblem() : null;
+    const name = file ? file.split(/[\\/]/).pop() : null;
+    const detail = value === "none" ? "No sound." : problem ?? (name && value === "custom" ? name : "Ktrlr's own sounds.");
     return v_flex().w_full().gap(26).child(this.notifications(t, cx)).child(this.group(t, "Sounds", [
       this.row(
           t,
-          "Play sounds",
-          "When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.",
-          this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx)),
+          "Sound",
+          "One sound for every notification. Do not disturb, quiet hours and muted items stay silent.",
+          this.layoutOptionPicker(t, "st-sound", SOUND_CHOICES, value, (choice, cx) => this.chooseSound(choice, cx), {}),
       ),
-      this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
-      this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
-    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."));
+      this.row(
+          t,
+          name ? "Custom sound" : "Sound file",
+          detail,
+          h_flex().gap(8)
+            .child(this.button(t, "st-sound-preview", "Preview", () => run("sound.preview"), value === "none"))
+            .child(this.button(t, "st-sound-reset", "Reset", () => run("sound.set", { path: null }), !name)),
+      ),
+    ], "Pick a .wav, .mp3, .m4a, .aiff or .caf file. Ktrlr keeps a copy, so it still plays if the original moves."));
   }
 
   // Updates --------------------------------------------------------------

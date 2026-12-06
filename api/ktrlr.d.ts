@@ -132,9 +132,13 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
-/** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
- *  file (absolute, or relative to ~/.config/ktrlr). */
+/** Plays "done" or "blocked" (the person's notification sound: their chosen file, or Ktrlr's own),
+ *  or an audio file (absolute, or relative to ~/.config/ktrlr). */
 export function playSound(sound: string): null;
+
+/** Why the chosen notification sound (settings.json `sounds.file`) is not playing, or null: the
+ *  file is missing, or no player could play it. Ktrlr's own sound plays instead. */
+export function soundProblem(): string | null;
 
 /**
  * Runs a command, the same ones keys.json binds (`ktrlr commands` lists them all with their

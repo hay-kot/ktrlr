@@ -30,7 +30,7 @@ mod imp {
     use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
     use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
     };
     use std::sync::Once;
 
@@ -62,6 +62,7 @@ mod imp {
         }
     }
 
+    // No sound of its own: the app plays the chosen one, and a second would double it.
     pub fn send(key: &str, title: &str, body: &str) {
         if !bundled() {
             tracing::debug!("desktop notification skipped: not running from an app bundle");
@@ -72,12 +73,11 @@ mod imp {
             let done = RcBlock::new(|granted: Bool, error: *mut NSError| {
                 tracing::debug!(granted = granted.as_bool(), error = !error.is_null(), "notification authorization");
             });
-            center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &done);
+            center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
         });
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier(key), &content, None);
         let done = RcBlock::new(|error: *mut NSError| {
             if !error.is_null() {

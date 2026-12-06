@@ -1169,12 +1169,17 @@ What's about the user, never a look:
   Updating, resetting or re-syncing the layout keeps these settings.
 - `zoom` scales the whole app: terminals, mods, the layout's px sizes
   (0.5 to 3; the zoom keys change it). Write sizes as designed at zoom 1.
-- `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
-  When an agent needs the person, or finishes while they aren't looking at
-  it, Ktrlr plays a sound and (unless they're looking) posts a toast that
-  goes there when clicked. `done` / `blocked` replace the bundled MP3s
-  (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
-  including the Play buttons in Settings > Alerts.
+- `sounds`: `{ "enabled": true, "file": "sounds/ping.m4a" }`. One sound for every
+  notification (an agent that needs the person or finished, and anything raised by
+  `ktrl notify` or a mod). `enabled: false` is None: no sound at all. Without `file`,
+  Ktrlr plays its own two (needs you, finished). `file` is relative to `~/.config/ktrlr`
+  (or absolute). Do not set it by hand: run `ktrlr do sound.set '{"path": "/some/ping.wav"}'`
+  (.wav .aiff .aif .mp3 .m4a .caf). It copies the file into `~/.config/ktrlr/sounds/`, so
+  it survives the original moving, and writes `file` and `enabled: true`. `sound.set` with
+  no path goes back to Ktrlr's own and deletes the copy; `sound.preview` plays the current
+  sound once. A file that is missing or will not play falls back to Ktrlr's own, and
+  Settings > Alerts says why. Do not disturb, quiet hours and muted items stay silent. An
+  old `done` / `blocked` pair is read as `file` (`blocked`, else `done`). Changes apply live.
 - `notifications`: how the rows of the daemon's notification history reach the person.
   The history keeps every row; these keys only stop delivery. Changes apply live.
   `desktop`: `"background"` (the default: an OS notification only while Ktrlr is not
