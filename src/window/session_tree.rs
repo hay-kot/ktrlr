@@ -179,6 +179,7 @@ impl AppWindow {
             "sessions" => self.render_session_tree(block, false, cx),
             "chats" => self.render_session_tree(block, true, cx),
             "pinned" => self.render_pinned(block, cx),
+            "scope" => self.render_scope_bar(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
             crate::drive_view::VIEW => match self.drive_views.get(block).or(self.drive_page.as_ref()) {
@@ -443,22 +444,15 @@ impl AppWindow {
             )
     }
 
-    /// Whether the Code tab's search field shows: opened by the person, or holding a filter.
-    pub(super) fn code_search_shown(&self, cx: &App) -> bool {
-        self.code_search_open || !self.code_filter.read(cx).text(cx).is_empty()
-    }
-
-    /// Shows the search field in the Sessions header and gives it the keyboard.
+    /// Gives the scope bar's filter field the keyboard.
     pub(super) fn open_code_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.code_search_open = true;
         self.code_filter.update(cx, |q, cx| q.focus(window, cx));
         cx.notify();
     }
 
-    /// Esc in the search clears a filter first; on an empty one it folds the field back to its icon.
+    /// Esc in the filter clears it first; on an empty one the keyboard goes back to the tree.
     pub(super) fn code_search_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_filter.read(cx).text(cx).is_empty() {
-            self.code_search_open = false;
             window.focus(&self.session_tree_focus, cx);
             cx.notify();
         } else {
@@ -467,16 +461,7 @@ impl AppWindow {
         }
     }
 
-    /// An empty search folds back once the keyboard has left it and its Filter dropdown. Checked each
-    /// frame, after the events that moved the keyboard, so the dropdown taking it on the way open counts as typing.
-    pub(super) fn fold_left_code_search(&mut self, window: &Window, cx: &App) {
-        let field = self.code_filter.read(cx);
-        if self.code_search_open && field.text(cx).is_empty() && !field.typing(window, cx) {
-            self.code_search_open = false;
-        }
-    }
-
-    /// The shown Code tab, when the window shows one: its views live in the Sessions heading.
+    /// The shown Code tab, when the window shows one: its filter and views live in the scope bar.
     fn code_page(&self) -> Option<String> {
         let tabs = crate::pages::load(&crate::pages::kinds());
         tabs.active_tab().filter(|t| t.kind == self.layout_name && t.kind == "code").map(|t| t.id.clone())
@@ -503,68 +488,44 @@ impl AppWindow {
             .when(edited, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
     }
 
-    fn search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let filtered = !self.code_filter.read(cx).text(cx).is_empty();
-        let shown = self.code_search_shown(cx);
-        let tip = if filtered { "Search sessions (a filter is on)" } else { "Search sessions" };
+    /// The Code tab's scope bar, at the top of the sidebar: the filter that every section answers to and
+    /// the tab's views. It is the page's filter, not one section's, so it sits above them all (t-rjx45255).
+    /// The views button shows only on a Code tab, which has views; the field keeps its place either way.
+    fn render_scope_bar(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
+        let page = self.code_page();
         div()
-            .id("sessions-search")
-            .relative()
-            .size(z(22.0))
+            .id("scope-bar")
+            .size_full()
             .flex()
             .items_center()
-            .justify_center()
-            .rounded(z(6.0))
-            .when(shown, |d| d.bg(c("hover")))
-            .hover(|s| s.bg(c("hover")))
-            .cursor_pointer()
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.code_search_shown(cx) && this.code_filter.read(cx).text(cx).is_empty() {
-                    this.code_search_open = false;
-                    window.focus(&this.session_tree_focus, cx);
-                    cx.notify();
-                } else {
-                    this.open_code_search(window, cx);
-                }
-            }))
-            .child(icon(Icon::Search, 14.0, if filtered { c("accent") } else { c("dim") }))
-            .when(filtered, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
+            .gap(z(4.0))
+            .px(z(10.0))
+            .bg(c("section_header"))
+            .border_b_1()
+            .border_color(c("border"))
+            .text_size(z(12.5))
+            .when(!narrow, |d| {
+                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone())).when_some(page, |d, page| d.child(self.views_button(page, cx)))
+            })
+            .into_any_element()
     }
 
     /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
-    /// The Code tab's search takes the title's place in the same row, so opening it moves no row below.
     fn tree_heading(&self, block: &str, count: usize, kind: Section, cx: &mut Context<Self>) -> impl IntoElement {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
         let (chats, pinned) = (kind == Section::Chats, kind == Section::Pinned);
-        let searching = kind == Section::Sessions && self.code_search_shown(cx);
         let heading_id = if pinned { "pinned-heading" } else { "sessions-heading" };
-        let page = if kind == Section::Sessions { self.code_page() } else { None };
         let label = match kind {
-            Section::Sessions => page.as_deref().map_or_else(|| "Sessions".to_owned(), |p| crate::views::switch_label(p, "Sessions").0),
+            Section::Sessions => "Sessions".to_owned(),
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
             Section::Pinned => "Pinned".to_owned(),
         };
         let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"));
         let count = div().when(count > 0, |d| d.text_color(c("dim")).child(count.to_string()));
         let title = div().flex_1().min_w_0().truncate().child(label).into_any_element();
-        let leading = if searching {
-            div()
-                .id("sessions-search-field")
-                .flex_1()
-                .min_w_0()
-                .mr(z(4.0))
-                .font_weight(FontWeight::NORMAL)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(self.code_filter.clone())
-                .into_any_element()
-        } else {
-            title
-        };
         div()
             .id(heading_id)
             .h(z(SECTION_HEADER))
@@ -584,8 +545,8 @@ impl AppWindow {
             }))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
-            .child(leading)
-            .child(div().flex_none().flex().items_center().gap(z(2.0)).when_some(page, |d, page| d.child(self.views_button(page, cx))).when(kind == Section::Sessions, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
+            .child(title)
+            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
                 div()
                     .id("sessions-new")
                     .debug_selector(|| "sessions-new".to_owned())

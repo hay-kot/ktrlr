@@ -62,6 +62,16 @@
           "resizable": false,
           "children": [
             {
+              "id": "scope",
+              "type": "block",
+              "size": {
+                "px": 41
+              },
+              "content": {
+                "view": "scope"
+              }
+            },
+            {
               "id": "sidebar-lists",
               "type": "column",
               "divider": {

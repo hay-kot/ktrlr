@@ -437,11 +437,6 @@ impl TerminalTags {
     pub fn of(&self, address: &str) -> &[String] {
         self.by_address.get(address).map(Vec::as_slice).unwrap_or_default()
     }
-
-    /// Every tag a terminal carries, for completion.
-    pub fn all(&self) -> impl Iterator<Item = &String> {
-        self.by_address.values().flatten()
-    }
 }
 
 /// The machine and the address or id on it that a pin names for an app id: `box/t7` is `("box", "t7")`, `t7` is `("local", "t7")`.

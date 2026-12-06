@@ -1449,8 +1449,8 @@ when the feature is on again; only closing a tab removes it.
   `pages()[].view` is `{id, name, edited}` for a tab that came from one:
   `edited` when its query or board differs from the view's. Each Code and
   Tasks tab also has a switcher (`view.menu`): the button before the tasks
-  search, and the filter button in the Sessions heading, which shows the
-  view's name. A dot marks an edited tab. Its menu puts a view in the tab
+  search, and the bookmark button in the Code scope bar. A dot marks an
+  edited tab. Its menu puts a view in the tab
   (`view.apply {id?, view}`, no view: everything), saves an edited tab to its
   view or reverts it, and saves the tab as a new view.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
@@ -1467,8 +1467,9 @@ when the feature is on again; only closing a tab removes it.
   only the kinds that have its field: `repo:` passes chats and terminals,
   `status:` passes terminals, `tag:` narrows every kind. A project page is a
   Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
-  search instead, in the tasks grammar. The field at the top of the sessions
-  tree edits the shown tab's filter the way the tasks search box does: its
+  search instead, in the tasks grammar. The scope bar at the top of the
+  sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
+  shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does: its
   Filter button (with a count) ticks machines, repositories, tags, statuses
   and kinds into the text, keys and values complete as you type, and the X
   clears it. A filtered tab shows a filter mark, and

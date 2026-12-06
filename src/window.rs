@@ -763,7 +763,6 @@ pub struct AppWindow {
     code_filter: Entity<crate::ui::QueryField>,
     code_filter_events: Option<Subscription>,
     /// The person opened the Code tab's search from its icon or a key. A non-empty filter shows the field either way.
-    code_search_open: bool,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
     /// The Chats library holds the keyboard (read at the frame's start, like `session_tree_keys`).
@@ -935,7 +934,6 @@ impl AppWindow {
             pinned_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
-            code_search_open: false,
             session_tree_keys: false,
             chats_keys: false,
             pinned_keys: false,
@@ -9209,7 +9207,6 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
-        self.fold_left_code_search(window, cx);
         window.set_rem_size(px(settings::ui_font_size()));
         self.note_location(cx);
         // A terminal the person clicked into becomes the focused pane.
@@ -10783,16 +10780,16 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_search_folds_behind_its_icon() {
+    fn the_sessions_filter_lives_in_the_scope_bar() {
         in_own_process("sessions_search");
     }
 
-    /// hc-yjd9giq7: the search hides behind an icon; / opens it, Esc clears and then folds it.
+    /// t-rjx45255: the filter sits in the scope bar for good; / and Cmd+F give it the keyboard, Esc clears it and then leaves it.
     #[gpui::test]
     fn sessions_search(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         if !running_alone("sessions_search") { return; }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
@@ -10801,39 +10798,25 @@ mod tests {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
-            assert!(!this.code_search_shown(cx), "hidden by default");
             window.focus(&this.session_tree_focus, cx);
         });
         cx.simulate_keystrokes("/");
-        view.update_in(cx, |this, window, cx| {
-            assert!(this.code_search_shown(cx) && this.code_filter.read(cx).typing(window, cx), "/ opens the field with the keyboard in it");
-        });
+        view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "/ gives the field the keyboard"));
         cx.simulate_input("repo:a/app");
         view.update(cx, |this, cx| assert_eq!(this.code_filter.read(cx).text(cx), "repo:a/app"));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         view.update_in(cx, |this, window, cx| {
             assert_eq!(this.code_filter.read(cx).text(cx), "", "the first Esc clears the filter");
-            assert!(this.code_search_shown(cx) && this.code_filter.read(cx).typing(window, cx), "and keeps the field");
+            assert!(this.code_filter.read(cx).typing(window, cx), "and keeps the keyboard");
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        view.update_in(cx, |this, window, cx| {
-            assert!(!this.code_search_shown(cx), "Esc on an empty field folds it");
-            assert!(this.session_tree_focus.is_focused(window), "the keyboard goes back to the tree");
-            this.run_as("page.filter", json!({ "filter": "repo:a/app" }), false, window, cx);
-            assert!(this.code_search_shown(cx), "a filter keeps the field showing");
-            this.run_as("page.filter", json!({ "filter": "" }), false, window, cx);
-            assert!(!this.code_search_shown(cx));
-            window.focus(&this.session_tree_focus, cx);
+        view.update_in(cx, |this, window, _| {
+            assert!(this.session_tree_focus.is_focused(window), "Esc on an empty field gives the keyboard back to the tree");
         });
         cx.simulate_keystrokes("cmd-f");
-        view.update_in(cx, |this, window, cx| assert!(this.code_search_shown(cx) && this.code_filter.read(cx).typing(window, cx), "Cmd+F opens it too"));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        view.update_in(cx, |this, window, cx| window.focus(&this.session_tree_focus, cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-        view.update(cx, |this, cx| assert!(!this.code_search_shown(cx), "an empty field folds when the keyboard leaves"));
+        view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "Cmd+F gives it the keyboard too"));
     }
 
     #[test]
