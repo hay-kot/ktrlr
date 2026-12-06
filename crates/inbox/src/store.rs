@@ -662,20 +662,20 @@ impl InboxStore {
                 as usize)
         };
         for inbox in &migration.inboxes {
-            counts.memberships += count(
-                "SELECT COUNT(*) FROM memberships WHERE inbox = ?",
-                &inbox.from,
-            )?;
             counts.marks += count("SELECT COUNT(*) FROM marks WHERE inbox = ?", &inbox.from)?;
+        }
+        // A membership row usually moves both its inbox and its source, and counts once.
+        let sources: Vec<String> = migration.sheets.iter().map(|sheet| format!("{}/", sheet.sheet)).collect();
+        let mut rows = self.conn.prepare("SELECT inbox, source FROM memberships")?;
+        for row in rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+            let (inbox, source) = row?;
+            if migration.inboxes.iter().any(|moved| moved.from == inbox) || sources.iter().any(|prefix| source.starts_with(prefix.as_str())) {
+                counts.memberships += 1;
+            }
         }
         for sheet in &migration.sheets {
             let prefix = format!("{}/", sheet.sheet);
             let length = prefix.chars().count() as i64;
-            counts.memberships += self.conn.query_row(
-                "SELECT COUNT(*) FROM memberships WHERE substr(source, 1, ?) = ?",
-                params![length, prefix],
-                |row| row.get::<_, i64>(0),
-            )? as usize;
             counts.exec_items += self.conn.query_row("SELECT COUNT(*) FROM items WHERE key_kind = 'exec' AND substr(key_scope, 1, ?) = ?", params![length, prefix], |row| row.get::<_, i64>(0))? as usize;
             counts.kv_rows += count(
                 "SELECT COUNT(*) FROM node_kv WHERE workflow = ?",
@@ -1220,7 +1220,7 @@ mod tests {
         assert_eq!(
             store.count_migration(&migration).unwrap(),
             MigrationCounts {
-                memberships: 4,
+                memberships: 2,
                 marks: 1,
                 exec_items: 1,
                 kv_rows: 1
