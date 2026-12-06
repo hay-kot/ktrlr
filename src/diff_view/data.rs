@@ -189,7 +189,7 @@ impl From<ReviewState> for ViewedMarks {
 }
 
 /// The side of a diff a comment's line counts on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     #[default]
@@ -197,7 +197,7 @@ pub enum Side {
     Deletions,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommentKind {
     #[default]
@@ -256,9 +256,15 @@ pub struct Comment {
     pub end_line: u32,
     /// The rows as they read when the comment was written, as patch text.
     pub quote: String,
+    /// The `version` of the file's diff the comment was written against.
+    pub version: String,
     pub text: String,
     pub severity: Option<Severity>,
     pub status: CommentStatus,
+    /// The agent comment this one replies to.
+    pub parent: Option<String>,
+    /// The diff a person's comment was written in; an agent's comment is on its review's.
+    pub target: Option<Target>,
 }
 
 impl Comment {
@@ -270,20 +276,26 @@ impl Comment {
         (self.end_side.unwrap_or_default(), self.end_line)
     }
 
-    /// `L4`, `L4-6`, `old L4`, `file`: where the comment points.
+    /// `L4`, `L4-6`, `old L4`, `file`, `changes`: where the comment points.
     pub fn lines_label(&self) -> String {
-        if self.kind != CommentKind::Lines {
-            return "file".into();
+        match self.kind {
+            CommentKind::Lines => {}
+            CommentKind::File => return "file".into(),
+            CommentKind::Review => return "changes".into(),
         }
-        let old = |side: Side| if side == Side::Deletions { "old " } else { "" };
-        let (start, end) = (self.start(), self.end());
-        if start.0 != end.0 {
-            format!("{}L{} to {}L{}", old(start.0), start.1, old(end.0), end.1)
-        } else if start.1 == end.1 {
-            format!("{}L{}", old(start.0), start.1)
-        } else {
-            format!("{}L{}-{}", old(start.0), start.1, end.1)
-        }
+        span_label(self.start(), self.end())
+    }
+}
+
+/// `L4`, `L4-6`, `old L4`, `L4 to old L6`: a run of lines.
+pub fn span_label(start: (Side, u32), end: (Side, u32)) -> String {
+    let old = |side: Side| if side == Side::Deletions { "old " } else { "" };
+    if start.0 != end.0 {
+        format!("{}L{} to {}L{}", old(start.0), start.1, old(end.0), end.1)
+    } else if start.1 == end.1 {
+        format!("{}L{}", old(start.0), start.1)
+    } else {
+        format!("{}L{}-{}", old(start.0), start.1, end.1)
     }
 }
 
@@ -311,6 +323,8 @@ impl Review {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ReviewState {
+    /// The person's unsent comments.
+    pub draft: Option<Review>,
     pub open: Vec<Review>,
     pub viewed: Vec<Mark>,
     pub unseen: bool,
@@ -363,6 +377,128 @@ pub trait DiffSource: Send + Sync + 'static {
     fn dismiss(&self, session: &str, target: Dismiss) -> Result<ReviewState, String>;
     /// Records that the person looked at the session's reviews.
     fn seen(&self, session: &str) -> Result<ReviewState, String>;
+    /// Writes a person's comment, reply or edit into the session's draft (`review.comment`). `target` is the diff its lines count in.
+    fn comment(&self, session: &str, target: &Target, write: CommentWrite) -> Result<ReviewState, String>;
+    /// Deletes one unsent comment of the draft (`review.uncomment`).
+    fn uncomment(&self, session: &str, comment: &str) -> Result<ReviewState, String>;
+    /// Types the draft and the open agent comments into an agent (`review.send`).
+    fn send(&self, session: &str, request: SendRequest) -> Result<Sent, SendError>;
+    /// What the session's agent and the other places a review can go to are doing now.
+    fn send_targets(&self, session: &str) -> SendTargets;
+}
+
+/// What `review.comment` writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommentWrite {
+    New { kind: CommentKind, path: Option<String>, start: Option<(Side, u32)>, end: Option<(Side, u32)>, version: Option<String>, text: String },
+    /// A reply to an open agent comment.
+    Reply { parent: String, text: String },
+    /// New text for a draft comment.
+    Edit { id: String, text: String },
+}
+
+impl CommentWrite {
+    fn params(&self, session: &str, target: &Target) -> Value {
+        match self {
+            CommentWrite::New { kind, path, start, end, version, text } => {
+                let mut params = target.params(session);
+                params["kind"] = json!(kind);
+                params["text"] = json!(text);
+                if let Some(path) = path {
+                    params["path"] = json!(path);
+                }
+                if let Some((side, line)) = start {
+                    (params["start_side"], params["start_line"]) = (json!(side), json!(line));
+                }
+                if let Some((side, line)) = end {
+                    (params["end_side"], params["end_line"]) = (json!(side), json!(line));
+                }
+                if let Some(version) = version {
+                    params["version"] = json!(version);
+                }
+                params
+            }
+            CommentWrite::Reply { parent, text } => json!({ "session": session, "parent": parent, "text": text }),
+            CommentWrite::Edit { id, text } => json!({ "session": session, "id": id, "text": text }),
+        }
+    }
+}
+
+/// Where a send goes besides the session's own agent: `to` names another session (a chat), `terminal` another terminal of this one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SendRequest {
+    pub note: Option<String>,
+    pub to: Option<String>,
+    pub terminal: Option<String>,
+}
+
+impl SendRequest {
+    fn params(&self, session: &str) -> Value {
+        let mut params = json!({ "session": session });
+        for (key, value) in [("note", &self.note), ("to", &self.to), ("terminal", &self.terminal)] {
+            if let Some(value) = value.as_ref().filter(|v| !v.trim().is_empty()) {
+                params[key] = json!(value);
+            }
+        }
+        params
+    }
+}
+
+/// `review.send`'s answer.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Sent {
+    /// The terminal the text went to.
+    pub address: String,
+    /// The pieces of feedback the text held.
+    pub sent: u32,
+    pub text: String,
+}
+
+/// A send that failed. `text` is the formatted feedback when the daemon could not type it, so the person can copy it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SendError {
+    pub message: String,
+    pub text: Option<String>,
+}
+
+impl From<String> for SendError {
+    fn from(message: String) -> Self {
+        SendError { message, text: None }
+    }
+}
+
+/// One other place a review can go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendTarget {
+    pub label: String,
+    /// Set for another session on the same machine, such as a chat.
+    pub to: Option<String>,
+    /// Set for another terminal of this session.
+    pub terminal: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SendTargets {
+    /// The session's agent waits on a prompt: an Enter typed now would answer it.
+    pub blocked: bool,
+    pub others: Vec<SendTarget>,
+}
+
+impl SendTargets {
+    /// Reads them from the session rows the app holds: the other agent terminals of this session, then the chats on its machine.
+    pub fn of(session: &str, rows: &std::collections::BTreeMap<String, Value>) -> SendTargets {
+        let Some(row) = rows.get(session) else { return SendTargets::default() };
+        let machine = row["machine"].as_str().unwrap_or("local");
+        let agents: Vec<&Value> = row["terminals"].as_array().map_or_else(Vec::new, |t| t.iter().filter(|t| t["role"] == "agent").collect());
+        let blocked = agents.first().is_some_and(|t| t["status"] == "blocked");
+        let terminals = agents.iter().skip(1).filter_map(|t| t["name"].as_str()).map(|name| SendTarget { label: name.to_owned(), to: None, terminal: Some(name.to_owned()) });
+        let chats = rows
+            .iter()
+            .filter(|(id, other)| id.as_str() != session && other["kind"] == "chat" && other["machine"].as_str().unwrap_or("local") == machine && other["state"] == "active")
+            .map(|(id, other)| SendTarget { label: other["name"].as_str().unwrap_or(id).to_owned(), to: Some(id.clone()), terminal: None });
+        SendTargets { blocked, others: terminals.chain(chats).collect() }
+    }
 }
 
 /// What `review.dismiss` takes: exactly one id.
@@ -386,6 +522,11 @@ pub struct DaemonSource;
 fn read<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, String> {
     let reply = crate::daemon::call(method, params).map_err(|e| e.message)?;
     serde_json::from_value(reply).map_err(|e| format!("{method} answered something unreadable: {e}"))
+}
+
+/// The formatted feedback a refused send carries in its error, so the person can still copy it.
+fn error_text(error: &ktrlr_proto::RpcError) -> Option<String> {
+    error.data.detail.as_ref()?["text"].as_str().map(str::to_owned)
 }
 
 impl DiffSource for DaemonSource {
@@ -440,6 +581,23 @@ impl DiffSource for DaemonSource {
     fn seen(&self, session: &str) -> Result<ReviewState, String> {
         read("review.seen", json!({ "session": session }))
     }
+
+    fn comment(&self, session: &str, target: &Target, write: CommentWrite) -> Result<ReviewState, String> {
+        read("review.comment", write.params(session, target))
+    }
+
+    fn uncomment(&self, session: &str, comment: &str) -> Result<ReviewState, String> {
+        read("review.uncomment", json!({ "session": session, "comment": comment }))
+    }
+
+    fn send(&self, session: &str, request: SendRequest) -> Result<Sent, SendError> {
+        let reply = crate::daemon::call("review.send", request.params(session)).map_err(|e| SendError { text: error_text(&e), message: e.message })?;
+        serde_json::from_value(reply).map_err(|e| SendError::from(format!("review.send answered something unreadable: {e}")))
+    }
+
+    fn send_targets(&self, session: &str) -> SendTargets {
+        crate::daemon::with_sessions(|s| SendTargets::of(session, &s.items))
+    }
 }
 
 /// A window test's source: there is no daemon to ask.
@@ -480,6 +638,22 @@ impl DiffSource for NoDaemon {
 
     fn seen(&self, _: &str) -> Result<ReviewState, String> {
         Err("no daemon in tests".into())
+    }
+
+    fn comment(&self, _: &str, _: &Target, _: CommentWrite) -> Result<ReviewState, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn uncomment(&self, _: &str, _: &str) -> Result<ReviewState, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn send(&self, _: &str, _: SendRequest) -> Result<Sent, SendError> {
+        Err("no daemon in tests".to_owned().into())
+    }
+
+    fn send_targets(&self, _: &str) -> SendTargets {
+        SendTargets::default()
     }
 }
 
@@ -525,6 +699,52 @@ mod tests {
         assert_eq!(span_quote(&rows, (Side::Deletions, 2), (Side::Additions, 2)).as_deref(), Some("-x\n+b"));
         assert_eq!(span_quote(&rows, (Side::Additions, 3), (Side::Additions, 2)), None);
         assert_eq!(span_quote(&rows, (Side::Additions, 9), (Side::Additions, 9)), None);
+    }
+
+    #[test]
+    fn a_draft_with_its_replies_parses_and_the_writes_flatten_beside_the_target() {
+        let state: ReviewState = serde_json::from_value(json!({
+            "machine": "local", "session": "s-1", "unseen": false, "viewed": [], "open": [],
+            "draft": { "id": "rv-d", "status": "draft", "comments": [
+                { "id": "rc-1", "review": "rv-d", "kind": "lines", "path": "a.rs", "start_side": "deletions", "start_line": 2, "end_side": "deletions", "end_line": 4, "quote": "-x", "version": "v9", "text": "mine", "status": "open", "target": { "base": "commit", "commit": "abc" } },
+                { "id": "rc-2", "review": "rv-d", "parent": "rc-9", "kind": "review", "start_line": 0, "end_line": 0, "quote": "", "version": "", "text": "reply", "status": "open" }
+            ] }
+        }))
+        .unwrap();
+        let comments = &state.draft.as_ref().unwrap().comments;
+        assert_eq!((comments[0].version.as_str(), comments[0].lines_label()), ("v9", "old L2-4".to_owned()));
+        assert_eq!(comments[0].target, Some(Target { base: Base::Commit, against: None, commit: Some("abc".into()) }));
+        assert_eq!((comments[1].parent.as_deref(), comments[1].lines_label(), comments[1].target.clone()), (Some("rc-9"), "changes".to_owned(), None));
+
+        let target = Target { base: Base::Staged, ..Target::default() };
+        let lines = CommentWrite::New { kind: CommentKind::Lines, path: Some("a.rs".into()), start: Some((Side::Deletions, 2)), end: Some((Side::Additions, 4)), version: Some("v9".into()), text: "t".into() };
+        assert_eq!(lines.params("s-1", &target), json!({ "session": "s-1", "base": "staged", "kind": "lines", "path": "a.rs", "start_side": "deletions", "start_line": 2, "end_side": "additions", "end_line": 4, "version": "v9", "text": "t" }));
+        let review = CommentWrite::New { kind: CommentKind::Review, path: None, start: None, end: None, version: None, text: "t".into() };
+        assert_eq!(review.params("s-1", &Target::default()), json!({ "session": "s-1", "base": "branch", "kind": "review", "text": "t" }));
+        assert_eq!(CommentWrite::Reply { parent: "rc-9".into(), text: "t".into() }.params("s-1", &target), json!({ "session": "s-1", "parent": "rc-9", "text": "t" }), "a reply takes its place from the comment, not a target");
+        assert_eq!(CommentWrite::Edit { id: "rc-1".into(), text: "t".into() }.params("s-1", &target), json!({ "session": "s-1", "id": "rc-1", "text": "t" }));
+        let send = SendRequest { note: Some("n".into()), to: Some(" ".into()), terminal: Some("codex".into()) };
+        assert_eq!(send.params("s-1"), json!({ "session": "s-1", "note": "n", "terminal": "codex" }), "an empty place is left out");
+    }
+
+    #[test]
+    fn the_places_a_review_can_go_come_from_the_session_rows() {
+        let rows: std::collections::BTreeMap<String, Value> = [
+            ("s-1", json!({ "kind": "code", "machine": "local", "state": "active", "terminals": [
+                { "name": "claude", "role": "agent", "status": "blocked" }, { "name": "codex", "role": "agent", "status": "idle" }, { "name": "shell", "role": "shell", "status": null } ] })),
+            ("s-2", json!({ "kind": "chat", "machine": "local", "state": "active", "name": "notes" })),
+            ("s-3", json!({ "kind": "chat", "machine": "local", "state": "stopped", "name": "asleep" })),
+            ("s-4", json!({ "kind": "code", "machine": "local", "state": "active", "name": "other code" })),
+            ("box/s-5", json!({ "kind": "chat", "machine": "box", "state": "active", "name": "elsewhere" })),
+        ]
+        .into_iter()
+        .map(|(id, row)| (id.to_owned(), row))
+        .collect();
+        let targets = SendTargets::of("s-1", &rows);
+        assert!(targets.blocked, "the agent terminal's status is the session's blocked");
+        let places: Vec<(&str, Option<&str>, Option<&str>)> = targets.others.iter().map(|t| (t.label.as_str(), t.to.as_deref(), t.terminal.as_deref())).collect();
+        assert_eq!(places, [("codex", None, Some("codex")), ("notes", Some("s-2"), None)], "another agent terminal and the active chats of the same machine");
+        assert_eq!(SendTargets::of("s-9", &rows), SendTargets::default());
     }
 
     #[test]

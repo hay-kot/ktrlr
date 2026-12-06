@@ -43,6 +43,10 @@ pub enum Icon {
     Expand,
     Collapse,
     Alert,
+    User,
+    Pencil,
+    Trash,
+    Send,
 }
 
 const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -72,6 +76,10 @@ fn body(icon: Icon) -> &'static str {
         Icon::Expand => r#"<path d="M6 2.5H3.5a1 1 0 0 0-1 1V6M10 2.5h2.5a1 1 0 0 1 1 1V6M6 13.5H3.5a1 1 0 0 1-1-1V10M10 13.5h2.5a1 1 0 0 0 1-1V10"/>"#,
         Icon::Collapse => r#"<path d="M2.5 6H5a1 1 0 0 0 1-1V2.5M13.5 6H11a1 1 0 0 1-1-1V2.5M2.5 10H5a1 1 0 0 1 1 1v2.5M13.5 10H11a1 1 0 0 0-1 1v2.5"/>"#,
         Icon::Alert => r#"<path d="M8 2.5 14 13H2Z"/><path d="M8 6.5v3.2M8 11.6v.01" stroke-width="1.6"/>"#,
+        Icon::User => r#"<circle cx="8" cy="5.5" r="2.7"/><path d="M2.8 13.5c.6-2.6 2.6-4 5.2-4s4.6 1.4 5.2 4"/>"#,
+        Icon::Pencil => r#"<path d="M10.8 2.7a1.6 1.6 0 0 1 2.5 2.5L5.2 13.3 2 14l.7-3.2Z"/><path d="M9.5 4l2.5 2.5"/>"#,
+        Icon::Trash => r#"<path d="M2.8 4.5h10.4M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4.2 4.5l.6 8.3a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.3M6.8 7v4M9.2 7v4"/>"#,
+        Icon::Send => r#"<path d="M14 2 7.2 8.8M14 2l-4.4 12-2.4-5.2L2 6.4Z"/>"#,
         Icon::GitBranch => r#"<path d="M4 2v8"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><path d="M12 6a6 6 0 0 1-6 6"/>"#,
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
         Icon::Code => r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#,
@@ -87,7 +95,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 35] = [
+const ALL: [Icon; 39] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -123,6 +131,10 @@ const ALL: [Icon; 35] = [
     Icon::Expand,
     Icon::Collapse,
     Icon::Alert,
+    Icon::User,
+    Icon::Pencil,
+    Icon::Trash,
+    Icon::Send,
 ];
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.

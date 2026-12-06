@@ -197,6 +197,9 @@ comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl 
 list --repo owner/repo` read them. The diff pane shows them: the Overview above the files, and each
 comment as a card under its rows in the Branch comparison. `diff.walk` steps through the comments
 (`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`) and `diff.overview` goes to the top.
+The person's own comments are the session's draft: `diff.comment {path, line, end_line?, side?, text?}` (or `kind: file|review`),
+`diff.note {path?, text?}` and `diff.reply {comment?, text?}` open a comment box (or save at once with `text`), and
+`diff.send {note?, to?, terminal?}` types the draft and the open agent comments into the agent. `app.copy {text}` copies text.
 A session with a review the person has not seen has a dot on its row.
 
 A recycle or delete a person confirms takes the session out of the tree at once,

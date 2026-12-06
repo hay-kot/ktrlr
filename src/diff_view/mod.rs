@@ -10,11 +10,12 @@ pub mod search;
 pub mod stream;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState, TextareaState};
 use gpui_base::{TextView, TextViewState};
 use serde_json::{Value, json};
 
@@ -22,7 +23,7 @@ use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
 use crate::ui::{self, Icon, shell};
 use card::CardHead;
-use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, DiffSource, Dismiss, FileDiff, ReviewState, RowKind, Severity, Target, ViewedMarks};
+use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side, Target, ViewedMarks};
 use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
 
 pub const VIEW: &str = "diff";
@@ -34,6 +35,8 @@ const HEADER: f32 = 32.0;
 pub enum DiffEvent {
     /// Keep this view state in the pane's props (`target`, `split`), so the tab reopens with it.
     Keep(&'static str, Value),
+    /// A toast to show over the window: its notification, as a mod's `notify` takes it.
+    Toast(Value),
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -46,6 +49,70 @@ struct CardInfo {
     agent: String,
     /// The rows it points at no longer read as the agent quoted them, or left the diff.
     outdated: bool,
+}
+
+/// What an open comment box is for.
+#[derive(Clone, Debug, PartialEq)]
+enum Purpose {
+    /// New comment on rows of one side of a file; `version` is the file diff the person read.
+    Lines { path: String, side: Side, start: u32, end: u32, version: String },
+    File { path: String, version: String },
+    /// A comment on the changes as a whole, in the Overview.
+    Review,
+    /// A reply to an open agent comment.
+    Reply { parent: String },
+    /// New text for a draft comment.
+    Edit { id: String },
+}
+
+impl Purpose {
+    fn name(&self) -> &'static str {
+        match self {
+            Purpose::Lines { .. } => "lines",
+            Purpose::File { .. } => "file",
+            Purpose::Review => "review",
+            Purpose::Reply { .. } => "reply",
+            Purpose::Edit { .. } => "edit",
+        }
+    }
+}
+
+/// The one comment box that is open.
+struct Composer {
+    purpose: Purpose,
+    input: Entity<TextareaState>,
+    /// Why the last save failed.
+    error: Option<String>,
+    busy: bool,
+    _submit: Subscription,
+}
+
+/// Rows a person drags over: one side of one file, between two lines.
+#[derive(Clone, Debug, PartialEq)]
+struct Selection {
+    path: String,
+    side: Side,
+    anchor: u32,
+    head: u32,
+    /// The button is still down.
+    dragging: bool,
+}
+
+impl Selection {
+    fn span(&self) -> (u32, u32) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    fn covers(&self, path: &str, coord: (Side, u32)) -> bool {
+        let (from, to) = self.span();
+        self.path == path && coord.0 == self.side && (from..=to).contains(&coord.1)
+    }
+}
+
+/// The note box of Send with a note.
+struct NoteBox {
+    input: Entity<TextareaState>,
+    _submit: Subscription,
 }
 
 pub struct DiffView {
@@ -106,6 +173,18 @@ pub struct DiffView {
     cards: Vec<CardInfo>,
     /// The Markdown of review summaries (`rv:<id>`) and comments (their id).
     markdown: HashMap<String, Entity<TextViewState>>,
+    /// The person's draft comments, replies included, in the draft's order.
+    drafts: Vec<Comment>,
+    /// The drafts the Overview lists: those that are not drawn in place or under an agent card.
+    unplaced: Vec<usize>,
+    composer: Option<Composer>,
+    selection: Option<Selection>,
+    sending: bool,
+    /// How many comments the last send typed into the agent.
+    last_sent: Option<u32>,
+    send_menu: bool,
+    note: Option<NoteBox>,
+    anchors: ui::Anchors,
     /// The card the walk is on, by its place in `cards`.
     walk: Option<usize>,
     /// The walk's card is not in the stream yet (its file is still being read): scroll to it when it is.
@@ -236,6 +315,10 @@ impl DiffView {
                     cx.stop_propagation();
                     return;
                 }
+                if event.keystroke.key == "escape" && this.update(cx, |v, cx| v.escape_typing(window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 for picker in pickers {
                     if picker.read(cx).has_focus(window, cx) && picker.update(cx, |s, cx| s.handle_key(&event.keystroke, window, cx)) {
                         cx.stop_propagation();
@@ -282,6 +365,15 @@ impl DiffView {
             review_error: None,
             cards: Vec::new(),
             markdown: HashMap::new(),
+            drafts: Vec::new(),
+            unplaced: Vec::new(),
+            composer: None,
+            selection: None,
+            sending: false,
+            last_sent: None,
+            send_menu: false,
+            note: None,
+            anchors: ui::Anchors::default(),
             walk: None,
             walk_pending: false,
             base_picker,
@@ -624,8 +716,14 @@ impl DiffView {
         let order = stream::file_order(self.files(), self.tree, &self.hidden());
         let (cards, placed) = self.arrange_cards(&order);
         self.cards = cards;
+        self.drafts = self.reviews.as_ref().and_then(|r| r.draft.as_ref()).map(|d| d.comments.clone()).unwrap_or_default();
+        let (draft_places, unplaced) = self.arrange_drafts(&order);
+        self.unplaced = unplaced;
         self.sync_markdown(cx);
-        let extras = Extras { overview: self.reviews.as_ref().map_or(0, |r| r.open.len()), cards: placed };
+        // The Overview is where a draft that has no place in the stream is listed, and where a comment on the changes is written.
+        let wants_overview = !self.drafts.is_empty() || matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Review));
+        let overview = self.reviews.as_ref().map_or(0, |r| r.open.len()).max(usize::from(wants_overview));
+        let extras = Extras { overview, cards: placed, drafts: draft_places, composer: self.composer_place() };
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
         let items = stream::items_with(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split, &extras);
@@ -671,27 +769,75 @@ impl DiffView {
         let mut cards = Vec::new();
         let mut placed = Vec::new();
         for (file, review, comment) in found {
-            let rows: Option<Vec<&data::Row>> = self.loaded.get(&files[file].path).filter(|d| d.state == "text").map(|d| d.hunks.iter().flat_map(|h| h.rows.iter()).collect());
-            let (at, outdated) = match (comment.kind, &rows) {
-                (CommentKind::File, _) => (Some(At::Header), false),
-                (_, None) => (None, false),
-                (_, Some(rows)) => {
-                    let (side, line) = comment.end();
-                    let fresh = data::span_quote(rows, comment.start(), comment.end()).is_some_and(|quote| quote == comment.quote);
-                    let anchored = rows.iter().any(|row| match side {
-                        data::Side::Additions => row.new_line == line,
-                        data::Side::Deletions => row.old_line == line,
-                    });
-                    (Some(if anchored { At::Line(side, line) } else { At::Header }), !fresh)
-                }
-            };
-            if let Some(at) = at {
+            let spot = self.place(file, comment);
+            if let Some((at, _)) = spot {
                 placed.push(Placed { file, at, card: cards.len() });
             }
             let author = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
-            cards.push(CardInfo { comment: comment.clone(), author, agent: review.agent.clone(), outdated });
+            cards.push(CardInfo { comment: comment.clone(), author, agent: review.agent.clone(), outdated: spot.is_some_and(|(_, outdated)| outdated) });
         }
         (cards, placed)
+    }
+
+    /// Where a comment of `file` is drawn, and whether its rows read differently now. None while the file's rows are not read.
+    fn place(&self, file: usize, comment: &Comment) -> Option<(At, bool)> {
+        let path = &self.files().get(file)?.path;
+        let rows: Option<Vec<&Row>> = self.loaded.get(path).filter(|d| d.state == "text").map(|d| d.hunks.iter().flat_map(|h| h.rows.iter()).collect());
+        match (comment.kind, &rows) {
+            (CommentKind::File, _) => Some((At::Header, false)),
+            (_, None) => None,
+            (_, Some(rows)) => {
+                let (side, line) = comment.end();
+                let fresh = data::span_quote(rows, comment.start(), comment.end()).is_some_and(|quote| quote == comment.quote);
+                let anchored = rows.iter().any(|row| match side {
+                    Side::Additions => row.new_line == line,
+                    Side::Deletions => row.old_line == line,
+                });
+                Some((if anchored { At::Line(side, line) } else { At::Header }, !fresh))
+            }
+        }
+    }
+
+    /// The comparison a new comment's lines count in: what the daemon read, else what the pane asked for.
+    fn current_target(&self) -> Target {
+        self.changes.as_ref().map_or_else(|| self.target.clone(), |c| c.resolved.clone())
+    }
+
+    /// Where each draft comment is drawn in the stream, and which ones the Overview lists instead. A reply sits under its agent comment's card. Another comparison's comments are listed, since their lines are not these rows.
+    fn arrange_drafts(&self, order: &[usize]) -> (Vec<Placed>, Vec<usize>) {
+        let files = self.files();
+        let here = self.current_target();
+        let mut placed = Vec::new();
+        let mut unplaced = Vec::new();
+        for (ix, comment) in self.drafts.iter().enumerate() {
+            if let Some(parent) = &comment.parent {
+                if !self.cards.iter().any(|c| &c.comment.id == parent) {
+                    unplaced.push(ix);
+                }
+                continue;
+            }
+            let file = (comment.kind != CommentKind::Review && comment.target.as_ref() == Some(&here)).then(|| files.iter().position(|f| Some(&f.path) == comment.path.as_ref())).flatten().filter(|f| order.contains(f));
+            match file {
+                None => unplaced.push(ix),
+                Some(file) => match self.place(file, comment) {
+                    Some((at, _)) => placed.push(Placed { file, at, card: ix }),
+                    // Its file is still being read: it is drawn when it is.
+                    None if !self.loaded.contains_key(&files[file].path) => {}
+                    None => unplaced.push(ix),
+                },
+            }
+        }
+        (placed, unplaced)
+    }
+
+    /// Where the open comment box of a new lines or file comment is drawn.
+    fn composer_place(&self) -> Option<(usize, At)> {
+        let files = self.files();
+        match &self.composer.as_ref()?.purpose {
+            Purpose::Lines { path, side, end, .. } => Some((files.iter().position(|f| &f.path == path)?, At::Line(*side, *end))),
+            Purpose::File { path, .. } => Some((files.iter().position(|f| &f.path == path)?, At::Header)),
+            _ => None,
+        }
     }
 
     /// Keeps a Markdown state for each summary and comment on screen and drops the ones that left.
@@ -978,7 +1124,7 @@ impl DiffView {
                     this.apply_state(state, cx);
                 }
                 Err(e) => {
-                    this.review_error = Some(e);
+                    this.review_error = Some(format!("Couldn't dismiss: {e}"));
                     this.read_reviews(cx);
                     cx.notify();
                 }
@@ -1065,6 +1211,399 @@ impl DiffView {
         }
     }
 
+    // Comments: a person's own, and sending the review.
+
+    fn comment_input(&self, placeholder: &'static str, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        let text = text.to_owned();
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).auto_grow(2, 10));
+        input.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.focus(window, cx);
+        });
+        input
+    }
+
+    /// Opens the one comment box, with `text` in it, and closes the one that was open.
+    fn open_composer(&mut self, purpose: Purpose, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match &purpose {
+            Purpose::Reply { .. } => "Reply with context for the agent",
+            Purpose::Review => "Comment on the changes",
+            _ => "Leave a comment",
+        };
+        let input = self.comment_input(placeholder, text, window, cx);
+        let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
+                this.save_composer(window, cx);
+            }
+        });
+        let review = purpose == Purpose::Review;
+        self.composer = Some(Composer { purpose, input, error: None, busy: false, _submit: submit });
+        self.rebuild(cx);
+        if review {
+            self.show_overview(cx);
+        }
+    }
+
+    fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer = None;
+        self.selection = None;
+        self.rebuild(cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// Esc in a comment box, the note box or the Send menu closes it. Answers whether one was open.
+    fn escape_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.note.is_some() {
+            self.close_note(window, cx);
+            return true;
+        }
+        if self.send_menu {
+            self.send_menu = false;
+            cx.notify();
+            return true;
+        }
+        if self.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window)) {
+            self.close_composer(window, cx);
+            return true;
+        }
+        false
+    }
+
+    /// A comment box or the note box has the keyboard: the diff's own keys must leave the letters to it.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window)) || self.note.as_ref().is_some_and(|n| n.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Saves the open comment box: a new comment, a reply or an edit. The box stays, with the reason, when the daemon refuses.
+    fn save_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.current_target();
+        let Some(composer) = self.composer.as_mut().filter(|c| !c.busy) else { return };
+        let text = composer.input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            composer.error = Some("Write a comment first.".into());
+            cx.notify();
+            return;
+        }
+        let new = |kind, path, span: Option<((Side, u32), (Side, u32))>, version| CommentWrite::New { kind, path, start: span.map(|s| s.0), end: span.map(|s| s.1), version, text: text.clone() };
+        let write = match composer.purpose.clone() {
+            Purpose::Lines { path, side, start, end, version } => new(CommentKind::Lines, Some(path), Some(((side, start), (side, end))), Some(version)),
+            Purpose::File { path, version } => new(CommentKind::File, Some(path), None, Some(version)),
+            Purpose::Review => new(CommentKind::Review, None, None, None),
+            Purpose::Reply { parent } => CommentWrite::Reply { parent, text },
+            Purpose::Edit { id } => CommentWrite::Edit { id, text },
+        };
+        composer.error = None;
+        composer.busy = true;
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.comment(&session, &target, write) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                // Another box opened meanwhile is not the one that was saved.
+                if !this.composer.as_ref().is_some_and(|c| c.busy) {
+                    return;
+                }
+                match result {
+                    Ok(state) => {
+                        this.close_composer(window, cx);
+                        this.review_error = None;
+                        this.apply_state(state, cx);
+                    }
+                    Err(e) => {
+                        if let Some(composer) = this.composer.as_mut() {
+                            composer.busy = false;
+                            composer.error = Some(e);
+                        }
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_draft(&mut self, id: String, cx: &mut Context<Self>) {
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.uncomment(&session, &id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(state) => {
+                    this.review_error = None;
+                    this.apply_state(state, cx);
+                }
+                Err(e) => {
+                    this.review_error = Some(format!("Couldn't delete the comment: {e}"));
+                    this.read_reviews(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn edit_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let text = self.drafts.iter().find(|c| c.id == id).map(|c| c.text.clone()).ok_or_else(|| format!("no draft comment {id}"))?;
+        self.open_composer(Purpose::Edit { id: id.to_owned() }, &text, window, cx);
+        Ok(())
+    }
+
+    /// Opens a reply box under an open agent comment.
+    fn reply_to(&mut self, parent: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.cards.iter().any(|c| c.comment.id == parent) && !self.reviews.iter().flat_map(|r| &r.open).any(|r| r.open_comments().any(|c| c.id == parent)) {
+            return Err(format!("no open agent comment {parent}"));
+        }
+        self.open_composer(Purpose::Reply { parent: parent.to_owned() }, "", window, cx);
+        Ok(())
+    }
+
+    fn has_row(&self, path: &str, (side, line): (Side, u32)) -> bool {
+        self.loaded.get(path).is_some_and(|d| {
+            d.hunks.iter().flat_map(|h| &h.rows).any(|row| {
+                line > 0
+                    && match side {
+                        Side::Additions => row.new_line == line,
+                        Side::Deletions => row.old_line == line,
+                    }
+            })
+        })
+    }
+
+    /// Opens a box for a new comment on lines `start` to `end` of one side of a file the person has read.
+    fn open_lines(&mut self, path: &str, side: Side, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let version = self.loaded.get(path).filter(|d| d.state == "text" && !d.version.is_empty()).map(|d| d.version.clone()).ok_or_else(|| format!("{path} is not read yet"))?;
+        let (start, end) = (start.min(end), start.max(end));
+        self.selection = Some(Selection { path: path.to_owned(), side, anchor: start, head: end, dragging: false });
+        self.open_composer(Purpose::Lines { path: path.to_owned(), side, start, end, version }, "", window, cx);
+        Ok(())
+    }
+
+    fn open_file_note(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let version = self.loaded.get(path).filter(|d| !d.version.is_empty()).map(|d| d.version.clone()).ok_or_else(|| format!("{path} is not read yet"))?;
+        self.open_composer(Purpose::File { path: path.to_owned(), version }, "", window, cx);
+        Ok(())
+    }
+
+    /// The row the keys comment on: the first row at or under the top of the stream, or under the file the keys last went to.
+    fn cursor_row(&self) -> Option<(String, Side, u32)> {
+        let top = self.list.logical_scroll_top().item_ix;
+        let start = match self.cursor.filter(|&f| f < self.files().len()) {
+            Some(file) => self.items.iter().position(|i| *i == Item::Header(file)).unwrap_or(top),
+            None => top,
+        };
+        self.items.iter().skip(start).find_map(|item| {
+            let (file, hunk, row) = match *item {
+                Item::Row(f, h, r) => (f, h, r),
+                Item::Pair(f, h, old, new) => (f, h, new.or(old)?),
+                _ => return None,
+            };
+            let path = self.path_of(file)?;
+            let (side, line) = row_coord(self.loaded.get(path)?.hunks.get(hunk)?.rows.get(row)?);
+            Some((path.to_owned(), side, line))
+        })
+    }
+
+    /// `diff.comment`: a lines comment on the selection, else on `path` and `line` (`end_line`, `side`), else on the row the keys are at. `kind: review` comments on the changes as a whole.
+    fn comment_here(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        match args["kind"].as_str() {
+            None | Some("lines") => {}
+            Some("review") => {
+                self.open_composer(Purpose::Review, "", window, cx);
+                return self.submit_text(args, window, cx);
+            }
+            Some("file") => return self.note_here(args, window, cx),
+            Some(other) => return Err(format!("diff.comment kind is lines, file or review, not {other:?}")),
+        }
+        let side = match args["side"].as_str() {
+            Some("deletions") => Side::Deletions,
+            Some("additions") | None => Side::Additions,
+            Some(other) => return Err(format!("diff.comment side is additions or deletions, not {other:?}")),
+        };
+        let line = |key: &str| args[key].as_u64().map(|n| n as u32);
+        let (path, side, start, end) = match (args["path"].as_str(), line("line")) {
+            (Some(path), Some(start)) => (path.to_owned(), side, start, line("end_line").unwrap_or(start)),
+            (Some(_), None) | (None, Some(_)) => return Err("diff.comment takes path and line together".into()),
+            (None, None) => match self.selection.clone().filter(|s| !s.dragging) {
+                Some(sel) => (sel.path.clone(), sel.side, sel.span().0, sel.span().1),
+                None => {
+                    let (path, side, line) = self.cursor_row().ok_or("no row to comment on: the diff has no rows in view")?;
+                    (path, side, line, line)
+                }
+            },
+        };
+        for line in [start, end] {
+            if !self.has_row(&path, (side, line)) {
+                return Err(format!("{path} has no row at {} line {line} in this diff", if side == Side::Deletions { "old" } else { "new" }));
+            }
+        }
+        self.open_lines(&path, side, start, end, window, cx)?;
+        self.submit_text(args, window, cx)
+    }
+
+    /// `diff.note`: a comment on the file the keys are at, or on `path`.
+    fn note_here(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let path = match args["path"].as_str() {
+            Some(path) => path.to_owned(),
+            // Under the Overview no file is at the top yet: the first one is.
+            None => self.key_file().or_else(|| stream::file_order(self.files(), self.tree, &self.hidden()).first().copied()).and_then(|f| self.path_of(f)).map(str::to_owned).ok_or("the diff has no files")?,
+        };
+        self.open_file_note(&path, window, cx)?;
+        self.submit_text(args, window, cx)
+    }
+
+    /// A script that gives `text` saves the comment at once instead of leaving the box open.
+    fn submit_text(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if let (Some(text), Some(composer)) = (args["text"].as_str(), self.composer.as_ref()) {
+            composer.input.update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
+            self.save_composer(window, cx);
+        }
+        Ok(())
+    }
+
+    /// The button went down on a line number: a selection starts there.
+    fn drag_start(&mut self, path: &str, coord: (Side, u32), cx: &mut Context<Self>) {
+        if self.composer.as_ref().is_some_and(|c| !c.input.read(cx).value().trim().is_empty()) {
+            return;
+        }
+        self.selection = Some(Selection { path: path.to_owned(), side: coord.0, anchor: coord.1, head: coord.1, dragging: true });
+        cx.notify();
+    }
+
+    fn drag_over(&mut self, path: &str, coord: (Side, u32), cx: &mut Context<Self>) {
+        if let Some(sel) = self.selection.as_mut().filter(|s| s.dragging && s.path == path && s.side == coord.0 && s.head != coord.1) {
+            sel.head = coord.1;
+            cx.notify();
+        }
+    }
+
+    /// The button went up: the rows dragged over get a comment box under the last one.
+    fn drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sel) = self.selection.as_mut().filter(|s| s.dragging) else { return };
+        sel.dragging = false;
+        let (path, side, (from, to)) = (sel.path.clone(), sel.side, sel.span());
+        if let Err(e) = self.open_lines(&path, side, from, to, window, cx) {
+            self.selection = None;
+            self.review_error = Some(format!("Couldn't start a comment: {e}"));
+            cx.notify();
+        }
+    }
+
+    /// What Send would type: the draft's comments and the agent comments still open.
+    fn send_count(&self) -> usize {
+        self.drafts.len() + self.reviews.as_ref().map_or(0, |r| r.open.iter().map(|review| review.open_comments().count()).sum())
+    }
+
+    /// Why Send cannot go to the agent now.
+    fn send_blocker(&self, targets: &data::SendTargets) -> Option<&'static str> {
+        if self.sending {
+            Some("Sending\u{2026}")
+        } else if self.send_count() == 0 {
+            Some("Nothing to send: write a comment, or wait for an agent's review")
+        } else if targets.blocked {
+            Some("The agent waits on a prompt: answer it first, then send")
+        } else {
+            None
+        }
+    }
+
+    /// Types the review into the agent (or `request`'s other place). One send runs at a time.
+    fn send(&mut self, request: SendRequest, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.sending {
+            return Err("a send is already running".into());
+        }
+        let elsewhere = request.to.is_some() || request.terminal.is_some();
+        let targets = self.source.send_targets(&self.session);
+        if self.send_count() == 0 {
+            return Err("nothing to send: write a comment, or wait for an agent's review".into());
+        }
+        if targets.blocked && !elsewhere {
+            return Err("the agent waits on a prompt: answer it first, or send to another place".into());
+        }
+        let destination = match targets.others.iter().find(|t| t.to == request.to && t.terminal == request.terminal) {
+            _ if !elsewhere => "the agent".to_owned(),
+            Some(target) => target.label.clone(),
+            None => request.to.clone().or_else(|| request.terminal.clone()).unwrap_or_default(),
+        };
+        self.sending = true;
+        self.send_menu = false;
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.send(&session, request) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, _, cx| {
+                this.sending = false;
+                match result {
+                    Ok(sent) => {
+                        this.last_sent = Some(sent.sent);
+                        this.review_error = None;
+                        this.read_reviews(cx);
+                        cx.emit(DiffEvent::Toast(sent_toast(&sent, &destination)));
+                    }
+                    Err(e) => cx.emit(DiffEvent::Toast(send_failed_toast(&e))),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+        Ok(())
+    }
+
+    fn open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.comment_input("Anything the comments don't say: what to focus on, what to leave alone, when to stop.", "", window, cx);
+        let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
+                this.send_note(window, cx);
+            }
+        });
+        self.note = Some(NoteBox { input, _submit: submit });
+        self.send_menu = false;
+        cx.notify();
+    }
+
+    fn close_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn send_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.note.as_ref() else { return };
+        let text = note.input.read(cx).value().trim().to_owned();
+        self.close_note(window, cx);
+        if let Err(e) = self.send(SendRequest { note: Some(text).filter(|t| !t.is_empty()), ..SendRequest::default() }, window, cx) {
+            self.review_error = Some(format!("Couldn't send: {e}"));
+        }
+    }
+
+    /// A pick in the Send menu: its id says what.
+    fn pick_send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_menu = false;
+        let request = if id == "note" {
+            return self.open_note(window, cx);
+        } else if let Some(to) = id.strip_prefix("to:") {
+            SendRequest { to: Some(to.to_owned()), ..SendRequest::default() }
+        } else if let Some(terminal) = id.strip_prefix("terminal:") {
+            SendRequest { terminal: Some(terminal.to_owned()), ..SendRequest::default() }
+        } else {
+            return;
+        };
+        if let Err(e) = self.send(request, window, cx) {
+            self.review_error = Some(format!("Couldn't send: {e}"));
+        }
+        cx.notify();
+    }
+
+    /// `diff.send`: the default target, or the `to` session or `terminal` the args name, with an optional `note`.
+    fn send_from(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let text = |key: &str| args[key].as_str().filter(|v| !v.trim().is_empty()).map(str::to_owned);
+        self.send(SendRequest { note: text("note"), to: text("to"), terminal: text("terminal") }, window, cx)
+    }
+
     fn show_overview(&mut self, cx: &mut Context<Self>) {
         self.cursor = None;
         self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
@@ -1083,7 +1622,20 @@ impl DiffView {
             "diff.prev_commit" => self.step_commit(1, cx),
             "diff.next_commit" => self.step_commit(-1, cx),
             "diff.isolate" => self.toggle_isolate(cx),
+            // While a walk is on, r replies to its comment, as in Hive.
+            "diff.overview" if self.walk.is_some() => return self.act("diff.reply", args, window, cx),
             "diff.overview" => self.show_overview(cx),
+            "diff.reply" => {
+                let parent = match args["comment"].as_str() {
+                    Some(id) => id.to_owned(),
+                    None => self.walk.and_then(|at| self.cards.get(at)).map(|c| c.comment.id.clone()).ok_or("diff.reply answers the walk's comment: start a walk with diff.walk, or give comment")?,
+                };
+                self.reply_to(&parent, window, cx)?;
+                self.submit_text(args, window, cx)?;
+            }
+            "diff.comment" => self.comment_here(args, window, cx)?,
+            "diff.note" => self.note_here(args, window, cx)?,
+            "diff.send" => self.send_from(args, window, cx)?,
             "diff.walk" => self.start_walk(cx)?,
             "diff.next_comment" => self.step_walk(1, cx),
             "diff.prev_comment" => self.step_walk(-1, cx),
@@ -1135,7 +1687,7 @@ impl DiffView {
             }
             other => return Err(format!("no diff command {other:?}")),
         }
-        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len() }))
+        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "sent": self.last_sent }))
     }
 
     fn markdown(&self, key: &str) -> AnyElement {
@@ -1145,10 +1697,12 @@ impl DiffView {
         }
     }
 
-    /// One open review above the files; the first also has the Overview's heading.
+    /// One open review above the files; the first also has the Overview's heading and the person's drafts. With no agent review, the Overview is only that heading.
     fn overview(&self, i: usize, cx: &mut Context<Self>) -> Div {
-        let Some(review) = self.reviews.as_ref().and_then(|r| r.open.get(i)) else { return div() };
-        let branch = self.shows_branch();
+        let review = self.reviews.as_ref().and_then(|r| r.open.get(i));
+        let heading = (i == 0).then(|| self.overview_heading(cx));
+        let frame = div().flex().flex_col().gap(z(10.0)).px(z(16.0)).pt(z(if i == 0 { 14.0 } else { 4.0 })).pb(z(12.0)).border_b_1().border_color(c("border")).children(heading);
+        let Some(review) = review else { return frame };
         let files = self.files();
         let comments: Vec<&Comment> = review.open_comments().collect();
         let by_severity = |severity: Severity| comments.iter().filter(|c| c.severity.unwrap_or_default() == severity).count();
@@ -1160,52 +1714,7 @@ impl DiffView {
             }
         }
         let review_id = review.id.clone();
-        let heading = (i == 0).then(|| {
-            let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
-            let changes = self.changes.as_ref();
-            let against = changes.map(|c| c.resolved.against.as_deref().map(short_ref).filter(|a| !a.is_empty()).unwrap_or_else(|| c.default_branch.clone())).unwrap_or_default();
-            let can_walk = branch && !self.cards.is_empty();
-            div()
-                .flex()
-                .flex_col()
-                .gap(z(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(z(10.0))
-                        .child(div().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child("Overview"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(z(12.0))
-                                .text_color(c("dim"))
-                                .child(format!("{} into {against} \u{b7} {} \u{b7} +{added} -{removed}", changes.map_or("", |c| c.branch.as_str()), if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) })),
-                        )
-                        .child(
-                            div()
-                                .id("diff-walk-start")
-                                .flex_none()
-                                .when(!can_walk, |d| d.opacity(0.5).tooltip(|_, cx| cx.new(|_| ui::Tip("Comments are walked in place, against the branch".into())).into()))
-                                .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_walk(cx).ok();
-                                }))),
-                        ),
-                )
-                .when(!branch, |d| d.child(div().text_size(z(12.5)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .px(z(16.0))
-            .pt(z(if i == 0 { 14.0 } else { 4.0 }))
-            .pb(z(12.0))
-            .border_b_1()
-            .border_color(c("border"))
-            .children(heading)
+        frame
             .child(
                 div()
                     .flex()
@@ -1230,7 +1739,150 @@ impl DiffView {
             })
     }
 
-    /// An agent comment's card, under the row it ends on.
+    /// The Overview's top: what is compared, Walk, the comment on the changes, and the drafts that have no place in the stream.
+    fn overview_heading(&self, cx: &mut Context<Self>) -> Div {
+        let branch = self.shows_branch();
+        let files = self.files();
+        let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
+        let changes = self.changes.as_ref();
+        let against = changes.map(|c| c.resolved.against.as_deref().map(short_ref).filter(|a| !a.is_empty()).unwrap_or_else(|| c.default_branch.clone())).unwrap_or_default();
+        let can_walk = branch && !self.cards.is_empty();
+        let reviewing = matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Review));
+        let has_reviews = self.reviews.as_ref().is_some_and(|r| !r.open.is_empty());
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(10.0))
+                    .child(div().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child("Overview"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(z(12.0))
+                            .text_color(c("dim"))
+                            .child(format!("{} into {against} \u{b7} {} \u{b7} +{added} -{removed}", changes.map_or("", |c| c.branch.as_str()), if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) })),
+                    )
+                    .child(ui::Button::new("diff-comment-changes", "Comment on the changes", ui::ButtonKind::Secondary).disabled(reviewing).on_click(cx.listener(|this, _, window, cx| this.open_composer(Purpose::Review, "", window, cx))))
+                    .child(
+                        div()
+                            .id("diff-walk-start")
+                            .flex_none()
+                            .when(!can_walk, |d| d.opacity(0.5).tooltip(|_, cx| cx.new(|_| ui::Tip("Comments are walked in place, against the branch".into())).into()))
+                            .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
+                                this.start_walk(cx).ok();
+                            }))),
+                    ),
+            )
+            .when(has_reviews && !branch, |d| d.child(div().text_size(z(12.5)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
+            .when(reviewing, |d| d.child(self.composer_card("changes", cx)))
+            .when(!self.unplaced.is_empty(), |d| {
+                d.child(ui::section_label("Your comments"))
+                    .children(self.unplaced.iter().map(|&ix| self.draft_card(ix, true, cx)))
+            })
+    }
+
+    /// A person's mark on a card: a user in a chip circle.
+    fn you_mark(size: f32) -> AnyElement {
+        div().flex().flex_none().items_center().justify_center().size(z(size + 4.0)).rounded_full().bg(c("chip")).child(ui::icon(Icon::User, size - 2.0, c("chip_foreground"))).into_any_element()
+    }
+
+    /// The text area of the open comment box with its Cancel and Save buttons.
+    fn composer_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(composer) = &self.composer else { return div().into_any_element() };
+        let reply = matches!(composer.purpose, Purpose::Reply { .. });
+        let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(8.0))
+            .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")))
+            .when_some(composer.error.clone(), |d, e| d.child(div().text_size(z(12.0)).text_color(ui::danger()).child(e)))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(z(8.0))
+                    .child(ui::Button::new("diff-composer-cancel", "Cancel", ui::ButtonKind::Secondary).on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))))
+                    .child(ui::Button::new("diff-composer-save", if reply { "Reply" } else { "Save" }, ui::ButtonKind::Primary).kbd(keys).disabled(composer.busy).on_click(cx.listener(|this, _, window, cx| this.save_composer(window, cx)))),
+            )
+            .into_any_element()
+    }
+
+    /// The box of a new lines, file or review comment, as a card.
+    fn composer_card(&self, lines: impl Into<SharedString>, cx: &mut Context<Self>) -> Div {
+        let head = CardHead { id: "diff-composer".into(), author: "You".into(), mark: Self::you_mark(14.0), severity: None, lines: lines.into(), outdated: false, focused: true };
+        div().w_full().child(card::card(head, self.composer_body(cx), Vec::new()))
+    }
+
+    /// The label of the open lines or file box: where it points.
+    fn composer_label(&self) -> SharedString {
+        match self.composer.as_ref().map(|c| &c.purpose) {
+            Some(Purpose::Lines { side, start, end, .. }) => data::span_label((*side, *start), (*side, *end)).into(),
+            _ => "file".into(),
+        }
+    }
+
+    fn edit_buttons(&self, id: &str, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let tip = |text: &'static str| move |_: &mut Window, cx: &mut App| -> AnyView { cx.new(|_| ui::Tip(text.into())).into() };
+        let (edit_id, delete_id) = (id.to_owned(), id.to_owned());
+        [
+            ui::icon_button(SharedString::from(format!("{id}-edit")), Icon::Pencil, false)
+                .tooltip(tip("Edit"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_draft(&edit_id, window, cx).ok();
+                }))
+                .into_any_element(),
+            ui::icon_button(SharedString::from(format!("{id}-delete")), Icon::Trash, false).tooltip(tip("Delete")).on_click(cx.listener(move |this, _, _, cx| this.delete_draft(delete_id.clone(), cx))).into_any_element(),
+        ]
+    }
+
+    /// Whether the open box edits this draft comment.
+    fn editing(&self, id: &str) -> bool {
+        matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Edit { id: edit }) if edit == id)
+    }
+
+    /// A person's draft comment: in place under its rows, or in the Overview (`with_path`, which says the file too).
+    fn draft_card(&self, ix: usize, with_path: bool, cx: &mut Context<Self>) -> Div {
+        let Some(comment) = self.drafts.get(ix) else { return div() };
+        let where_ = match (&comment.path, with_path) {
+            (Some(path), true) => format!("{path} {}", comment.lines_label()),
+            _ => comment.lines_label(),
+        };
+        let outdated = comment.kind == CommentKind::Lines && self.place(self.files().iter().position(|f| Some(&f.path) == comment.path.as_ref()).unwrap_or(usize::MAX), comment).is_some_and(|(_, outdated)| outdated);
+        let head = CardHead { id: SharedString::from(format!("draft-{}", comment.id)), author: "You".into(), mark: Self::you_mark(14.0), severity: None, lines: where_.into(), outdated, focused: self.editing(&comment.id) };
+        let body = if self.editing(&comment.id) { self.composer_body(cx) } else { div().whitespace_normal().child(comment.text.clone()).into_any_element() };
+        let actions: Vec<AnyElement> = if self.editing(&comment.id) { Vec::new() } else { self.edit_buttons(&comment.id, cx).into() };
+        div().w_full().child(card::card(head, body, actions))
+    }
+
+    /// A reply of the person's under an agent comment: a small row with its edit and delete.
+    fn reply_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(comment) = self.drafts.get(ix) else { return div().into_any_element() };
+        if self.editing(&comment.id) {
+            return div().child(self.composer_body(cx)).into_any_element();
+        }
+        div()
+            .id(SharedString::from(format!("reply-{}", comment.id)))
+            .debug_selector({
+                let id = comment.id.clone();
+                move || format!("diff-reply-{id}")
+            })
+            .flex()
+            .items_start()
+            .gap(z(8.0))
+            .child(div().pt(z(2.0)).child(Self::you_mark(14.0)))
+            .child(div().flex_1().min_w_0().pt(z(3.0)).text_size(z(12.5)).whitespace_normal().child(comment.text.clone()))
+            .children(self.edit_buttons(&comment.id, cx))
+            .into_any_element()
+    }
+
+    /// An agent comment's card, under the row it ends on: its text, the person's replies and a way to add one.
     fn agent_card(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let Some(info) = self.cards.get(ix) else { return div() };
         let id = info.comment.id.clone();
@@ -1243,8 +1895,36 @@ impl DiffView {
             outdated: info.outdated,
             focused: self.walk == Some(ix),
         };
+        let replies: Vec<usize> = (0..self.drafts.len()).filter(|&i| self.drafts[i].parent.as_deref() == Some(id.as_str())).collect();
+        let replying = matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Reply { parent }) if *parent == id);
+        let reply_label = if replies.is_empty() { "Reply with context for the agent" } else { "Add to the thread" };
+        let reply_to = id.clone();
+        let reply = div().flex().child(
+            div()
+                .id(SharedString::from(format!("{id}-reply")))
+                .flex()
+                .items_center()
+                .h(z(24.0))
+                .px(z(6.0))
+                .rounded(z(6.0))
+                .cursor_pointer()
+                .text_size(z(12.0))
+                .text_color(c("muted"))
+                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.reply_to(&reply_to, window, cx).ok();
+                }))
+                .child(reply_label),
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(z(8.0))
+            .child(self.markdown(&info.comment.id))
+            .children(replies.into_iter().map(|i| self.reply_row(i, cx)))
+            .child(if replying { self.composer_body(cx) } else { reply.into_any_element() });
         let dismiss = card::dismiss_button(SharedString::from(format!("{id}-dismiss")), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Comment(id.clone()), cx)));
-        div().w_full().child(card::card(head, self.markdown(&info.comment.id), vec![dismiss]))
+        div().w_full().child(card::card(head, body.into_any_element(), vec![dismiss]))
     }
 
     /// The walk's bar: where it is, what the comment is, and its keys. It floats over the stream's bottom edge, so it moves nothing.
@@ -1297,6 +1977,8 @@ impl DiffView {
             Item::Gap(_) => div().h(z(12.0)).into_any_element(),
             Item::Note(_, note) => note_row(&note).into_any_element(),
             Item::Card(_, card) => self.agent_card(card, cx).into_any_element(),
+            Item::Draft(_, draft) => self.draft_card(draft, false, cx).into_any_element(),
+            Item::Composer(_) => self.composer_card(self.composer_label(), cx).into_any_element(),
             Item::Overview(_) => div().into_any_element(),
             Item::Hunk(_, h) => {
                 let header = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| h.header.clone()).unwrap_or_default();
@@ -1317,20 +1999,40 @@ impl DiffView {
                 let Some(opened) = self.expanded.get(&(file.path.clone(), gap)) else { return div().into_any_element() };
                 let Some(row) = opened.rows.get(i) else { return div().into_any_element() };
                 let spans = marked(opened.spans.get(i).cloned().unwrap_or_default(), &self.marks_of(ix, 0));
-                if self.split { split_row(Some((row, spans.clone())), Some((row, spans))) } else { diff_row(row, spans) }.into_any_element()
+                if self.split { split_row(Some((row, spans.clone())), Some((row, spans)), [None, None]) } else { diff_row(row, spans, None) }.into_any_element()
             }
             Item::Row(_, h, r) => {
                 let Some(row) = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r)) else { return div().into_any_element() };
-                diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0))).into_any_element()
+                diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, row, cx))).into_any_element()
             }
             Item::Pair(_, h, old, new) => {
                 let rows = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
                 // A row on both sides was searched once, as side 0.
                 let side = |r: Option<usize>, s: u8| r.and_then(|r| Some((rows?.get(r)?, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, if old == new { 0 } else { s })))));
-                split_row(side(old, 0), side(new, 1)).into_any_element()
+                let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, rows?.get(r)?, cx)));
+                split_row(side(old, 0), side(new, 1), [hook(old), hook(new)]).into_any_element()
             }
         })
         .into_any_element()
+    }
+
+    /// What a row does with the pointer: a button down on its line numbers starts a selection, and moving over it with the button down extends one.
+    fn row_hook(&self, path: &str, row: &Row, cx: &mut Context<Self>) -> RowHook {
+        let coord = row_coord(row);
+        let view = cx.entity().downgrade();
+        let down: Rc<dyn Fn(&mut App)> = {
+            let (view, path) = (view.clone(), path.to_owned());
+            Rc::new(move |cx| {
+                view.update(cx, |this, cx| this.drag_start(&path, coord, cx)).ok();
+            })
+        };
+        let over: Rc<dyn Fn(&mut App)> = {
+            let path = path.to_owned();
+            Rc::new(move |cx| {
+                view.update(cx, |this, cx| this.drag_over(&path, coord, cx)).ok();
+            })
+        };
+        RowHook { down, over, selected: self.selection.as_ref().is_some_and(|s| s.covers(path, coord)) }
     }
 
     fn row_spans(&self, path: &str, h: usize, r: usize) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
@@ -1438,8 +2140,9 @@ impl DiffView {
                 this.rail = !this.rail;
                 cx.notify();
             })))
-            .child(div().flex_none().w(z(150.0)).child(self.base_picker.clone()))
-            .child(div().flex_none().w(z(240.0)).child(self.ref_picker.clone()))
+            // In a narrow pane the pickers and the search field give way, down to what still reads, so the toggles and Send stay on screen.
+            .child(div().w(z(150.0)).min_w(z(120.0)).child(self.base_picker.clone()))
+            .child(div().w(z(240.0)).min_w(z(140.0)).child(self.ref_picker.clone()))
             .when_some(fallback.zip(self.changes.as_ref().map(|c| c.resolved.base)), |d, (why, read)| {
                 // The pickers keep what was asked; the chip says what was read instead, and why on hover.
                 let why = SharedString::from(why);
@@ -1481,6 +2184,103 @@ impl DiffView {
                         this.rebuild(cx);
                     }))),
             )
+            .child(ui::icon_button("diff-comment-tool", Icon::Chat, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Comment on the changes".into())).into()).on_click(cx.listener(|this, _, window, cx| this.open_composer(Purpose::Review, "", window, cx))))
+            .child(self.send_control(cx))
+    }
+
+    /// Send, split as Hive's: the pill sends to the agent, the chevron opens the other ways. It fades and says why when nothing can go.
+    fn send_control(&self, cx: &mut Context<Self>) -> Div {
+        let targets = self.source.send_targets(&self.session);
+        let count = self.send_count();
+        let blocker = self.send_blocker(&targets);
+        let tip = |text: String| move |_: &mut Window, cx: &mut App| -> AnyView { cx.new(|_| ui::Tip(text.clone().into())).into() };
+        let accent = c("accent");
+        let tint = |a: f32| Hsla { a, ..accent };
+        let label = if count == 1 { "Send 1 comment to the agent".to_owned() } else { format!("Send {count} comments to the agent") };
+        let can_send = blocker.is_none();
+        let can_pick = count > 0 && !self.sending;
+        let main = div()
+            .id("diff-send")
+            .debug_selector(|| "diff-send".to_owned())
+            .flex()
+            .items_center()
+            .gap(z(6.0))
+            .h_full()
+            .pl(z(9.0))
+            .pr(z(8.0))
+            .text_size(z(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c("focus"))
+            .tooltip(tip(blocker.map_or(label, str::to_owned)))
+            .child(ui::icon(Icon::Send, 13.0, c("focus")))
+            .child(count.to_string())
+            .when(!can_send, |d| d.opacity(0.45).cursor_default())
+            .when(can_send, |d| {
+                d.cursor_pointer().hover(move |s| s.bg(tint(0.12))).on_click(cx.listener(|this, _, window, cx| {
+                    if let Err(e) = this.send(SendRequest::default(), window, cx) {
+                        this.review_error = Some(format!("Couldn't send: {e}"));
+                    }
+                    cx.notify();
+                }))
+            });
+        let more = div()
+            .id("diff-send-more")
+            .debug_selector(|| "diff-send-more".to_owned())
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h_full()
+            .w(z(24.0))
+            .border_l_1()
+            .border_color(tint(0.3))
+            .tooltip(tip("More ways to send".to_owned()))
+            .child(ui::icon(Icon::ChevronDown, 12.0, c("focus")))
+            .child(self.anchors.track("send-more"))
+            .when(can_pick, |d| {
+                d.cursor_pointer().hover(move |s| s.bg(tint(0.12))).on_click(cx.listener(|this, _, _, cx| {
+                    this.send_menu = true;
+                    cx.notify();
+                }))
+            });
+        div().flex().flex_none().items_center().h(z(28.0)).rounded(z(7.0)).border_1().border_color(tint(0.4)).bg(tint(0.14)).overflow_hidden().when(count == 0 || self.sending, |d| d.opacity(0.45)).child(main).child(more)
+    }
+
+    fn send_menu_entries(&self, targets: &data::SendTargets) -> Vec<ui::MenuEntry> {
+        let blocked = "The agent waits on a prompt: answer it first";
+        let note = "Send with a note\u{2026}";
+        let mut entries = vec![if targets.blocked { ui::MenuEntry::disabled(note, Some(Icon::Send), blocked) } else { ui::MenuEntry::item("note", note, Some(Icon::Send), false) }];
+        if !targets.others.is_empty() {
+            entries.push(ui::MenuEntry::Separator);
+        }
+        for SendTarget { label, to, terminal } in &targets.others {
+            let (id, icon) = match (to, terminal) {
+                (Some(to), _) => (format!("to:{to}"), Icon::Chat),
+                (_, Some(terminal)) => (format!("terminal:{terminal}"), Icon::Terminal),
+                _ => continue,
+            };
+            entries.push(ui::MenuEntry::item(id, format!("Send to {label}"), Some(icon), false));
+        }
+        entries
+    }
+
+    /// The note dialog of Send with a note.
+    fn note_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let note = self.note.as_ref()?;
+        let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+        let view = cx.entity().downgrade();
+        Some(
+            ui::Dialog::new("diff-send-note", "Send with a note", Icon::Send)
+                .child(ui::text_area(&note.input, format!("{keys} to send, Esc to cancel")))
+                .actions(
+                    ui::Button::new("diff-note-cancel", "Cancel", ui::ButtonKind::Secondary).on_click(cx.listener(|this, _, window, cx| this.close_note(window, cx))),
+                    ui::Button::new("diff-note-send", "Send", ui::ButtonKind::Primary).kbd(keys).on_click(cx.listener(|this, _, window, cx| this.send_note(window, cx))),
+                )
+                .on_dismiss(move |window, cx| {
+                    view.update(cx, |this, cx| this.close_note(window, cx)).ok();
+                })
+                .into_any_element(),
+        )
     }
 
     /// The search field keeps its place and width with or without a query, so the toolbar never
@@ -1492,7 +2292,6 @@ impl DiffView {
             (false, n, Some(at)) => format!("{} of {n}", at + 1),
             (false, n, None) => format!("{n} found"),
         };
-        // It gives way first when the pane is narrow: the pickers and the toggles keep their size.
         div()
             .w(z(240.0))
             .min_w(z(120.0))
@@ -1601,7 +2400,7 @@ impl DiffView {
             .flex()
             .flex_col()
             .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(e)))
-            .when_some(self.review_error.clone(), |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(format!("Couldn't dismiss: {e}"))))
+            .when_some(self.review_error.clone(), |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(e)))
             .child(
                 div()
                     .relative()
@@ -1613,6 +2412,22 @@ impl DiffView {
             )
             .into_any_element()
     }
+}
+
+fn comments_label(n: u32) -> String {
+    if n == 1 { "1 comment".to_owned() } else { format!("{n} comments") }
+}
+
+/// `to` names where the text went as the person picked it: the answer's address is a terminal id such as `t4`.
+fn sent_toast(sent: &data::Sent, to: &str) -> Value {
+    json!({ "title": format!("Sent {} to {to}", comments_label(sent.sent)), "level": "info" })
+}
+
+/// A send that failed says why. When the daemon could not type the text it hands it back, so the toast stays and offers to copy it.
+fn send_failed_toast(error: &data::SendError) -> Value {
+    let mut actions: Vec<Value> = error.text.iter().map(|text| json!({ "label": "Copy comments", "name": "app.copy", "args": { "text": text } })).collect();
+    actions.push(json!({ "label": "Dismiss" }));
+    json!({ "title": "Couldn't send the review", "body": error.message, "level": "error", "sticky": error.text.is_some(), "actions": actions })
 }
 
 fn span_dim(text: String) -> Div {
@@ -1656,38 +2471,85 @@ fn row_tint(kind: RowKind) -> (Option<Hsla>, &'static str) {
     }
 }
 
+/// The line a row counts as when a comment points at it: a removed row by its old line, any other by its new one.
+fn row_coord(row: &Row) -> (Side, u32) {
+    if row.kind == RowKind::Deletion { (Side::Deletions, row.old_line) } else { (Side::Additions, row.new_line) }
+}
+
+/// A row's pointer handlers and whether a selection covers it.
+struct RowHook {
+    down: Rc<dyn Fn(&mut App)>,
+    over: Rc<dyn Fn(&mut App)>,
+    selected: bool,
+}
+
+impl RowHook {
+    /// The line numbers start a selection when pressed.
+    fn gutter(&self, gutter: Div) -> Div {
+        let down = self.down.clone();
+        gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
+    }
+
+    /// The row extends a selection that is being dragged, and shows one it is part of: the quiet selection, a left bar and a faint step.
+    fn row(&self, row: Div) -> Div {
+        let over = self.over.clone();
+        row.relative()
+            .on_mouse_move(move |event, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    over(cx);
+                }
+            })
+            .when(self.selected, |d| d.child(div().absolute().inset_0().bg(c("row_step"))).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(c("focus"))))
+    }
+}
+
 /// One side of a split row: its line number, marker and text, or an empty side where the other
 /// side has a line with nothing across from it.
-fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool) -> Div {
+fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool, hook: Option<RowHook>) -> Div {
     let half = div().flex().w_1_2().min_w_0().when(new_side, |d| d.border_l_1().border_color(c("border")));
     let Some((row, spans)) = side else { return half.bg(c("raised")) };
     let (bg, marker) = row_tint(row.kind);
-    half.when_some(bg, |d, bg| d.bg(bg))
-        .child(line_number(if new_side { row.new_line } else { row.old_line }))
-        .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker))
-        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(stream::shown_text(&row.text)).with_highlights(spans)))
+    let gutter = div().flex().flex_none().child(line_number(if new_side { row.new_line } else { row.old_line })).child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
+    let half = half
+        .when_some(bg, |d, bg| d.bg(bg))
+        .child(match &hook {
+            Some(hook) => hook.gutter(gutter).into_any_element(),
+            None => gutter.into_any_element(),
+        })
+        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(stream::shown_text(&row.text)).with_highlights(spans)));
+    match hook {
+        Some(hook) => hook.row(half),
+        None => half,
+    }
 }
 
 type SideRow<'a> = Option<(&'a data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>;
 
-fn split_row(old: SideRow, new: SideRow) -> Div {
-    div().flex().min_h(z(20.0)).font_family(mono()).text_size(z(12.0)).line_height(z(20.0)).child(split_side(old, false)).child(split_side(new, true))
+fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2]) -> Div {
+    let [old_hook, new_hook] = hooks;
+    div().flex().min_h(z(20.0)).font_family(mono()).text_size(z(12.0)).line_height(z(20.0)).child(split_side(old, false, old_hook)).child(split_side(new, true, new_hook))
 }
 
-fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>) -> Div {
+fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, hook: Option<RowHook>) -> Div {
     let (bg, marker) = row_tint(row.kind);
     let text = stream::shown_text(&row.text);
-    div()
+    let gutter = div().flex().flex_none().child(line_number(row.old_line)).child(line_number(row.new_line)).child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
+    let line = div()
         .flex()
         .min_h(z(20.0))
         .font_family(mono())
         .text_size(z(12.0))
         .line_height(z(20.0))
         .when_some(bg, |d, bg| d.bg(bg))
-        .child(line_number(row.old_line))
-        .child(line_number(row.new_line))
-        .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker))
-        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(text).with_highlights(spans)))
+        .child(match &hook {
+            Some(hook) => hook.gutter(gutter).into_any_element(),
+            None => gutter.into_any_element(),
+        })
+        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(text).with_highlights(spans)));
+    match hook {
+        Some(hook) => hook.row(line),
+        None => line,
+    }
 }
 
 impl Focusable for DiffView {
@@ -1697,7 +2559,29 @@ impl Focusable for DiffView {
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for input in self.composer.iter().map(|c| &c.input).chain(self.note.iter().map(|n| &n.input)) {
+            input.update(cx, |state, _| state.set_editor_style(ui::input_style()));
+        }
+        // A comment box takes the letters: the diff's own keys (`c`, `j`) must not run while it has the keyboard.
+        let typing = self.typing(window, cx);
+        let menu = self.send_menu.then(|| {
+            let view = cx.entity().downgrade();
+            ui::menu(
+                "diff-send-menu",
+                self.anchors.below("send-more", Point::default()),
+                self.send_menu_entries(&self.source.send_targets(&self.session)),
+                cx.listener(|this, id: &SharedString, window, cx| this.pick_send(id, window, cx)),
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.send_menu = false;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        });
+        let note = self.note_dialog(cx);
         let shows_rail = self.rail && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
@@ -1713,13 +2597,17 @@ impl Render for DiffView {
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .child(self.toolbar(cx))
+            .children(menu)
+            .children(note)
             .child(
                 // The keys live on the rail and stream, not the toolbar: typing in a picker's search must not move the diff.
                 div()
                     .id("diff-body")
-                    .key_context(keys)
+                    .when(!typing, |d| d.key_context(keys))
                     .track_focus(&self.focus)
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.drag_end(window, cx)))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.drag_end(window, cx)))
                     .flex()
                     .flex_1()
                     .min_h_0()
@@ -1737,7 +2625,7 @@ mod tests {
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::json;
 
-    use super::data::{Base, ChangedFile, Changes, CommitInfo, CommentStatus, Dismiss, DiffSource, FileDiff, Hunk, ReviewState, Row, RowKind, Target};
+    use super::data::{Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, Side, Target};
     use super::stream::{self, Item};
     use super::{DiffView, target_label};
 
@@ -1757,6 +2645,31 @@ mod tests {
         reviews: Arc<Mutex<ReviewState>>,
         dismissed: Arc<Mutex<Vec<Dismiss>>>,
         seen_calls: Arc<Mutex<u32>>,
+        /// The target and write of each `review.comment` call.
+        comments: Arc<Mutex<Vec<(Target, CommentWrite)>>>,
+        uncommented: Arc<Mutex<Vec<String>>>,
+        sends: Arc<Mutex<Vec<SendRequest>>>,
+        /// `review.send` fails with this instead of typing the text.
+        send_error: Option<SendError>,
+        /// The session's agent waits on a prompt.
+        blocked: bool,
+        others: Vec<SendTarget>,
+    }
+
+    impl Fake {
+        /// A second handle on the same recordings, for a test to read after the view took the first.
+        fn spare(&self) -> Fake {
+            Fake {
+                changes: self.changes.clone(),
+                reviews: self.reviews.clone(),
+                dismissed: self.dismissed.clone(),
+                seen_calls: self.seen_calls.clone(),
+                comments: self.comments.clone(),
+                uncommented: self.uncommented.clone(),
+                sends: self.sends.clone(),
+                ..Fake::default()
+            }
+        }
     }
 
     impl DiffSource for Fake {
@@ -1805,6 +2718,55 @@ mod tests {
             let mut state = self.reviews.lock().unwrap();
             state.unseen = false;
             Ok(state.clone())
+        }
+        fn comment(&self, _: &str, target: &Target, write: CommentWrite) -> Result<ReviewState, String> {
+            self.comments.lock().unwrap().push((target.clone(), write.clone()));
+            let mut state = self.reviews.lock().unwrap();
+            let draft = state.draft.get_or_insert_with(|| super::data::Review { id: "rv-d".into(), ..Default::default() });
+            let id = format!("rc-d{}", draft.comments.len() + 1);
+            match write {
+                CommentWrite::New { kind, path, start, end, version, text } => draft.comments.push(super::data::Comment {
+                    id,
+                    review: "rv-d".into(),
+                    kind,
+                    path,
+                    start_side: start.map(|s| s.0),
+                    start_line: start.map_or(0, |s| s.1),
+                    end_side: end.map(|s| s.0),
+                    end_line: end.map_or(0, |s| s.1),
+                    version: version.unwrap_or_default(),
+                    text,
+                    target: Some(target.clone()),
+                    ..Default::default()
+                }),
+                CommentWrite::Reply { parent, text } => draft.comments.push(super::data::Comment { id, review: "rv-d".into(), parent: Some(parent), text, target: Some(target.clone()), ..Default::default() }),
+                CommentWrite::Edit { id, text } => draft.comments.iter_mut().filter(|c| c.id == id).for_each(|c| c.text = text.clone()),
+            }
+            Ok(state.clone())
+        }
+        fn uncomment(&self, _: &str, comment: &str) -> Result<ReviewState, String> {
+            self.uncommented.lock().unwrap().push(comment.to_owned());
+            let mut state = self.reviews.lock().unwrap();
+            if let Some(draft) = &mut state.draft {
+                draft.comments.retain(|c| c.id != comment);
+            }
+            if state.draft.as_ref().is_some_and(|d| d.comments.is_empty()) {
+                state.draft = None;
+            }
+            Ok(state.clone())
+        }
+        fn send(&self, _: &str, request: SendRequest) -> Result<Sent, SendError> {
+            self.sends.lock().unwrap().push(request);
+            if let Some(error) = &self.send_error {
+                return Err(error.clone());
+            }
+            let mut state = self.reviews.lock().unwrap();
+            let sent = state.draft.take().map_or(0, |d| d.comments.len()) + state.open.iter().map(|r| r.open_comments().count()).sum::<usize>();
+            state.open.clear();
+            Ok(Sent { address: "t4".into(), sent: sent as u32, text: "# Code Review Feedback".into() })
+        }
+        fn send_targets(&self, _: &str) -> SendTargets {
+            SendTargets { blocked: self.blocked, others: self.others.clone() }
         }
     }
 
@@ -1909,7 +2871,7 @@ mod tests {
         let _keep = cx.update(|_, cx| {
             let kept = kept.clone();
             cx.subscribe(&view, move |_, event: &super::DiffEvent, _| {
-                let super::DiffEvent::Keep(key, value) = event;
+                let super::DiffEvent::Keep(key, value) = event else { return };
                 if *key == "target" {
                     kept.lock().unwrap().push(serde_json::from_value::<Target>(value.clone()).unwrap());
                 }
@@ -1952,7 +2914,7 @@ mod tests {
         let _keep = cx.update(|_, cx| {
             let kept = kept.clone();
             cx.subscribe(&view, move |_, event: &super::DiffEvent, _| {
-                let super::DiffEvent::Keep(key, value) = event;
+                let super::DiffEvent::Keep(key, value) = event else { return };
                 kept.lock().unwrap().push((key.to_string(), value.clone()));
             })
         });
@@ -2086,7 +3048,7 @@ mod tests {
 
     fn open_reviewed(cx: &mut TestAppContext, unseen: bool) -> (Entity<DiffView>, &mut VisualTestContext, Fake) {
         let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(unseen))), ..Fake::default() };
-        let spare = Fake { changes: fake.changes.clone(), reviews: fake.reviews.clone(), dismissed: fake.dismissed.clone(), seen_calls: fake.seen_calls.clone(), ..Fake::default() };
+        let spare = fake.spare();
         let (view, cx) = open(cx, fake);
         (view, cx, spare)
     }
@@ -2200,6 +3162,283 @@ mod tests {
         view.update(cx, |v, cx| v.on_review_changed(cx));
         cx.run_until_parked();
         assert_eq!(*spare.seen_calls.lock().unwrap(), 1, "the next read finds it seen");
+    }
+
+    /// `reviewed`, plus a draft of the person's: one comment on L5 of src/f0000.rs, written in the `against` comparison.
+    fn drafted(against: serde_json::Value) -> ReviewState {
+        let mut state = reviewed(false);
+        state.draft = Some(
+            serde_json::from_value(json!({ "id": "rv-d", "comments": [
+                { "id": "rc-d1", "review": "rv-d", "kind": "lines", "path": "src/f0000.rs", "start_side": "additions", "start_line": 5, "end_side": "additions", "end_line": 5, "quote": "+fn a() {}", "version": "v1", "text": "mine", "status": "open", "target": against },
+            ] }))
+            .unwrap(),
+        );
+        state
+    }
+
+    fn type_into_composer(view: &Entity<DiffView>, cx: &mut VisualTestContext, text: &str) {
+        view.update_in(cx, |v, window, cx| v.composer.as_ref().expect("a box is open").input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
+    }
+
+    fn save_composer(view: &Entity<DiffView>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.save_composer(window, cx));
+        cx.run_until_parked();
+    }
+
+    /// The toasts the view asks the window for.
+    fn toasts(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> (Arc<Mutex<Vec<serde_json::Value>>>, gpui::Subscription) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let keep = cx.update(|_, cx| {
+            let seen = seen.clone();
+            cx.subscribe(view, move |_, event: &super::DiffEvent, _| {
+                if let super::DiffEvent::Toast(notification) = event {
+                    seen.lock().unwrap().push(notification.clone());
+                }
+            })
+        });
+        (seen, keep)
+    }
+
+    fn items_under(view: &Entity<DiffView>, cx: &mut VisualTestContext, anchor: Item, n: usize) -> Vec<Item> {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let at = v.items.iter().position(|i| *i == anchor).expect("the anchor is in the stream");
+            v.items[at + 1..].iter().take(n).cloned().collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_lines_comment_goes_out_with_its_side_lines_version_and_target_and_shows_under_its_rows(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        let opened = act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": 5, "end_line": 9 }));
+        assert_eq!((opened["composer"].clone(), opened["draft"].clone()), (json!("lines"), json!(0)));
+        assert!(spare.comments.lock().unwrap().is_empty(), "the box is open and nothing is written yet");
+        assert!(items_under(&view, cx, Item::Row(0, 1, 0), 3).contains(&Item::Composer(0)), "the box sits under the last selected row");
+        cx.read(|cx| assert!(view.read(cx).selection.as_ref().is_some_and(|s| s.span() == (5, 9) && s.side == Side::Additions)));
+        save_composer(&view, cx);
+        cx.read(|cx| assert_eq!(view.read(cx).composer.as_ref().and_then(|c| c.error.clone()).as_deref(), Some("Write a comment first.")));
+        assert!(spare.comments.lock().unwrap().is_empty(), "an empty box is not saved");
+        type_into_composer(&view, cx, "  use a better name  ");
+        save_composer(&view, cx);
+        let calls = spare.comments.lock().unwrap().clone();
+        let write = CommentWrite::New { kind: CommentKind::Lines, path: Some("src/f0000.rs".into()), start: Some((Side::Additions, 5)), end: Some((Side::Additions, 9)), version: Some("v1".into()), text: "use a better name".into() };
+        assert_eq!(calls, [(Target::default(), write)]);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.composer.is_none() && v.selection.is_none(), "the box closes once the daemon has the comment");
+            assert_eq!(v.drafts.len(), 1);
+        });
+        assert!(items_under(&view, cx, Item::Row(0, 1, 0), 3).contains(&Item::Draft(0, 0)), "the draft is a card under its rows");
+        assert_eq!(act(&view, cx, "diff.walk", json!({}))["draft"], 1);
+    }
+
+    #[gpui::test]
+    fn a_drag_over_the_line_numbers_selects_one_side_and_opens_the_box_on_release(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        view.update(cx, |v, cx| {
+            v.drag_start("src/f0000.rs", (Side::Additions, 5), cx);
+            v.drag_over("src/f0000.rs", (Side::Deletions, 7), cx);
+            v.drag_over("src/f0000.rs", (Side::Additions, 9), cx);
+        });
+        cx.read(|cx| {
+            let sel = view.read(cx).selection.clone().unwrap();
+            assert!(sel.dragging && sel.covers("src/f0000.rs", (Side::Additions, 7)) && !sel.covers("src/f0000.rs", (Side::Deletions, 7)));
+            assert_eq!(sel.span(), (5, 9), "the other side is ignored");
+        });
+        view.update_in(cx, |v, window, cx| v.drag_end(window, cx));
+        cx.read(|cx| match &view.read(cx).composer.as_ref().unwrap().purpose {
+            super::Purpose::Lines { path, side, start, end, version } => assert_eq!((path.as_str(), *side, *start, *end, version.as_str()), ("src/f0000.rs", Side::Additions, 5, 9, "v1")),
+            other => panic!("{other:?}"),
+        });
+        type_into_composer(&view, cx, "spans two hunks");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap().len(), 1);
+    }
+
+    #[gpui::test]
+    fn c_comments_on_the_row_at_the_top_and_shift_c_on_the_file(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        assert_eq!(act(&view, cx, "diff.comment", json!({}))["composer"], "lines");
+        cx.read(|cx| match &view.read(cx).composer.as_ref().unwrap().purpose {
+            super::Purpose::Lines { path, side, start, end, .. } => assert_eq!((path.as_str(), *side, *start, *end), ("src/f0000.rs", Side::Additions, 5, 5)),
+            other => panic!("{other:?}"),
+        });
+        act(&view, cx, "diff.note", json!({ "text": "rename this file" }));
+        cx.read(|cx| assert!(view.read(cx).composer.is_none(), "a note with text saves at once"));
+        let calls = spare.comments.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "opening the file box closed the lines box unsaved");
+        assert_eq!(calls[0].1, CommentWrite::New { kind: CommentKind::File, path: Some("src/f0000.rs".into()), start: None, end: None, version: Some("v1".into()), text: "rename this file".into() });
+    }
+
+    #[gpui::test]
+    fn a_line_that_is_no_row_of_the_diff_is_refused(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.comment", &json!({ "path": "src/f0000.rs", "line": 99 }), window, cx)).unwrap_err();
+        assert!(err.contains("no row"), "{err}");
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.comment", &json!({ "path": "src/f0000.rs" }), window, cx)).unwrap_err();
+        assert!(err.contains("together"), "{err}");
+        cx.read(|cx| assert!(view.read(cx).composer.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_comment_on_the_changes_opens_in_the_overview_even_with_no_agent_review(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| assert!(!view.read(cx).items.iter().any(|i| matches!(i, Item::Overview(_))), "nothing to show yet"));
+        assert_eq!(act(&view, cx, "diff.comment", json!({ "kind": "review" }))["composer"], "review");
+        cx.read(|cx| assert!(matches!(view.read(cx).items.first(), Some(Item::Overview(0))), "the Overview holds the box"));
+        type_into_composer(&view, cx, "split this PR");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap()[0].1, CommentWrite::New { kind: CommentKind::Review, path: None, start: None, end: None, version: None, text: "split this PR".into() });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(v.items.first(), Some(Item::Overview(0))), "a draft keeps the Overview");
+            assert_eq!(v.unplaced, [0], "a comment on the changes is listed there, not in the stream");
+            assert!(!v.items.iter().any(|i| matches!(i, Item::Draft(..))));
+        });
+    }
+
+    #[gpui::test]
+    fn editing_a_draft_sends_its_id_and_deleting_it_sends_uncomment(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(drafted(json!({ "base": "branch" })))), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        assert!(items_under(&view, cx, Item::Row(0, 0, 0), 3).contains(&Item::Draft(0, 0)), "a draft of this comparison sits under its row");
+        view.update_in(cx, |v, window, cx| v.edit_draft("rc-d1", window, cx)).unwrap();
+        cx.read(|cx| assert_eq!(view.read(cx).composer.as_ref().unwrap().input.read(cx).value().to_string(), "mine", "the box starts with the text"));
+        type_into_composer(&view, cx, "better");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap().last().unwrap().1, CommentWrite::Edit { id: "rc-d1".into(), text: "better".into() });
+        cx.read(|cx| assert_eq!(view.read(cx).drafts[0].text, "better"));
+        view.update(cx, |v, cx| v.delete_draft("rc-d1".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(*spare.uncommented.lock().unwrap(), ["rc-d1"]);
+        cx.read(|cx| assert!(view.read(cx).drafts.is_empty() && !view.read(cx).items.iter().any(|i| matches!(i, Item::Draft(..)))));
+    }
+
+    #[gpui::test]
+    fn a_reply_goes_out_under_its_agent_comment_and_r_replies_to_the_walk(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        act(&view, cx, "diff.walk", json!({}));
+        assert_eq!(act(&view, cx, "diff.next_comment", json!({}))["walk"], 2);
+        assert_eq!(act(&view, cx, "diff.overview", json!({}))["composer"], "reply", "r replies while a walk is on");
+        cx.read(|cx| assert!(matches!(&view.read(cx).composer.as_ref().unwrap().purpose, super::Purpose::Reply { parent } if parent == "rc-5")));
+        type_into_composer(&view, cx, "the name is on purpose");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap().last().unwrap().1, CommentWrite::Reply { parent: "rc-5".into(), text: "the name is on purpose".into() });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.drafts[0].parent.as_deref(), Some("rc-5"));
+            assert!(v.unplaced.is_empty() && !v.items.iter().any(|i| matches!(i, Item::Draft(..))), "a reply is drawn under its agent card, not as a card of its own");
+        });
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.reply", &json!({ "comment": "rc-nope" }), window, cx)).unwrap_err();
+        assert!(err.contains("rc-nope"), "{err}");
+        act(&view, cx, "diff.stop_walk", json!({}));
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.reply", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("walk"), "{err}");
+    }
+
+    #[gpui::test]
+    fn a_draft_of_another_comparison_is_listed_on_the_overview_not_under_the_rows(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(drafted(json!({ "base": "staged" })))), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(!v.items.iter().any(|i| matches!(i, Item::Draft(..))));
+            assert_eq!(v.unplaced, [0]);
+            assert!(matches!(v.items.first(), Some(Item::Overview(0))));
+        });
+    }
+
+    #[gpui::test]
+    fn send_with_nothing_to_send_is_refused_and_its_pill_stays_with_the_count_zero(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("nothing to send"), "{err}");
+        assert!(spare.sends.lock().unwrap().is_empty());
+        assert!(cx.debug_bounds("diff-send").is_some(), "the control fades, it is never hidden");
+        cx.read(|cx| assert_eq!(view.read(cx).send_blocker(&SendTargets::default()), Some("Nothing to send: write a comment, or wait for an agent's review")));
+    }
+
+    #[gpui::test]
+    fn send_types_the_review_into_the_agent_and_says_how_many_comments_went_where(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(drafted(json!({ "base": "branch" })))), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        let (seen, _keep) = toasts(&view, cx);
+        cx.read(|cx| assert_eq!(view.read(cx).send_count(), 4, "one draft comment and three agent comments"));
+        let started = act(&view, cx, "diff.send", json!({ "note": "mind the tests" }));
+        assert_eq!(started["sending"], true);
+        cx.read(|cx| assert_eq!(view.read(cx).last_sent, Some(4)));
+        assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: Some("mind the tests".into()), to: None, terminal: None }]);
+        let toast = seen.lock().unwrap()[0].clone();
+        assert_eq!((toast["title"].as_str(), toast["level"].as_str()), (Some("Sent 4 comments to the agent"), Some("info")));
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(!v.sending && v.drafts.is_empty() && v.cards.is_empty(), "the reviews are read again after the send");
+        });
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("nothing to send"), "{err}");
+    }
+
+    #[gpui::test]
+    fn a_failed_send_raises_an_error_toast_that_can_copy_the_text(cx: &mut TestAppContext) {
+        let mut fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
+        fake.send_error = Some(SendError { message: "the terminal went away".into(), text: Some("# Code Review Feedback\n\n1. fix it".into()) });
+        let (view, cx) = open(cx, fake);
+        let (seen, _keep) = toasts(&view, cx);
+        act(&view, cx, "diff.send", json!({}));
+        let toast = seen.lock().unwrap()[0].clone();
+        assert_eq!((toast["level"].as_str(), toast["body"].as_str()), (Some("error"), Some("the terminal went away")));
+        assert_eq!(toast["actions"][0], json!({ "label": "Copy comments", "name": "app.copy", "args": { "text": "# Code Review Feedback\n\n1. fix it" } }));
+        assert_eq!(toast["sticky"], true, "it stays until the person has copied the text");
+        cx.read(|cx| assert!(!view.read(cx).sending, "a failure allows another try"));
+        let plain = super::send_failed_toast(&SendError { message: "no".into(), text: None });
+        assert_eq!(plain["actions"], json!([{ "label": "Dismiss" }]));
+    }
+
+    #[gpui::test]
+    fn send_waits_when_the_agent_is_blocked_on_a_prompt_but_other_places_still_work(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(reviewed(false))), blocked: true, others: vec![SendTarget { label: "notes".into(), to: Some("s-chat".into()), terminal: None }], ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        assert!(cx.debug_bounds("diff-send").is_some() && cx.debug_bounds("diff-send-more").is_some(), "the control fades, it is never hidden");
+        let targets = SendTargets { blocked: true, others: Vec::new() };
+        cx.read(|cx| assert!(view.read(cx).send_blocker(&targets).is_some_and(|why| why.contains("prompt"))));
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("prompt"), "{err}");
+        assert!(spare.sends.lock().unwrap().is_empty());
+        act(&view, cx, "diff.send", json!({ "to": "s-chat" }));
+        assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: None, to: Some("s-chat".into()), terminal: None }]);
+    }
+
+    #[gpui::test]
+    fn the_send_menu_lists_the_note_and_the_other_places(cx: &mut TestAppContext) {
+        let others = vec![SendTarget { label: "codex".into(), to: None, terminal: Some("codex".into()) }, SendTarget { label: "notes".into(), to: Some("s-chat".into()), terminal: None }];
+        let fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(reviewed(false))), others: others.clone(), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        let entries = cx.read(|cx| view.read(cx).send_menu_entries(&SendTargets { blocked: false, others }));
+        let ids: Vec<String> = entries.iter().filter_map(|e| if let crate::ui::MenuEntry::Item { id, .. } = e { Some(id.to_string()) } else { None }).collect();
+        assert_eq!(ids, ["note", "terminal:codex", "to:s-chat"]);
+        view.update_in(cx, |v, window, cx| v.pick_send("terminal:codex", window, cx));
+        cx.run_until_parked();
+        assert_eq!(spare.sends.lock().unwrap()[0].terminal.as_deref(), Some("codex"));
+    }
+
+    #[gpui::test]
+    fn send_with_a_note_sends_the_typed_note(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        view.update_in(cx, |v, window, cx| v.pick_send("note", window, cx));
+        cx.read(|cx| assert!(view.read(cx).note.is_some()));
+        view.update_in(cx, |v, window, cx| v.note.as_ref().unwrap().input.update(cx, |s, cx| s.set_value("focus on the tests".to_owned(), window, cx)));
+        view.update_in(cx, |v, window, cx| v.send_note(window, cx));
+        cx.run_until_parked();
+        assert_eq!(spare.sends.lock().unwrap()[0].note.as_deref(), Some("focus on the tests"));
+        cx.read(|cx| assert!(view.read(cx).note.is_none()));
     }
 
     #[gpui::test]

@@ -1822,9 +1822,15 @@ impl AppWindow {
             let source: std::sync::Arc<dyn crate::diff_view::data::DiffSource> = if cfg!(test) { std::sync::Arc::new(crate::diff_view::data::NoDaemon) } else { std::sync::Arc::new(crate::diff_view::data::DaemonSource) };
             let view = cx.new(|cx| crate::diff_view::DiffView::from_props(&props, source, window, cx));
             let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::diff_view::DiffEvent, window, cx| {
-                let crate::diff_view::DiffEvent::Keep(key, value) = event;
-                let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                this.keep_diff_prop(&pane, key, value.clone(), window, cx);
+                match event {
+                    crate::diff_view::DiffEvent::Keep(key, value) => {
+                        let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                        this.keep_diff_prop(&pane, key, value.clone(), window, cx);
+                    }
+                    crate::diff_view::DiffEvent::Toast(notification) => {
+                        this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                    }
+                }
             });
             self.diff_views.insert(pane, (view, subscription));
         }
@@ -7160,6 +7166,11 @@ impl AppWindow {
                     _ => 0,
                 });
                 self.write_person(|p| p.zoom = zoom, window, cx);
+            }
+            "app.copy" => {
+                let Some(text) = Self::owned(a, "text") else { return self.fail("app.copy needs text") };
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                return;
             }
             "app.quit" => cx.quit(),
             "app.update" | "app.restart" => {

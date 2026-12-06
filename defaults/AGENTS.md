@@ -949,8 +949,21 @@ The main ones:
   pane: the Overview above the files holds each open review's summary, counts and files with Walk and
   Dismiss all, and each comment is a card under its rows in the Branch comparison (outdated when the rows
   changed since it was written; other comparisons only say so on the Overview). A walk steps the comments in
-  rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops. Opening the pane marks the
-  reviews seen, which clears the dot on the session's row. Each takes `pane`; without it, the focused diff pane, else the only one.
+  rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
+  reviews seen, which clears the dot on the session's row. Your own comments are the session's draft
+  (`ktrl review comment`): drag over the line numbers of rows on one side (or click one) and a box opens
+  under the last row, or press `c` (`diff.comment`) for the row at the top of the view; `shift-c`
+  (`diff.note`) comments on the file at the top; the Overview's Comment on the changes (and the toolbar's
+  chat button, or `diff.comment {kind: "review"}`) comments on the changes as a whole. Cmd+Enter (Ctrl+Enter)
+  saves a box and Escape cancels it; `diff.comment {path, line, end_line?, side?, text?}` does it from a script.
+  An agent card has Reply (`diff.reply {comment?, text?}`), and your replies sit under it. Each draft comment has Edit and Delete
+  (`ktrl review uncomment`). Comments of the comparison on screen sit under their rows; others, and comments on the
+  changes, are listed in the Overview. The toolbar's Send pill (the count of your comments and the agent's open
+  ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
+  (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
+  same machine. Send fades, with the reason, when there is nothing to send or the agent waits on a prompt (the other places
+  still work). A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text.
+  Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
   by settings.json `editor`. The terminal editor (the default) runs `$VISUAL` or
@@ -1220,7 +1233,7 @@ The main ones:
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (herdr-core to the version this Ktrlr pins, terminals kept;
   never one a package manager owns), `app.welcome` (while it shows, `frame-welcome.next` and `frame-welcome.back` act as its Next and Back, and `frame-welcome.import` as Import selected on its Hive step; its last step runs the same checks as Settings > Setup and starts a New session when this computer has repos), `app.whats_new`, `app.reset`,
-  `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
+  `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`, `app.copy {text}` (put text on the clipboard),
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
   terminals keep running).

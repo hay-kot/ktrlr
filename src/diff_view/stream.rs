@@ -24,6 +24,10 @@ pub enum Item {
     Overview(usize),
     /// An agent comment's card: file, and its place in the view's cards.
     Card(usize, usize),
+    /// A person's draft comment: file, and its place in the view's drafts.
+    Draft(usize, usize),
+    /// The open comment box of a new lines or file comment, in this file.
+    Composer(usize),
     Header(usize),
     Hunk(usize, usize),
     /// File, hunk, row in hunk.
@@ -44,7 +48,7 @@ impl Item {
         match self {
             // The Overview is above every file: window 0 is read anyway.
             Item::Overview(_) => 0,
-            Item::Card(f, _) | Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
+            Item::Card(f, _) | Item::Draft(f, _) | Item::Composer(f) | Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
         }
     }
 
@@ -190,6 +194,10 @@ pub struct Extras {
     /// How many Overview items open the stream.
     pub overview: usize,
     pub cards: Vec<Placed>,
+    /// A person's draft comments drawn in place, after the agent cards under the same row.
+    pub drafts: Vec<Placed>,
+    /// Where a new comment's box opens: its file and place.
+    pub composer: Option<(usize, At)>,
 }
 
 fn on_line(row: &Row, side: Side, line: u32) -> bool {
@@ -216,6 +224,8 @@ pub fn items_with(files: &[ChangedFile], order: &[usize], loaded: &HashMap<Strin
         items.push(Item::Header(f));
         if !folded.contains(&file.path) {
             items.extend(extras.cards.iter().filter(|p| p.file == f && p.at == At::Header).map(|p| Item::Card(f, p.card)));
+            items.extend(extras.drafts.iter().filter(|p| p.file == f && p.at == At::Header).map(|p| Item::Draft(f, p.card)));
+            items.extend(extras.composer.filter(|&(file, at)| file == f && at == At::Header).map(|_| Item::Composer(f)));
             match loaded.get(&file.path) {
                 None => items.push(Item::Note(f, Note::Loading)),
                 Some(diff) => match note_of(diff) {
@@ -239,7 +249,13 @@ pub fn items_with(files: &[ChangedFile], order: &[usize], loaded: &HashMap<Strin
                             if let Some(hunk) = diff.hunks.get(gap) {
                                 items.push(Item::Hunk(f, gap));
                                 // A card sits under the row it ends on; a split row holds two, and a card goes under the pair that has its row.
-                                let cards_under = |rows: &[usize]| extras.cards.iter().filter(move |p| p.file == f && matches!(p.at, At::Line(side, line) if rows.iter().any(|&r| hunk.rows.get(r).is_some_and(|row| on_line(row, side, line))))).map(|p| Item::Card(f, p.card)).collect::<Vec<_>>();
+                                let under = |at: At, rows: &[usize]| matches!(at, At::Line(side, line) if rows.iter().any(|&r| hunk.rows.get(r).is_some_and(|row| on_line(row, side, line))));
+                                let cards_under = |rows: &[usize]| {
+                                    let mut under_row: Vec<Item> = extras.cards.iter().filter(|p| p.file == f && under(p.at, rows)).map(|p| Item::Card(f, p.card)).collect();
+                                    under_row.extend(extras.drafts.iter().filter(|p| p.file == f && under(p.at, rows)).map(|p| Item::Draft(f, p.card)));
+                                    under_row.extend(extras.composer.filter(|&(file, at)| file == f && under(at, rows)).map(|_| Item::Composer(f)));
+                                    under_row
+                                };
                                 if split {
                                     for (old, new) in pairs(&hunk.rows) {
                                         items.push(Item::Pair(f, gap, old, new));
