@@ -1,5 +1,14 @@
 # ktrlr changelog
 
+## [0.1.65] - 2026-12-06
+
+### Features
+- Quick-add a task from the keyboard: press N in the tasks view and type a title with `repo:owner/name` and `tag:a,b` anywhere in it. Without a repo, the task takes its parent's.
+- Move a Drive document or folder to another folder of its project with Move to... in its menu. Drive dialogs dim the whole window, like the other dialogs. Drive is off by default: turn it on in features.json.
+
+### Fixes
+- Marking a new chat folder as trusted for Claude Code no longer drops a change that a running Claude made to its config at the same moment.
+
 ## [0.1.64] - 2026-12-06
 
 ### Features
