@@ -6,6 +6,7 @@
 //! and what changed since), so opening the page also asks `run.list` for the
 //! finished ones.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
@@ -249,7 +250,7 @@ impl RunsView {
             .cursor_pointer();
         let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) };
         let offline = (run["stale"] == true).then(|| format!("{} is offline: this is the run as it was last seen", text(run, "machine")));
-        row.when_some(offline, |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()))
+        row.when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()))
             .on_click(cx.listener({
             let id = id.clone();
             move |this, _, _, cx| this.select(id.clone(), cx)
@@ -262,10 +263,10 @@ impl RunsView {
                 .flex_1()
                 .min_w_0()
                 .gap(z(2.0))
-                .child(div().truncate().text_size(z(13.0)).font_weight(FontWeight::MEDIUM).child(text(run, "title").to_owned()))
-                .child(div().truncate().text_size(z(11.5)).text_color(c("dim")).child(meta)),
+                .child(div().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(text(run, "title").to_owned()))
+                .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
         )
-        .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(age))
+        .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(age))
         .into_any_element()
     }
 }
@@ -294,7 +295,7 @@ impl Render for RunsView {
                 .rounded(z(7.0))
                 .border_1()
                 .border_color(c("border"))
-                .text_size(z(12.5))
+                .text_size(z(tokens::text::BODY))
                 .cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
                 .min_w_0()
@@ -326,7 +327,7 @@ impl Render for RunsView {
             .child(self.filter_button("runs-kind-filter", kind_label, self.kind.is_some(), Filter::Kind, cx))
             .children(session_chip)
             .child(div().flex_1())
-            .child(div().debug_selector(|| "runs-count".into()).flex_none().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(format!("{} runs", shown.len())));
+            .child(div().debug_selector(|| "runs-count".into()).flex_none().whitespace_nowrap().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{} runs", shown.len())));
 
         let empty = match (shown.is_empty(), all.is_empty()) {
             (false, _) => None,

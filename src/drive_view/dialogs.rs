@@ -2,6 +2,7 @@
 //! `new_session.rs`. A dialog only collects the answer: the view calls the daemon, and a refusal comes back
 //! through `fail` so the dialog stays open with the op's own text.
 
+use crate::ui::tokens;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -274,11 +275,11 @@ fn choice_row(dialog: &Entity<MoveDialog>, index: usize, choice: &FolderChoice, 
         .h(z(MOVE_ROW_HEIGHT))
         .pl(z(10.0 + 14.0 * choice.depth as f32))
         .pr(z(10.0))
-        .rounded(z(6.0))
-        .text_size(z(13.0))
+        .rounded(z(tokens::radius::MD))
+        .text_size(z(tokens::text::FIELD))
         .child(ui::icon(Icon::Folder, 14.0, c(if choice.current { "dim" } else { "muted" })))
         .child(div().flex_1().min_w_0().truncate().child(choice.label.clone()))
-        .when(choice.current, |d| d.opacity(0.5).child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child("current")));
+        .when(choice.current, |d| d.opacity(tokens::fade::DISABLED).child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("current")));
     if choice.current {
         return row.text_color(c("muted"));
     }
@@ -310,7 +311,7 @@ impl Render for MoveDialog {
             .h(z(MOVE_ROW_HEIGHT) * (count as f32).min(MOVE_ROWS_SHOWN));
         dialog_root(&self.focus).child(
             Dialog::new("drive-move-dialog", self.title.clone(), self.icon)
-                .child(div().p(z(4.0)).rounded(z(8.0)).border_1().border_color(c("border")).child(list))
+                .child(div().p(z(4.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).child(list))
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
@@ -534,7 +535,7 @@ fn status_chip(status: &str) -> Div {
 fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentChoice, highlighted: bool, machines: bool) -> Stateful<Div> {
     let faded = choice.disabled.is_some();
     let lead = ui::icon(if choice.chat { Icon::Chat } else { Icon::Code }, 14.0, c(if faded { "dim" } else { "muted" }));
-    let detail = |text: SharedString| div().min_w_0().truncate().text_size(z(11.0)).text_color(c("dim")).child(text);
+    let detail = |text: SharedString| div().min_w_0().truncate().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text);
     let row = ui::tree::LIST
         .row(0, None, lead, choice.name.clone())
         .id(SharedString::from(format!("drive-send-row-{index}")))
@@ -547,7 +548,7 @@ fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentCho
         })
         .child(div().debug_selector(|| format!("drive-send-status-{}", choice.id)).flex_none().w(z(STATUS_COLUMN)).flex().justify_end().when_some(choice.status, |d, status| d.child(status_chip(status))));
     if faded {
-        return row.opacity(0.5).text_color(c("muted"));
+        return row.opacity(tokens::fade::DISABLED).text_color(c("muted"));
     }
     let dialog = dialog.clone();
     let row = if highlighted { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) };
@@ -590,7 +591,7 @@ impl Render for SendToAgentDialog {
             rows.push(agent_row(&dialog, i, choice, self.highlighted == Some(i), machines).into_any_element());
         }
         let list = if self.choices.is_empty() {
-            div().w_full().h(z(ui::tree::ROW_HEIGHT)).pl(z(ui::tree::LIST.indent(0))).flex().items_center().text_size(z(12.5)).text_color(c("muted")).child(actions::NO_AGENTS).into_any_element()
+            div().w_full().h(z(ui::tree::ROW_HEIGHT)).pl(z(ui::tree::LIST.indent(0))).flex().items_center().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(actions::NO_AGENTS).into_any_element()
         } else {
             div().id("drive-send-rows").debug_selector(|| "drive-send-rows".into()).flex().flex_col().w_full().py(z(LIST_PAD)).max_h(z(self.list_height())).overflow_y_scroll().track_scroll(&self.scroll).children(rows).into_any_element()
         };
@@ -603,7 +604,7 @@ impl Render for SendToAgentDialog {
                         .debug_selector(|| "drive-send-list".into())
                         .flex()
                         .flex_col()
-                        .rounded(z(8.0))
+                        .rounded(z(tokens::radius::LG))
                         .border_1()
                         .border_color(c("border"))
                         .overflow_hidden()
@@ -621,7 +622,7 @@ impl Render for SendToAgentDialog {
                                 .items_center()
                                 .border_t_1()
                                 .border_color(c("border"))
-                                .text_size(z(11.5))
+                                .text_size(z(tokens::text::DETAIL))
                                 .text_color(c("dim"))
                                 .child(div().min_w_0().truncate().child(if working { SharedString::from(actions::WORKING_NOTE) } else { self.about.clone() })),
                         ),
@@ -660,7 +661,7 @@ impl Render for NameDialog {
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let weak = cx.entity().downgrade();
         let empty = self.input.read(cx).value().trim().is_empty();
-        let field = div().flex().flex_col().gap(z(8.0)).child(text_field("Name", false, &self.input, focused)).when_some(self.hint.clone(), |d, hint| d.child(div().text_size(z(11.5)).text_color(c("dim")).child(hint)));
+        let field = div().flex().flex_col().gap(z(8.0)).child(text_field("Name", false, &self.input, focused)).when_some(self.hint.clone(), |d, hint| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)));
         dialog_root(&self.focus).child(
             Dialog::new("drive-name-dialog", self.title.clone(), self.icon)
                 .child(field)

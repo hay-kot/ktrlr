@@ -3,6 +3,7 @@
 //! controls zoom and a drag pans. The same card fills the full-screen overlay, where it takes the
 //! overlay's size instead of the reader's column.
 
+use crate::ui::tokens;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,8 +24,6 @@ const PADDING: f32 = 24.0;
 const GRID_SPACING: f32 = 16.0;
 const GRID_DOT: f32 = 1.0;
 /// A diagram that waits for its new theme shows as it was, faded, so nothing shifts.
-const STALE_OPACITY: f32 = 0.6;
-const DISABLED_OPACITY: f32 = 0.4;
 
 /// The width of the reader's text column, which the block renderers (they must be `Send`) read.
 #[derive(Clone, Default)]
@@ -250,15 +249,15 @@ pub fn render(
                 Some(image) => draw(Some((image, size, fitted)), 1.0, card_size, cx),
                 // The first frame after a theme change has the new diagram but not its raster yet.
                 None => match stale(cx, source, diagram, sizing) {
-                    Some(shown) => draw(Some(shown), STALE_OPACITY, card_size, cx),
-                    None => draw(None, STALE_OPACITY, card_size, cx),
+                    Some(shown) => draw(Some(shown), tokens::fade::INACTIVE, card_size, cx),
+                    None => draw(None, tokens::fade::INACTIVE, card_size, cx),
                 },
             }
         }
         Entry::Pending => match stale(cx, source, diagram, sizing) {
             Some(shown) => {
                 let card_size = sizing.card(Some(shown.1));
-                draw(Some(shown), STALE_OPACITY, card_size, cx)
+                draw(Some(shown), tokens::fade::INACTIVE, card_size, cx)
             }
             None => draw(None, 1.0, sizing.card(None), cx),
         },
@@ -391,7 +390,7 @@ fn controls(
     full_screen: &FullScreen,
 ) -> Div {
     let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
-    let off = |button: Stateful<Div>| button.cursor_default().opacity(DISABLED_OPACITY);
+    let off = |button: Stateful<Div>| button.cursor_default().opacity(tokens::fade::DISABLED);
     let step = |id: &'static str, icon: Icon, label: &'static str, target: Option<Zoom>| {
         let button = ui::icon_button(element_id(id, key), icon, false)
             .debug_selector(move || id.into())
@@ -418,8 +417,8 @@ fn controls(
         .h(z(24.0))
         .min_w(z(40.0))
         .px(z(4.0))
-        .rounded(z(6.0))
-        .text_size(z(11.0))
+        .rounded(z(tokens::radius::MD))
+        .text_size(z(tokens::text::CAPTION))
         .text_color(c("muted"))
         .tooltip(tip("Reset zoom"))
         .child(format!("{}%", zoom.percent()));
@@ -436,7 +435,7 @@ fn controls(
                     })
                 })
         }
-        None => percent.cursor_default().opacity(DISABLED_OPACITY),
+        None => percent.cursor_default().opacity(tokens::fade::DISABLED),
     };
     div()
         .absolute()
@@ -446,7 +445,7 @@ fn controls(
         .items_center()
         .gap(z(2.0))
         .p(z(2.0))
-        .rounded(z(8.0))
+        .rounded(z(tokens::radius::LG))
         .border_1()
         .border_color(c("border"))
         .bg(c("chrome"))
@@ -535,7 +534,7 @@ pub fn code_block(heading: &str, source: &str, marked: Option<usize>) -> Div {
         .gap(z(4.0))
         .child(
             div()
-                .text_size(z(11.5))
+                .text_size(z(tokens::text::DETAIL))
                 .text_color(danger)
                 .child(heading.to_owned()),
         )
@@ -544,12 +543,12 @@ pub fn code_block(heading: &str, source: &str, marked: Option<usize>) -> Div {
                 .flex()
                 .flex_col()
                 .py(z(8.0))
-                .rounded(z(8.0))
+                .rounded(z(tokens::radius::LG))
                 .overflow_hidden()
                 .bg(c("code"))
                 .text_color(c("code_foreground"))
                 .font_family(mono())
-                .text_size(z(12.0))
+                .text_size(z(tokens::text::BODY))
                 .children(lines),
         )
 }

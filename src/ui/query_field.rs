@@ -7,6 +7,7 @@
 //! A `Grammar` says which keys a list reads; the tasks view and the Code
 //! tabs' sidebar each have one.
 
+use crate::ui::tokens;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -468,7 +469,7 @@ impl QueryField {
             )
             .cursor_pointer()
             .font_family(SharedString::from(settings::get().font_family.clone()))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .child(item.clone())
             .on_mouse_down(
                 MouseButton::Left,
@@ -497,7 +498,7 @@ impl QueryField {
         let el = if self.sidebar.is_some() {
             sidebar_clear(id, empty)
         } else {
-            div().id(id).flex_none().rounded(z(4.0)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim"))).when(empty, |d| d.opacity(0.35)).when(!empty, |d| d.cursor_pointer())
+            div().id(id).flex_none().rounded(z(tokens::radius::SM)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim"))).when(empty, |d| d.opacity(tokens::fade::DISABLED)).when(!empty, |d| d.cursor_pointer())
         };
         el.when(!empty, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
@@ -520,10 +521,10 @@ impl Render for QueryField {
         let badge = (count > 0).then(|| {
             div()
                 .px(z(5.0))
-                .rounded(z(4.0))
+                .rounded(z(tokens::radius::SM))
                 .bg(c("accent"))
                 .text_color(c("accent_foreground"))
-                .text_size(z(11.0))
+                .text_size(z(tokens::text::CAPTION))
                 .font_family(SharedString::from(settings::get().font_family.clone()))
                 .child(count.to_string())
         });
@@ -619,11 +620,11 @@ pub fn sidebar_search(id: SharedString, input: &Entity<InputState>, clear: impl 
         .items_center()
         .gap(z(6.0))
         .child(super::icon(Icon::Search, sidebar_icons::HEADER_ICON, c("dim")))
-        .child(div().flex_1().min_w_0().text_size(z(12.5)).child(gpui_base::input::Input::new(input)))
+        .child(div().flex_1().min_w_0().text_size(z(tokens::text::BODY)).child(gpui_base::input::Input::new(input)))
         .child(clear)
 }
 
 /// The sidebar field's X: faded, not gone, when there is nothing to clear. The click is the caller's.
 pub fn sidebar_clear(id: SharedString, empty: bool) -> Stateful<Div> {
-    sidebar_icons::row_button(id, Icon::Close).when(empty, |d| d.opacity(0.35)).when(!empty, |d| d.cursor_pointer())
+    sidebar_icons::row_button(id, Icon::Close).when(empty, |d| d.opacity(tokens::fade::DISABLED)).when(!empty, |d| d.cursor_pointer())
 }

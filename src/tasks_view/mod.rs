@@ -11,6 +11,7 @@ mod list;
 pub mod query;
 pub mod tree;
 
+use crate::ui::tokens;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
@@ -797,7 +798,7 @@ impl TasksView {
             )
             .child(div().flex_1())
             .when(!word.is_empty() || dot != c(Link::Connected.token()), |d| {
-                d.child(div().flex().items_center().gap(z(6.0)).text_size(z(12.0)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
+                d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
             })
             .when(self.mode == Mode::List, |d| {
                 d.child(ui::segmented().children(Segment::ALL.iter().enumerate().map(|(n, (segment, label))| {
@@ -852,7 +853,7 @@ impl Render for TasksView {
                 .items_center()
                 .justify_center()
                 .text_color(c("dim"))
-                .text_size(z(13.0))
+                .text_size(z(tokens::text::FIELD))
                 .child(crate::features::refusal(Some("tasks".into())).unwrap_or_default())
                 .into_any_element();
         }
@@ -880,7 +881,7 @@ impl Render for TasksView {
         self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
         base.child(self.toolbar(counts, cx))
-            .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(12.5)).text_color(ui::danger()).child(e)))
+            .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
             .child(div().relative().flex().flex_1().min_h_0().child(body))
             .children(menu)
             .when(self.detail_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.detail_width, cx)))

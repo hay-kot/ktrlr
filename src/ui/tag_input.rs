@@ -8,6 +8,7 @@
 //! most 40 characters, no comma or control character, compared without case,
 //! the first spelling kept. The daemon stays the judge; this only says so early.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -342,7 +343,7 @@ impl Render for TagInput {
                         .items_center()
                         .justify_center()
                         .size(z(14.0))
-                        .rounded(z(4.0))
+                        .rounded(z(tokens::radius::SM))
                         .cursor_pointer()
                         .hover(|s| s.bg(c("hover")))
                         .on_click(cx.listener(move |this, _, _, cx| this.remove(i, cx)))
@@ -357,7 +358,7 @@ impl Render for TagInput {
                         .mt(z(4.0))
                         .min_w(z(180.0))
                         .p(z(4.0))
-                        .rounded(z(8.0))
+                        .rounded(z(tokens::radius::LG))
                         .border_1()
                         .border_color(c("border"))
                         .bg(c("popover"))
@@ -370,7 +371,7 @@ impl Render for TagInput {
                                 .px(z(8.0))
                                 .py(z(4.0))
                                 .rounded(z(5.0))
-                                .text_size(z(12.5))
+                                .text_size(z(tokens::text::BODY))
                                 .cursor_pointer()
                                 .when(self.highlighted == Some(i), |d| d.bg(c("selected")))
                                 .hover(|s| s.bg(c("hover")))
@@ -401,18 +402,18 @@ impl Render for TagInput {
                     .min_h(z(40.0))
                     .px(z(8.0))
                     .py(z(5.0))
-                    .rounded(z(10.0))
+                    .rounded(z(tokens::radius::XL))
                     .border_1()
                     .border_color(crate::ui::form::ring(focused))
                     .bg(c("canvas"))
-                    .text_size(z(13.0))
+                    .text_size(z(tokens::text::FIELD))
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| this.focus(window, cx)))
                     .children(chips)
                     .child(div().flex_1().min_w(z(80.0)).px(z(4.0)).child(Input::new(&self.input))),
             )
             .child(div().h_0().children(list))
-            .when_some(self.error.clone(), |d, e| d.child(div().pt(z(6.0)).text_size(z(11.5)).text_color(crate::ui::danger()).child(e)))
+            .when_some(self.error.clone(), |d, e| d.child(div().pt(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(crate::ui::danger()).child(e)))
     }
 }
 

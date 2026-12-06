@@ -4,6 +4,7 @@
 //! daemon (`drive.comments`, `drive.comment`, `drive.uncomment`), on the document's machine; the view holds the
 //! last reply and reads again when the document changes, after each write and on `drive.comments_changed`.
 
+use crate::ui::tokens;
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
@@ -685,13 +686,13 @@ impl DriveView {
             .border_1()
             .border_color(tint(0.4))
             .bg(tint(0.14))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c("focus"))
             .child(ui::icon(Icon::Send, 13.0, c("focus")))
             .child(drafts.to_string())
             .when(can_send, |d| d.cursor_pointer().hover(move |s| s.bg(tint(0.24))).on_click(cx.listener(|this, _, window, cx| this.open_send_comments(window, cx))))
-            .when(!can_send, |d| d.opacity(0.45).cursor_default())
+            .when(!can_send, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
             .into_any_element()
     }
@@ -711,12 +712,12 @@ impl DriveView {
             .gap(z(5.0))
             .h(z(26.0))
             .px(z(9.0))
-            .rounded(z(6.0))
+            .rounded(z(tokens::radius::MD))
             .border_1()
             .border_color(c("border"))
             .bg(c("popover"))
             .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])
-            .text_size(z(12.0))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("foreground"))
             .cursor_pointer()
             .hover(|s| s.bg(c("popover_hover")))
@@ -748,9 +749,9 @@ impl DriveView {
             .gap(z(8.0))
             .min_w_0()
             .cursor(if float.held.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
-            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(10.5)).text_color(c("dim")).child(lines)))
-            .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("muted")).child(format!("\u{201c}{}\u{201d}", first_line(&composer.quote))))
-            .child(div().flex_none().font_family(super::fences::mono()).text_size(z(10.5)).text_color(c("dim")).child("Esc"))
+            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(format!("\u{201c}{}\u{201d}", first_line(&composer.quote))))
+            .child(div().flex_none().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Esc"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -771,7 +772,7 @@ impl DriveView {
             .gap(z(10.0))
             .w(z(FLOAT_WIDTH))
             .p(z(12.0))
-            .rounded(z(10.0))
+            .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(c("border"))
             .bg(c("popover"))
@@ -857,12 +858,12 @@ impl DriveView {
     /// edited comment's text.
     fn render_editor(&self, composer: &Composer, save: &'static str, cx: &mut Context<Self>) -> Div {
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
-        let link = |id: &'static str, label: &'static str| div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(4.0)).text_size(z(11.5)).cursor_pointer().child(label);
+        let link = |id: &'static str, label: &'static str| div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).cursor_pointer().child(label);
         let actions = div()
             .flex()
             .items_center()
             .gap(z(4.0))
-            .child(div().font_family(super::fences::mono()).text_size(z(10.5)).text_color(c("dim")).child(keys))
+            .child(div().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(keys))
             .child(div().flex_1())
             .child(link("drive-comment-cancel", "Cancel").text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))).on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))))
             .child(
@@ -870,7 +871,7 @@ impl DriveView {
                     .text_color(c("focus"))
                     .font_weight(FontWeight::MEDIUM)
                     .hover(|s| s.bg(c("hover")))
-                    .when(composer.saving, |d| d.opacity(0.45))
+                    .when(composer.saving, |d| d.opacity(tokens::fade::INACTIVE))
                     .on_click(cx.listener(|this, _, window, cx| this.save_comment(window, cx))),
             );
         div()
@@ -878,7 +879,7 @@ impl DriveView {
             .flex_col()
             .gap(z(8.0))
             .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")))
-            .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(11.5)).text_color(ui::danger()).child(error)))
+            .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
             .child(actions)
     }
 
@@ -899,7 +900,7 @@ impl DriveView {
             .rounded_full()
             .bg(accent)
             .font_family(super::fences::mono())
-            .text_size(z(10.5))
+            .text_size(z(tokens::text::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ui::button::ink_on(accent))
             .child((ix + 1).to_string());
@@ -914,12 +915,12 @@ impl DriveView {
             .gap(z(8.0))
             .min_w_0()
             .child(badge)
-            .child(div().text_size(z(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("You"))
+            .child(div().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("You"))
             .when(comment.sent, |d| d.child(ui::chip("Sent", None, Tone::Neutral)))
             .child(div().flex_1())
-            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(10.5)).text_color(c("dim")).child(lines)));
+            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
         let link = |id: (&'static str, usize), label: &'static str| {
-            div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(4.0)).text_size(z(11.5)).text_color(c("muted")).cursor_pointer().child(label)
+            div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).cursor_pointer().child(label)
         };
         let card = div()
             .id(("drive-comment", ix))
@@ -930,22 +931,22 @@ impl DriveView {
             .gap(z(8.0))
             .px(z(14.0))
             .py(z(12.0))
-            .rounded(z(8.0))
+            .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(if active { Hsla { a: 0.45, ..accent } } else { c("border") })
             .bg(c("surface"))
             .cursor_pointer()
             .hover(|s| s.bg(c("hover")))
-            .when(comment.sent, |d| d.opacity(0.6))
+            .when(comment.sent, |d| d.opacity(tokens::fade::INACTIVE))
             .on_click(cx.listener(move |this, _, _, cx| this.go_to_comment(&go, cx)))
             .child(head)
             .when(!comment.quote.is_empty(), |d| {
-                d.child(div().debug_selector(move || format!("drive-comment-quote-{ix}")).truncate().text_size(z(11.5)).text_color(c("dim")).child(first_line(&comment.quote).to_owned()))
+                d.child(div().debug_selector(move || format!("drive-comment-quote-{ix}")).truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&comment.quote).to_owned()))
             });
         if let Some(composer) = editor {
             return card.child(self.render_editor(composer, "Save", cx).debug_selector(move || format!("drive-comment-editor-{ix}"))).into_any_element();
         }
-        card.child(div().text_size(z(12.5)).text_color(c("foreground")).child(comment.text.clone()))
+        card.child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(comment.text.clone()))
             .when(!comment.sent, |d| {
                 d.child(
                     div()

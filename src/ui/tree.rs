@@ -4,6 +4,7 @@
 //! depth `d` lies inside an open folder at every level `0..d`: each row draws those `d` guides itself
 //! and the guides of a folder's rows join into one line, with no per-row knowledge of siblings.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
@@ -55,7 +56,7 @@ impl Tree {
             .h(z(ROW_HEIGHT))
             .pl(z(self.indent(depth)))
             .pr(z(self.right))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("foreground"))
             .children(self.guides(depth))
             .children(chevron)

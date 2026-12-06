@@ -2,6 +2,7 @@
 //! (`drive.diagram`, or a card's full-screen button). The overlay's layout is a single view block of
 //! this kind, so full screen is an ordinary dialog and not a Drive-only mechanism.
 
+use crate::ui::tokens;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -81,7 +82,7 @@ impl Render for DiagramView {
                     .h(z(HEADER_HEIGHT))
                     .px(z(12.0))
                     .gap(z(8.0))
-                    .text_size(z(12.5))
+                    .text_size(z(tokens::text::BODY))
                     .child(div().min_w_0().truncate().child(self.document.clone()))
                     .child(div().text_color(c("dim")).child(format!("Diagram {}", self.index + 1)))
                     .child(div().flex_1())

@@ -13,6 +13,7 @@ pub mod panel;
 pub mod preview;
 pub mod sheet;
 
+use crate::ui::tokens;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -50,7 +51,6 @@ const NODE_RADIUS: f32 = 8.0;
 const LINE_HEIGHT_FOR_WHEEL: f32 = 20.0;
 /// Wheel pixels per e-fold of zoom while the modifier is held.
 const WHEEL_ZOOM_PIXELS: f32 = 100.0;
-const DISABLED_OPACITY: f32 = 0.4;
 const SELECTED_WIRE_WIDTH: f32 = 2.5;
 const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "\u{2318}S" } else { "Ctrl+S" };
 
@@ -819,14 +819,14 @@ impl FlowView {
             .px(z(14.0))
             .border_b_1()
             .border_color(c("border"))
-            .child(div().min_w_0().truncate().text_size(z(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(machine))
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(machine))
             .child(div().flex_1())
             .child(
                 div()
                     .id("flow-unsaved")
                     .flex_none()
-                    .text_size(z(11.5))
+                    .text_size(z(tokens::text::DETAIL))
                     .text_color(c("dim"))
                     .opacity(if dirty { 1.0 } else { 0.0 })
                     .child(if self.saving { "Saving..." } else { "Unsaved changes" }),
@@ -857,13 +857,13 @@ impl FlowView {
         div()
             .id(SharedString::from(format!("{id}-slot")))
             .flex_none()
-            .when(!enabled, |d| d.opacity(DISABLED_OPACITY))
+            .when(!enabled, |d| d.opacity(tokens::fade::DISABLED))
             .tooltip(move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tooltip.into())).into())
             .child(button)
     }
 
     fn band(text: String) -> Div {
-        div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text)
+        div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text)
     }
 
     fn message(&self) -> Option<String> {
@@ -1040,8 +1040,8 @@ impl FlowView {
             .pr(z(8.0))
             .border_b_1()
             .border_color(c("border"))
-            .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(node.id.clone()))
-            .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(node.node_type.clone()))
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(node.id.clone()))
+            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(node.node_type.clone()))
             .child(div().flex_1())
             .child(ui::icon_button("flow-drawer-close", Icon::Close, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Close".into())).into()).on_click(cx.listener(|this, _, _, cx| {
                 this.close_drawer();
@@ -1063,9 +1063,9 @@ impl FlowView {
 
     /// What the preview says about one node: errors, logs and the messages it sent on.
     fn run_section(run: &preview::NodeRun) -> Div {
-        let label = |text: &'static str| div().flex().text_size(z(12.0)).text_color(c("muted")).child(text);
+        let label = |text: &'static str| div().flex().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(text);
         let block = |id: String, text: String, color: Hsla| {
-            div().id(SharedString::from(id)).max_h(z(SAMPLE_HEIGHT)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(11.5)).text_color(color).whitespace_normal().child(text)
+            div().id(SharedString::from(id)).max_h(z(SAMPLE_HEIGHT)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(color).whitespace_normal().child(text)
         };
         let samples = |port: usize, (count, sample): &(usize, Vec<Value>)| {
             let text = if sample.is_empty() { "none".to_owned() } else { serde_json::to_string_pretty(sample).unwrap_or_default() };
@@ -1078,7 +1078,7 @@ impl FlowView {
             .pt(z(12.0))
             .border_t_1()
             .border_color(c("border"))
-            .child(div().text_size(z(12.0)).text_color(c("dim")).child(run.summary()))
+            .child(div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(run.summary()))
             .children(run.error.clone().map(|e| div().flex().flex_col().gap(z(6.0)).child(label("Error")).child(block("flow-run-error".into(), e, c("danger")))))
             .when(!run.logs.is_empty(), |d| d.child(div().flex().flex_col().gap(z(6.0)).child(label("Logs")).child(block("flow-run-logs".into(), run.logs.join("\n"), c("foreground")))))
             .children(run.emitted.iter().enumerate().map(|(i, port)| samples(i, port)))
@@ -1091,7 +1091,7 @@ impl FlowView {
         let zoom = self.viewport.zoom;
         let button = |id: &'static str, icon: Icon, label: &'static str, enabled: bool, act: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
             let button = ui::icon_button(id, icon, false).debug_selector(move || id.into()).tooltip(tip(label));
-            if enabled { button.on_click(cx.listener(move |this, _, _, cx| act(this, cx))) } else { button.cursor_default().opacity(DISABLED_OPACITY) }
+            if enabled { button.on_click(cx.listener(move |this, _, _, cx| act(this, cx))) } else { button.cursor_default().opacity(tokens::fade::DISABLED) }
         };
         div()
             .absolute()
@@ -1101,7 +1101,7 @@ impl FlowView {
             .items_center()
             .gap(z(2.0))
             .p(z(2.0))
-            .rounded(z(8.0))
+            .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(c("border"))
             .bg(c("chrome"))
@@ -1117,9 +1117,9 @@ impl FlowView {
                     .h(z(24.0))
                     .min_w(z(40.0))
                     .px(z(4.0))
-                    .text_size(z(11.0))
+                    .text_size(z(tokens::text::CAPTION))
                     .text_color(c("muted"))
-                    .when(!live, |d| d.opacity(DISABLED_OPACITY))
+                    .when(!live, |d| d.opacity(tokens::fade::DISABLED))
                     .child(format!("{}%", (zoom * 100.0).round() as u32)),
             )
             .child(button("flow-zoom-in", Icon::Plus, "Zoom in", live && zoom < MAX_ZOOM, Box::new(|this, cx| this.zoom_by(ZOOM_STEP, this.center(), cx))))
@@ -1192,7 +1192,7 @@ impl Render for FlowView {
             .child(self.grid())
             .when_some(graph.as_ref(), |d, graph| d.child(self.wires(graph, cx)).children((0..graph.nodes.len()).map(|i| self.node_card(graph, i))))
             .when_some(self.message(), |d, message| {
-                d.child(div().absolute().size_full().flex().items_center().justify_center().px(z(FIT_PADDING)).text_size(z(12.5)).text_color(c("dim")).child(message))
+                d.child(div().absolute().size_full().flex().items_center().justify_center().px(z(FIT_PADDING)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(message))
             })
             .child(self.controls(cx));
         div()

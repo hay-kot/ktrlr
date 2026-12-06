@@ -3,6 +3,7 @@
 //! release notes) use the same text view, so there is one renderer. Highlighting is ktrlr-shell's
 //! syntect code, the one mod editors use (.hive/research/zed-reuse-for-drive.md).
 
+use crate::ui::tokens;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -160,7 +161,7 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         .items_center()
         .gap(z(6.0))
         .h(z(28.0))
-        .text_size(z(12.5))
+        .text_size(z(tokens::text::BODY))
         .text_color(c("muted"))
         .when(has_rows, |d| {
             let open = open.clone();
@@ -171,9 +172,9 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         })
         // The chevron keeps its place without rows, faded, so the label never moves.
         .child(ui::icon(if is_open && has_rows { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")).into_any_element())
-        .child(div().when(!has_rows, |d| d.opacity(0.6)).child("Properties"))
+        .child(div().when(!has_rows, |d| d.opacity(tokens::fade::INACTIVE)).child("Properties"))
         .child(div().flex_1())
-        .when_some(header.updated.clone(), |d, updated| d.child(label("Updated")).child(div().font_family(crate::settings::get().font_family.clone()).text_size(z(11.5)).text_color(c("muted")).child(updated)));
+        .when_some(header.updated.clone(), |d, updated| d.child(label("Updated")).child(div().font_family(crate::settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(updated)));
     div()
         .flex()
         .flex_col()
@@ -284,7 +285,7 @@ pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
     if rows.is_empty() {
         return None;
     }
-    let table = div().flex().flex_col().gap(z(4.0)).px(z(12.0)).py(z(8.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(12.0)).line_height(relative(1.4));
+    let table = div().flex().flex_col().gap(z(4.0)).px(z(12.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(tokens::text::BODY)).line_height(relative(1.4));
     Some(table.children(rows.iter().map(|(k, v)| {
         div()
             .flex()

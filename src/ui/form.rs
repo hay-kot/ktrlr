@@ -1,6 +1,7 @@
 //! Fields for dialogs and forms: a label with its control, text inputs in a
 //! bordered box with a focus ring, and the error band.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputState, Textarea, TextareaState};
@@ -19,7 +20,7 @@ pub fn form_field(label: impl Into<SharedString>, optional: bool, control: impl 
         .flex()
         .flex_col()
         .gap(z(8.0))
-        .child(div().flex().items_baseline().gap(z(5.0)).text_size(z(12.0)).text_color(c("muted")).child(label.into()).when(optional, |d| d.child(div().text_color(c("dim")).child("(optional)"))))
+        .child(div().flex().items_baseline().gap(z(5.0)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(label.into()).when(optional, |d| d.child(div().text_color(c("dim")).child("(optional)"))))
         .child(control)
 }
 
@@ -35,11 +36,11 @@ pub fn text_field(label: impl Into<SharedString>, optional: bool, state: &Entity
             .items_center()
             .h(z(40.0))
             .px(z(12.0))
-            .rounded(z(10.0))
+            .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(ring(focused))
             .bg(c("canvas"))
-            .text_size(z(13.0))
+            .text_size(z(tokens::text::FIELD))
             .child(div().flex_1().min_w_0().child(Input::new(state))),
     )
 }
@@ -56,11 +57,11 @@ pub fn text_area_field(label: impl Into<SharedString>, optional: bool, state: &E
             .h(z(height))
             .px(z(12.0))
             .py(z(10.0))
-            .rounded(z(10.0))
+            .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(ring(focused))
             .bg(c("canvas"))
-            .text_size(z(13.0))
+            .text_size(z(tokens::text::FIELD))
             .cursor_text()
             .overflow_hidden()
             .on_click(move |_, window, cx| target.update(cx, |s, cx| s.focus(window, cx)))
@@ -79,11 +80,11 @@ pub fn error_band(message: impl Into<SharedString>, hint: Option<SharedString>) 
         .mb(z(16.0))
         .px(z(12.0))
         .py(z(10.0))
-        .rounded(z(8.0))
+        .rounded(z(tokens::radius::LG))
         .border_1()
         .border_color(Hsla { a: 0.35, ..danger() })
         .bg(Hsla { a: 0.1, ..danger() })
-        .text_size(z(12.5))
+        .text_size(z(tokens::text::BODY))
         .child(div().text_color(c("foreground")).child(message.into()))
         .when_some(hint.filter(|h| !h.is_empty()), |d, hint| d.child(div().text_color(c("muted")).child(hint)))
 }

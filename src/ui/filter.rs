@@ -9,6 +9,7 @@
 //! keystroke interceptor (`App::intercept_keystrokes`), because the search
 //! input binds the arrows, Enter and Esc as actions that run first.
 
+use crate::ui::tokens;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -317,7 +318,7 @@ pub fn checkbox(checked: bool) -> Div {
         .items_center()
         .justify_center()
         .size(z(15.0))
-        .rounded(z(4.0))
+        .rounded(z(tokens::radius::SM))
         .border_1()
         .border_color(if checked { warm() } else { c("ring") })
         .when(checked, |d| d.child(icon(Icon::Check, 11.0, warm())))
@@ -327,18 +328,18 @@ fn row_element(menu: &Entity<FilterMenu>, id: &SharedString, index: usize, view:
     let (target, row_kind) = (menu.clone(), view.row);
     let selector = format!("{id}-row-{index}");
     let frame = row((id.clone(), index), at, true).w_full().h(z(ROW_HEIGHT)).cursor_pointer().debug_selector(move || selector).on_click(move |_, window, cx| target.update(cx, |this, cx| this.activate(row_kind, window, cx)));
-    let label = |text: &SharedString| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(13.0)).text_color(c("foreground")).child(text.clone());
+    let label = |text: &SharedString| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(text.clone());
     match &view.look {
         Look::Field { icon: glyph, label: text, hint } => frame
             .child(icon(*glyph, 15.0, c("muted")))
             .child(label(text))
-            .when_some(hint.clone(), |d, hint| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(hint)))
+            .when_some(hint.clone(), |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
             .child(icon(Icon::ChevronRight, 14.0, c("dim"))),
         Look::Value { icon: glyph, label: text, count, checked } => frame
             .child(checkbox(*checked))
             .when_some(*glyph, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
             .child(label(text))
-            .child(div().flex_none().text_size(z(11.0)).font_family(mono()).text_color(c("dim")).child(count.to_string())),
+            .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_family(mono()).text_color(c("dim")).child(count.to_string())),
     }
 }
 
@@ -361,7 +362,7 @@ impl Render for FilterMenu {
         .track_scroll(&self.scroll)
         .w_full()
         .h((z(ROW_HEIGHT) * count as f32).min(z(ROWS_MAX)));
-        let body = if count == 0 { div().px(z(10.0)).py(z(12.0)).text_size(z(12.0)).text_color(c("dim")).child("No matches").into_any_element() } else { div().p(z(6.0)).child(list).into_any_element() };
+        let body = if count == 0 { div().px(z(10.0)).py(z(12.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child("No matches").into_any_element() } else { div().p(z(6.0)).child(list).into_any_element() };
         let header = self.level.as_ref().and_then(|key| self.fields.iter().find(|f| &f.key == key)).map(|field| {
             let back = menu.clone();
             div()
@@ -373,7 +374,7 @@ impl Render for FilterMenu {
                 .px(z(8.0))
                 .border_b_1()
                 .border_color(c("border"))
-                .text_size(z(13.0))
+                .text_size(z(tokens::text::FIELD))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-back")))
@@ -381,7 +382,7 @@ impl Render for FilterMenu {
                         .items_center()
                         .justify_center()
                         .size(z(24.0))
-                        .rounded(z(6.0))
+                        .rounded(z(tokens::radius::MD))
                         .cursor_pointer()
                         .hover(|s| s.bg(c("hover")))
                         .child(icon(Icon::ChevronLeft, 14.0, c("muted")))

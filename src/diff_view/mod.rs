@@ -9,6 +9,7 @@ pub mod data;
 pub mod search;
 pub mod stream;
 
+use crate::ui::tokens;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1789,7 +1790,7 @@ impl DiffView {
             .px(z(14.0))
             .border_b_1()
             .border_color(c("border"))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.set_overview(!this.overview, cx)))
             .child(ui::icon(Icon::PullRequest, sidebar_icons::ROW_ICON, c("dim")))
@@ -1820,8 +1821,8 @@ impl DiffView {
                     .flex_1()
                     .min_w_0()
                     .gap(z(4.0))
-                    .child(div().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child("Overview"))
-                    .child(div().truncate().text_size(z(12.0)).text_color(c("dim")).child(format!(
+                    .child(div().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).child("Overview"))
+                    .child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(format!(
                         "{} into {against} \u{b7} {} \u{b7} +{added} -{removed}",
                         changes.map_or("", |c| c.branch.as_str()),
                         if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) }
@@ -1831,7 +1832,7 @@ impl DiffView {
                 div()
                     .id("diff-walk-start")
                     .flex_none()
-                    .when(!can_walk, |d| d.opacity(0.5).tooltip(|_, cx| cx.new(|_| ui::Tip("Walk goes through the agents' comments in place, against the branch".into())).into()))
+                    .when(!can_walk, |d| d.opacity(tokens::fade::DISABLED).tooltip(|_, cx| cx.new(|_| ui::Tip("Walk goes through the agents' comments in place, against the branch".into())).into()))
                     .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
                         this.overview = false;
                         this.start_walk(cx).ok();
@@ -1846,13 +1847,13 @@ impl DiffView {
                 .gap(z(8.0))
                 .h(z(28.0))
                 .px(z(8.0))
-                .rounded(z(6.0))
+                .rounded(z(tokens::radius::MD))
                 .cursor_pointer()
                 .hover(|s| s.bg(c("row_step")))
                 .on_click(cx.listener(move |this, _, _, cx| this.reveal(i, cx)))
                 .child(file_tree::row_icon(file_tree::for_file(f.path.rsplit('/').next().unwrap_or(&f.path))))
-                .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(12.0)).child(f.path.clone()))
-                .when(comments > 0, |d| d.child(div().flex().flex_none().items_center().gap(z(4.0)).text_size(z(11.5)).text_color(c("dim")).child(ui::icon(Icon::Chat, 12.0, c("dim"))).child(comments.to_string())))
+                .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::BODY)).child(f.path.clone()))
+                .when(comments > 0, |d| d.child(div().flex().flex_none().items_center().gap(z(4.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::icon(Icon::Chat, 12.0, c("dim"))).child(comments.to_string())))
                 .child(counts(f, 11.5))
         }));
         let empty = reviews.is_empty() && mine.is_empty();
@@ -1873,7 +1874,7 @@ impl DiffView {
                     .pt(z(20.0))
                     .pb(z(40.0))
                     .child(heading)
-                    .when(!reviews.is_empty() && !branch, |d| d.child(div().text_size(z(12.5)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
+                    .when(!reviews.is_empty() && !branch, |d| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
                     .child(div().flex().flex_col().gap(z(6.0)).child(ui::section_label("Files")).child(file_rows))
                     .children(reviews.iter().enumerate().map(|(i, review)| self.overview_review(i, review, cx)))
                     .when(!mine.is_empty(), |d| {
@@ -1889,11 +1890,11 @@ impl DiffView {
                                 .gap(z(4.0))
                                 .px(z(16.0))
                                 .py(z(14.0))
-                                .rounded(z(8.0))
+                                .rounded(z(tokens::radius::LG))
                                 .border_1()
                                 .border_dashed()
                                 .border_color(c("border"))
-                                .text_size(z(12.5))
+                                .text_size(z(tokens::text::BODY))
                                 .child(div().text_color(c("foreground")).child("No comments yet"))
                                 .child(div().text_color(c("dim")).child("Comment on rows of the diff, or ask your agent to review this session.")),
                         )
@@ -1920,8 +1921,8 @@ impl DiffView {
                     .items_center()
                     .gap(z(8.0))
                     .child(card::agent_mark(&review.agent))
-                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(13.0)).child(who))
-                    .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(when))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(tokens::text::FIELD)).child(who))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(when))
                     .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| card::severity_pill(s, s.count_label(by_severity(s)))))
                     .child(card::dismiss_button(("diff-review-dismiss", i), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Review(review_id.clone()), cx)))),
             )
@@ -1966,7 +1967,7 @@ impl DiffView {
             .pl(z(16.0))
             .pr(z(12.0))
             .py(z(9.0))
-            .rounded(z(6.0))
+            .rounded(z(tokens::radius::MD))
             .border_1()
             .border_color(c("border"))
             .cursor_pointer()
@@ -1977,11 +1978,11 @@ impl DiffView {
                     .flex()
                     .items_center()
                     .gap(z(8.0))
-                    .text_size(z(12.0))
+                    .text_size(z(tokens::text::BODY))
                     .child(div().min_w_0().truncate().font_family(mono()).text_color(c("muted")).child(place))
-                    .child(div().flex_none().px(z(5.0)).rounded(z(4.0)).bg(c("chip")).text_color(c("chip_foreground")).font_family(mono()).text_size(z(11.0)).child(lines))
-                    .when(outdated, |d| d.child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child("lines changed")))
-                    .when(answers > 0, |d| d.child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(if answers == 1 { "1 reply".to_owned() } else { format!("{answers} replies") }))),
+                    .child(div().flex_none().px(z(5.0)).rounded(z(tokens::radius::SM)).bg(c("chip")).text_color(c("chip_foreground")).font_family(mono()).text_size(z(tokens::text::CAPTION)).child(lines))
+                    .when(outdated, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("lines changed")))
+                    .when(answers > 0, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(if answers == 1 { "1 reply".to_owned() } else { format!("{answers} replies") }))),
             )
             .child(text)
     }
@@ -2004,7 +2005,7 @@ impl DiffView {
             // which takes it back for its keys: the box must keep the press to itself.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")).debug_selector(|| "diff-composer-input".into()))
-            .when_some(composer.error.clone(), |d, e| d.child(div().text_size(z(12.0)).text_color(ui::danger()).child(e)))
+            .when_some(composer.error.clone(), |d, e| d.child(div().text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
             .child(
                 div()
                     .flex()
@@ -2104,7 +2105,7 @@ impl DiffView {
                     .flex_1()
                     .min_w_0()
                     .gap(z(2.0))
-                    .child(div().text_size(z(12.0)).font_weight(FontWeight::MEDIUM).text_color(c("muted")).child(name))
+                    .child(div().text_size(z(tokens::text::BODY)).font_weight(FontWeight::MEDIUM).text_color(c("muted")).child(name))
                     .child(self.markdown_sized(&format!("rp:{}", reply.comment.id), 12.5)),
             )
             .into_any_element()
@@ -2135,9 +2136,9 @@ impl DiffView {
                 .items_center()
                 .h(z(24.0))
                 .px(z(6.0))
-                .rounded(z(6.0))
+                .rounded(z(tokens::radius::MD))
                 .cursor_pointer()
-                .text_size(z(12.0))
+                .text_size(z(tokens::text::BODY))
                 .text_color(c("muted"))
                 .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2162,7 +2163,7 @@ impl DiffView {
         let Some(info) = self.cards.get(at) else { return div() };
         let file = info.comment.path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p)).unwrap_or_default();
         let key = |keys: &'static str| crate::ui::button::kbd(keys, c("muted"), c("chip"));
-        let text_button = |id: &'static str, label: &'static str, keys: &'static str| div().id(id).flex().flex_none().items_center().gap(z(5.0)).h(z(24.0)).px(z(8.0)).rounded(z(6.0)).cursor_pointer().text_size(z(12.0)).hover(|s| s.bg(c("hover"))).child(label).child(key(keys));
+        let text_button = |id: &'static str, label: &'static str, keys: &'static str| div().id(id).flex().flex_none().items_center().gap(z(5.0)).h(z(24.0)).px(z(8.0)).rounded(z(tokens::radius::MD)).cursor_pointer().text_size(z(tokens::text::BODY)).hover(|s| s.bg(c("hover"))).child(label).child(key(keys));
         div().absolute().bottom(z(14.0)).left_0().right_0().flex().justify_center().child(
             div()
                 .id("diff-walk-bar")
@@ -2174,14 +2175,14 @@ impl DiffView {
                 .py(z(5.0))
                 .pl(z(12.0))
                 .pr(z(6.0))
-                .rounded(z(8.0))
+                .rounded(z(tokens::radius::LG))
                 .border_1()
                 .border_color(c("border"))
                 .bg(c("raised"))
-                .text_size(z(12.0))
+                .text_size(z(tokens::text::BODY))
                 .child(div().flex_none().text_color(c("dim")).child(format!("Comment {} of {}", at + 1, self.cards.len())))
                 .child(div().flex().flex_none().items_center().gap(z(5.0)).font_weight(FontWeight::MEDIUM).child(card::agent_mark(&info.agent)).child(info.author.clone()))
-                .child(div().min_w_0().truncate().font_family(mono()).text_size(z(11.5)).text_color(c("dim")).child(format!("{file} {}", info.comment.lines_label())))
+                .child(div().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{file} {}", info.comment.lines_label())))
                 .child(ui::icon_button("diff-walk-prev", Icon::ChevronLeft, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Previous comment (p)".into())).into()).on_click(cx.listener(|this, _, _, cx| this.step_walk(-1, cx))))
                 .child(ui::icon_button("diff-walk-next", Icon::ChevronRight, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Next comment (n)".into())).into()).on_click(cx.listener(|this, _, _, cx| this.step_walk(1, cx))))
                 .child(text_button("diff-walk-dismiss", "Dismiss", "d").on_click(cx.listener(|this, _, _, cx| {
@@ -2215,7 +2216,7 @@ impl DiffView {
                     .px(z(12.0))
                     .bg(c("diff_hunk"))
                     .font_family(mono())
-                    .text_size(z(11.5))
+                    .text_size(z(tokens::text::DETAIL))
                     .text_color(c("dim"))
                     .child(div().truncate().child(header))
                     .into_any_element()
@@ -2286,14 +2287,14 @@ impl DiffView {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(f, cx)))
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")))
-            .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(12.5)).text_color(status_color(file)).child(file.letter()))
+            .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(tokens::text::BODY)).text_color(status_color(file)).child(file.letter()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_family(mono())
-                    .text_size(z(12.5))
+                    .text_size(z(tokens::text::BODY))
                     .when_some(file.old_path.clone(), |d, old| d.child(span_dim(format!("{old} \u{2192} "))))
                     .child(file.path.clone()),
             )
@@ -2317,7 +2318,7 @@ impl DiffView {
             .id(("diff-edit", f))
             .debug_selector(move || format!("diff-edit-{f}"))
             .flex_none()
-            .when(deleted, |d| d.opacity(0.4))
+            .when(deleted, |d| d.opacity(tokens::fade::INACTIVE))
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2348,9 +2349,9 @@ impl DiffView {
             .items_center()
             .gap(z(6.0))
             .pl(z(6.0))
-            .text_size(z(12.0))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("muted"))
-            .when(!ready, |d| d.opacity(0.4))
+            .when(!ready, |d| d.opacity(tokens::fade::DISABLED))
             .when(ready, |d| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2381,9 +2382,9 @@ impl DiffView {
             .h(z(24.0))
             .px(z(12.0))
             .bg(c("diff_hunk"))
-            .text_size(z(12.0))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("dim"))
-            .when(busy, |d| d.opacity(0.5))
+            .when(busy, |d| d.opacity(tokens::fade::INACTIVE))
             .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(move |this, _, _, cx| this.expand(f, gap, cx))))
             .child(ui::icon(Icon::Expand, 12.0, c("dim")))
             .child(label)
@@ -2424,7 +2425,7 @@ impl DiffView {
             .child(div().flex_1())
             .child(self.search_field())
             .when(self.changes.is_some(), |d| {
-                d.child(div().flex().flex_none().gap(z(6.0)).font_family(mono()).text_size(z(12.0)).child(div().text_color(c("git_added")).child(format!("+{added}"))).child(div().text_color(c("git_removed")).child(format!("-{removed}"))))
+                d.child(div().flex().flex_none().gap(z(6.0)).font_family(mono()).text_size(z(tokens::text::BODY)).child(div().text_color(c("git_added")).child(format!("+{added}"))).child(div().text_color(c("git_removed")).child(format!("-{removed}"))))
             })
             .child(
                 ui::icon_button("diff-split", Icon::Columns, self.split)
@@ -2455,13 +2456,13 @@ impl DiffView {
             .h_full()
             .pl(z(9.0))
             .pr(z(8.0))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c("focus"))
             .tooltip(tip(blocker.map_or(label, str::to_owned)))
             .child(ui::icon(Icon::Send, 13.0, c("focus")))
             .child(count.to_string())
-            .when(!can_send, |d| d.opacity(0.45).cursor_default())
+            .when(!can_send, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
             .when(can_send, |d| {
                 d.cursor_pointer().hover(move |s| s.bg(tint(0.12))).on_click(cx.listener(|this, _, window, cx| {
                     if let Err(e) = this.send(SendRequest::default(), window, cx) {
@@ -2490,7 +2491,7 @@ impl DiffView {
                     cx.notify();
                 }))
             });
-        div().flex().flex_none().items_center().h(z(28.0)).rounded(z(7.0)).border_1().border_color(tint(0.4)).bg(tint(0.14)).overflow_hidden().when(count == 0 || self.sending, |d| d.opacity(0.45)).child(main).child(more)
+        div().flex().flex_none().items_center().h(z(28.0)).rounded(z(7.0)).border_1().border_color(tint(0.4)).bg(tint(0.14)).overflow_hidden().when(count == 0 || self.sending, |d| d.opacity(tokens::fade::DISABLED)).child(main).child(more)
     }
 
     fn send_menu_entries(&self, targets: &data::SendTargets) -> Vec<ui::MenuEntry> {
@@ -2542,7 +2543,7 @@ impl DiffView {
         div()
             .w(z(240.0))
             .min_w(z(120.0))
-            .child(ui::search_field(&self.search).child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(count)))
+            .child(ui::search_field(&self.search).child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)))
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2564,7 +2565,7 @@ impl DiffView {
             .px(z(10.0))
             .border_t_1()
             .border_color(c("border"))
-            .text_size(z(12.0))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("muted"))
             .child(
                 div()
@@ -2597,7 +2598,7 @@ impl DiffView {
             .min_h_0()
             .py(z(4.0))
             .overflow_y_scroll()
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .children(rows.into_iter().enumerate().map(|(i, row)| match row {
                 RailRow::Dir { key, label, depth, open } => {
                     // A folder chain the rail joins ("src/ui") takes the icon of its last folder.
@@ -2626,7 +2627,7 @@ impl DiffView {
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.reveal(file, cx)))
                         .child(counts(f, 11.5))
-                        .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(11.5)).text_color(status_color(f)).child(f.letter()));
+                        .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(tokens::text::DETAIL)).text_color(status_color(f)).child(f.letter()));
                     if current == Some(file) { ui::quiet_selection(row).into_any_element() } else { row.hover(|s| s.bg(c("row_step"))).into_any_element() }
                 }
             }));
@@ -2634,7 +2635,7 @@ impl DiffView {
     }
 
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: String| div().flex_1().flex().items_center().justify_center().text_size(z(13.0)).text_color(c("dim")).child(text).into_any_element();
+        let message = |text: String| div().flex_1().flex().items_center().justify_center().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child(text).into_any_element();
         let Some(changes) = &self.changes else {
             return message(self.error.clone().unwrap_or_else(|| "Reading the changes\u{2026}".into()));
         };
@@ -2655,8 +2656,8 @@ impl DiffView {
             .h_full()
             .flex()
             .flex_col()
-            .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(e)))
-            .when_some(self.review_error.clone(), |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(e)))
+            .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
+            .when_some(self.review_error.clone(), |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
             .child(
                 div()
                     .relative()
@@ -2703,7 +2704,7 @@ fn counts(file: &ChangedFile, size: f32) -> Div {
 
 fn note_row(note: &Note) -> Div {
     let tone = if matches!(note, Note::Error(_)) { ui::danger() } else { c("dim") };
-    div().px(z(16.0)).py(z(10.0)).text_size(z(12.5)).text_color(tone).child(note.text())
+    div().px(z(16.0)).py(z(10.0)).text_size(z(tokens::text::BODY)).text_color(tone).child(note.text())
 }
 
 fn line_number(n: u32) -> Div {
@@ -2809,7 +2810,7 @@ type SideRow<'a> = Option<(&'a data::Row, Vec<(std::ops::Range<usize>, Highlight
 
 fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2]) -> Div {
     let [old_hook, new_hook] = hooks;
-    div().flex().min_h(z(20.0)).font_family(mono()).text_size(z(12.0)).line_height(z(20.0)).child(split_side(old, false, old_hook)).child(split_side(new, true, new_hook))
+    div().flex().min_h(z(20.0)).font_family(mono()).text_size(z(tokens::text::BODY)).line_height(z(20.0)).child(split_side(old, false, old_hook)).child(split_side(new, true, new_hook))
 }
 
 fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, hook: Option<RowHook>) -> Div {
@@ -2820,7 +2821,7 @@ fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)
         .flex()
         .min_h(z(20.0))
         .font_family(mono())
-        .text_size(z(12.0))
+        .text_size(z(tokens::text::BODY))
         .line_height(z(20.0))
         .when_some(bg, |d, bg| d.bg(bg))
         .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))

@@ -1,6 +1,7 @@
 //! One task in full: where it sits, its status, its description and the
 //! activity under it. Docked beside the list, or slid over the board.
 
+use crate::ui::tokens;
 use std::collections::{BTreeMap, HashMap};
 
 use gpui::prelude::FluentBuilder as _;
@@ -14,7 +15,7 @@ use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
 
 fn section(label: &'static str) -> Div {
-    div().text_size(z(12.5)).text_color(c("muted")).font_weight(FontWeight::MEDIUM).child(label)
+    div().text_size(z(tokens::text::BODY)).text_color(c("muted")).font_weight(FontWeight::MEDIUM).child(label)
 }
 
 fn markdown(id: String, source: &str) -> TextView {
@@ -46,7 +47,7 @@ impl TasksView {
             .min_w_0()
             .items_center()
             .gap(z(6.0))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("muted"))
             .child(div().flex_none().child(if text(item, "repo").is_empty() { "Tasks".to_owned() } else { text(item, "repo").to_owned() }))
             .when_some(parent, |d, parent| {
@@ -75,8 +76,8 @@ impl TasksView {
             .border_b_1()
             .border_color(c("border"))
             .child(breadcrumb)
-            .when_some(machine, |d, machine| d.child(div().id("tasks-detail-machine").flex_none().text_size(z(12.0)).text_color(c("dim")).child(machine).when_some(offline.clone(), |d, why| d.tooltip(tip(why)))))
-            .child(div().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))
+            .when_some(machine, |d, machine| d.child(div().id("tasks-detail-machine").flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine).when_some(offline.clone(), |d, why| d.tooltip(tip(why)))))
+            .child(div().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child({
                 let id = id.clone();
                 ui::icon_button("tasks-detail-copy", Icon::Copy, false).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())))
@@ -100,7 +101,7 @@ impl TasksView {
                 .child(div().flex_1().child(status_label(&status)))
                 .child(ui::icon(Icon::ChevronDown, 12.0, c("dim")));
             match &offline {
-                Some(why) => control.cursor_default().opacity(0.55).tooltip(tip(why.clone())),
+                Some(why) => control.cursor_default().opacity(tokens::fade::DISABLED).tooltip(tip(why.clone())),
                 None => control.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Status(id.clone()), "detail-status", event.position(), cx))),
             }
         };
@@ -120,7 +121,7 @@ impl TasksView {
                     .rounded(z(7.0))
                     .border_1()
                     .border_color(c("border"))
-                    .text_size(z(12.5))
+                    .text_size(z(tokens::text::BODY))
                     .child(if epic { ui::icon(Icon::Layers, 13.0, ui::warm()) } else { ui::icon(Icon::StatusOpen, 13.0, c("muted")) })
                     .child(if epic { "Epic" } else { "Task" }),
             )
@@ -131,16 +132,16 @@ impl TasksView {
         let stamps = div()
             .flex()
             .gap(z(6.0))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("dim"))
             .child(format!("Created {}", ui::ago_long(text(item, "created_at"))))
             .child("\u{00b7}")
             .child(format!("Updated {}", ui::ago_long(text(item, "updated_at"))));
 
         let description = div().flex().flex_col().gap(z(8.0)).child(section("Description")).child(if desc.trim().is_empty() {
-            div().text_size(z(13.0)).text_color(c("dim")).child("No description.").into_any_element()
+            div().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child("No description.").into_any_element()
         } else {
-            div().text_size(z(13.5)).line_height(z(21.0)).text_color(c("foreground")).child(markdown(format!("tasks-desc-{id}"), desc)).into_any_element()
+            div().text_size(z(tokens::text::FIELD)).line_height(z(21.0)).text_color(c("foreground")).child(markdown(format!("tasks-desc-{id}"), desc)).into_any_element()
         });
 
         let subtasks = (!children.is_empty()).then(|| {
@@ -149,8 +150,8 @@ impl TasksView {
                 .flex()
                 .flex_col()
                 .gap(z(6.0))
-                .child(div().flex().gap(z(8.0)).child(section("Sub-tasks")).child(div().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(format!("{done}/{total}"))))
-                .child(div().flex().flex_col().rounded(z(8.0)).border_1().border_color(c("border")).overflow_hidden().children(children.iter().map(|kid| {
+                .child(div().flex().gap(z(8.0)).child(section("Sub-tasks")).child(div().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(format!("{done}/{total}"))))
+                .child(div().flex().flex_col().rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).overflow_hidden().children(children.iter().map(|kid| {
                     let kid_id = text(kid, "id").to_owned();
                     div()
                         .id(SharedString::from(format!("tasks-detail-child-{kid_id}")))
@@ -164,8 +165,8 @@ impl TasksView {
                         .cursor_pointer()
                         .hover(|s| s.bg(c("hover")))
                         .child(status_icon(text(kid, "status"), 13.0))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(13.0)).text_color(if tree::finished(text(kid, "status")) { c("muted") } else { c("foreground") }).child(text(kid, "title").to_owned()))
-                        .child(div().text_size(z(11.5)).font_family(mono()).text_color(c("dim")).child(kid_id.clone()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).text_color(if tree::finished(text(kid, "status")) { c("muted") } else { c("foreground") }).child(text(kid, "title").to_owned()))
+                        .child(div().text_size(z(tokens::text::DETAIL)).font_family(mono()).text_color(c("dim")).child(kid_id.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(kid_id.clone(), cx)))
                 })))
         });
@@ -175,7 +176,7 @@ impl TasksView {
             .flex_col()
             .gap(z(10.0))
             .child(section("Activity"))
-            .when(comments.is_empty(), |d| d.child(div().text_size(z(13.0)).text_color(c("dim")).child("No activity yet.")))
+            .when(comments.is_empty(), |d| d.child(div().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child("No activity yet.")))
             .children(comments.iter().enumerate().map(|(n, comment)| {
                 let last = n + 1 == comments.len();
                 div()
@@ -196,16 +197,16 @@ impl TasksView {
                             .flex_1()
                             .min_w_0()
                             .gap(z(6.0))
-                            .child(div().text_size(z(12.0)).text_color(c("dim")).child(ui::ago_long(text(comment, "created_at"))))
+                            .child(div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(ui::ago_long(text(comment, "created_at"))))
                             .child(
                                 div()
                                     .px(z(14.0))
                                     .py(z(10.0))
-                                    .rounded(z(8.0))
+                                    .rounded(z(tokens::radius::LG))
                                     .border_1()
                                     .border_color(c("border"))
                                     .bg(c("surface"))
-                                    .text_size(z(13.0))
+                                    .text_size(z(tokens::text::FIELD))
                                     .line_height(z(20.0))
                                     .child(markdown(format!("tasks-comment-{}", text(comment, "id")), &super::hard_breaks(text(comment, "message")))),
                             ),
@@ -215,7 +216,7 @@ impl TasksView {
                 div()
                     .id("tasks-comment-box")
                     .mt(z(4.0))
-                    .when_some(offline.clone(), |d, why| d.opacity(0.55).tooltip(tip(why)))
+                    .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
                     .child(ui::text_area(&self.new_comment, if cfg!(target_os = "macos") { "Cmd+Enter to post" } else { "Ctrl+Enter to post" })),
             );
 
@@ -236,7 +237,7 @@ impl TasksView {
                     .px(z(20.0))
                     .py(z(20.0))
                     .overflow_y_scroll()
-                    .child(div().flex().flex_col().gap(z(12.0)).child(div().text_size(z(19.0)).line_height(z(26.0)).font_weight(FontWeight::SEMIBOLD).child(text(item, "title").to_owned())).child(facts).child(stamps))
+                    .child(div().flex().flex_col().gap(z(12.0)).child(div().text_size(z(tokens::text::HEADING)).line_height(z(26.0)).font_weight(FontWeight::SEMIBOLD).child(text(item, "title").to_owned())).child(facts).child(stamps))
                     .child(description)
                     .children(subtasks)
                     .when_some(props, |d, props| {
@@ -246,7 +247,7 @@ impl TasksView {
                                 .flex_col()
                                 .gap(z(8.0))
                                 .child(section("Props"))
-                                .child(div().p(z(10.0)).rounded(z(8.0)).bg(c("raised")).text_size(z(12.0)).font_family(mono()).text_color(c("muted")).child(props)),
+                                .child(div().p(z(10.0)).rounded(z(tokens::radius::LG)).bg(c("raised")).text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("muted")).child(props)),
                         )
                     })
                     .child(activity),

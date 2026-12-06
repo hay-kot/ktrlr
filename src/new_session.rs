@@ -3,6 +3,7 @@
 //! segment starts a chat instead: a workspace, a name and a prompt. The window
 //! owns the entity and closes it on `NewSessionEvent`.
 
+use crate::ui::tokens;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1072,7 +1073,7 @@ impl NewSession {
             .gap(z(10.0))
             .h(z(40.0))
             .px(z(12.0))
-            .rounded(z(10.0))
+            .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(ui::form::ring(focused))
             .cursor_pointer()
@@ -1082,7 +1083,7 @@ impl NewSession {
                 cx.notify();
             }))
             .child(ui::filter::checkbox(self.pin))
-            .child(div().text_size(z(13.0)).text_color(c("foreground")).child("Keep this chat in the Pinned list"));
+            .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child("Keep this chat in the Pinned list"));
         form_field("Pin", false, row)
     }
 }

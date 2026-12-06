@@ -8,6 +8,10 @@
 - In the workflow editor, a deliver node's inbox is a searchable list of the inboxes on the workflow's machine, with New inbox... at the end.
 - [UI coming] Drive tells where a document's wikilinks and relative links point, so the reader can open them and mark broken ones. Try it: `ktrl drive resolve --project <project> --from <path> --name <wikilink>`
 
+### Improvements
+
+- Text sizes, corner radii and fades follow one scale across the app: form labels, hints and tooltips are a touch larger, and a control that can't act now or a row that is offline or stale dims the same amount in every view.
+
 ## [0.1.101] - 2026-12-06
 
 ### Fixes

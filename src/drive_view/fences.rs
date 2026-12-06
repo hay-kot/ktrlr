@@ -6,6 +6,7 @@
 //! component; one inside a list or a quote stays a code block. A body that does not parse shows
 //! its error above the raw YAML, so the document still reads.
 
+use crate::ui::tokens;
 use std::collections::{BTreeMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
@@ -302,7 +303,7 @@ pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>) -> M
 }
 
 pub(super) fn frame() -> Div {
-    div().my(z(6.0)).py(z(6.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(12.5)).line_height(relative(1.4))
+    div().my(z(6.0)).py(z(6.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(tokens::text::BODY)).line_height(relative(1.4))
 }
 
 // ---- tree ----
@@ -399,7 +400,7 @@ fn render_tree(tree: &Tree, key: usize, window: &mut Window, cx: &mut App) -> An
                 .pl(z(10.0 + 14.0 * row.depth as f32))
                 .pr(z(10.0))
                 .child(div().flex_none().child(leading))
-                .child(div().flex_none().font_family(mono()).text_size(z(12.0)).when(row.file.as_ref().is_some_and(|f| f.status == Some(Status::Deleted)), |d| d.line_through().text_color(c("dim"))).child(row.name.clone()));
+                .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::BODY)).when(row.file.as_ref().is_some_and(|f| f.status == Some(Status::Deleted)), |d| d.line_through().text_color(c("dim"))).child(row.name.clone()));
             if is_dir {
                 line = line.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| {
                     state.update(cx, |set, cx| {
@@ -412,12 +413,12 @@ fn render_tree(tree: &Tree, key: usize, window: &mut Window, cx: &mut App) -> An
             }
             if let Some(file) = &row.file {
                 if let Some(from) = &file.from {
-                    line = line.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(format!("from {from}")));
+                    line = line.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("from {from}")));
                 }
-                line = line.child(div().flex_1().min_w_0().truncate().text_size(z(11.5)).text_color(c("muted")).child(file.note.clone().unwrap_or_default()));
+                line = line.child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(file.note.clone().unwrap_or_default()));
                 if let Some(status) = file.status {
                     let (letter, color) = status_mark(status);
-                    line = line.child(div().flex_none().w(z(14.0)).text_size(z(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(letter));
+                    line = line.child(div().flex_none().w(z(14.0)).text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(letter));
                 }
             }
             line.into_any_element()
@@ -487,9 +488,9 @@ fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> A
                 *s = pick.clone();
                 cx.notify();
             }))
-            .child(div().flex_none().font_family(mono()).text_size(z(12.0)).text_color(if kind == CallKind::External { c("muted") } else { c("foreground") }).child(call.name.clone()))
-            .when_some(call.at.clone(), |d, at| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(at)))
-            .child(div().flex_1().min_w_0().truncate().text_size(z(11.5)).text_color(c("muted")).child(call.note.clone().unwrap_or_default()));
+            .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::BODY)).text_color(if kind == CallKind::External { c("muted") } else { c("foreground") }).child(call.name.clone()))
+            .when_some(call.at.clone(), |d, at| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(at)))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(call.note.clone().unwrap_or_default()));
         list = list.child(if is_selected { ui::quiet_selection(row) } else { row });
         if let Some(more) = call.more.filter(|m| *m > 0) {
             open_mores.push((path.clone(), *depth + 1, more));
@@ -498,11 +499,11 @@ fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> A
     while let Some((_, d, more)) = open_mores.pop() {
         list = list.child(more_row(d, more));
     }
-    list.when_some(explain, |d, text| d.child(div().mt(z(6.0)).mx(z(8.0)).px(z(10.0)).py(z(8.0)).rounded(z(6.0)).border_t_1().border_color(c("border")).text_size(z(12.0)).text_color(c("foreground")).child(text))).into_any_element()
+    list.when_some(explain, |d, text| d.child(div().mt(z(6.0)).mx(z(8.0)).px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::MD)).border_t_1().border_color(c("border")).text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(text))).into_any_element()
 }
 
 fn more_row(depth: usize, more: u32) -> Div {
-    div().pl(z(10.0 + 16.0 * depth as f32)).min_h(z(22.0)).text_size(z(11.5)).text_color(c("dim")).child(format!("… {more} more"))
+    div().pl(z(10.0 + 16.0 * depth as f32)).min_h(z(22.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("… {more} more"))
 }
 
 // ---- forge ----
@@ -544,7 +545,7 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
             .gap(z(4.0))
             .px(z(12.0))
             .py(z(8.0))
-            .rounded(z(8.0))
+            .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(c("border"))
             .bg(c("background"))
@@ -554,12 +555,12 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
                     .flex()
                     .items_center()
                     .gap(z(8.0))
-                    .child(div().flex_none().text_size(z(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
-                    .child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(format!("{} {}", if item.kind == ForgeKind::Pr { "PR" } else { "Issue" }, item.reference)))
-                    .children(item.labels.iter().map(|l| div().flex_none().px(z(6.0)).rounded(z(4.0)).bg(c("chip")).text_color(c("chip_foreground")).text_size(z(10.5)).child(l.clone()))),
+                    .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
+                    .child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("{} {}", if item.kind == ForgeKind::Pr { "PR" } else { "Issue" }, item.reference)))
+                    .children(item.labels.iter().map(|l| div().flex_none().px(z(6.0)).rounded(z(tokens::radius::SM)).bg(c("chip")).text_color(c("chip_foreground")).text_size(z(tokens::text::CAPTION)).child(l.clone()))),
             )
-            .child(div().text_size(z(13.0)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(item.title.clone()))
-            .when(!meta.is_empty(), |d| d.child(div().text_size(z(11.0)).text_color(c("dim")).child(meta.join(" · "))))
+            .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(item.title.clone()))
+            .when(!meta.is_empty(), |d| d.child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(meta.join(" · "))))
     });
     div()
         .my(z(6.0))
@@ -567,7 +568,7 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
         .flex_col()
         .gap(z(6.0))
         .children(cards)
-        .when_some(forge.snapshot.clone(), |d, s| d.child(div().text_size(z(10.5)).text_color(c("dim")).child(format!("As of {s}"))))
+        .when_some(forge.snapshot.clone(), |d, s| d.child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("As of {s}"))))
         .into_any_element()
 }
 

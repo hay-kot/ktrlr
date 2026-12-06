@@ -1,6 +1,7 @@
 //! The board: a column per status, cards most recently updated first, and
 //! the detail as a panel beside it, as in the list.
 
+use crate::ui::tokens;
 use std::collections::{BTreeMap, HashMap};
 
 use gpui::prelude::FluentBuilder as _;
@@ -36,7 +37,7 @@ impl TasksView {
                 .flex_1()
                 .min_w(z(COLUMN_MIN))
                 .h_full()
-                .rounded(z(10.0))
+                .rounded(z(tokens::radius::XL))
                 .bg(c("chrome"))
                 .child(
                     div()
@@ -47,8 +48,8 @@ impl TasksView {
                         .px(z(12.0))
                         .h(z(40.0))
                         .child(status_icon(column.status, 14.0))
-                        .child(div().text_size(z(13.5)).child(status_label(column.status)))
-                        .child(div().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(total.to_string())),
+                        .child(div().text_size(z(tokens::text::FIELD)).child(status_label(column.status)))
+                        .child(div().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(total.to_string())),
                 )
                 .child(
                     div()
@@ -67,17 +68,17 @@ impl TasksView {
                                     .flex()
                                     .justify_center()
                                     .py(z(18.0))
-                                    .rounded(z(8.0))
+                                    .rounded(z(tokens::radius::LG))
                                     .border_1()
                                     .border_dashed()
                                     .border_color(c("border"))
-                                    .text_size(z(12.0))
+                                    .text_size(z(tokens::text::BODY))
                                     .text_color(c("dim"))
                                     .child(format!("No {} tasks", status_label(column.status).to_lowercase())),
                             )
                         })
                         .children(cards)
-                        .when(total > CARDS_PER_COLUMN, |d| d.child(div().py(z(8.0)).text_center().text_size(z(12.0)).text_color(c("dim")).child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)))),
+                        .when(total > CARDS_PER_COLUMN, |d| d.child(div().py(z(8.0)).text_center().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)))),
                 )
         }));
         div().flex().flex_1().min_w_0().h_full().child(board).when_some(selected, |d, item| {
@@ -120,7 +121,7 @@ impl TasksView {
             .flex_none()
             .gap(z(6.0))
             .p(z(12.0))
-            .rounded(z(8.0))
+            .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(if selected { ui::warm() } else { c("border") })
             .bg(c("surface"))
@@ -137,7 +138,7 @@ impl TasksView {
                 div()
                     .flex()
                     .justify_between()
-                    .text_size(z(11.5))
+                    .text_size(z(tokens::text::DETAIL))
                     .text_color(c("dim"))
                     .child(div().flex().gap(z(8.0)).child(div().font_family(mono()).child(id.clone())).children(machine_tag(item, many).map(|m| div().child(m.to_owned()))))
                     .child(div().flex().items_center().gap(z(4.0)).child(ui::ago(text(item, "updated_at"))).child(more_button)),
@@ -148,9 +149,9 @@ impl TasksView {
                     .items_start()
                     .gap(z(8.0))
                     .child(div().pt(z(2.0)).child(status_icon(text(item, "status"), 14.0)))
-                    .child(div().flex_1().min_w_0().text_size(z(13.5)).line_height(z(19.0)).child(text(item, "title").to_owned())),
+                    .child(div().flex_1().min_w_0().text_size(z(tokens::text::FIELD)).line_height(z(19.0)).child(text(item, "title").to_owned())),
             )
             .when(!chips.is_empty() || !text(item, "session_id").is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips).children(super::session_chip(item, &self.sessions))))
-            .when_some(offline, |d, why| d.opacity(0.55).tooltip(tip(why)))
+            .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
     }
 }

@@ -6,6 +6,7 @@
 //! Hive sets prose in Inter; ktrlr reads in Geist, and GPUI has no letter spacing, so tracking is
 //! not here.
 
+use crate::ui::tokens;
 use gpui::{FontWeight, Pixels, StyleRefinement, Styled as _, px, relative, rems, transparent_black};
 use gpui_base::TextViewStyle;
 
@@ -55,7 +56,7 @@ pub fn style(base: TextViewStyle, body: f32) -> TextViewStyle {
                 .pb(z(12.0))
                 .rounded(px(7.0)),
         )
-        .with_inline_code_style(StyleRefinement::default().text_color(c("foreground")).text_size(z(body * CODE_SCALE)).px(px(5.0)).rounded(px(4.0)))
+        .with_inline_code_style(StyleRefinement::default().text_color(c("foreground")).text_size(z(body * CODE_SCALE)).px(px(5.0)).rounded(px(tokens::radius::SM)))
         .with_list_style(StyleRefinement::default().text_color(c("dim")))
         .with_blockquote_style(StyleRefinement::default().border_l(px(3.0)).text_color(c("dim")))
         // Hive's tables are rules between rows, not a boxed grid: no frame but the last rule, no

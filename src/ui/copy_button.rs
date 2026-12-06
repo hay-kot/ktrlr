@@ -1,6 +1,7 @@
 //! The copy button every code block uses: Copy writes the text, then for a moment the icon is a
 //! check and the tooltip says Copied, so a click shows that it worked (Hayden, t-a0sh1x5c).
 
+use crate::ui::tokens;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
@@ -40,7 +41,7 @@ pub fn copy_button(key: impl Into<SharedString>, text: SharedString, window: &mu
         .items_center()
         .justify_center()
         .size(z(24.0))
-        .rounded(z(6.0))
+        .rounded(z(tokens::radius::MD))
         .cursor_pointer()
         .hover(|s| s.bg(c("hover")))
         .tooltip(move |_, cx| cx.new(|_| ui::Tip(if shown { "Copied" } else { "Copy" }.into())).into())

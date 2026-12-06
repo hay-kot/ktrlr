@@ -9,6 +9,7 @@
 mod data;
 pub mod strings;
 
+use crate::ui::tokens;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -391,15 +392,15 @@ impl WorkspaceView {
         let (pause_id, run_id, own_id) = (schedule.id.clone(), schedule.id.clone(), schedule.id.clone());
         let owner = strings::runs_on(schedule.owner.as_deref(), schedule.owned_here);
         let ownable = self.schedule_ownable(schedule);
-        let dim = |text: String| div().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(text);
+        let dim = |text: String| div().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text);
         div()
             .flex()
             .items_center()
             .gap(z(10.0))
             .px(z(8.0))
             .py(z(6.0))
-            .rounded(z(8.0))
-            .when(schedule.disabled, |d| d.opacity(0.55))
+            .rounded(z(tokens::radius::LG))
+            .when(schedule.disabled, |d| d.opacity(tokens::fade::INACTIVE))
             .child(
                 div()
                     .flex()
@@ -412,9 +413,9 @@ impl WorkspaceView {
                             .flex()
                             .items_baseline()
                             .gap(z(8.0))
-                            .child(div().min_w_0().truncate().text_size(z(13.0)).text_color(c("foreground")).child(schedule.name.clone()))
-                            .child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).font_family(settings::get().font_family.clone()).child(schedule.cron.clone()))
-                            .when_some(state, |d, state| d.child(div().flex_none().text_size(z(11.0)).text_color(c("muted")).child(state))),
+                            .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(schedule.name.clone()))
+                            .child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).font_family(settings::get().font_family.clone()).child(schedule.cron.clone()))
+                            .when_some(state, |d, state| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("muted")).child(state))),
                     )
                     .child(dim(owner))
                     .child(dim(next))
@@ -514,7 +515,7 @@ impl WorkspaceView {
             .flex_col()
             .gap(z(10.0))
             .p(z(12.0))
-            .rounded(z(10.0))
+            .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(c("border"))
             .children(runtime_row)
@@ -532,7 +533,7 @@ impl WorkspaceView {
                     .flex()
                     .items_center()
                     .gap(z(12.0))
-                    .child(div().text_size(z(12.0)).text_color(c("muted")).child(strings::ON_MISSED))
+                    .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(strings::ON_MISSED))
                     .child(missed)
                     .child(
                         div()
@@ -542,12 +543,12 @@ impl WorkspaceView {
                             .gap(z(8.0))
                             .h(z(30.0))
                             .px(z(8.0))
-                            .rounded(z(8.0))
+                            .rounded(z(tokens::radius::LG))
                             .when(editable, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
-                            .when(!editable, |d| d.opacity(0.55).cursor(CursorStyle::OperationNotAllowed))
+                            .when(!editable, |d| d.opacity(tokens::fade::DISABLED).cursor(CursorStyle::OperationNotAllowed))
                             .on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(key, |e| e.disabled = !e.disabled, cx)))
                             .child(ui::filter::checkbox(edit.disabled))
-                            .child(div().text_size(z(13.0)).text_color(c("foreground")).child(strings::SCHEDULE_DISABLED)),
+                            .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(strings::SCHEDULE_DISABLED)),
                     )
                     .child(div().flex_1())
                     .when(!self.read_only(), |d| {
@@ -557,7 +558,7 @@ impl WorkspaceView {
     }
 
     fn schedule_section(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let quiet = |text: String| div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(text);
+        let quiet = |text: String| div().px(z(4.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text);
         let now = self.schedule_specs(cx);
         let problem = self.detail.as_ref().filter(|d| d.schedules != now).and_then(|_| data::schedule_problem(&now));
         let status = match &self.schedules_load {
@@ -885,14 +886,14 @@ impl WorkspaceView {
     fn checklist(&self, group: &'static str, pick: Pick, rows: Vec<Check>, empty: &'static str, load: &Load, cx: &mut Context<Self>) -> Div {
         let editable = self.editable();
         let body = match load {
-            Load::Failed(message) => div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(format!("Could not list them: {message}")).into_any_element(),
-            Load::Loading if rows.is_empty() => div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child("Loading\u{2026}").into_any_element(),
-            _ if rows.is_empty() => div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(empty).into_any_element(),
+            Load::Failed(message) => div().px(z(4.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(format!("Could not list them: {message}")).into_any_element(),
+            Load::Loading if rows.is_empty() => div().px(z(4.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child("Loading\u{2026}").into_any_element(),
+            _ if rows.is_empty() => div().px(z(4.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(empty).into_any_element(),
             _ => div()
                 .flex()
                 .flex_col()
                 .gap(z(2.0))
-                .when(!editable, |d| d.opacity(0.55))
+                .when(!editable, |d| d.opacity(tokens::fade::DISABLED))
                 .children(rows.into_iter().enumerate().map(|(i, row)| {
                     let id = row.id.clone();
                     let key = format!("{group}-{}", row.id);
@@ -904,14 +905,14 @@ impl WorkspaceView {
                         .gap(z(10.0))
                         .h(z(30.0))
                         .px(z(8.0))
-                        .rounded(z(8.0))
+                        .rounded(z(tokens::radius::LG))
                         .when(editable, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
                         .when(!editable, |d| d.cursor(CursorStyle::OperationNotAllowed))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(pick, &id, cx)))
                         .child(ui::filter::checkbox(row.checked))
-                        .child(div().min_w_0().truncate().text_size(z(13.0)).text_color(c("foreground")).child(row.id.clone()))
-                        .when(!row.detail.is_empty(), |d| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(row.detail.clone())))
-                        .when(row.missing, |d| d.child(div().flex_none().text_size(z(11.0)).text_color(ui::danger()).child(strings::MISSING_NOTE)))
+                        .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(row.id.clone()))
+                        .when(!row.detail.is_empty(), |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(row.detail.clone())))
+                        .when(row.missing, |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(ui::danger()).child(strings::MISSING_NOTE)))
                 }))
                 .into_any_element(),
         };
@@ -939,8 +940,8 @@ impl WorkspaceView {
             .gap(z(10.0))
             .px(z(20.0))
             .child(ui::icon(Icon::Chat, 15.0, c("muted")))
-            .child(div().flex_none().text_size(z(14.0)).font_weight(FontWeight::MEDIUM).child(title))
-            .when_some(place, |d, place| d.child(div().flex_1().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(place)))
+            .child(div().flex_none().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::MEDIUM).child(title))
+            .when_some(place, |d, place| d.child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(place)))
             .child(div().flex_1())
             .when(self.mode != Mode::Edit, |d| {
                 d.child(
@@ -1018,7 +1019,7 @@ impl Render for WorkspaceView {
             .max_w(z(640.0))
             .mx_auto()
             .p(z(20.0))
-            .when_some(reason.filter(|_| self.read_only()), |d, why| d.child(div().text_size(z(12.0)).text_color(c("dim")).child(why)))
+            .when_some(reason.filter(|_| self.read_only()), |d, why| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(why)))
             .when(self.mode != Mode::Edit && self.many_machines(), |d| d.child(form_field(strings::MACHINE, false, self.machines.clone())))
             .when(add, |d| d.child(text_field(strings::PATH, false, &self.path, path_focused)))
             .when(self.mode == Mode::Create, |d| d.child(text_field(strings::DIR, true, &self.dir, dir_focused)))
@@ -1035,7 +1036,7 @@ impl Render for WorkspaceView {
                 d.child(form_field(
                     strings::PROBLEMS,
                     false,
-                    div().flex().flex_col().gap(z(4.0)).children(problems.iter().map(|p| div().text_size(z(12.5)).text_color(ui::danger()).child(p.clone()))),
+                    div().flex().flex_col().gap(z(4.0)).children(problems.iter().map(|p| div().text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(p.clone()))),
                 ))
             });
         div()

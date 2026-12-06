@@ -2,6 +2,7 @@
 //! per workflow. The window draws the section heading, and this draws the rows under it. The panel only reads
 //! `workflow.list`; opening, creating, refreshing and deleting go through the window's commands.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
@@ -225,7 +226,7 @@ impl WorkflowsPanel {
                 .px(z(16.0))
                 .pt(z(10.0))
                 .pb(z(4.0))
-                .when(unreachable, |d| d.opacity(0.6))
+                .when(unreachable, |d| d.opacity(tokens::fade::INACTIVE))
                 .child(ui::section_label(machine_label(&name).to_owned()))
                 .into_any_element(),
             PanelRow::Workflow(workflow) => {
@@ -289,7 +290,7 @@ impl Render for WorkflowsPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().id("workflows-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(0.55)).children(rows))
+            .child(div().id("workflows-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
             .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "workflows-panel-empty".into())))
             .children(ui::connection_strip::strip("workflows-panel-error", lines))
     }

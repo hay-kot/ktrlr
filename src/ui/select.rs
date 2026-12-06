@@ -1,3 +1,4 @@
+use crate::ui::tokens;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -359,7 +360,7 @@ impl Render for Select {
             .bg(c("canvas"))
             .text_size(z(if self.compact { 12.5 } else { 13.0 }))
             .when(self.disabled.is_none(), |d| d.cursor_pointer())
-            .when_some(self.disabled.clone(), |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| super::Tip(why.clone())).into()))
+            .when_some(self.disabled.clone(), |d, why| d.opacity(tokens::fade::DISABLED).tooltip(move |_, cx| cx.new(|_| super::Tip(why.clone())).into()))
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.open {
                     this.close(window, cx);
@@ -385,7 +386,7 @@ impl Select {
         let chosen = self.selected.as_ref().map(|s| s.value.clone());
         let headers = group_headers(&rows);
         let body = if rows.is_empty() {
-            div().px(z(10.0)).py(z(12.0)).text_size(z(12.0)).text_color(c("dim")).child(self.empty.clone()).into_any_element()
+            div().px(z(10.0)).py(z(12.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(self.empty.clone()).into_any_element()
         } else {
             div()
                 .id(SharedString::from(format!("{}-rows", self.id)))
@@ -402,7 +403,7 @@ impl Select {
                     let header = header.map(|group| group_header(i, group));
                     let item_row = row(("select-row", i), i == self.at, !item.disabled)
                         .when(!item.disabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx))))
-                        .when(item.disabled, |d| d.opacity(0.5))
+                        .when(item.disabled, |d| d.opacity(tokens::fade::DISABLED))
                         .when_some(item.mark(), |d, mark| d.child(mark))
                         .child(
                             div()
@@ -411,12 +412,12 @@ impl Select {
                                 .flex_1()
                                 .min_w_0()
                                 .gap(z(2.0))
-                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(13.0)).line_height(z(17.0)).text_color(c("foreground")).child(item.label.clone()))
-                                .when_some(item.detail.clone(), |d, detail| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.0)).line_height(z(14.0)).text_color(c("dim")).opacity(0.8).child(detail))),
+                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).line_height(z(17.0)).text_color(c("foreground")).child(item.label.clone()))
+                                .when_some(item.detail.clone(), |d, detail| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::CAPTION)).line_height(z(14.0)).text_color(c("dim")).opacity(0.8).child(detail))),
                         )
-                        .when_some(item.hint.clone(), |d, hint| d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.5)).text_color(c("dim")).child(hint)))
+                        .when_some(item.hint.clone(), |d, hint| d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)))
                         .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
-                        .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(note)))
+                        .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(note)))
                         .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
                         .into_any_element();
                     header.into_iter().chain(Some(item_row))
@@ -468,7 +469,7 @@ fn group_header(before_row: usize, group: SharedString) -> AnyElement {
         .items_center()
         .h(z(GROUP_HEADER_HEIGHT))
         .px(z(10.0))
-        .text_size(z(11.5))
+        .text_size(z(tokens::text::DETAIL))
         .text_color(c("dim"))
         .child(group)
         .into_any_element()
@@ -483,7 +484,7 @@ pub(crate) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .flex_col()
         .overflow_hidden()
-        .rounded(z(10.0))
+        .rounded(z(tokens::radius::XL))
         .border_1()
         .border_color(c("ring"))
         .bg(c("popover"))
@@ -504,7 +505,7 @@ pub(super) fn search_row(input: &Entity<InputState>) -> Div {
         .px(z(12.0))
         .border_b_1()
         .border_color(c("border"))
-        .text_size(z(13.0))
+        .text_size(z(tokens::text::FIELD))
         .child(icon(Icon::Search, 14.0, c("dim")))
         .child(div().flex_1().min_w_0().child(Input::new(input)))
 }

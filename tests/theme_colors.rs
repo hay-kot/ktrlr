@@ -230,3 +230,91 @@ fn a_planted_status_colour_fails_the_guard() {
     assert_eq!(status_strays("defaults/mods/x/main.js", r#"el.bg(t[s.token] + "14")"#).len(), 1);
     assert!(status_strays("defaults/mods/x/main.js", r#"el.bg(tint(t.blocked, "fill"))"#).is_empty());
 }
+
+/// Sizes have scales too (`src/ui/tokens.rs`): text, corner radius and fade name a step
+/// (`tokens::text::BODY`, `tokens::radius::MD`, `tokens::fade::DISABLED`), never a number, so the
+/// same thing draws the same size everywhere. `(file, text on the line, why)`.
+const SCALE_LINES: &[(&str, &str, &str)] = &[
+    ("src/setup.rs", "px(22.0)", "the setup window's welcome title is display type, outside the app's chrome"),
+    ("src/drive_view/typography.rs", ".rounded(px(7.0))", "inline code in a document; documents keep their own type (drive typography)"),
+    ("src/ui/button.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/ui/mod.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/ui/sidebar_icons.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/ui/tag_input.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/window/session_tree.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/diff_view/mod.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/drive_view/comments.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/run_view.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/runs_view.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/tasks_view/detail.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/ui/mod.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/ui/select.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/window/session_tree.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/ui/dialog.rs", ".rounded(z(12.0))", "a dialog's corner; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/window/floats.rs", ".rounded(settings::z(12.0))", "a float's corner, as a dialog's; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/window/session_tree.rs", ".rounded(z(2.0))", "a session's 8 px colour swatch stays nearly square"),
+    ("src/window/session_tree.rs", ".rounded(z(3.0))", "the age chip's tight corner"),
+    ("src/drive_view/mermaid/card.rs", "danger.opacity(", "a colour's alpha, not an element's fade"),
+    ("src/flow_view/mod.rs", "c(\"foreground\").opacity(", "a colour's alpha, not an element's fade"),
+    ("src/run_view.rs", "danger().opacity(", "a colour's alpha, not an element's fade"),
+    ("src/terminal.rs", ".opacity(", "terminal painting: colours' alpha, not element fades"),
+    ("src/ui/mod.rs", "c(\"focus\").opacity(", "a colour's alpha, not an element's fade"),
+    ("src/ui/select.rs", ".text_color(c(\"dim\")).opacity(0.8)", "a menu item's detail line reads quieter than dim"),
+    ("src/window/floats.rs", ".opacity(0.92)", "a float being dragged shows the page under it"),
+    ("src/window/pane_drag.rs", ".opacity(", "drag overlays: colours' alpha, not element fades"),
+    ("src/window.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the brand mark"),
+    ("src/setup.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the setup window's primary button"),
+    ("src/setup.rs", ".rounded(px(9.0))", "the setup window's 38 px button; radius steps wait on t-fjjhir18's DECISION"),
+];
+
+fn scale_literal() -> Regex {
+    Regex::new(r"\.(?:text_size|rounded)\((?:z|px|settings::z|crate::settings::z)\([0-9]+(?:\.[0-9]*)?\)\)|\.opacity\(0?\.[0-9]*[1-9][0-9]*\)").unwrap()
+}
+
+/// The lines of a Rust file that write a text size, a radius or a fade as a number.
+fn scale_strays(file: &str, source: &str) -> Vec<String> {
+    if file == "src/ui/tokens.rs" || file.ends_with("_tests.rs") || !file.ends_with(".rs") {
+        return Vec::new();
+    }
+    let re = scale_literal();
+    let tests = test_lines(source);
+    source
+        .lines()
+        .enumerate()
+        .filter(|(n, _)| !tests.get(*n).copied().unwrap_or(false))
+        .filter(|(_, line)| re.is_match(line))
+        .filter(|(_, line)| !SCALE_LINES.iter().any(|(f, text, _)| *f == file && line.contains(text)))
+        .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
+        .collect()
+}
+
+#[test]
+fn text_sizes_radii_and_fades_name_a_step() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("src"), "rs", &mut paths);
+    let found: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            scale_strays(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    assert!(
+        found.is_empty(),
+        "name a step from src/ui/tokens.rs (tokens::text, tokens::radius, tokens::fade), not a number; \
+         a value that fits no step is a question for the scale, not a new literal. Found:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_planted_size_literal_fails_the_guard() {
+    assert_eq!(scale_strays("src/x.rs", "    .text_size(z(12.0))").len(), 1);
+    assert_eq!(scale_strays("src/x.rs", "    .rounded(px(6.0))").len(), 1);
+    assert_eq!(scale_strays("src/x.rs", "    .when(off, |d| d.opacity(0.5))").len(), 1);
+    assert!(scale_strays("src/x.rs", "    .text_size(z(tokens::text::BODY))").is_empty());
+    assert!(scale_strays("src/x.rs", "    .opacity(0.0)").is_empty(), "a show or hide toggle is not a fade");
+    assert!(scale_strays("src/x.rs", "    .opacity(1.0)").is_empty());
+    assert!(scale_strays("src/x.rs", "#[cfg(test)]\nmod tests {\n    fn t() { div().text_size(z(12.0)); }\n}").is_empty());
+}

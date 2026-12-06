@@ -3,6 +3,7 @@
 //! in the list (Hayden): the strip sits under the list, so a machine that drops or comes back moves no row above
 //! it, and it is gone while every machine answers. Drive and the Inbox panel use it.
 
+use crate::ui::tokens;
 use gpui::*;
 
 use super::icons::{Icon, icon};
@@ -41,7 +42,7 @@ pub fn strip(id: &'static str, lines: Vec<String>) -> Option<AnyElement> {
             .px(z(16.0))
             .border_t_1()
             .border_color(c("border"))
-            .text_size(z(11.5))
+            .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
             .child(icon(Icon::Alert, sidebar_icons::ROW_ICON, super::warm()))
             .child(div().flex_1().min_w_0().truncate().child(label))

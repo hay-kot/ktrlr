@@ -3,6 +3,7 @@
 //! closed in this window), and no space at all. Both give a way to start a
 //! terminal, so closing the last tab never leaves a person stuck.
 
+use crate::ui::tokens;
 use super::{AppWindow, c};
 use crate::settings::{self, z};
 use crate::ui::{Button, ButtonKind};
@@ -109,9 +110,9 @@ impl AppWindow {
             .p(z(12.0))
             .text_center()
             .whitespace_normal()
-            .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
-            .child(div().w_full().text_size(z(13.0)).text_color(c("muted")).child(facts.join("  \u{b7}  ")))
-            .child(div().w_full().text_size(z(13.0)).text_color(c("dim")).child(if stopped { "Stopped: no terminals are running." } else { "No tabs are open." }))
+            .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
+            .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(facts.join("  \u{b7}  ")))
+            .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child(if stopped { "Stopped: no terminals are running." } else { "No tabs are open." }))
             .child(div().mt(z(8.0)).debug_selector(|| "empty-session-buttons".into()).flex().items_center().gap(z(8.0)).child(start).child(terminal).children(tasks).when(recycle.is_some(), |row| row.child(div().w(z(8.0)))).children(recycle));
         empty_surface(radius).child(body).into_any_element()
     }
@@ -135,8 +136,8 @@ impl AppWindow {
                 .text_center()
                 .whitespace_normal()
                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("No terminals open"))
-                .child(div().w_full().text_size(z(13.0)).text_color(c("muted")).child(hint))
+                .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("No terminals open"))
+                .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(hint))
                 .child(div().mt(z(8.0)).debug_selector(|| "empty-new-terminal".into()).child(new_terminal)),
         )
         .into_any_element()

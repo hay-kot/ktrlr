@@ -3,6 +3,7 @@
 //! confirms. Cancel is on the left, the primary action on the right, Enter
 //! takes the primary action and Esc cancels (hc-ikq30o6j).
 
+use crate::ui::tokens;
 use gpui::*;
 
 use crate::settings::{color as c, z};
@@ -59,7 +60,7 @@ impl Render for Confirm {
         let weak = cx.entity().downgrade();
         div().id("confirm").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("confirm-panel", self.title.clone(), Icon::Ban)
-                .child(div().text_size(z(13.0)).text_color(c("muted")).child(self.detail.clone()))
+                .child(div().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(self.detail.clone()))
                 .actions(
                     Button::new("confirm-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Cancel))),
                     Button::new("confirm-primary", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),

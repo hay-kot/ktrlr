@@ -700,7 +700,7 @@ export function shell(): {
   badge: { height: number; text: number; top: number; left: number };
   /** Text sizes, smallest first: `body` for rows, menus and buttons, `field` for what a person types,
    *  `title` for a dialog's title. Name a step instead of writing a number. */
-  text: { micro: number; caption: number; detail: number; label: number; body: number; field: number; title: number; heading: number };
+  text: { caption: number; detail: number; body: number; field: number; title: number; heading: number };
   radius: { sm: number; md: number; lg: number; xl: number };
   /** Opacity for something that stays in place but steps back: `disabled` for a control that can't
    *  act now (with a tooltip that says why), `inactive` for an offline machine's or a stale row,

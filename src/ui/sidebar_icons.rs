@@ -2,10 +2,11 @@
 //! one size for header actions, one for everything on a row, one fold chevron,
 //! and one colour rule. Icons are `dim` at rest and `foreground` with the hover
 //! fill. No icon is brighter than its neighbours, except to show a state (a
-//! filter that is on, an agent's status). The sheet-side mod keeps the same
-//! numbers in `defaults/mods/sheet-side/icons.js`, and
-//! `sidebar_icons_follow_one_spec` checks both copies and the code that uses them.
+//! filter that is on, an agent's status). The sheet-side mod reads these sizes from
+//! `shell().icon` (`defaults/mods/sheet-side/icons.js`), and
+//! `sidebar_icons_follow_one_spec` checks that it keeps no copy and that the sidebar code uses them.
 
+use crate::ui::tokens;
 use gpui::*;
 
 use super::icons::{Icon, icon};
@@ -46,7 +47,7 @@ pub fn header_frame(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(z(6.0))
+        .rounded(z(tokens::radius::MD))
         .group(BUTTON)
         .hover(|s| s.bg(c("hover")))
         .cursor_pointer()
@@ -74,8 +75,6 @@ pub fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHEVRON, HEADER_BUTTON, HEADER_ICON, ROW_BUTTON, ROW_ICON};
-
     const SHEET_SIDE_SPEC: &str = include_str!("../../defaults/mods/sheet-side/icons.js");
 
     /// The sidebar's code, Rust and the sheet-side mod's sections, whose icon sizes come from the spec.
@@ -88,10 +87,10 @@ mod tests {
         ("defaults/mods/sheet-side/spaces.js", include_str!("../../defaults/mods/sheet-side/spaces.js")),
     ];
 
-    fn js_const(name: &str) -> f32 {
-        let re = regex::Regex::new(&format!(r"export const {name} = ([0-9.]+);")).unwrap();
-        let caps = re.captures(SHEET_SIDE_SPEC).unwrap_or_else(|| panic!("icons.js has no {name}"));
-        caps[1].parse().unwrap()
+    /// Where icons.js takes a Rust size from: the `shell().icon` key `tokens::spec` fills.
+    fn js_source(name: &str) -> Option<String> {
+        let re = regex::Regex::new(&format!(r"export const {name} = icon\.([A-Za-z]+);")).unwrap();
+        re.captures(SHEET_SIDE_SPEC).map(|caps| caps[1].to_owned())
     }
 
     /// Icon calls that size themselves with a number instead of a spec constant.
@@ -108,8 +107,10 @@ mod tests {
 
     #[test]
     fn sidebar_icons_follow_one_spec() {
-        for (name, rust) in [("HEADER_BUTTON", HEADER_BUTTON), ("HEADER_ICON", HEADER_ICON), ("CHEVRON", CHEVRON), ("ROW_BUTTON", ROW_BUTTON), ("ROW_ICON", ROW_ICON)] {
-            assert_eq!(js_const(name), rust, "icons.js {name} differs from src/ui/sidebar_icons.rs");
+        let spec = crate::ui::tokens::spec();
+        for name in ["HEADER_BUTTON", "HEADER_ICON", "CHEVRON", "ROW_BUTTON", "ROW_ICON"] {
+            let key = js_source(name).unwrap_or_else(|| panic!("icons.js {name} must read shell().icon, not keep its own number"));
+            assert!(spec["icon"][&key].is_number(), "icons.js {name} reads shell().icon.{key}, which tokens::spec does not give");
         }
         let found: Vec<String> = SIDEBAR_SOURCES
             .iter()

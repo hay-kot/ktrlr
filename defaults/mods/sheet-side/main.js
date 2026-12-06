@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "ktrlr";
+import { checking, keys, layout, openOverlay, props, run, shell, spaces, theme, updates, window } from "ktrlr";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon, scopeLabel, scopeOf } from "./menus.js";
 import { emptyHint, ROW_TOP } from "./rows.js";
@@ -10,7 +10,8 @@ import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from ".
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 import { CHEVRON, CHROME_BUTTON, CHROME_ICON, HEADER_BUTTON, HEADER_ICON } from "./icons.js";
 
-const HEADER_HEIGHT = 34;
+// `ui::section_header`'s band (`tokens::size::SECTION_HEADER`), so both sidebars' headers are one height.
+const HEADER_HEIGHT = shell().row.sectionHeader;
 
 export default class SheetSide extends View {
   init(_props, cx) {

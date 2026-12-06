@@ -50,11 +50,11 @@ impl Render for Tip {
         div()
             .px(z(8.0))
             .py(z(4.0))
-            .rounded(z(6.0))
+            .rounded(z(tokens::radius::MD))
             .border_1()
             .border_color(c("border"))
             .bg(c("popover"))
-            .text_size(z(12.0))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("foreground"))
             .child(self.0.clone())
     }
@@ -108,10 +108,10 @@ pub fn chip(label: impl Into<SharedString>, icon_kind: Option<Icon>, tone: Tone)
         .gap(z(4.0))
         .h(z(20.0))
         .px(z(7.0))
-        .rounded(z(6.0))
+        .rounded(z(tokens::radius::MD))
         .max_w_full()
         .overflow_hidden()
-        .text_size(z(11.5))
+        .text_size(z(tokens::text::DETAIL))
         .text_color(fg)
         .when_some(bg, |d, bg| d.bg(bg))
         .when_some(border, |d, b| d.border_1().border_color(b))
@@ -133,7 +133,7 @@ pub fn count_badge(count: usize) -> Div {
         .rounded_full()
         .bg(c("badge"))
         .text_color(c("badge_foreground"))
-        .text_size(z(11.0))
+        .text_size(z(tokens::text::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .child(if count > 99 { "99+".to_owned() } else { count.to_string() })
 }
@@ -176,12 +176,12 @@ pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, 
 
 /// A section's heading inside a view: sentence case and quiet, never caps.
 pub fn section_label(text: impl Into<SharedString>) -> Div {
-    div().text_size(z(11.5)).text_color(c("label")).child(text.into())
+    div().text_size(z(tokens::text::DETAIL)).text_color(c("label")).child(text.into())
 }
 
 /// The box segments sit in.
 pub fn segmented() -> Div {
-    div().flex().flex_none().items_center().gap(z(2.0)).p(z(2.0)).rounded(z(8.0)).border_1().border_color(c("border"))
+    div().flex().flex_none().items_center().gap(z(2.0)).p(z(2.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border"))
 }
 
 /// One segment: a label and an optional count beside it.
@@ -193,13 +193,13 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, count: 
         .gap(z(6.0))
         .h(z(24.0))
         .px(z(9.0))
-        .rounded(z(6.0))
+        .rounded(z(tokens::radius::MD))
         .cursor_pointer()
-        .text_size(z(12.5))
+        .text_size(z(tokens::text::BODY))
         .when(selected, |d| d.bg(c("raised")).text_color(c("foreground")))
         .when(!selected, |d| d.text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
         .child(label.into())
-        .when_some(count, |d, n| d.child(div().text_size(z(11.5)).text_color(c("dim")).child(n.to_string())))
+        .when_some(count, |d, n| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(n.to_string())))
 }
 
 /// A segment with a leading icon, for toggles in a dialog header. A disabled
@@ -214,10 +214,10 @@ pub fn icon_segment(id: impl Into<ElementId>, kind: Icon, label: impl Into<Share
         .h(z(26.0))
         .px(z(11.0))
         .rounded(z(7.0))
-        .text_size(z(12.0))
+        .text_size(z(tokens::text::BODY))
         .text_color(tone)
         .when(selected, |d| d.bg(c("raised")))
-        .when(disabled, |d| d.opacity(0.4))
+        .when(disabled, |d| d.opacity(tokens::fade::DISABLED))
         .when(!disabled && !selected, |d| d.cursor_pointer().hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
         .child(icon(kind, 13.0, tone))
         .child(label.into())
@@ -232,7 +232,7 @@ pub fn icon_button(id: impl Into<ElementId>, kind: Icon, selected: bool) -> Stat
         .items_center()
         .justify_center()
         .size(z(24.0))
-        .rounded(z(6.0))
+        .rounded(z(tokens::radius::MD))
         .cursor_pointer()
         .when(selected, |d| d.bg(c("raised")))
         .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
@@ -253,7 +253,7 @@ pub fn control(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
         .border_1()
         .border_color(if open { c("accent") } else { c("border") })
         .cursor_pointer()
-        .text_size(z(12.5))
+        .text_size(z(tokens::text::BODY))
         .text_color(c("foreground"))
         .hover(|s| s.bg(c("hover")))
 }
@@ -294,7 +294,7 @@ pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
         .border_color(c("border"))
         .bg(c("canvas"))
         .when_some(leading, |d, i| d.child(icon(i, 13.0, c("dim"))))
-        .child(div().flex_1().min_w_0().text_size(z(12.5)).child(Input::new(state)))
+        .child(div().flex_1().min_w_0().text_size(z(tokens::text::BODY)).child(Input::new(state)))
 }
 
 /// A multi-line field in a bordered box, with a hint under the text (how to
@@ -310,8 +310,8 @@ pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -
         .border_1()
         .border_color(c("border"))
         .bg(c("canvas"))
-        .child(div().text_size(z(13.0)).child(Textarea::new(state)))
-        .child(div().flex().justify_end().text_size(z(11.0)).text_color(c("dim")).child(hint.into()))
+        .child(div().text_size(z(tokens::text::FIELD)).child(Textarea::new(state)))
+        .child(div().flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint.into()))
 }
 
 /// What a pane shows when it has nothing to show: a title and an optional body, centred. The bundled
@@ -325,15 +325,15 @@ pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -
         .justify_center()
         .gap(z(8.0))
         .p(z(24.0))
-        .child(div().text_size(z(14.0)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(title.into()))
-        .when_some(body, |d, body| d.child(div().max_w(z(320.0)).text_size(z(12.5)).text_center().text_color(c("muted")).child(body)))
+        .child(div().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(title.into()))
+        .when_some(body, |d, body| d.child(div().max_w(z(320.0)).text_size(z(tokens::text::BODY)).text_center().text_color(c("muted")).child(body)))
 }
 
 /// An empty sidebar list's one line, in the place and box of its first row: the session tree's sections, the
 /// sheet-side mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
 pub fn empty_hint(text: impl Into<SharedString>) -> Div {
     div().mt(z(4.0)).py(z(6.0)).pl(z(14.0)).pr(z(12.0))
-        .text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text.into())
+        .text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text.into())
 }
 
 /// The search box: a field with a magnifier.
@@ -383,7 +383,7 @@ pub fn inline_edit(input: &Entity<InputState>, cx: &App) -> Div {
 /// border. Every list drag looks like this; the Terminals section draws its
 /// held row the same way (`defaults/mods/sheet-side/terminals.js`).
 pub fn lifted_row<E: Styled>(row: E) -> E {
-    row.opacity(0.9).border_1().border_color(c(crate::settings::DRAG)).bg(c("chrome"))
+    row.opacity(tokens::fade::HELD).border_1().border_color(c(crate::settings::DRAG)).bg(c("chrome"))
 }
 
 /// A row's trailing status, which gives its place to the row's hover X: only
@@ -498,15 +498,15 @@ pub fn menu(
         .max_h(z(420.0))
         .overflow_y_scroll()
         .p(z(4.0))
-        .rounded(z(8.0))
+        .rounded(z(tokens::radius::LG))
         .border_1()
         .border_color(c("border"))
         .bg(c("popover"))
         .shadow_lg()
-        .text_size(z(12.5))
+        .text_size(z(tokens::text::BODY))
         .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
         .children(entries.into_iter().enumerate().map(|(n, entry)| match entry {
-            MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(11.0)).text_color(c("dim")).child(text).into_any_element(),
+            MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text).into_any_element(),
             MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
             MenuEntry::Disabled { label, icon: kind, why } => div()
                 .id(("menu-item", n))
@@ -515,7 +515,7 @@ pub fn menu(
                 .gap(z(8.0))
                 .h(z(28.0))
                 .px(z(8.0))
-                .opacity(0.5)
+                .opacity(tokens::fade::DISABLED)
                 .text_color(c("foreground"))
                 .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
                 .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
@@ -536,7 +536,7 @@ pub fn menu(
                     .hover(|s| s.bg(c("hover")))
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
-                    .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(hint)))
+                    .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
                     .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
                     .on_click(move |_, window, cx| on_select(&id, window, cx))
                     .into_any_element()

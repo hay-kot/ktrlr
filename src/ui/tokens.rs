@@ -12,24 +12,21 @@ use std::time::Duration;
 use gpui::Hsla;
 use serde_json::{Value, json};
 
-/// Text sizes, smallest first. The skill's dialog sizes (title 14, labels 12, field 13, details 11)
-/// are steps here.
+/// Text sizes, smallest first: five steps plus a heading (Hayden, design doc review question 4).
+/// There is no 12 and no 10.5: a form label, a tooltip or an empty list's line is `BODY`, and a key
+/// chip or a count is `CAPTION`.
 pub mod text {
-    /// A key chip, a count under an icon: the smallest text that still reads.
-    pub const MICRO: f32 = 10.5;
-    /// A row's second line, a hint after a menu item, a timestamp.
+    /// A row's second line, a hint after a menu item, a timestamp, a key chip, a count.
     pub const CAPTION: f32 = 11.0;
     /// A chip, a section's quiet label, a group row.
     pub const DETAIL: f32 = 11.5;
-    /// A form label, a tooltip, an empty list's line.
-    pub const LABEL: f32 = 12.0;
-    /// Rows, menus, buttons and section headers: the app's body text.
+    /// Rows, menus, buttons, section headers, form labels and tooltips: the app's body text.
     pub const BODY: f32 = 12.5;
     /// What a person types: fields, text areas, a document's prose.
     pub const FIELD: f32 = 13.0;
     /// A dialog's or an empty pane's title.
     pub const TITLE: f32 = 14.0;
-    /// A page's or a document's heading.
+    /// A page's, a task's or a document's heading.
     pub const HEADING: f32 = 16.0;
 }
 
@@ -136,8 +133,8 @@ pub fn spec() -> Value {
     let tints: serde_json::Map<String, Value> = Tint::ALL.iter().map(|t| (t.name().to_owned(), json!(t.alpha()))).collect();
     json!({
         "text": {
-            "micro": text::MICRO, "caption": text::CAPTION, "detail": text::DETAIL, "label": text::LABEL,
-            "body": text::BODY, "field": text::FIELD, "title": text::TITLE, "heading": text::HEADING,
+            "caption": text::CAPTION, "detail": text::DETAIL, "body": text::BODY,
+            "field": text::FIELD, "title": text::TITLE, "heading": text::HEADING,
         },
         "radius": { "sm": radius::SM, "md": radius::MD, "lg": radius::LG, "xl": radius::XL },
         "fade": { "disabled": fade::DISABLED, "inactive": fade::INACTIVE, "held": fade::HELD },
@@ -160,7 +157,7 @@ mod tests {
 
     #[test]
     fn the_scales_climb() {
-        let texts = [text::MICRO, text::CAPTION, text::DETAIL, text::LABEL, text::BODY, text::FIELD, text::TITLE, text::HEADING];
+        let texts = [text::CAPTION, text::DETAIL, text::BODY, text::FIELD, text::TITLE, text::HEADING];
         assert!(texts.windows(2).all(|w| w[0] < w[1]), "text sizes go smallest first: {texts:?}");
         let radii = [radius::SM, radius::MD, radius::LG, radius::XL];
         assert!(radii.windows(2).all(|w| w[0] < w[1]), "radii go smallest first: {radii:?}");

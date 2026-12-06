@@ -6,6 +6,7 @@
 pub mod panel;
 pub mod query;
 
+use crate::ui::tokens;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -690,15 +691,15 @@ impl InboxView {
                             .flex_1()
                             .min_w_0()
                             .gap(z(2.0))
-                            .child(div().truncate().text_size(z(13.0)).line_height(z(TITLE_LINE)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
-                            .child(div().truncate().text_size(z(11.5)).text_color(c("dim")).child(meta)),
+                            .child(div().truncate().text_size(z(tokens::text::FIELD)).line_height(z(TITLE_LINE)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
+                            .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
                     ),
             )
             .child(match item.archived() {
                 true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
                 false => ui::chip(item.state.clone(), None, state_tone(&item.state)),
             })
-            .child(div().flex_none().w(z(28.0)).text_size(z(11.5)).text_color(c("dim")).child(time::ago(text(&item.payload, "updatedAt"))))
+            .child(div().flex_none().w(z(28.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(time::ago(text(&item.payload, "updatedAt"))))
             .into_any_element()
     }
 
@@ -739,8 +740,8 @@ impl InboxView {
                 .cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
                 .child(ui::icon(if self.archived_open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, c("dim")))
-                .child(div().text_size(z(12.0)).text_color(c("muted")).child("Archived"))
-                .child(div().text_size(z(11.5)).text_color(c("dim")).children(count))
+                .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Archived"))
+                .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(count))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_archived(cx)))
                 .into_any_element(),
         );
@@ -762,7 +763,7 @@ impl InboxView {
             .overflow_x_hidden()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .when(self.error.is_some() && !self.items.is_empty(), |d| d.opacity(0.55))
+            .when(self.error.is_some() && !self.items.is_empty(), |d| d.opacity(tokens::fade::INACTIVE))
             .children(rows)
             .when_some(empty, |d, text| d.child(ui::empty_hint(text).debug_selector(|| "inbox-list-empty".into())))
     }
@@ -810,10 +811,10 @@ impl InboxView {
                 .flex()
                 .items_center()
                 .gap(z(8.0))
-                .text_size(z(12.5))
+                .text_size(z(tokens::text::BODY))
                 .child(div().flex_1().min_w_0().when(a.strong, |d| d.text_color(c("foreground")).font_weight(FontWeight::MEDIUM)).when(!a.strong, |d| d.text_color(c("dim"))).child(a.summary))
                 .children(a.marker.map(|m| ui::chip(m, None, Tone::Outline)))
-                .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(a.when))
+                .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(a.when))
         });
         div().debug_selector(|| "inbox-activity".into()).flex().flex_col().gap(z(6.0)).child(ui::section_label("Activity")).children(rows)
     }
@@ -834,7 +835,7 @@ impl InboxView {
                 div()
                     .flex()
                     .gap(z(12.0))
-                    .text_size(z(12.5))
+                    .text_size(z(tokens::text::BODY))
                     .child(div().flex_none().w(z(80.0)).text_color(c("dim")).child(label))
                     .child(div().flex_1().min_w_0().child(value))
             })
@@ -844,7 +845,7 @@ impl InboxView {
                 div()
                     .flex()
                     .gap(z(12.0))
-                    .text_size(z(12.5))
+                    .text_size(z(tokens::text::BODY))
                     .child(div().flex_none().w(z(80.0)).text_color(c("dim")).child("Changes"))
                     .child(div().flex().gap(z(8.0)).child(div().text_color(c("git_added")).child(format!("+{a}"))).child(div().text_color(c("git_removed")).child(format!("-{d}")))),
             ),
@@ -863,8 +864,8 @@ impl InboxView {
             .flex()
             .flex_col()
             .gap(z(12.0))
-            .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD).child(item.title.clone()))
-            .child(div().text_size(z(12.5)).text_color(c("muted")).child(item.reference()))
+            .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(item.title.clone()))
+            .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(item.reference()))
             .child(
                 div()
                     .flex()
@@ -902,7 +903,7 @@ impl InboxView {
                     .child(
                     ui::control("inbox-open-url", false)
                         .debug_selector(|| "inbox-open-url".into())
-                        .when(!can_open, |d| d.opacity(0.45).cursor_default())
+                        .when(!can_open, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
                         .child("Open in browser")
                         .on_click(move |_, _, cx| {
                             if can_open {
@@ -920,7 +921,7 @@ impl InboxView {
                         .flex_col()
                         .gap(z(6.0))
                         .child(ui::section_label("Description"))
-                        .child(TextView::markdown(id, body.clone()).selectable(true).text_size(z(13.0)).code_block_actions(ui::copy_button::for_code_block)),
+                        .child(TextView::markdown(id, body.clone()).selectable(true).text_size(z(tokens::text::FIELD)).code_block_actions(ui::copy_button::for_code_block)),
                 )
             })
             .child(self.activity(&item.id))
@@ -958,7 +959,7 @@ impl Render for InboxView {
         // Another inbox tab may have dragged the one shared width since this tab last drew.
         self.list_width.reload();
         let error = self.error.clone().map(|e| {
-            div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(format!("Inbox is not reachable: {e}"))
+            div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(format!("Inbox is not reachable: {e}"))
         });
         // The reading keys (`j`, `e`, `/` ...) leave the letters to the search box while it has the keyboard.
         let mut keys = KeyContext::default();

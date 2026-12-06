@@ -2,6 +2,7 @@
 //! inboxes with no folder and the folders with their inboxes, each with its unread count. The window draws the section
 //! heading (so it looks like the others) and this draws the rows under it.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
@@ -340,7 +341,7 @@ impl InboxPanel {
                 .px(z(16.0))
                 .pt(z(10.0))
                 .pb(z(4.0))
-                .when(unreachable, |d| d.opacity(0.6))
+                .when(unreachable, |d| d.opacity(tokens::fade::INACTIVE))
                 .child(ui::section_label(machine_label(&name).to_owned()))
                 .into_any_element(),
             PanelRow::Folder { name, id, tags } => {
@@ -382,7 +383,7 @@ impl InboxPanel {
                         cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone(), anchor: None });
                     }))
                     .child(ui::hidden_on_hover(
-                        div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(11.5)).text_color(c("dim")).child(unread_label(unread))),
+                        div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(unread_label(unread))),
                         ROW,
                     ))
                     .child(self.more_button("inbox", id, cx))
@@ -476,7 +477,7 @@ impl Render for InboxPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(0.55)).children(rows))
+            .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
             .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
             .children(ui::connection_strip::strip("inbox-panel-error", lines))
     }

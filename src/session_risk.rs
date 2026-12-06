@@ -4,6 +4,7 @@
 //! daemon refuses a command with a `conflict` whose `detail` is the risk. The
 //! person's confirm after seeing work at risk runs the command with `force`.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::time::Duration;
@@ -210,11 +211,11 @@ impl SessionRisk {
             .flex()
             .items_center()
             .gap(z(8.0))
-            .rounded(z(8.0))
+            .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(c("border"))
             .bg(c("background"))
-            .text_size(z(12.0))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("dim"))
             .child(
                 svg()
@@ -229,14 +230,14 @@ impl SessionRisk {
 
     fn all_clear(&self, risk: &Risk) -> Div {
         if risk.reason.is_some() {
-            return div().text_size(z(12.0)).text_color(c("muted")).child("A chat has no checkout. Its workspace folder is kept, only the session is forgotten.");
+            return div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("A chat has no checkout. Its workspace folder is kept, only the session is forgotten.");
         }
         let line = match (self.lifecycle, self.owned) {
             (Lifecycle::Delete, false) => "No uncommitted or unpushed work. Its folder is kept, only the session is forgotten.",
             (Lifecycle::Delete, true) => "No uncommitted or unpushed work. Its checkout is removed.",
             (Lifecycle::Recycle, _) => "No uncommitted or unpushed work.",
         };
-        div().text_size(z(12.0)).text_color(c("muted")).child(line)
+        div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(line)
     }
 
     fn list(section: &Section, id: usize) -> Div {
@@ -245,7 +246,7 @@ impl SessionRisk {
             .flex()
             .flex_col()
             .gap(z(6.0))
-            .child(div().text_size(z(12.0)).text_color(c("muted")).child(section.title.clone()))
+            .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(section.title.clone()))
             .child(
                 div()
                     .id(SharedString::from(format!("session-risk-list-{id}")))
@@ -253,12 +254,12 @@ impl SessionRisk {
                     .overflow_y_scroll()
                     .px(z(10.0))
                     .py(z(8.0))
-                    .rounded(z(8.0))
+                    .rounded(z(tokens::radius::LG))
                     .border_1()
                     .border_color(c("border"))
                     .bg(c("background"))
                     .font_family(mono)
-                    .text_size(z(12.0))
+                    .text_size(z(tokens::text::BODY))
                     .text_color(c("foreground"))
                     .children(section.lines.iter().map(|line| div().py(z(1.0)).whitespace_nowrap().child(line.clone()))),
             )
@@ -282,9 +283,9 @@ impl Render for SessionRisk {
                 .flex()
                 .flex_col()
                 .gap(z(6.0))
-                .child(div().text_size(z(13.0)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(self.session.clone()))
+                .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(self.session.clone()))
                 .when_some(branch, |d, branch| {
-                    d.child(div().flex().items_center().gap(z(6.0)).text_size(z(12.0)).text_color(c("muted")).child("Branch").child(div().font_family(settings::get().font_family.clone()).text_color(c("foreground")).child(branch)))
+                    d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Branch").child(div().font_family(settings::get().font_family.clone()).text_color(c("foreground")).child(branch)))
                 }),
         );
         let mut at_risk = false;

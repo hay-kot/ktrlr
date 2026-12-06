@@ -10,6 +10,7 @@
 use core_client::compat::Mismatch;
 use core_client::{ConnectError, Core};
 use crate::mods::Request;
+use crate::ui::tokens;
 use crate::settings::{self, color as c};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -252,7 +253,7 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .items_center()
         .rounded(px(9.0))
         .cursor_pointer()
-        .text_size(px(14.0))
+        .text_size(px(tokens::text::TITLE))
         .font_weight(FontWeight::SEMIBOLD)
         .when(primary, |d| d.bg(c("accent")).text_color(c("accent_foreground")).hover(|s| s.opacity(0.9)))
         .when(!primary, |d| d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised"))))
@@ -311,13 +312,13 @@ impl Render for Setup {
                             // WSL distro names wrap instead of widening the whole row.
                             .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
                     )
-                    .child(div().text_size(px(14.0)).line_height(px(21.0)).text_color(c("muted")).child(body))
+                    .child(div().text_size(px(tokens::text::TITLE)).line_height(px(21.0)).text_color(c("muted")).child(body))
                     .child(actions)
-                    .child(div().text_size(px(12.5)).line_height(px(19.0)).text_color(c("dim")).child(foot))
+                    .child(div().text_size(px(tokens::text::BODY)).line_height(px(19.0)).text_color(c("dim")).child(foot))
                     .child(match &self.state {
                         State::Ready => div(),
-                        State::Busy(what) => div().text_size(px(13.0)).text_color(c("accent")).child(*what),
-                        State::Failed(e) => div().text_size(px(13.0)).text_color(c("danger")).child(e.clone()),
+                        State::Busy(what) => div().text_size(px(tokens::text::FIELD)).text_color(c("accent")).child(*what),
+                        State::Failed(e) => div().text_size(px(tokens::text::FIELD)).text_color(c("danger")).child(e.clone()),
                     }),
             )
     }

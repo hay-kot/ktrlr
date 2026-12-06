@@ -1,6 +1,7 @@
 //! The list: one Linear-style row per task, epics with their children under
 //! them, and the detail docked on the right.
 
+use crate::ui::tokens;
 use std::collections::{BTreeMap, HashMap};
 
 use gpui::prelude::FluentBuilder as _;
@@ -26,7 +27,7 @@ impl TasksView {
             .min_h_0()
             .overflow_y_scroll()
             .when(empty, |d| {
-                d.child(div().p(z(24.0)).text_size(z(13.0)).text_color(c("dim")).child(if items.is_empty() {
+                d.child(div().p(z(24.0)).text_size(z(tokens::text::FIELD)).text_color(c("dim")).child(if items.is_empty() {
                     "No tasks yet. Type a title below to start an epic, or run `ktrl task create \"Ship it\" --type epic`."
                 } else {
                     "No tasks match. Change the search, the filter or the segment."
@@ -52,8 +53,8 @@ impl TasksView {
                     .p(z(10.0))
                     .border_t_1()
                     .border_color(c("border"))
-                    .when_some(offline_parent, |d, why| d.opacity(0.55).tooltip(tip(why)))
-                    .child(div().text_size(z(11.5)).text_color(c("dim")).child(target))
+                    .when_some(offline_parent, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
+                    .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(target))
                     .child(
                         div()
                             .flex()
@@ -135,7 +136,7 @@ impl TasksView {
             }))
             .on_mouse_down(MouseButton::Right, self.task_context_menu(id.clone(), cx))
             .child(fold)
-            .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))
+            .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child(status_button)
             .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, ui::warm())))
             .child(
@@ -145,12 +146,12 @@ impl TasksView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(z(13.5))
+                    .text_size(z(tokens::text::FIELD))
                     .text_color(if finished { c("muted") } else { c("foreground") })
                     .child(text(item, "title").to_owned()),
             )
-            .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child(machine.to_owned())))
-            .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
+            .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine.to_owned())))
+            .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
             .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
             .children(super::session_chip(item, &self.sessions))
             // The time and the row's actions share one slot: hovering swaps them, as in Hive.
@@ -160,9 +161,9 @@ impl TasksView {
                     .flex_none()
                     .w(z(52.0))
                     .h_full()
-                    .child(div().absolute().inset_0().flex().items_center().justify_end().text_size(z(12.0)).text_color(c("dim")).group_hover(ROW, |s| s.opacity(0.0)).child(ui::ago(text(item, "updated_at"))))
+                    .child(div().absolute().inset_0().flex().items_center().justify_end().text_size(z(tokens::text::BODY)).text_color(c("dim")).group_hover(ROW, |s| s.opacity(0.0)).child(ui::ago(text(item, "updated_at"))))
                     .child(div().absolute().inset_0().flex().items_center().justify_end().gap(z(2.0)).child(done_button).child(more_button)),
             )
-            .when_some(offline, |d, why| d.opacity(0.55).tooltip(tip(why)))
+            .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
     }
 }

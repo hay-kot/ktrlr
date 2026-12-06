@@ -2,6 +2,7 @@
 //! and what a person can do with it. The author's mark, the text and the actions are the caller's, so an
 //! agent's comment and a person's own use one card.
 
+use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
@@ -42,12 +43,12 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
         .my(z(6.0))
         .px(z(12.0))
         .py(z(8.0))
-        .rounded(z(8.0))
+        .rounded(z(tokens::radius::LG))
         .border_1()
         .border_color(if head.focused { c("focus") } else { c("border") })
         .bg(c("raised"))
         .font_family(crate::settings::get().ui_font_family.clone())
-        .text_size(z(13.0))
+        .text_size(z(tokens::text::FIELD))
         .text_color(c("foreground"))
         .child(
             div()
@@ -56,7 +57,7 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
                 .gap(z(8.0))
                 .h(z(24.0))
                 .child(head.mark)
-                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(12.5)).child(head.author))
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(tokens::text::BODY)).child(head.author))
                 .children(head.severity.map(severity_chip))
                 .when(head.outdated, |d| {
                     d.child(
@@ -66,14 +67,14 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
                             .flex_none()
                             .items_center()
                             .gap(z(5.0))
-                            .text_size(z(11.5))
+                            .text_size(z(tokens::text::DETAIL))
                             .text_color(c("dim"))
                             .tooltip(|_, cx| cx.new(|_| ui::Tip(OUTDATED.into())).into())
                             .child(div().size(z(6.0)).rounded_full().bg(ui::warm()))
                             .child("outdated"),
                     )
                 })
-                .child(div().flex_1().min_w_0().truncate().font_family(crate::settings::get().font_family.clone()).text_size(z(11.5)).text_color(c("dim")).child(head.lines))
+                .child(div().flex_1().min_w_0().truncate().font_family(crate::settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(head.lines))
                 .children(actions),
         )
         .child(body)
@@ -106,5 +107,5 @@ pub fn severity_pill(severity: Severity, text: String) -> Div {
         Severity::Suggestion => tint(c("info")),
         Severity::Note => (c("chip_foreground"), c("chip")),
     };
-    div().flex().flex_none().items_center().h(z(18.0)).px(z(7.0)).rounded_full().bg(bg).text_color(fg).text_size(z(11.0)).child(text)
+    div().flex().flex_none().items_center().h(z(18.0)).px(z(7.0)).rounded_full().bg(bg).text_color(fg).text_size(z(tokens::text::CAPTION)).child(text)
 }

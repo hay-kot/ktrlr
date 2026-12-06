@@ -6,6 +6,7 @@
 //! Rows and rules come from `crate::sessions`; this draws them and turns
 //! clicks and keys into the window's own commands.
 
+use crate::ui::tokens;
 use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
@@ -67,7 +68,7 @@ impl Render for TreeDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
         let row = terminal_row_body(div().debug_selector(|| "sessions-drag".into()).flex().items_center(), &self.row, label.into_any_element(), false);
-        ui::lifted_row(row.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(12.5)))
+        ui::lifted_row(row.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
 }
 
@@ -91,7 +92,7 @@ impl Render for PinDrag {
             NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false),
             _ => held.h(z(30.0)).px(z(14.0)).child(label),
         };
-        ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(12.5)))
+        ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
 }
 
@@ -296,7 +297,7 @@ impl AppWindow {
             .flex()
             .flex_col()
             .min_h_0()
-            .text_size(z(13.0))
+            .text_size(z(tokens::text::FIELD))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| if chats { this.chats_key(ev, window, cx) } else { this.session_tree_key(ev, window, cx) }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 this.session_tree_by_keyboard = false;
@@ -410,7 +411,7 @@ impl AppWindow {
             .flex()
             .flex_col()
             .min_h_0()
-            .text_size(z(13.0))
+            .text_size(z(tokens::text::FIELD))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.pinned_key(ev, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 this.session_tree_by_keyboard = false;
@@ -468,7 +469,7 @@ impl AppWindow {
             .pr(z(8.0))
             .gap(z(8.0))
             .text_color(c("muted"))
-            .opacity(0.6)
+            .opacity(tokens::fade::INACTIVE)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
             .child(div().min_w_0().truncate().child(row.label.clone()))
             .child(div().flex_1())
@@ -482,7 +483,7 @@ impl AppWindow {
                     .flex()
                     .items_center()
                     .rounded(z(5.0))
-                    .text_size(z(11.5))
+                    .text_size(z(tokens::text::DETAIL))
                     .text_color(c("dim"))
                     .cursor_pointer()
                     .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
@@ -559,7 +560,7 @@ impl AppWindow {
             .bg(c("section_header"))
             .border_b_1()
             .border_color(c("border"))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .when(!narrow, |d| {
                 d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone()))
                     .when_some(page, |d, page| d.child(self.views_button(page, cx)))
@@ -762,7 +763,7 @@ impl AppWindow {
                 let NodeId::Session(space) = &row.id else { return d };
                 let space = space.clone();
                 if let Some(why) = row.offline.as_ref().map(Offline::reason) {
-                    return d.child(button("add", Icon::Plus).opacity(0.4).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()));
+                    return d.child(button("add", Icon::Plus).opacity(tokens::fade::DISABLED).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()));
                 }
                 d.child(button("add", Icon::Plus).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -905,7 +906,7 @@ impl AppWindow {
         if let Some(r) = self.tree_rename.as_ref().filter(|r| r.node == row.id && r.place == place) {
             return ui::inline_edit(&r.input, cx)
                 .debug_selector(move || format!("sessions-label-{key}"))
-                .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
+                .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(tokens::text::BODY)))
                 // Ahead of the input, which takes Esc and Enter as its own actions.
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     let save = match ev.keystroke.key.as_str() {
@@ -922,7 +923,7 @@ impl AppWindow {
             .debug_selector(move || format!("sessions-label-{key}"))
             .min_w_0()
             .truncate()
-            .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
+            .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(tokens::text::BODY)))
             .child(row.label.clone())
             .into_any_element()
     }
@@ -1128,9 +1129,9 @@ impl AppWindow {
             .pr(z(12.0))
             .gap(z(7.0))
             .text_color(c("dim"))
-            .text_size(z(11.5))
+            .text_size(z(tokens::text::DETAIL))
             .hover(|s| s.bg(c("row_step")))
-            .when_some(offline.clone(), |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
+            .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(menu, |d, node| {
                 d.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -1217,7 +1218,7 @@ impl AppWindow {
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
-            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(0.5))))
+            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE))))
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
@@ -1240,7 +1241,7 @@ impl AppWindow {
                     .flex()
                     .items_center()
                     .gap(z(5.0))
-                    .text_size(z(11.5))
+                    .text_size(z(tokens::text::DETAIL))
                     .text_color(tone)
                     .when(note.busy, |d| d.child(ui::status_mark::spinner(sidebar_icons::ROW_ICON, c("dim"))))
                     .child(div().min_w_0().truncate().child(note.text.clone()))
@@ -1284,7 +1285,7 @@ impl AppWindow {
         sidebar_icons::row_button(SharedString::from(format!("sessions-start-{id}")), Icon::Play)
             .mr(z(clear))
             .when(offline.is_none(), |d| d.cursor_pointer())
-            .when(offline.is_some(), |d| d.opacity(0.4))
+            .when(offline.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1321,7 +1322,7 @@ impl AppWindow {
             .border_2()
             .border_color(ring)
             .when(s.active, |d| d.bg(c("selected")))
-            .when(s.stopped || s.offline.is_some() || s.note.as_ref().is_some_and(|n| !n.failed), |d| d.opacity(0.5))
+            .when(s.stopped || s.offline.is_some() || s.note.as_ref().is_some_and(|n| !n.failed), |d| d.opacity(tokens::fade::INACTIVE))
             .text_color(s.color.as_deref().map_or(c("foreground"), c))
             .font_weight(FontWeight::BOLD)
             .hover(|st| st.bg(c("hover")))
@@ -1498,7 +1499,7 @@ fn age_badge(row: &Row) -> Option<Stateful<Div>> {
             .rounded(z(3.0))
             .border_1()
             .border_color(c("border"))
-            .text_size(z(10.5))
+            .text_size(z(tokens::text::CAPTION))
             .text_color(c("dim"))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
             .child(format!("{days}d")),
@@ -1508,7 +1509,7 @@ fn age_badge(row: &Row) -> Option<Stateful<Div>> {
 /// What an empty section says, where its first row would be: `session_row`'s gap, height and inset, quiet
 /// text that wraps (so not a flex row: the padding around one 18 px line makes the row's 30 px). `emptyHint` in defaults/mods/sheet-side/rows.js draws the mod sections' copy; keep the two in step.
 fn machine_label(machine: String) -> Div {
-    div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(machine)
+    div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(machine)
 }
 
 /// The tag glyph's slot. It keeps its width when the session has no tags, so a row does not shift when the first tag is added.
@@ -1557,7 +1558,7 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
         .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line));
     let mark = match &row.icon {
         Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
-        None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
+        None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(">_").into_any_element(),
     };
     // A pinned terminal stands alone: it has no session row to hang its connector from.
     let el = if row.depth > 0 { el.child(stem) } else { el };

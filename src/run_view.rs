@@ -6,6 +6,7 @@
 //! for what came before it opened, and acts through the window's commands
 //! (`run.cancel`, `run.retry`), which the window runs for it.
 
+use crate::ui::tokens;
 use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
@@ -161,8 +162,8 @@ impl RunView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(idx, open, cx)))
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")))
             .child(step_status_icon(status))
-            .child(div().flex_1().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::MEDIUM).child(text(step, "title").to_owned()))
-            .when_some(took, |d, took| d.child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(took)))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(text(step, "title").to_owned()))
+            .when_some(took, |d, took| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(took)))
     }
 
     fn lines_of_step(&self, step: u32, numbered: &[(usize, Value)]) -> impl IntoElement {
@@ -172,7 +173,7 @@ impl RunView {
             .flex()
             .flex_col()
             .pb(z(6.0))
-            .when(hidden > 0, |d| d.child(div().px(z(20.0)).py(z(4.0)).text_size(z(11.5)).text_color(c("dim")).child(format!("{hidden} earlier lines are not drawn. Copy log has all of them."))))
+            .when(hidden > 0, |d| d.child(div().px(z(20.0)).py(z(4.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{hidden} earlier lines are not drawn. Copy log has all of them."))))
             .children(own.into_iter().skip(hidden).map(|(n, line)| log_line(*n, line)))
     }
 }
@@ -205,7 +206,7 @@ fn log_line(number: usize, line: &Value) -> impl IntoElement {
         .px(z(20.0))
         .py(z(1.0))
         .font_family(mono())
-        .text_size(z(12.0))
+        .text_size(z(tokens::text::BODY))
         .when(stream == "stderr", |d| d.bg(ui::danger().opacity(0.06)))
         .child(div().flex_none().w(z(36.0)).text_right().text_color(c("dim")).child(number.to_string()))
         .child(div().flex_none().text_color(c("dim")).child(time::clock(text(line, "at"))))
@@ -223,9 +224,9 @@ fn action(id: &'static str, label: &'static str, enabled: bool) -> Stateful<Div>
         .rounded(z(7.0))
         .border_1()
         .border_color(c("border"))
-        .text_size(z(12.5))
+        .text_size(z(tokens::text::BODY))
         .text_color(c("foreground"))
-        .when(!enabled, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
+        .when(!enabled, |d| d.opacity(tokens::fade::DISABLED).cursor(CursorStyle::OperationNotAllowed))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
         .child(label)
 }
@@ -260,7 +261,7 @@ impl Render for RunView {
             .h(z(ui::shell::BAR))
             .border_b_1()
             .border_color(c("border"))
-            .child(div().min_w_0().truncate().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child(text(&run, "title").to_owned()))
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).child(text(&run, "title").to_owned()))
             .child(ui::chip(label, None, tone))
             .child(div().flex_1())
             .child({
@@ -280,7 +281,7 @@ impl Render for RunView {
                 let failed = status == "failed";
                 action("run-retry", "Retry", failed).when(failed, |d| d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Retry))))
             });
-        let meta = div().flex_none().px(z(20.0)).pt(z(10.0)).text_size(z(12.0)).text_color(c("dim")).child(meta_line(&run));
+        let meta = div().flex_none().px(z(20.0)).pt(z(10.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(meta_line(&run));
 
         let sections = steps.iter().map(|step| {
             let idx = step["idx"].as_u64().unwrap_or(0) as u32;
@@ -291,7 +292,7 @@ impl Render for RunView {
 
         base.child(header)
             .child(meta)
-            .when_some(headline, |d, headline| d.child(div().flex_none().px(z(20.0)).pt(z(10.0)).font_family(mono()).text_size(z(12.5)).text_color(ui::danger()).child(headline)))
+            .when_some(headline, |d, headline| d.child(div().flex_none().px(z(20.0)).pt(z(10.0)).font_family(mono()).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(headline)))
             .child(
                 div()
                     .id("run-log")
@@ -304,7 +305,7 @@ impl Render for RunView {
                     .border_color(c("border"))
                     .pb(z(12.0))
                     .children(sections)
-                    .when_some(empty, |d, text| d.child(div().debug_selector(|| "run-empty".into()).px(z(20.0)).py(z(10.0)).text_size(z(12.5)).text_color(c("dim")).child(text))),
+                    .when_some(empty, |d, text| d.child(div().debug_selector(|| "run-empty".into()).px(z(20.0)).py(z(10.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text))),
             )
             .into_any_element()
     }

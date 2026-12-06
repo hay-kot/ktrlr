@@ -2,6 +2,7 @@
 //! the hits drawn in the tree's well in place of Recent and Files. Opening a hit keeps the query's words, and
 //! the reader paints them once the document's parse has landed (`comments::paint_marks`, which also paints comments).
 
+use crate::ui::tokens;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -235,7 +236,7 @@ impl DriveView {
             .gap(z(2.0))
             .h(z(HIT_HEIGHT))
             .px(z(12.0))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("foreground"))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
@@ -245,9 +246,9 @@ impl DriveView {
                     .items_baseline()
                     .gap(z(8.0))
                     .child(div().flex_none().max_w(relative(0.65)).truncate().child(hit.label().to_owned()))
-                    .child(div().flex_1().min_w_0().truncate().text_size(z(11.0)).text_color(c("dim")).child(hit.path.clone())),
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hit.path.clone())),
             )
-            .child(div().min_w_0().truncate().text_size(z(11.5)).text_color(c("muted")).child(StyledText::new(snippet).with_highlights(marks)))
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(StyledText::new(snippet).with_highlights(marks)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.search.selected = ix;
                 this.open_hit(ix, window, cx);

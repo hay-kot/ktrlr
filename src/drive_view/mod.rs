@@ -21,6 +21,7 @@ mod search;
 pub mod web;
 mod words;
 
+use crate::ui::tokens;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -1420,7 +1421,7 @@ impl DriveView {
         let mono = crate::settings::get().font_family.clone();
         let more = self.more_button_id(SharedString::from(format!("drive-recent-more-{path}")), &format!("recent-{path}"), target.clone(), ROW, cx);
         // The age gives its place to the button while the row is hovered or its menu is open.
-        let age = div().flex_none().font_family(mono).text_size(z(11.0)).text_color(c("dim")).child(crate::ui::time::ago(&entry.modified));
+        let age = div().flex_none().font_family(mono).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(crate::ui::time::ago(&entry.modified));
         let slot = div()
             .relative()
             .flex_none()
@@ -1447,7 +1448,7 @@ impl DriveView {
             .h(z(ROW_HEIGHT))
             .pl(z(16.0))
             .pr(z(12.0))
-            .text_size(z(12.5))
+            .text_size(z(tokens::text::BODY))
             .text_color(c("foreground"))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
@@ -1601,7 +1602,7 @@ fn top_bar(toggle: Option<Stateful<Div>>, picker: Option<AnyElement>, doc: Optio
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
     let age = doc.map(|d| crate::ui::time::ago(&d.modified)).unwrap_or_default();
-    let quiet = |text: String| div().flex_none().font_family(mono.clone()).text_size(z(11.5)).text_color(c("dim")).child(text);
+    let quiet = |text: String| div().flex_none().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text);
     div()
         .flex()
         .flex_none()
@@ -1614,7 +1615,7 @@ fn top_bar(toggle: Option<Stateful<Div>>, picker: Option<AnyElement>, doc: Optio
         .border_color(c("border"))
         .children(toggle)
         .children(picker)
-        .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
+        .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
         .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
         .when(!age.is_empty(), |d| d.child(quiet(age)))
@@ -1668,7 +1669,7 @@ fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorStat
         .px(z(16.0))
         .border_b_1()
         .border_color(c("border"))
-        .text_size(z(12.0))
+        .text_size(z(tokens::text::BODY))
         .text_color(c("dim"))
         .child(div().flex_1().min_w_0().truncate().child("This ktrlr shows HTML as source. The browser runs it without the sandbox."))
         .child(open);
@@ -1758,7 +1759,7 @@ fn failed_note(error: String, id: &'static str, cx: &mut Context<DriveView>) -> 
                 .debug_selector(move || id.into())
                 .px(z(10.0))
                 .py(z(4.0))
-                .rounded(z(6.0))
+                .rounded(z(tokens::radius::MD))
                 .border_1()
                 .border_color(c("border"))
                 .text_color(c("foreground"))
@@ -1771,7 +1772,7 @@ fn failed_note(error: String, id: &'static str, cx: &mut Context<DriveView>) -> 
 }
 
 fn note(text: impl Into<SharedString>) -> Div {
-    div().p(z(16.0)).text_size(z(12.0)).text_color(c("dim")).child(text.into())
+    div().p(z(16.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text.into())
 }
 
 impl Render for DriveView {

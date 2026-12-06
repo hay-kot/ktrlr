@@ -1,3 +1,4 @@
+use crate::ui::tokens;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -104,8 +105,8 @@ impl RenderOnce for Dialog {
             .border_b_1()
             .border_color(c("border"))
             // The glyph in `focus`, the accent's ink: the warm fill itself is too pale for a glyph on a light theme.
-            .child(div().flex().flex_none().items_center().justify_center().size(z(28.0)).rounded(z(8.0)).bg(Hsla { a: 0.2, ..tile }).border_1().border_color(Hsla { a: 0.34, ..tile }).child(icon(self.icon, 15.0, glyph)))
-            .child(div().flex_1().min_w_0().text_size(z(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(self.title))
+            .child(div().flex().flex_none().items_center().justify_center().size(z(28.0)).rounded(z(tokens::radius::LG)).bg(Hsla { a: 0.2, ..tile }).border_1().border_color(Hsla { a: 0.34, ..tile }).child(icon(self.icon, 15.0, glyph)))
+            .child(div().flex_1().min_w_0().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(self.title))
             .children(self.trailing)
             .child(icon_button("dialog-close", Icon::Close, false).when_some(close, |d, close| d.on_click(move |_, window, cx| close(window, cx))));
         let panel = div()
