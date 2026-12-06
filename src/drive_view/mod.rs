@@ -1551,8 +1551,10 @@ impl DriveView {
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
         let column = (self.file.is_none() && doc.kind == Kind::Markdown && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
-        let pick = (self.file.is_none() && doc.kind == Kind::Markdown).then(|| self.render_pick(cx)).flatten();
-        let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick)).children(column);
+        let markdown = self.file.is_none() && doc.kind == Kind::Markdown;
+        let pick = markdown.then(|| self.render_pick(cx)).flatten();
+        let composer = markdown.then(|| self.render_floating_composer(cx)).flatten();
+        let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick).children(composer)).children(column);
         (top_bar(self.tree_toggle(toggle), self.top_picker(), Some(doc), shown.as_deref(), controls, more), reading.into_any_element())
     }
 }
@@ -3602,11 +3604,7 @@ mod tests {
     /// ends without a release, so the test keeps no width in shared.json.
     #[gpui::test]
     fn dragging_the_comments_columns_edge_widens_it(cx: &mut gpui::TestAppContext) {
-        let (_shelf, view, cx) = commented(cx, "# Plan\n\nAlpha beta\n", vec![], vec![]);
-        let state = view.read_with(cx, |v, _| v.markdown.clone().expect("the reader has a text view"));
-        state.update(cx, |s, cx| s.select_all(cx));
-        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
-        draw(cx);
+        let (_shelf, _view, cx) = commented(cx, "# Plan\n\nAlpha beta\n", vec![remark("a", "Alpha", false)], vec![]);
         let column = cx.debug_bounds("drive-comments").expect("the column is open").size.width;
         let edge = cx.debug_bounds("drive-comments-edge").expect("the column has a resize edge").center();
         cx.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -3624,7 +3622,7 @@ mod tests {
         state.update(cx, |s, cx| s.select_all(cx));
         view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
         draw(cx);
-        assert!(cx.debug_bounds("drive-comments").is_some(), "the composer opens the column");
+        assert!(cx.debug_bounds("drive-composer").is_some() && cx.debug_bounds("drive-comments").is_none(), "the composer floats over the reader; the column waits for a comment");
         type_comment(&view, "Say why", cx);
         view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
         cx.run_until_parked();
@@ -3940,6 +3938,86 @@ mod tests {
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(shelf.comment_calls.lock().unwrap()[0].contains(&format!("lines=Some({:?})", selected.lines)));
+    }
+
+    /// t-vkxsx46v: a drag released past the reader, over the comments column, showed no Comment button: the button
+    /// was hidden when the release point was outside the reader. It now stays in the reader, nearest the release.
+    #[gpui::test]
+    fn a_drag_released_over_the_comments_column_still_shows_the_comment_button_in_the_reader(cx: &mut gpui::TestAppContext) {
+        let body = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma\n\nSecond paragraph\n";
+        let (_, view, cx) = commented(cx, body, vec![remark("a", "Second paragraph", false)], vec![]);
+        let reader = cx.debug_bounds("drive-reader").unwrap();
+        let column = cx.debug_bounds("drive-comments").expect("the column is open");
+        let from = reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(300.0), gpui::px(120.0));
+        let to = column.origin + gpui::point(gpui::px(40.0), gpui::px(120.0));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        draw(cx);
+        let selected = view.read_with(cx, |v, cx| v.selection(cx)).expect("the drag selects to the end of the line");
+        assert!(selected.quote.len() > 20 && selected.lines == (1, 1), "the rest of the first line: {selected:?}");
+        let button = cx.debug_bounds("drive-comment-pick").expect("the Comment button shows");
+        assert!(button.right() <= reader.right() && button.origin.x >= reader.origin.x, "{button:?} stays in the reader {reader:?}");
+    }
+
+    /// t-vkxsx46v: the composer opened in the comments column. It now floats by the selection, as Hive's does, and its
+    /// header drags it; Esc closes it, and a saved comment's card goes to the column.
+    #[gpui::test]
+    fn the_composer_floats_by_the_selection_and_its_header_drags_it(cx: &mut gpui::TestAppContext) {
+        let body = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon\n";
+        let (shelf, view, cx) = commented(cx, body, vec![], vec![]);
+        drag_over_text(cx);
+        let button = cx.debug_bounds("drive-comment-pick").expect("the Comment button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        draw(cx);
+        let composer = cx.debug_bounds("drive-composer").expect("the composer floats");
+        assert!(cx.debug_bounds("drive-comments").is_none(), "not in a column");
+        assert!((composer.origin.y - button.origin.y).abs() < gpui::px(80.0) && (composer.origin.x - button.origin.x).abs() < gpui::px(40.0), "{composer:?} by the button {button:?}");
+        let grip = cx.debug_bounds("drive-composer-grip").unwrap().center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(grip, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_move(grip + gpui::point(gpui::px(-120.0), gpui::px(90.0)), gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_up(grip + gpui::point(gpui::px(-120.0), gpui::px(90.0)), gpui::MouseButton::Left, none);
+        draw(cx);
+        let moved = cx.debug_bounds("drive-composer").unwrap();
+        assert!((moved.origin.x - composer.origin.x + gpui::px(120.0)).abs() < gpui::px(1.0) && (moved.origin.y - composer.origin.y - gpui::px(90.0)).abs() < gpui::px(1.0), "{composer:?} -> {moved:?}");
+        type_comment(&view, "Why", cx);
+        let save = cx.debug_bounds("drive-comment-save").unwrap().center();
+        cx.simulate_click(save, none);
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("drive-composer").is_none());
+        assert!(cx.debug_bounds("drive-comment-0").is_some(), "the saved comment's card is in the column");
+        assert_eq!(shelf.comment_calls.lock().unwrap().len(), 1);
+    }
+
+    /// t-vkxsx46v: a long quote filled the card. The card shows its lines and one line of the quote, and a click on it
+    /// scrolls the reader to the text and marks that comment as the active one.
+    #[gpui::test]
+    fn a_card_shows_one_line_of_its_quote_and_a_click_scrolls_the_reader_to_its_text(cx: &mut gpui::TestAppContext) {
+        let filler: String = (0..120).map(|i| format!("Filler paragraph number {i} with a few words.\n\n")).collect();
+        let quote = "The end part, a long quote\nthat runs over\nseveral lines of text";
+        let body = format!("# Plan\n\n{filler}{quote}\n");
+        let (_, view, cx) = commented(cx, &body, vec![remark("far", quote, false)], vec![]);
+        let excerpt = cx.debug_bounds("drive-comment-quote-0").expect("an excerpt of the quote");
+        assert!(excerpt.size.height < gpui::px(20.0), "one line: {excerpt:?}");
+        let offset = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, cx| v.markdown.as_ref().unwrap().read(cx).list_state().scroll_px_offset_for_scrollbar().y);
+        let before = offset(cx);
+        let card = cx.debug_bounds("drive-comment-0").unwrap();
+        cx.simulate_click(card.origin + gpui::point(card.size.width * 0.5, gpui::px(10.0)), gpui::Modifiers::none());
+        for _ in 0..4 {
+            cx.run_until_parked();
+            draw(cx);
+        }
+        view.read_with(cx, |v, _| assert_eq!(v.comments.active.as_deref(), Some("far")));
+        assert!(offset(cx) != before, "the reader scrolled from {before:?}");
     }
 
     #[gpui::test]

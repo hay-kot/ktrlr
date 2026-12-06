@@ -6,6 +6,10 @@
 
 - [CLI only] Run any herdr-core hc command against a session's terminal, on the machine where the session lives, with hc's own output and exit code. Try it: `ktrl hc --session <session> read`
 
+### Improvements
+
+- Drive comments: a drag selection that ends past the text or over the comments column now shows the Comment button. The composer floats beside the selection and can be dragged by its header. Cards show the lines and one line of the quote, and a click on a card scrolls the reader to that text. Cards have a lighter look, as in Hive.
+
 ## [0.1.86] - 2026-12-06
 
 ### Features
