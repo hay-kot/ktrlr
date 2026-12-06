@@ -23,6 +23,55 @@ pub struct Detail {
     pub context: String,
     pub missing_mcps: Vec<String>,
     pub missing_packages: Vec<String>,
+    pub schedules: Vec<ScheduleSpec>,
+}
+
+/// One schedule as the manifest holds it: what the editor writes back, not the runtime state `schedule.list` has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScheduleSpec {
+    pub id: String,
+    /// Empty when the manifest names none, so an untouched row never writes its id back as a name.
+    pub name: String,
+    pub cron: String,
+    pub prompt: String,
+    pub disabled: bool,
+    pub skip_missed: bool,
+}
+
+impl ScheduleSpec {
+    fn from_json(v: &Value) -> Option<ScheduleSpec> {
+        let id = v["id"].as_str().filter(|i| !i.is_empty())?.to_owned();
+        // Trimmed as the form reads its fields: a YAML block prompt ends in a newline, and keeping it would make an untouched workspace look edited.
+        let trimmed = |key: &str| v[key].as_str().unwrap_or_default().trim().to_owned();
+        Some(ScheduleSpec { name: unnamed(&id, trimmed("name")), cron: trimmed("cron"), prompt: trimmed("prompt"), id, disabled: v["disabled"] == true, skip_missed: v["on_missed"] == "skip" })
+    }
+}
+
+/// The name a row keeps: none when it is only the id, which the daemon shows anyway.
+pub fn unnamed(id: &str, name: String) -> String {
+    if name == id { String::new() } else { name }
+}
+
+/// The first thing wrong with the list, in the order a person fills a row, or `None` when the daemon can take it.
+pub fn schedule_problem(list: &[ScheduleSpec]) -> Option<String> {
+    for (at, s) in list.iter().enumerate() {
+        if s.id.is_empty() {
+            return Some(super::strings::SCHEDULE_NEEDS_ID.to_owned());
+        }
+        if !s.id.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-') {
+            return Some(super::strings::schedule_bad_id(&s.id));
+        }
+        if list[..at].iter().any(|o| o.id == s.id) {
+            return Some(super::strings::schedule_duplicate_id(&s.id));
+        }
+        if s.cron.split_whitespace().count() != 5 {
+            return Some(super::strings::schedule_bad_cron(&s.id));
+        }
+        if s.prompt.trim().is_empty() {
+            return Some(super::strings::schedule_needs_prompt(&s.id));
+        }
+    }
+    None
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -49,6 +98,7 @@ impl Detail {
             context: text(v, "context"),
             missing_mcps: strings(v, "missing_mcps"),
             missing_packages: strings(v, "missing_packages"),
+            schedules: v["schedules"].as_array().into_iter().flatten().filter_map(ScheduleSpec::from_json).collect(),
         })
     }
 }
@@ -154,10 +204,19 @@ pub struct Form {
     pub mcps: Vec<String>,
     pub skills: Vec<String>,
     pub context: String,
+    pub schedules: Vec<ScheduleSpec>,
 }
 
 fn same_set(a: &[String], b: &[String]) -> bool {
     a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+fn schedule_input(s: &ScheduleSpec) -> Value {
+    let mut row = json!({ "id": s.id, "cron": s.cron, "prompt": s.prompt, "disabled": s.disabled, "on_missed": if s.skip_missed { "skip" } else { "run" } });
+    if !s.name.trim().is_empty() {
+        row["name"] = json!(s.name.trim());
+    }
+    row
 }
 
 /// `workspace.update` params with only the fields the person changed, or `None` when nothing changed.
@@ -182,6 +241,9 @@ pub fn update_input(base: &Detail, form: &Form) -> Option<Value> {
     }
     if form.context != base.context {
         set("context", json!(form.context));
+    }
+    if form.schedules != base.schedules {
+        set("schedules", Value::Array(form.schedules.iter().map(schedule_input).collect()));
     }
     changed.then_some(input)
 }
@@ -308,5 +370,77 @@ mod tests {
         assert_eq!((s.name.as_str(), s.paused, s.disabled, s.enabled_here, s.next, s.last, s.owner, s.owned_here), ("tick", false, false, true, None, None, None, false));
         assert!(Schedule::from_json(&json!({ "id": "tick" })).is_none());
         assert!(Schedule::from_json(&json!({ "workspace": "local/workspace/a" })).is_none());
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    fn spec(id: &str) -> ScheduleSpec {
+        ScheduleSpec { id: id.into(), cron: "0 9 * * 1-5".into(), prompt: "Review".into(), ..ScheduleSpec::default() }
+    }
+
+    fn base(schedules: Vec<ScheduleSpec>) -> Detail {
+        Detail::from_json(&json!({ "id": "local/workspace/a", "machine": "local", "name": "A", "command": "claude" })).map(|d| Detail { schedules, ..d }).unwrap()
+    }
+
+    fn form(d: &Detail) -> Form {
+        Form { name: d.name.clone(), command: d.command.clone(), mcps: d.mcps.clone(), skills: d.skills.clone(), context: d.context.clone(), schedules: d.schedules.clone() }
+    }
+
+    #[test]
+    fn show_parses_schedules_and_a_name_equal_to_the_id_is_empty() {
+        let d = Detail::from_json(&json!({ "id": "local/workspace/a", "machine": "local", "schedules": [
+            { "id": "daily", "name": "daily", "cron": "0 9 * * *", "prompt": "Go\n", "disabled": true, "on_missed": "skip" },
+            { "id": "weekly", "name": "Weekly", "cron": "0 9 * * 1", "prompt": "Again", "disabled": false, "on_missed": "run" },
+            { "name": "no id" }
+        ] })).unwrap();
+        assert_eq!(d.schedules, [
+            ScheduleSpec { id: "daily".into(), name: String::new(), cron: "0 9 * * *".into(), prompt: "Go".into(), disabled: true, skip_missed: true },
+            ScheduleSpec { id: "weekly".into(), name: "Weekly".into(), cron: "0 9 * * 1".into(), prompt: "Again".into(), disabled: false, skip_missed: false },
+        ]);
+    }
+
+    #[test]
+    fn update_sends_schedules_only_when_they_changed() {
+        let d = base(vec![spec("a")]);
+        let mut f = form(&d);
+        f.name = "B".into();
+        f.command = "codex".into();
+        assert_eq!(update_input(&d, &f), Some(json!({ "workspace": "local/workspace/a", "name": "B", "command": "codex" })));
+        f.schedules.push(ScheduleSpec { name: " Nightly ".into(), skip_missed: true, disabled: true, ..spec("b") });
+        let sent = update_input(&d, &f).unwrap();
+        assert_eq!(sent["schedules"], json!([
+            { "id": "a", "cron": "0 9 * * 1-5", "prompt": "Review", "disabled": false, "on_missed": "run" },
+            { "id": "b", "name": "Nightly", "cron": "0 9 * * 1-5", "prompt": "Review", "disabled": true, "on_missed": "skip" },
+        ]));
+        assert!(sent["schedules"][0].get("name").is_none(), "an empty name is left out");
+    }
+
+    #[test]
+    fn removing_every_schedule_sends_an_empty_list_and_a_reorder_counts() {
+        let d = base(vec![spec("a"), spec("b")]);
+        let mut f = form(&d);
+        f.schedules.clear();
+        assert_eq!(update_input(&d, &f), Some(json!({ "workspace": "local/workspace/a", "schedules": [] })));
+        f.schedules = vec![spec("b"), spec("a")];
+        assert!(update_input(&d, &f).is_some());
+    }
+
+    #[test]
+    fn schedule_problem_names_the_first_problem() {
+        let with = |f: &dyn Fn(&mut ScheduleSpec)| {
+            let mut s = spec("ok");
+            f(&mut s);
+            schedule_problem(&[s])
+        };
+        assert_eq!(schedule_problem(&[spec("a"), spec("b-2")]), None);
+        assert_eq!(schedule_problem(&[]), None);
+        assert_eq!(with(&|s| s.id.clear()).as_deref(), Some("Every schedule needs an ID"));
+        assert_eq!(with(&|s| s.id = "Bad_Id".into()).as_deref(), Some("Schedule IDs use lowercase letters, digits and hyphens: Bad_Id"));
+        assert_eq!(schedule_problem(&[spec("a"), spec("a")]).as_deref(), Some("Two schedules share the ID a"));
+        assert_eq!(with(&|s| s.cron = "0 9 * *".into()).as_deref(), Some("ok: cron takes five fields, like 0 9 * * 1-5"));
+        assert_eq!(with(&|s| s.prompt = "  ".into()).as_deref(), Some("ok: give the prompt it starts with"));
     }
 }

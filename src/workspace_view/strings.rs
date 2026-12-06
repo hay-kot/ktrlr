@@ -72,7 +72,21 @@ pub const NEW_FOLDER: &str = "New folder";
 pub const EXISTING_FOLDER: &str = "Existing folder";
 
 pub const SCHEDULES: &str = "Schedules";
-pub const NO_SCHEDULES: &str = "No schedules. Add them to agent-workspace.yaml.";
+pub const NO_SCHEDULES: &str = "No schedules yet.";
+pub const SCHEDULE_ID: &str = "ID";
+pub const SCHEDULE_ID_PLACEHOLDER: &str = "daily-review";
+pub const SCHEDULE_NAME_PLACEHOLDER: &str = "Same as the ID";
+pub const SCHEDULE_CRON: &str = "Cron";
+pub const SCHEDULE_CRON_PLACEHOLDER: &str = "0 9 * * 1-5";
+pub const SCHEDULE_PROMPT: &str = "Prompt";
+pub const SCHEDULE_PROMPT_PLACEHOLDER: &str = "What the agent starts with when it fires";
+pub const ON_MISSED: &str = "On missed";
+pub const MISSED_RUN: &str = "Run";
+pub const MISSED_SKIP: &str = "Skip";
+pub const SCHEDULE_DISABLED: &str = "Disabled";
+pub const REMOVE_SCHEDULE: &str = "Remove";
+pub const ADD_SCHEDULE: &str = "Add schedule";
+pub const SCHEDULE_NEEDS_ID: &str = "Every schedule needs an ID";
 pub const SCHEDULES_LOADING: &str = "Loading\u{2026}";
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
@@ -92,4 +106,20 @@ pub fn runs_on(owner: Option<&str>, owned_here: bool) -> String {
         Some(host) => format!("Runs on {host}"),
         None => NO_OWNER.to_owned(),
     }
+}
+
+pub fn schedule_bad_id(id: &str) -> String {
+    format!("Schedule IDs use lowercase letters, digits and hyphens: {id}")
+}
+
+pub fn schedule_duplicate_id(id: &str) -> String {
+    format!("Two schedules share the ID {id}")
+}
+
+pub fn schedule_bad_cron(id: &str) -> String {
+    format!("{id}: cron takes five fields, like 0 9 * * 1-5")
+}
+
+pub fn schedule_needs_prompt(id: &str) -> String {
+    format!("{id}: give the prompt it starts with")
 }

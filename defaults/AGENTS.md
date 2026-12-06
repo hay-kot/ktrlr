@@ -1459,7 +1459,12 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   workspace's machine takes the schedule; faded when it already owns it) and
   Run now (`schedule.run`); a schedule disabled in the manifest keeps Pause and
   Run now faded. The
-  list refetches on `schedule.changed`. Schedules are edited in agent-workspace.yaml.
+  list refetches on `schedule.changed`. Under each row's state are its fields:
+  ID (fixed once saved), Name (optional), Cron (five fields), Prompt, On missed
+  (Run or Skip) and Disabled. Add schedule appends a row and Remove drops one;
+  Save writes the whole list to agent-workspace.yaml (`workspace.update`
+  `schedules`) and stays faded while a row has no ID, a repeated ID, a cron
+  without five fields or an empty prompt.
 - The words "Chats" and "Workspace" are working names.
 
 ### Pages
