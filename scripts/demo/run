@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Demo captures of the real app on a made-up world. See README.md.
+#
+#   scripts/demo/run up       start a scratch Ktrlr and seed the demo world
+#   scripts/demo/run shot F   save the window as F (a PNG)
+#   scripts/demo/run down     stop it and remove the scratch home
+#
+# It never uses your real home: everything lives under $KTRLR_DEMO_ROOT
+# (default /var/tmp/ktrlr-demo), with its own daemon and core session.
+# KTRLR_APP_BIN picks the app (default: the installed Ktrlr.app).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=${KTRLR_DEMO_ROOT:-/var/tmp/ktrlr-demo}
+app_dir=$(dirname "${KTRLR_APP_BIN:-/Applications/Ktrlr.app/Contents/MacOS/Ktrlr}")
+bin=${KTRLR_APP_BIN:-$app_dir/Ktrlr}
+ktrl=$app_dir/ktrl
+session=kdemo
+export KTRLR_APP_HOME=$root/home
+
+up() {
+  [[ ! -e $root ]] || { echo "$root exists; run down first" >&2; exit 1; }
+  mkdir -p "$KTRLR_APP_HOME" "$root/state" "$root/bin"
+  # The fake agent shows under the agent's own name in the sidebar.
+  for name in claude codex pi; do ln -s "$here/fake-agent" "$root/bin/$name"; done
+  # Seen the welcome, no alert toasts or sounds: the picture is the work.
+  printf '{"frame.welcomed":"skipped"}\n' >"$KTRLR_APP_HOME/shared.json"
+  printf '{"notify_on":[],"sounds":{"enabled":false}}\n' >"$KTRLR_APP_HOME/settings.json"
+  # This version has already run, so no "Updated to" pill.
+  printf '{"last_run":"%s","presented":[]}\n' "$("$bin" --version | awk '{print $2}')" >"$KTRLR_APP_HOME/update-notes.json"
+  # An unreachable release feed: no "update is ready" toast, and the scratch
+  # app never downloads an update that a later launch would install into the
+  # shared Ktrlr.app.
+  KTRLR_RELEASES_URL=http://127.0.0.1:9/releases \
+  KTRLR_HC_SESSION=$session HC_SESSION=$session XDG_STATE_HOME=$root/state KTRLR_APP_NO_SOUND=1 \
+    nohup "$bin" >"$root/app.log" 2>&1 </dev/null &
+  echo $! >"$root/pid"
+  for _ in $(seq 150); do
+    "$bin" shot "$root/ready.png" >/dev/null 2>&1 && break
+    sleep 0.2
+  done
+  KTRL_BIN=$ktrl DEMO_BIN=$root/bin "$here/seed"
+}
+
+down() {
+  [[ -f $root/pid ]] && kill "$(cat "$root/pid")" 2>/dev/null || true
+  "$ktrl" daemon stop >/dev/null 2>&1 || true
+  HC_SESSION=$session XDG_STATE_HOME=$root/state "$HOME/.local/share/ktrlr/bin/hc" server stop >/dev/null 2>&1 || true
+  # The app and daemon still write into the home as they exit.
+  sleep 1
+  rm -rf "$root"
+}
+
+case ${1:-} in
+  up) up ;;
+  shot)
+    # Status toasts ("needs you", "finished") cover the work and close by
+    # themselves after a few seconds; overlay.close does not reach them.
+    for _ in $(seq 60); do
+      "$bin" status | grep -q '"toast"' || break
+      sleep 0.5
+    done
+    "$bin" shot "${2:?file.png}"
+    ;;
+  down) down ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

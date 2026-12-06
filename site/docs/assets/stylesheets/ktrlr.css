@@ -74,3 +74,7 @@
 }
 .md-nav--secondary .md-nav__link--active { color: #f5b23f; }
 .md-tabs__link--active, .md-tabs__item--active .md-tabs__link { color: #e9edf4; }
+
+.md-banner { background: #f5b23f14; color: #a6b0c0; border-bottom: 1px solid #f5b23f33; }
+.md-banner__inner { font-size: .7rem; text-align: center; margin: .4rem auto; }
+.md-banner strong { color: #f5b23f; font-weight: 600; }

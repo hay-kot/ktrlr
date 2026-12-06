@@ -111,6 +111,15 @@ h2 { font-size: clamp(24px, 2.6vw, 32px); line-height: 1.12; }
 p { color: var(--muted); margin: 0 0 16px; }
 
 /* Header */
+.preview-banner {
+  padding: 8px var(--pad);
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  background: #f5b23f14;
+  border-bottom: 1px solid #f5b23f33;
+}
+.preview-banner strong { color: #f5b23f; font-weight: 600; }
 .bar-band {
   position: sticky;
   top: 0;
