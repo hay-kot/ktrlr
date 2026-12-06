@@ -300,25 +300,25 @@ test("a broken settings.json is never written over, and says so", async () => {
   for (const raw of ['{"font_size": 15, "theme": "x",}', "null", "[]", "42", "{broken"]) {
     const { toasts } = await change(raw, (q) => { q.wsl = "Ubuntu"; });
     expect(disk.writes).toBe(0);
-    expect(toasts).toEqual([{ title: "settings.json has errors: fix it first", level: "error" }]);
+    expect(toasts).toEqual([{ title: "settings.json has errors: fix it first", level: "needs" }]);
   }
 });
 
 test("a write that keeps failing is reported, not dropped", async () => {
   const { view, toasts } = await change("{}", (q) => { q.wsl = "Ubuntu"; }, "disk full");
   expect(disk.writes).toBe(3);
-  expect(toasts).toEqual([{ title: "Not saved to settings.json", body: "disk full", level: "error" }]);
+  expect(toasts).toEqual([{ title: "Not saved to settings.json", body: "disk full", level: "needs" }]);
   expect(view.person?.wsl).toBeUndefined();
 });
 
 test("a settings.json that can't be read, or an edit that throws, says why", async () => {
   const unread = await change("{}", (q) => { q.wsl = "Ubuntu"; }, undefined, "permission denied");
   expect(disk.writes).toBe(0);
-  expect(unread.toasts).toEqual([{ title: "Cannot read settings.json", body: "permission denied", level: "error" }]);
+  expect(unread.toasts).toEqual([{ title: "Cannot read settings.json", body: "permission denied", level: "needs" }]);
 
   const thrown = await change("{}", () => { throw new Error("no such section"); });
   expect(disk.writes).toBe(0);
-  expect(thrown.toasts).toEqual([{ title: "Cannot read settings.json", body: "no such section", level: "error" }]);
+  expect(thrown.toasts).toEqual([{ title: "Cannot read settings.json", body: "no such section", level: "needs" }]);
 });
 
 test("Settings surfaces distro list failures and recovers without losing the selected distro", async () => {

@@ -183,8 +183,8 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
   test("fails when an optional property is removed from an input object/interface", () => {
     // Inline options object on real `exec`
     const removedExecOpt = releasedKtrlr.replace(
-      "options?: { cwd?: string; on?: string | null; timeout?: number }",
-      "options?: { cwd?: string; timeout?: number }",
+      "options?: { cwd?: string; on?: string | null; timeout?: number; stdin?: string; env?: Record<string, string> }",
+      "options?: { cwd?: string; timeout?: number; stdin?: string; env?: Record<string, string> }",
     );
     expect(removedExecOpt).not.toBe(releasedKtrlr);
     const execReport = checkApiCompatibility(releasedKit, releasedKtrlr, releasedKit, removedExecOpt);
@@ -431,7 +431,7 @@ describe("mod API lock (Gate 2: TypeScript compiler assignability)", () => {
 
   test("fails when a function drops a parameter (exec options, process.exit code)", () => {
     const execDropped = releasedKtrlr.replace(
-      "export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;",
+      "export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; stdin?: string; env?: Record<string, string> }): Promise<ExecResult>;",
       "export function exec(command: string, args?: string[]): Promise<ExecResult>;",
     );
     expect(execDropped).not.toBe(releasedKtrlr);
