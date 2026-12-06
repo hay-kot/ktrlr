@@ -279,7 +279,7 @@ impl Render for RunView {
             .items_center()
             .gap(z(10.0))
             .px(z(20.0))
-            .h(z(48.0))
+            .h(z(ui::shell::BAR))
             .border_b_1()
             .border_color(c("border"))
             .child(div().min_w_0().truncate().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child(text(&run, "title").to_owned()))

@@ -313,8 +313,8 @@ impl Render for RunsView {
             .flex_wrap()
             .items_center()
             .gap(z(8.0))
-            .min_h(z(44.0))
-            .py(z(8.0))
+            .min_h(z(ui::shell::BAR))
+            .py(z(6.0))
             .px(z(14.0))
             .border_b_1()
             .border_color(c("border"))
@@ -337,15 +337,23 @@ impl Render for RunsView {
 
         let right = match &self.detail {
             Some((view, _)) => div().size_full().child(view.clone()).into_any_element(),
+            // An empty bar on top, so the line under the list's filters runs on across the pane.
             None => div()
-                .debug_selector(|| "runs-detail-empty".into())
                 .size_full()
                 .flex()
-                .items_center()
-                .justify_center()
-                .text_size(z(13.0))
-                .text_color(c("dim"))
-                .child("Select a run to see its steps and log.")
+                .flex_col()
+                .child(div().flex_none().h(z(ui::shell::BAR)).border_b_1().border_color(c("border")))
+                .child(
+                    div()
+                        .debug_selector(|| "runs-detail-empty".into())
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(z(13.0))
+                        .text_color(c("dim"))
+                        .child("Select a run to see its steps and log."),
+                )
                 .into_any_element(),
         };
 
