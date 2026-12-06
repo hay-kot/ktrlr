@@ -136,7 +136,7 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
     let open = window.use_keyed_state("drive-properties-open", cx, |_, _| true);
     let is_open = *open.read(cx);
     let has_rows = !header.rows.is_empty();
-    let label = |text: &str| div().text_size(z(10.5)).text_color(c("dim")).child(text.to_uppercase());
+    let label = |text: &str| crate::ui::section_label(text.to_owned());
     let properties = div()
         .id("drive-properties")
         .flex()

@@ -588,7 +588,7 @@ export default class Palette extends View {
       const { head, title, row } = tops[i];
       if (head && visible(title, row)) {
         const heading = place(h_flex(), title, row).px(20).pb(7).items_end();
-        list.push(r.session ? heading.child(this.sessionHead(t, r.session)) : heading.text_size(10.5).font_semibold().text_color(t.dim).child(r.head.toUpperCase()));
+        list.push(r.session ? heading.child(this.sessionHead(t, r.session)) : heading.text_size(11.5).text_color(t.label).child(r.head.replace(/^./, (c) => c.toUpperCase())));
       }
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
