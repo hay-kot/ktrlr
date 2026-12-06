@@ -1030,9 +1030,28 @@ impl DiffView {
     fn scroll_to_walk(&mut self) {
         let Some(at) = self.walk else { return };
         if let Some(ix) = self.items.iter().position(|i| matches!(i, Item::Card(_, card) if *card == at)) {
-            self.scroll_to_item(ix);
+            let first = self.walk_view_start(ix, at);
+            self.scroll_to_item(first);
             self.walk_pending = false;
         }
+    }
+
+    /// Where a walk scrolls to: a card sits under the row it ends on, so the rows it is about (and two lines before
+    /// them) come first, as far back as the file's header, never further.
+    fn walk_view_start(&self, card_ix: usize, at: usize) -> usize {
+        let Some(card) = self.cards.get(at) else { return card_ix };
+        let span = if card.comment.start_line == 0 { 0 } else { card.comment.end_line.saturating_sub(card.comment.start_line) as usize + 1 };
+        let mut rows_left = span + 2;
+        let mut ix = card_ix;
+        while rows_left > 0 && ix > 0 {
+            match self.items[ix - 1] {
+                Item::Header(_) | Item::Overview(_) | Item::Gap(_) => break,
+                Item::Row(..) | Item::Pair(..) | Item::Opened(..) => rows_left -= 1,
+                _ => {}
+            }
+            ix -= 1;
+        }
+        ix
     }
 
     /// A walk follows the comments that are left: it ends with the last one and never points past the end.
@@ -1195,7 +1214,7 @@ impl DiffView {
                     .child(card::agent_mark(&review.agent))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(13.0)).child(if review.author.is_empty() { review.agent.clone() } else { review.author.clone() }))
                     .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(format!("reviewed {} \u{b7} {}", ui::ago_long(&review.created_at), short_id(&review.head))))
-                    .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| div().flex_none().child(card::severity_chip(s)).child(div().text_size(z(11.0)).text_color(c("dim")).child(s.count_label(by_severity(s))))).map(|chip| chip.flex().items_center().gap(z(4.0))))
+                    .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| card::severity_pill(s, s.count_label(by_severity(s)))))
                     .child(card::dismiss_button(("diff-review-dismiss", i), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Review(review_id.clone()), cx)))),
             )
             .when(!review.summary.is_empty(), |d| d.child(self.markdown(&format!("rv:{}", review.id))))
@@ -2142,6 +2161,27 @@ mod tests {
         assert_eq!(act(&view, cx, "diff.dismiss", json!({}))["walk"], serde_json::Value::Null, "the last dismiss ends the walk");
         assert!(view.update_in(cx, |v, window, cx| v.act("diff.dismiss", &json!({}), window, cx)).is_err(), "no walk, nothing to dismiss");
         cx.read(|cx| assert!(view.read(cx).items.iter().all(|i| !matches!(i, Item::Overview(_) | Item::Card(..))), "everything dismissed leaves no Overview"));
+    }
+
+    /// A card sits under the row it ends on: a walk shows that row too, so the comment is read next to its code.
+    #[gpui::test]
+    fn a_walk_scrolls_to_the_rows_a_comment_is_about(cx: &mut TestAppContext) {
+        let (view, cx, _spare) = open_reviewed(cx, false);
+        act(&view, cx, "diff.walk", json!({}));
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let mut line_cards = 0;
+            for (at, card) in v.cards.iter().enumerate() {
+                let Some(ix) = v.items.iter().position(|i| matches!(i, Item::Card(_, c) if *c == at)) else { continue };
+                let start = v.walk_view_start(ix, at);
+                assert!(v.items[start..ix].iter().all(|i| !matches!(i, Item::Header(_) | Item::Gap(_))), "never above the file's header: {at}");
+                if card.comment.start_line > 0 && matches!(v.items[ix - 1], Item::Row(..) | Item::Pair(..) | Item::Opened(..)) {
+                    line_cards += 1;
+                    assert!(start < ix, "the rows of comment {at} come into view");
+                }
+            }
+            assert!(line_cards > 0, "the fixture has a comment on rows");
+        });
     }
 
     #[gpui::test]

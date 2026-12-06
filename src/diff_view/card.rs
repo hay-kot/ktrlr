@@ -95,11 +95,16 @@ pub fn agent_mark(agent: &str) -> AnyElement {
 
 /// issue, suggestion or note, as a small pill. Issues are the theme's red and suggestions its info blue, as in Hive.
 pub fn severity_chip(severity: Severity) -> Div {
+    severity_pill(severity, severity.label().to_owned())
+}
+
+/// The severity's pill with other words in it, such as the Overview's "2 issues".
+pub fn severity_pill(severity: Severity, text: String) -> Div {
     let tint = |color: Hsla| (color, Hsla { a: 0.16, ..color });
     let (fg, bg) = match severity {
         Severity::Issue => tint(ui::danger()),
         Severity::Suggestion => tint(c("info")),
         Severity::Note => (c("chip_foreground"), c("chip")),
     };
-    div().flex().flex_none().items_center().h(z(18.0)).px(z(7.0)).rounded_full().bg(bg).text_color(fg).text_size(z(11.0)).child(severity.label())
+    div().flex().flex_none().items_center().h(z(18.0)).px(z(7.0)).rounded_full().bg(bg).text_color(fg).text_size(z(11.0)).child(text)
 }
