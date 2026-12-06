@@ -1545,8 +1545,12 @@ A form opened on a page stays on that page.
 
 The bell at the right end of the page bar opens the notification history, a
 popup hung from it (`notifications` mod): rows newest first by day, filters
-(All, Needs you, Finished, Other), Unread only, a search, and Mark all read. A
-count badge shows the unread rows. A click goes to the agent or session the row
+(All, Finished, Other; a row that needs you shows in All with a red edge), Unread
+only, a search, and Mark all read. The tab and Unread only are kept in shared()
+(`notifications.filter`, `notifications.unreadOnly`), so the popup opens as it was
+left. A click on the bell while the popup is open closes it, as does a click on
+any page-bar button whose popup is open. A count badge shows the unread rows
+(`BarButton`, the page bar's one counted button). A click goes to the agent or session the row
 is about and marks it read. Mods read `notifications()`, which answers
 `{ unread, changed }` (`changed` moves with every new or read row), and list the
 rows themselves with `daemonCall("notification.list", { limit: 200 })`.

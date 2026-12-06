@@ -1957,6 +1957,12 @@ fn shared_components(module: HostModule) -> HostModule {
             let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
             crate::ui::count_badge(count).into_any_element()
         })
+        .component("BarButton", move |args, _, _| {
+            let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
+            let enabled = args.props().get("enabled").and_then(HostValue::as_bool).unwrap_or(true);
+            let tone = if text(&args, "tone") == "danger" { crate::ui::shell::ButtonTone::Danger } else { crate::ui::shell::ButtonTone::Plain };
+            crate::ui::shell::bar_button(args.id().to_owned(), &text(&args, "icon"), text(&args, "label"), count, enabled, tone).into_any_element()
+        })
         .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone"))).into_any_element())
         .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
         .component("TagInput", move |args, _, _| {

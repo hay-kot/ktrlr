@@ -712,6 +712,9 @@ pub struct AppWindow {
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
     pointer: Point<Pixels>,
+    /// The button of a popup that a press on that button just closed. The same press's click then asks for the popup
+    /// again; this turns that into a toggle (t-42umx3v5): a page-bar button closes its own popup.
+    closed_from: Option<(Bounds<Pixels>, Instant)>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
@@ -949,6 +952,7 @@ impl AppWindow {
             },
             initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
             pointer: Point::default(),
+            closed_from: None,
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
@@ -7289,6 +7293,13 @@ impl AppWindow {
         // A button's menu hangs from the button; a right-click menu (no click) and `at` keep their place.
         let clicked = (kind == OverlayKind::Popup && spec.get("at").is_none()).then(|| ktrlr_shell::clicked::take(self.pointer)).flatten();
         let anchor = if kind == OverlayKind::Popup && spec.get("at").is_none() { opener } else { None };
+        if kind == OverlayKind::Popup
+            && let Some((button, at)) = self.closed_from.take()
+            && at.elapsed() < POPUP_TOGGLE
+            && button.contains(&self.pointer)
+        {
+            return;
+        }
         let anchor = match (anchor, clicked) {
             (Some(opener), _) => Some(opener),
             // A toast sits wherever the toasts stack: hanging from it put the
@@ -8943,11 +8954,15 @@ impl AppWindow {
                         Some(off) => point((viewport.width - w) / 2.0, settings::z(off)),
                         None => o.at,
                     };
+                    let button = o.anchor;
                     overlays.push(
                         div()
                             .absolute()
                             .inset_0()
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx)))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                                this.closed_from = button.filter(|b| b.contains(&e.position)).map(|b| (b, Instant::now()));
+                                this.close_overlay(&id, w, cx);
+                            }))
                             .on_mouse_down(MouseButton::Right, cx.listener({
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
@@ -9212,6 +9227,8 @@ fn position_popup(at: Point<Pixels>, button: Option<Bounds<Pixels>>, body: State
 
 const POPUP_GAP: f32 = 4.0;
 const POPUP_MARGIN: f32 = 8.0;
+/// How long after a press closed a popup its click still counts as that press, not a new open.
+const POPUP_TOGGLE: Duration = Duration::from_millis(800);
 /// How far below the window's top a popup opened from a toast hangs, centered.
 const POPUP_FROM_TOAST_TOP: f32 = 60.0;
 
@@ -14063,6 +14080,24 @@ export default class Pill extends View {
         assert_eq!(opened(&view, cx, "mod-pill"), Some((Some(slot), None)), "a toast: from the pill too");
         from_toast(&view, cx, "plain");
         assert_eq!(opened(&view, cx, "mod-plain"), Some((None, Some(super::POPUP_FROM_TOAST_TOP))), "no slot: centered, not from the toast");
+
+        // A press on the pill while its popup is open closes it, and that press's click does not open it again.
+        view.update_in(cx, |this, window, cx| { this.close_overlay("mod-plain", window, cx); this.close_overlay("mod-pill", window, cx); });
+        let from_pill = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| {
+            this.pointer = slot.center();
+            ktrlr_shell::clicked::set(slot);
+            this.run_as("mod.open", json!({"name":"pill"}), false, window, cx);
+        });
+        from_pill(&view, cx);
+        cx.run_until_parked();
+        draw(cx);
+        assert!(opened(&view, cx, "mod-pill").is_some());
+        cx.simulate_mouse_down(slot.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(opened(&view, cx, "mod-pill").is_none(), "the press closes it");
+        from_pill(&view, cx);
+        assert!(opened(&view, cx, "mod-pill").is_none(), "its click is the same press: still closed");
+        from_pill(&view, cx);
+        assert!(opened(&view, cx, "mod-pill").is_some(), "the next click opens it");
     }
 
     #[test]

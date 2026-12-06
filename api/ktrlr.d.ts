@@ -682,10 +682,23 @@ export function inkOn(color: string): string;
 /** The window's shell, the same on every page: `bar` is the height of the page bar and of every
  *  bar right under it (a sidebar's top row, a pane's tab bar), so their lines meet across the
  *  sidebar divider; `tab` is the size of a page or pane tab. Use it for a bar or a tab a mod draws. */
-export function shell(): { bar: number; tab: { height: number; radius: number } };
+export function shell(): {
+  bar: number;
+  tab: { height: number; radius: number };
+  /** A page-bar icon button (BarButton draws it): its square size, corner radius and icon size. */
+  button: { size: number; radius: number; icon: number };
+  /** A bar button's count badge: `top` px down and `left` px in from the button's top-left, so it
+   *  covers the icon's top-right corner and a wider count grows to the right. */
+  badge: { height: number; text: number; top: number; left: number };
+};
 
 /** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the
  *  views around it. Each is a leaf: wrap it in a div for clicks or layout.
+ *    BarButton.new("bell", { icon: "mods/me/bell.svg", label: "Notifications", count: 3 })
+ *      the page bar's icon button: the shell's size, hover and tooltip, and its count as a small
+ *      badge over the icon's top-right corner (faded at 0, 99+ past 99). Every counted button in the page
+ *      bar uses it, so they share one size and centre line. Wrap it in a div for the click.
+ *      tone: "danger" draws the icon in the theme's red (something is wrong).
  *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
  *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
  *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
@@ -696,6 +709,7 @@ export function shell(): { bar: number; tab: { height: number; radius: number } 
  *      the last chip, a paste of "a, b c" adds three, and suggestions come from the tags on
  *      sessions, chats and tasks. `tags` is read once, when the field first shows; every change
  *      after that is the list in shared(`shared`). */
+export const BarButton: { new: (id: string, props: { icon: string; label: string; count?: number; enabled?: boolean; tone?: "plain" | "danger" }) => import("gpui-kit").NativeElement };
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
 export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };

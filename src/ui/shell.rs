@@ -6,21 +6,115 @@
 //! `tab_hover` under the pointer. Mods read the same numbers from `shell()`,
 //! and a test holds the shipped layouts to `BAR`.
 
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+
+use crate::settings::{color as c, z};
+
 /// The page bar, and every bar under it that starts a column.
 pub const BAR: f32 = 40.0;
 pub const TAB: f32 = 28.0;
 pub const TAB_RADIUS: f32 = 8.0;
 
+/// A page-bar icon button (the bell, a mod's counted button): as tall as a tab, square, its icon centred.
+pub const BUTTON: f32 = TAB;
+pub const BUTTON_RADIUS: f32 = TAB_RADIUS;
+pub const BUTTON_ICON: f32 = 15.0;
+/// A button's count, over the icon's top-right corner, never beside it: every counted button in the bar keeps the same
+/// width and centre line (t-myurbraa). Its left edge is fixed just right of the icon's centre, so a wider count ("99+")
+/// grows to the right, past the button's edge, instead of over the icon.
+pub const BADGE: f32 = 14.0;
+pub const BADGE_TEXT: f32 = 9.0;
+pub const BADGE_PAD: f32 = 2.0;
+pub const BADGE_TOP: f32 = 2.0;
+/// With "99+" the badge ends inside the page bar's 8 px end padding: further right, the bar clips it.
+pub const BADGE_LEFT: f32 = 14.0;
+
 /// What `shell()` gives a mod.
 pub fn spec() -> serde_json::Value {
-    serde_json::json!({ "bar": BAR, "tab": { "height": TAB, "radius": TAB_RADIUS } })
+    serde_json::json!({
+        "bar": BAR,
+        "tab": { "height": TAB, "radius": TAB_RADIUS },
+        "button": { "size": BUTTON, "radius": BUTTON_RADIUS, "icon": BUTTON_ICON },
+        "badge": { "height": BADGE, "text": BADGE_TEXT, "top": BADGE_TOP, "left": BADGE_LEFT },
+    })
+}
+
+/// How a bar button's icon reads: muted, or the theme's `blocked` red for something that is wrong.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ButtonTone {
+    Plain,
+    Danger,
+}
+
+/// The page bar's one icon button. `icon` is an asset path (`mods/<mod>/<name>.svg`). The count's badge is always
+/// there and fades out at 0, so a count that comes and goes never moves the bar. Clicks belong to the caller.
+pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<SharedString>, count: usize, enabled: bool, tone: ButtonTone) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    let ink = match tone {
+        ButtonTone::Danger => c("blocked"),
+        ButtonTone::Plain if enabled => c("muted"),
+        ButtonTone::Plain => c("dim"),
+    };
+    let group = SharedString::from(format!("{id}-group"));
+    div()
+        .id(id)
+        .group(group.clone())
+        .relative()
+        .flex_none()
+        .size(z(BUTTON))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(z(BUTTON_RADIUS))
+        .tooltip(move |_, cx| cx.new(|_| super::Tip(label.clone())).into())
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
+        .child(
+            svg()
+                .path(ktrlr_shell::AppAssets::cache_key(icon))
+                .size(z(BUTTON_ICON))
+                .text_color(ink)
+                .when(enabled && tone == ButtonTone::Plain, |s| s.group_hover(group, |s| s.text_color(c("foreground")))),
+        )
+        .child(badge(count))
+}
+
+/// A bar button's count: the one size and place for every counted button in the bar.
+pub fn badge(count: usize) -> Div {
+    div()
+        .absolute()
+        .top(z(BADGE_TOP))
+        .left(z(BADGE_LEFT))
+        .h(z(BADGE))
+        .min_w(z(BADGE))
+        .px(z(BADGE_PAD))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(c("badge"))
+        .text_color(c("badge_foreground"))
+        .text_size(z(BADGE_TEXT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .opacity(if count > 0 { 1.0 } else { 0.0 })
+        .child(badge_text(count))
+}
+
+fn badge_text(count: usize) -> String {
+    if count > 99 { "99+".to_owned() } else { count.to_string() }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
 
-    use super::BAR;
+    use super::{BAR, badge_text};
+
+    #[test]
+    fn a_badge_shows_up_to_two_digits_then_99_plus() {
+        assert_eq!([0, 7, 42, 99, 100, 250].map(badge_text), ["0", "7", "42", "99", "99+", "99+"]);
+    }
 
     /// Every block of a shipped page layout that is a bar of the shell: the top bar, a sidebar's scope row and a column's tab bar.
     fn bars(node: &Value, out: &mut Vec<(String, f64)>) {

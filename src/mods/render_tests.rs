@@ -202,12 +202,15 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     // Not a host function: the rows `notification.list` answers with.
     let notification_rows = values.remove("notificationRows");
     let mut module = HostModule::new("ktrlr");
+    // What shared() held before the mod started (a value saved in an earlier session).
+    let seed = values.remove("sharedSeed").unwrap_or(Value::Null);
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
     }
     let shared = calls.clone();
     module = module.function("shared", move |a| {
-        Ok(shared.borrow().shared.get(a.string(0)?).map(to_host).unwrap_or(HostValue::Null))
+        let key = a.string(0)?;
+        Ok(shared.borrow().shared.get(key).or_else(|| seed.get(key)).map(to_host).unwrap_or(HostValue::Null))
     });
     let shared = calls.clone();
     module = module.function("setShared", move |a| {
@@ -756,15 +759,13 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
 fn the_page_bar_bell_shows_the_unread_count(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for (unread, badge) in [(0, "0"), (7, "7"), (250, "99+")] {
+    for unread in [0, 7, 250] {
         let mut values = fixture(true, json!({}), updates("current", "current"));
         values.insert("notifications".into(), json!({ "unread": unread, "changed": 1 }));
         let tree = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
         assert!(tree.contains("page-bell") && tree.contains("Notifications"), "the bell never goes away: {tree}");
-        assert!(tree.contains(&format!("\"{badge}\"")), "{unread}: {tree}");
-        if unread == 0 {
-            assert!(tree.contains("bell.svg"), "{tree}");
-        }
+        assert!(tree.contains("ktrlr.BarButton \"page-bell-button\"") && tree.contains("bell.svg"), "the bar's one counted button: {tree}");
+        assert!(tree.contains(&format!("(\"count\", Number({unread}.0))")), "{unread}: {tree}");
     }
 }
 
@@ -821,8 +822,9 @@ fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppCo
     assert_eq!(tree.matches("notif-day-").count(), 3, "Today, Yesterday and an older date: {tree}");
     let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Today") < at("Needs a decision") && at("Needs a decision") < at("Yesterday") && at("Yesterday") < at("Old note"), "{tree}");
-    // Pills: All 4, Needs you 1, Finished 2 (finished and stopped), Other 1.
-    for (pill, count) in [("all", "4"), ("needs", "1"), ("finished", "2"), ("other", "1")] {
+    // Pills: All 4, Finished 2 (finished and stopped), Other 1. Needs-you rows have no pill; they are in All.
+    assert!(!tree.contains("notif-pill-needs") && !tree.contains("\"Needs you\""), "{tree}");
+    for (pill, count) in [("all", "4"), ("finished", "2"), ("other", "1")] {
         let block = &tree[tree.find(&format!("notif-pill-{pill}")).unwrap_or_else(|| panic!("{pill} pill missing: {tree}"))..];
         let counts: Vec<&str> = block.lines().skip(1).take(4).filter(|l| l.trim().starts_with("text ")).collect();
         assert!(counts.last().is_some_and(|l| l.trim() == format!("text \"{count}\"")), "{pill} should count {count}: {counts:?}");
@@ -835,6 +837,33 @@ fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppCo
     };
     assert_ne!(title_color("Needs a decision"), title_color("Build done"), "unread and read titles differ");
     assert!(title_color("Needs a decision").contains("font_medium") || title_color("Needs a decision").contains(".text_color"), "{tree}");
+}
+
+/// The tab and the Unread switch are what the person left them at last time (shared()), and a stale tab is All.
+#[gpui::test]
+fn the_notifications_popup_opens_on_the_saved_tab_and_unread_switch(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let rows = json!([
+        notification_row(3, iso_ago(60), "finished", "Unread finish", Some("s-1"), None),
+        { "id": 2, "machine": "local", "at": iso_ago(90), "kind": "agent", "level": "info", "event": "finished", "title": "Read finish", "body": "", "source": "pi", "read_at": "2026-01-01T00:00:00.000000000Z" },
+        notification_row(1, iso_ago(120), "raised", "A note", None, None),
+    ]);
+    let open = |cx: &mut TestAppContext, seed: Value| {
+        let mut values = fixture(true, json!({ "overlay": "o1" }), updates("current", "current"));
+        values.insert("notificationRows".into(), rows.clone());
+        values.insert("notifications".into(), json!({ "unread": 2, "changed": 1 }));
+        values.insert("sharedSeed".into(), seed);
+        describe_loaded(cx, &staged, "mods/notifications", values)
+    };
+    let saved = open(cx, json!({ "notifications.filter": "finished", "notifications.unreadOnly": true }));
+    assert!(saved.contains("\"Unread finish\""), "{saved}");
+    assert!(!saved.contains("\"Read finish\""), "Unread only came back on: {saved}");
+    assert!(!saved.contains("\"A note\""), "the Finished tab came back: {saved}");
+    let stale = open(cx, json!({ "notifications.filter": "needs" }));
+    for title in ["Unread finish", "Read finish", "A note"] {
+        assert!(stale.contains(&format!("\"{title}\"")), "a tab that is gone opens All: {title} missing: {stale}");
+    }
 }
 
 fn notification_row(id: i64, at: String, event: &str, title: &str, session: Option<&str>, terminal: Option<&str>) -> Value {
@@ -902,7 +931,7 @@ fn the_notifications_popup_fades_an_empty_filter_without_a_zero(cx: &mut TestApp
         let at = tree.find(&format!("notif-pill-{key}")).unwrap_or_else(|| panic!("{key} pill missing: {tree}"));
         tree[at..].lines().take(3).collect::<Vec<_>>().join("\n")
     };
-    assert!(pill("needs").contains("opacity"), "an empty pill fades: {}", pill("needs"));
+    assert!(pill("other").contains("opacity"), "an empty pill fades: {}", pill("other"));
     assert!(!pill("finished").contains("opacity: 0.4") && !pill("finished").contains("opacity(0.4"), "{}", pill("finished"));
 }
 

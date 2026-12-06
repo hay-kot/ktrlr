@@ -5,13 +5,16 @@
 // and again whenever notifications().changed moves.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { notifications, terminals, daemonCall, run, theme, closeOverlay, props } from "ktrlr";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared } from "ktrlr";
 
 const LIMIT = 200;
+// The tab and the Unread switch outlive the popup: shared() keeps them across opens and restarts.
+const FILTER_KEY = "notifications.filter";
+const UNREAD_ONLY_KEY = "notifications.unreadOnly";
 
+// Needs-you rows have no tab of their own (Hayden, t-42umx3v5): they show in All with a red edge.
 const FILTERS = [
   { key: "all", label: "All", test: () => true },
-  { key: "needs", label: "Needs you", test: n => n.level === "needs" },
   { key: "finished", label: "Finished", test: n => n.event === "finished" || n.event === "stopped" },
   { key: "other", label: "Other", test: n => n.event === "raised" },
 ];
@@ -73,8 +76,9 @@ const GLYPH = { agent: "terminal", task: "terminal", mod: "bell", system: "bell"
 export default class Notifications extends View {
   init(_props, cx) {
     this.rows = null;
-    this.filter = "all";
-    this.unreadOnly = false;
+    const saved = shared(FILTER_KEY);
+    this.filter = FILTERS.some(f => f.key === saved) ? saved : "all";
+    this.unreadOnly = shared(UNREAD_ONLY_KEY) === true;
     this.query = "";
     this.hovered = null;
     this.requests = 0;
@@ -120,10 +124,14 @@ export default class Notifications extends View {
     const on = this.filter === f.key;
     const usable = count > 0 || on;
     return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded(12).text_size(11.5)
-      .bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
+      .bg(on ? t.accent : "#00000000").text_color(on ? t.accent_foreground : t.muted)
       .opacity(usable ? 1 : 0.4)
-      .when(usable, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.filter = f.key; cx.notify(); }))
-      .child(f.label).when(count > 0, el => el.child(div().text_color(t.dim).child(String(count))));
+      .when(usable, el => el.cursor_pointer().when(!on, el => el.hover(s => s.bg(t.hover))).on_click((_e, cx) => {
+        this.filter = f.key;
+        setShared(FILTER_KEY, f.key);
+        cx.notify();
+      }))
+      .child(f.label).when(count > 0, el => el.child(div().text_color(on ? t.accent_foreground : t.dim).opacity(on ? 0.75 : 1).child(String(count))));
   }
   // The settings frame's switch, shrunk so it fits beside the pills in a 360 px popup.
   toggle(t, id, on, onClick) {
@@ -212,7 +220,11 @@ export default class Notifications extends View {
       .child("Mark all read");
     const unreadSwitch = h_flex().gap(6).items_center().flex_none().ml_auto().text_size(11.5).text_color(t.muted)
       .child("Unread")
-      .child(this.toggle(t, "notif-unread-only", this.unreadOnly, (_e, cx) => { this.unreadOnly = !this.unreadOnly; cx.notify(); }));
+      .child(this.toggle(t, "notif-unread-only", this.unreadOnly, (_e, cx) => {
+        this.unreadOnly = !this.unreadOnly;
+        setShared(UNREAD_ONLY_KEY, this.unreadOnly);
+        cx.notify();
+      }));
 
     const empty = text => div().id("notif-empty").flex_1().flex().items_center().justify_center().text_size(12.5).text_color(t.dim).child(text);
     return v_flex().id("notifications").size_full().bg(t.popover).text_color(t.foreground)

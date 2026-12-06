@@ -163,6 +163,7 @@ import {
   nextCommand,
   watchFolder,
   Badge,
+  BarButton,
   Chip,
   SectionLabel,
   TagInput,
@@ -878,6 +879,7 @@ export default class KitchenSink extends View {
       .text_color("#f8fafc")
       .child(h_flex().gap(4)
         .child(Badge.new("ks-badge", { count: 3 }))
+        .child(BarButton.new("ks-bar-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: 120, enabled: true, tone: "danger" }))
         .child(Chip.new("ks-chip", { label: "lane" }))
         .child(SectionLabel.new("ks-label", { text: "Pick one" }))
         .child(TagInput.new("ks-tags", { tags: ["bug"], placeholder: "Add a tag", shared: "kitchen-sink.tags" })))
