@@ -51,11 +51,39 @@ impl Validate for AgentDetectIn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentLevel {
+    /// `ask`, `auto` or `full`.
+    pub level: String,
+    /// The flags this level adds to the agent's command line. Empty for `ask`.
+    pub flags: Vec<String>,
+}
+
+/// The profile in the machine's daemon.json that runs a detected command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DetectedProfile {
+    /// The profile's name in `agents.profiles`.
+    pub name: String,
+    pub command: String,
+    pub flags: Vec<String>,
+    /// The permission level the profile's flags match. None: the agent has no levels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Whether it is `agents.default`.
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DetectedAgent {
     pub command: String,
     /// What `command -v` printed in the person's login shell there. None: not installed.
     #[serde(default)]
     pub found: Option<String>,
+    /// The permission levels this agent has and the flags each adds. Empty when it has none.
+    #[serde(default)]
+    pub levels: Vec<AgentLevel>,
+    /// The machine's existing profile for this command. None: it has none.
+    #[serde(default)]
+    pub profile: Option<DetectedProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -75,7 +103,8 @@ impl Op for AgentDetect {
         toolset: TOOLSET,
         summary: "Find which agent programs are installed on a machine",
         guidance: "Looks for every program in one login shell on that machine, as a session's terminal there would find it. \
-                   found is None for a program that is not installed. Use it to offer only the agents a machine can run.",
+                   found is None for a program that is not installed. Use it to offer only the agents a machine can run. \
+                   Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default).",
     };
     type In = AgentDetectIn;
     type Out = AgentDetectOut;

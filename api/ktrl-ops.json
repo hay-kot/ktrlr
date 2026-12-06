@@ -3,7 +3,7 @@
   "ops": [
     {
       "effect": "read",
-      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run.",
+      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default).",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -30,6 +30,26 @@
       "name": "agent.detect",
       "output_schema": {
         "$defs": {
+          "AgentLevel": {
+            "properties": {
+              "flags": {
+                "description": "The flags this level adds to the agent's command line. Empty for `ask`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "level": {
+                "description": "`ask`, `auto` or `full`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "level",
+              "flags"
+            ],
+            "type": "object"
+          },
           "DetectedAgent": {
             "properties": {
               "command": {
@@ -42,10 +62,66 @@
                   "string",
                   "null"
                 ]
+              },
+              "levels": {
+                "default": [],
+                "description": "The permission levels this agent has and the flags each adds. Empty when it has none.",
+                "items": {
+                  "$ref": "#/$defs/AgentLevel"
+                },
+                "type": "array"
+              },
+              "profile": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DetectedProfile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The machine's existing profile for this command. None: it has none."
               }
             },
             "required": [
               "command"
+            ],
+            "type": "object"
+          },
+          "DetectedProfile": {
+            "description": "The profile in the machine's daemon.json that runs a detected command.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "default": {
+                "description": "Whether it is `agents.default`.",
+                "type": "boolean"
+              },
+              "flags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "level": {
+                "description": "The permission level the profile's flags match. None: the agent has no levels.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The profile's name in `agents.profiles`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "command",
+              "flags",
+              "default"
             ],
             "type": "object"
           }

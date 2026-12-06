@@ -1,6 +1,6 @@
 //! `agent.detect` and `agent.set`: the agents this machine can run, and their profiles in its daemon.json.
 
-use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentSet, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, DetectedAgent};
+use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, DetectedProfile, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, DetectedAgent};
 use ktrlr_ops::agent::rules::{AgentProfile, AgentsConfig};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -14,10 +14,32 @@ fn this_machine(machine: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-fn detect(input: AgentDetectIn) -> Result<AgentDetectOut, RpcError> {
+fn levels_of(command: &str) -> Vec<AgentLevel> {
+    let program = crate::agent_sessions::agent_name(command);
+    ::workspaces::permissions::LEVELS
+        .iter()
+        .filter_map(|level| ::workspaces::permissions::flags(&program, level).map(|flags| AgentLevel { level: (*level).to_owned(), flags: flags.iter().map(|f| f.to_string()).collect() }))
+        .collect()
+}
+
+/// The profile that runs `command`: the one named like it, else the first that runs it.
+fn profile_for(agents: &AgentsConfig, command: &str) -> Option<DetectedProfile> {
+    let (name, profile) = agents.profiles.get_key_value(command).filter(|(_, p)| p.command == command).or_else(|| agents.profiles.iter().find(|(_, p)| p.command == command))?;
+    let program = crate::agent_sessions::agent_name(&profile.command);
+    Some(DetectedProfile {
+        name: name.clone(),
+        command: profile.command.clone(),
+        flags: profile.flags.clone(),
+        level: ::workspaces::permissions::level_of(&program, &profile.flags).map(str::to_owned),
+        default: agents.default.as_deref() == Some(name.as_str()),
+    })
+}
+
+fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcError> {
     this_machine(&input.machine)?;
     let found = crate::machines::which_all(&input.commands).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
-    let agents = input.commands.into_iter().zip(found).map(|(command, found)| DetectedAgent { command, found }).collect();
+    let agents = lock(&inner.config).agents.clone();
+    let agents = input.commands.into_iter().zip(found).map(|(command, found)| DetectedAgent { levels: levels_of(&command), profile: profile_for(&agents, &command), command, found }).collect();
     Ok(AgentDetectOut { machine: LOCAL.to_owned(), agents })
 }
 
@@ -75,7 +97,7 @@ fn wire(inner: &Inner, input: AgentWireIn) -> Result<AgentWireOut, RpcError> {
 }
 
 pub fn agent_handlers(router: &mut Router) {
-    router.bind_free::<AgentDetect>(|_, _, input| detect(input));
+    router.bind_free::<AgentDetect>(|inner, _, input| detect(inner, input));
     router.bind_free::<AgentSet>(|inner, _, input| set(inner, input));
     router.bind_free::<AgentWire>(|inner, _, input| wire(inner, input));
 }
@@ -97,6 +119,18 @@ mod tests {
         assert_eq!(full.env.get("A").map(String::as_str), Some("1"));
         let ask = updated_profile(&agents, &input("claude", Some("ask"))).unwrap();
         assert_eq!(ask.flags, ["--verbose"]);
+    }
+
+    #[test]
+    fn detect_reports_levels_and_the_profile_for_a_command() {
+        let mut agents = AgentsConfig::default();
+        agents.profiles.insert("claude".into(), AgentProfile { command: "claude".into(), flags: vec!["--dangerously-skip-permissions".into()], env: Default::default() });
+        agents.default = Some("claude".into());
+        let profile = profile_for(&agents, "claude").unwrap();
+        assert_eq!((profile.level.as_deref(), profile.default), (Some("full"), true));
+        assert!(profile_for(&agents, "pi").is_none());
+        assert_eq!(levels_of("claude").iter().map(|l| l.level.as_str()).collect::<Vec<_>>(), ["ask", "auto", "full"]);
+        assert!(levels_of("pi").is_empty());
     }
 
     #[test]

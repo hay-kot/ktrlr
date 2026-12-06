@@ -687,6 +687,15 @@ fn two_machines_agent_detect() {
     let there = machines.local.json(&["agent", "detect", "sh", "--machine", REMOTE]);
     assert!(there["machine"] == REMOTE && there["agents"][0]["found"].as_str().is_some(), "the hub names the machine that answered: {there}");
 
+    let claude = machines.local.json(&["agent", "detect", "claude", "pi"]);
+    assert_eq!(claude["agents"][0]["levels"][2], json!({"level": "full", "flags": ["--dangerously-skip-permissions"]}), "{claude}");
+    assert!(claude["agents"][0]["profile"].is_null() && claude["agents"][1]["levels"] == json!([]), "{claude}");
+    machines.local.json(&["agent", "set", "claude", "--level", "auto", "--default", "--machine", REMOTE]);
+    let after = machines.local.json(&["agent", "detect", "claude", "--machine", REMOTE]);
+    assert_eq!(after["agents"][0]["profile"], json!({"name": "claude", "command": "claude", "flags": ["--permission-mode", "acceptEdits"], "level": "auto", "default": true}), "{after}");
+    let local_after = machines.local.json(&["agent", "detect", "claude"]);
+    assert!(local_after["agents"][0]["profile"].is_null(), "the profile is on that machine only: {local_after}");
+
     let nowhere = machines.local.run(&["agent", "detect", "sh", "--machine", "nowhere"]);
     assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
     let refused = machines.local.run(&["agent", "detect", "two words"]);
