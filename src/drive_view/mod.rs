@@ -2590,7 +2590,7 @@ mod tests {
                 Some(id) => all.draft.iter_mut().filter(|c| c.id == *id).for_each(|c| c.text = comment.text.clone()),
                 None => {
                     let id = format!("local/rc-{}", all.draft.len() + 1);
-                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false });
+                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false, lines: comment.lines });
                 }
             }
             Ok(all.clone())
@@ -3506,7 +3506,7 @@ mod tests {
     }
 
     fn remark(id: &str, quote: &str, sent: bool) -> super::data::DocComment {
-        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent }
+        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent, lines: None }
     }
 
     /// A reader on `plans/a.md` with `body` drawn and its comments read.

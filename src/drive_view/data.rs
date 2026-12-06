@@ -247,12 +247,23 @@ pub struct DocComment {
     pub quote: String,
     /// Part of a review already sent to an agent.
     pub sent: bool,
+    /// The first and last line of the file it covers, as an agent opening the file counts them. None on the whole document.
+    pub lines: Option<(u32, u32)>,
 }
 
 impl DocComment {
     fn from_json(v: &Value, sent: bool) -> Option<DocComment> {
-        Some(DocComment { id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(), text: v["text"].as_str().unwrap_or_default().to_owned(), quote: v["quote"].as_str().unwrap_or_default().to_owned(), sent })
+        Some(DocComment { id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(), text: v["text"].as_str().unwrap_or_default().to_owned(), quote: v["quote"].as_str().unwrap_or_default().to_owned(), sent, lines: lines_of(v) })
     }
+}
+
+fn uncomment_params(project: &str, path: &str, id: &str) -> Value {
+    json!({ "project": project, "path": path, "comment": id })
+}
+
+fn lines_of(v: &Value) -> Option<(u32, u32)> {
+    let start = u32::try_from(v["start_line"].as_u64()?).ok().filter(|l| *l > 0)?;
+    Some((start, v["end_line"].as_u64().and_then(|l| u32::try_from(l).ok()).unwrap_or(start).max(start)))
 }
 
 /// A document's comments: the unsent draft, then those of reviews sent already, newest review first.
@@ -479,7 +490,7 @@ impl Backend for DaemonBackend {
     }
 
     fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
-        write("drive.uncomment", json!({ "project": project, "path": path, "id": id })).map(|v| DocComments::from_json(&v))
+        write("drive.uncomment", uncomment_params(project, path, id)).map(|v| DocComments::from_json(&v))
     }
 
     fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {
@@ -702,10 +713,17 @@ mod tests {
         let ids = |list: &[DocComment]| list.iter().map(|c| (c.id.clone(), c.quote.clone(), c.sent)).collect::<Vec<_>>();
         assert_eq!(ids(&read.draft), [("box/rc-1".into(), "alpha".into(), false), ("box/rc-2".into(), String::new(), false)]);
         assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)]);
+        assert_eq!((read.draft[0].lines, read.draft[1].lines), (Some((3, 3)), Some((3, 3))));
+        assert_eq!(DocComment::from_json(&json!({ "id": "rc-5", "start_line": 0, "end_line": 0 }), false).unwrap().lines, None, "a comment on the whole document has no lines");
         let answer = json!({ "project": "box/drive/p", "path": "a.md", "reviews": [{ "status": "sent", "comments": [comment("box/rc-3", "beta")] }, { "status": "dismissed", "comments": [comment("box/rc-4", "gone")] }] });
         let read = DocComments::from_json(&answer);
         assert!(read.draft.is_empty());
         assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)], "a dismissed review is not a comment to show");
+    }
+
+    #[test]
+    fn an_uncomment_names_the_comment_as_the_op_takes_it() {
+        assert_eq!(super::uncomment_params("box/drive/p", "a.md", "box/rc-1"), json!({ "project": "box/drive/p", "path": "a.md", "comment": "box/rc-1" }));
     }
 
     #[test]

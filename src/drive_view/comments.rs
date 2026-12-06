@@ -692,32 +692,58 @@ impl DriveView {
     fn render_comment(&self, ix: usize, placed: &Placed, cx: &mut Context<Self>) -> AnyElement {
         let comment = placed.comment;
         let (edit, delete) = (comment.clone(), comment.id.clone());
+        let accent = c("accent");
+        let badge = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(z(18.0))
+            .rounded_full()
+            .bg(accent)
+            .font_family(super::fences::mono())
+            .text_size(z(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ui::button::ink_on(accent))
+            .child((ix + 1).to_string());
+        let lines = comment.lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") });
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .min_w_0()
+            .child(badge)
+            .child(div().text_size(z(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("You"))
+            .when(comment.sent, |d| d.child(ui::chip("Sent", None, Tone::Neutral)))
+            .child(div().flex_1())
+            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(10.5)).text_color(c("dim")).child(lines)));
+        let link = |id: (&'static str, usize), label: &'static str| {
+            div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(4.0)).text_size(z(11.5)).text_color(c("muted")).cursor_pointer().child(label)
+        };
         card(("drive-comment", ix))
             .debug_selector(move || format!("drive-comment-{ix}"))
             .when(comment.sent, |d| d.opacity(0.6))
+            .child(head)
             .when(!comment.quote.is_empty(), |d| d.child(quote_text(&comment.quote)))
             .child(div().text_size(z(12.5)).text_color(c("foreground")).child(comment.text.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(4.0))
-                    .h(z(24.0))
-                    .child(if comment.sent { ui::chip("Sent", None, Tone::Neutral).into_any_element() } else { div().into_any_element() })
-                    .child(div().flex_1())
-                    .when(!comment.sent, |d| {
-                        d.child(
-                            ui::icon_button(("drive-comment-edit", ix), Icon::Pencil, false)
-                                .tooltip(|_, cx| cx.new(|_| ui::Tip("Edit".into())).into())
+            .when(!comment.sent, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            link(("drive-comment-edit", ix), "Edit")
+                                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_composer(edit.quote.clone(), None, Some(&edit), window, cx))),
                         )
+                        .child(div().flex_1())
                         .child(
-                            ui::icon_button(("drive-comment-delete", ix), Icon::Trash, false)
-                                .tooltip(|_, cx| cx.new(|_| ui::Tip("Delete".into())).into())
+                            link(("drive-comment-delete", ix), "Delete")
+                                .hover(|s| s.text_color(ui::danger()))
                                 .on_click(cx.listener(move |this, _, window, cx| this.delete_comment(delete.clone(), window, cx))),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
             .into_any_element()
     }
 }
@@ -727,7 +753,7 @@ fn count_label(n: usize) -> String {
 }
 
 fn card(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id.into()).flex().flex_col().flex_none().gap(z(6.0)).p(z(10.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("surface"))
+    div().id(id.into()).flex().flex_col().flex_none().gap(z(8.0)).px(z(12.0)).py(z(10.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("surface"))
 }
 
 /// The commented text, quiet, clipped to two lines, with a bar in the mark's color.
@@ -740,7 +766,7 @@ mod tests {
     use super::{DocComment, Place, arrange, quoted};
 
     fn comment(id: &str, quote: &str) -> DocComment {
-        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false }
+        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false, lines: None }
     }
 
     #[test]
