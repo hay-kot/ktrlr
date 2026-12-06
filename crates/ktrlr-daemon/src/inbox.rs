@@ -1000,12 +1000,7 @@ fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation],
         return HashMap::new();
     }
     let parts: Vec<(&str, &str, u64)> = refs.iter().map(|(_, parts)| *parts).collect();
-    let mut command = Command::new(&inner.options.gh_program);
-    command.args(::inbox::github::lookup_args(&parts, github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
-    let states = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER)
-        .map_err(|e| format!("gh did not run: {e}"))
-        .and_then(|answer| if answer.code == 0 { Ok(String::from_utf8_lossy(&answer.stdout).into_owned()) } else { Err(format!("gh exited with code {}", answer.code)) })
-        .and_then(|text| ::inbox::github::parse_lookup(&text, parts.len()));
+    let states = gh_graphql(&inner.options.gh_program, ::inbox::github::lookup_args(&parts, github.account.as_deref())).and_then(|text| ::inbox::github::parse_lookup(&text, parts.len()));
     match states {
         Ok(states) => refs.iter().zip(states).map(|((id, _), state)| ((*id).to_owned(), state)).collect(),
         Err(error) => {
@@ -1024,15 +1019,26 @@ pub(crate) fn fetch(gh: &Path, source: &Source) -> Result<Vec<Value>, String> {
 }
 
 fn fetch_github(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
+    let answer = gh_graphql(gh, ::inbox::github::search_args(&github.query, github.limit, github.account.as_deref()))?;
+    ::inbox::github::parse_search(&answer, github.scope())
+}
+
+/// Runs one `gh api graphql` call and returns the answer it printed.
+///
+/// `gh` exits 1 whenever the answer carries `errors`, even next to full `data`: a search that matches a pull request in an
+/// organization that enforces SAML SSO gets a FORBIDDEN error for that one node, and a lookup of a deleted repository a NOT_FOUND
+/// for its alias. An answer with `data` is still an answer, and the parsers skip the parts the errors name.
+fn gh_graphql(gh: &Path, args: Vec<String>) -> Result<String, String> {
     let mut command = Command::new(gh);
-    command.args(::inbox::github::search_args(&github.query, github.limit, github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
+    command.args(args).env("GH_PROMPT_DISABLED", "1");
     let answer = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER).map_err(|e| format!("gh did not run: {e}"))?;
-    if answer.code != 0 {
-        let stderr = String::from_utf8_lossy(&answer.stderr);
-        let reason = stderr.trim().lines().next().unwrap_or_default();
-        return Err(if reason.is_empty() { format!("gh exited with code {}", answer.code) } else { format!("gh: {reason}") });
+    let stdout = String::from_utf8_lossy(&answer.stdout).into_owned();
+    if answer.code == 0 || ::inbox::github::has_data(&stdout) {
+        return Ok(stdout);
     }
-    ::inbox::github::parse_search(&String::from_utf8_lossy(&answer.stdout), github.scope())
+    let stderr = String::from_utf8_lossy(&answer.stderr);
+    let reason = stderr.trim().lines().next().unwrap_or_default();
+    Err(if reason.is_empty() { format!("gh exited with code {}", answer.code) } else { format!("gh: {reason}") })
 }
 
 /// Runs an exec source's command on this machine, in the daemon's environment plus the node's `env`. A run fails whole: a

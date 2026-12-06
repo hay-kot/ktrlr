@@ -66,6 +66,11 @@ pub fn lookup_args(refs: &[(&str, &str, u64)], host: Option<&str>) -> Vec<String
     args
 }
 
+/// Whether `answer` is a GraphQL answer with a `data` object, whatever errors come with it.
+pub fn has_data(answer: &str) -> bool {
+    serde_json::from_str::<Value>(answer).is_ok_and(|root| root.get("data").is_some_and(Value::is_object))
+}
+
 /// The lowercase state of each of `count` looked-up items, None for one the answer has no state for (deleted, or no access). An
 /// answer with no `data` at all is an error: nothing is known.
 pub fn parse_lookup(answer: &str, count: usize) -> Result<Vec<Option<String>>, String> {
@@ -225,6 +230,19 @@ mod tests {
         let answer = json!({"data": {"a0": {"issueOrPullRequest": {"state": "MERGED"}}, "a1": null}, "errors": [{"message": "not found"}]}).to_string();
         assert_eq!(parse_lookup(&answer, 2).unwrap(), [Some("merged".to_owned()), None]);
         assert_eq!(parse_lookup(&json!({"errors": [{"message": "Bad credentials"}]}).to_string(), 1).unwrap_err(), "Bad credentials");
+    }
+
+    #[test]
+    fn a_node_forbidden_by_saml_is_skipped_and_the_rest_of_the_answer_counts() {
+        let pr = json!({"__typename": "PullRequest", "number": 7, "title": "Open", "url": "u", "state": "OPEN", "updatedAt": "2026-12-05T10:00:00Z", "repository": {"nameWithOwner": "acme/app"}});
+        let answer = json!({"data": {"search": {"nodes": [pr, null]}},
+            "errors": [{"type": "FORBIDDEN", "path": ["search", "nodes", 1], "extensions": {"saml_failure": true}, "message": "Resource protected by organization SAML enforcement."}]})
+        .to_string();
+        assert!(has_data(&answer));
+        assert_eq!(parse_search(&answer, "github.com").unwrap().iter().map(|item| item.key_id.as_str()).collect::<Vec<_>>(), ["acme/app#7"]);
+        assert!(!has_data(&json!({"errors": [{"message": "Bad credentials"}]}).to_string()));
+        assert!(!has_data(&json!({"data": null, "errors": []}).to_string()));
+        assert!(!has_data("gh: not json"));
     }
 
     #[test]

@@ -4719,10 +4719,11 @@ fn search_answer(nodes: &[(u32, &str, &str)]) -> String {
     json!({"data": {"search": {"nodes": nodes}}}).to_string()
 }
 
-/// A `gh` that logs its arguments and prints `gh-answer.json` of the data home, or fails while `gh-fail` exists there.
+/// A `gh` that logs its arguments to `gh-args.log` and one line per call to `gh-calls.log` (`search` or `lookup`), and prints
+/// `gh-answer.json` of the data home, or fails while `gh-fail` exists there. A search exits with the code in `gh-exit`, if any.
 fn fake_search_gh(h: &Harness, answer: &str) {
     let path = h.paths.data_home.join("fake-gh");
-    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *issueOrPullRequest*) if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\ncat \"$d/gh-answer.json\"\n";
+    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *issueOrPullRequest*) echo lookup >> \"$d/gh-calls.log\"; if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\necho search >> \"$d/gh-calls.log\"\ncat \"$d/gh-answer.json\"\nexit $(cat \"$d/gh-exit\" 2>/dev/null || echo 0)\n";
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     set_search_answer(h, answer);
@@ -4730,6 +4731,18 @@ fn fake_search_gh(h: &Harness, answer: &str) {
 
 fn set_search_answer(h: &Harness, answer: &str) {
     std::fs::write(h.paths.data_home.join("gh-answer.json"), answer).unwrap();
+}
+
+/// The `gh` calls since the last call of this, as (searches, lookups).
+fn take_gh_calls(h: &Harness) -> (usize, usize) {
+    let log = h.paths.data_home.join("gh-calls.log");
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    std::fs::remove_file(&log).ok();
+    (text.lines().filter(|line| *line == "search").count(), text.lines().filter(|line| *line == "lookup").count())
+}
+
+fn sheet_into(name: &str, query: &str) -> String {
+    format!("name: {name}\nnodes:\n  - id: prs\n    type: github\n    query: \"{query}\"\n  - id: mine\n    type: inbox\n    title: {name}\nwires:\n  - {{ from: prs, to: mine }}\n")
 }
 
 fn write_sheet(h: &Harness, name: &str, text: &str) {
@@ -5460,4 +5473,38 @@ fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_i
 
     let named = conn.call("inbox.preview", json!({"sheet": "ci", "text": text, "input": {"ci": []}})).unwrap_err();
     assert_eq!(kind(&named), "invalid");
+}
+
+#[test]
+fn github_sources_cost_one_search_each_per_poll_and_one_lookup_each_for_what_drops_out() {
+    let h = Harness::start();
+    fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
+    let mut conn = h.conn();
+    write_sheet(&h, "a", &sheet_into("A", "is:open is:pr author:@me"));
+    write_sheet(&h, "b", &sheet_into("B", "is:open is:pr author:@me"));
+    write_sheet(&h, "c", &sheet_into("C", "is:open assignee:@me"));
+    let inboxes = ["a/mine", "b/mine", "c/mine"];
+    wait_until("every inbox to fill", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 2));
+    assert_eq!(take_gh_calls(&h), (3, 0), "one search per source, two of them the same");
+
+    set_search_answer(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
+    conn.call("inbox.refresh", json!({})).unwrap();
+    wait_until("the dropped item to leave every inbox", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 1));
+    assert_eq!(take_gh_calls(&h), (3, 3), "a search and a lookup per source, all for the same item");
+}
+
+#[test]
+fn a_search_answer_with_a_saml_forbidden_node_still_fills_the_inbox() {
+    let h = Harness::start();
+    let mut answer: Value = serde_json::from_str(&search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")])).unwrap();
+    answer["data"]["search"]["nodes"].as_array_mut().unwrap().push(Value::Null);
+    answer["errors"] = json!([{"type": "FORBIDDEN", "path": ["search", "nodes", 1], "extensions": {"saml_failure": true}, "message": "Resource protected by organization SAML enforcement."}]);
+    fake_search_gh(&h, &answer.to_string());
+    // `gh` exits 1 for any answer that carries errors.
+    std::fs::write(h.paths.data_home.join("gh-exit"), "1").unwrap();
+    let mut conn = h.conn();
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("the inbox to fill", || inbox_count(&mut conn, "work/mine") == 1);
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    assert_eq!(listed["sources"][0]["error"], Value::Null, "{listed}");
 }
