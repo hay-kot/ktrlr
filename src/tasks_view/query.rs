@@ -25,6 +25,8 @@ pub enum Condition {
     Type(String),
     /// `is:blocked` or `-is:blocked`.
     Blocked(bool),
+    /// `is:archived` shows only archived tasks. Without it the view leaves them out.
+    Archived(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +78,7 @@ fn read(token: &str) -> Option<Qualifier> {
         "type" if !negated && matches!(value, "epic" | "task") => Some(Qualifier::Condition(Condition::Type(value.to_owned()))),
         "is" => match value {
             "blocked" => Some(Qualifier::Condition(Condition::Blocked(!negated))),
+            "archived" => Some(Qualifier::Condition(Condition::Archived(!negated))),
             "assigned" => Some(Qualifier::Condition(Condition::Assigned(!negated))),
             "unassigned" => Some(Qualifier::Condition(Condition::Assigned(negated))),
             _ => None,
@@ -118,7 +121,12 @@ fn matches_condition(item: &Value, condition: &Condition) -> bool {
         Condition::Assigned(assigned) => !text(item, "session_id").is_empty() == *assigned,
         Condition::Type(kind) => text(item, "type") == kind,
         Condition::Blocked(blocked) => (item["blocked"] == true) == *blocked,
+        Condition::Archived(archived) => is_archived(item) == *archived,
     }
+}
+
+pub fn is_archived(item: &Value) -> bool {
+    item["archived_at"].as_str().is_some_and(|at| !at.is_empty())
 }
 
 impl Query {
@@ -132,6 +140,10 @@ impl Query {
         }
         let words = self.search.to_lowercase();
         if !words.is_empty() && !text(item, "title").to_lowercase().contains(&words) && !text(item, "id").to_lowercase().contains(&words) {
+            return false;
+        }
+        let asks_archived = self.conditions.iter().any(|c| matches!(c, Condition::Archived(_)));
+        if !asks_archived && is_archived(item) {
             return false;
         }
         self.conditions.iter().all(|c| matches_condition(item, c))
@@ -169,6 +181,7 @@ impl Query {
             (Field::Assignee, Condition::Assigned(a)) => (if *a { "assigned" } else { "unassigned" }) == value,
             (Field::Type, Condition::Type(t)) => t == value,
             (Field::Blocked, Condition::Blocked(b)) => (if *b { "yes" } else { "no" }) == value,
+            (Field::Archived, Condition::Archived(true)) => value == "yes",
             _ => false,
         })
     }
@@ -184,6 +197,7 @@ pub enum Field {
     Assignee,
     Type,
     Blocked,
+    Archived,
 }
 
 impl Field {
@@ -196,17 +210,18 @@ impl Field {
             Field::Assignee => "assignee",
             Field::Type => "type",
             Field::Blocked => "blocked",
+            Field::Archived => "archived",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Field> {
-        [Field::Repo, Field::Machine, Field::Tag, Field::Status, Field::Assignee, Field::Type, Field::Blocked].into_iter().find(|f| f.key() == key)
+        [Field::Repo, Field::Machine, Field::Tag, Field::Status, Field::Assignee, Field::Type, Field::Blocked, Field::Archived].into_iter().find(|f| f.key() == key)
     }
 
     fn owns(self, condition: &Condition) -> bool {
         matches!(
             (self, condition),
-            (Field::Tag, Condition::Tag { .. }) | (Field::Status, Condition::Status { .. }) | (Field::Assignee, Condition::Assigned(_)) | (Field::Type, Condition::Type(_)) | (Field::Blocked, Condition::Blocked(_))
+            (Field::Tag, Condition::Tag { .. }) | (Field::Status, Condition::Status { .. }) | (Field::Assignee, Condition::Assigned(_)) | (Field::Type, Condition::Type(_)) | (Field::Blocked, Condition::Blocked(_)) | (Field::Archived, Condition::Archived(_))
         )
     }
 
@@ -220,6 +235,7 @@ impl Field {
             Field::Type => format!("type:{value}"),
             Field::Blocked if value == "no" => "-is:blocked".into(),
             Field::Blocked => "is:blocked".into(),
+            Field::Archived => "is:archived".into(),
         }
     }
 }
@@ -231,6 +247,7 @@ fn qualifier_text(condition: &Condition) -> String {
         Condition::Assigned(a) => format!("is:{}", if *a { "assigned" } else { "unassigned" }),
         Condition::Type(t) => format!("type:{t}"),
         Condition::Blocked(b) => format!("{}is:blocked", if *b { "" } else { "-" }),
+        Condition::Archived(a) => format!("{}is:archived", if *a { "" } else { "-" }),
     }
 }
 
@@ -391,6 +408,18 @@ mod tests {
         assert_eq!(toggle("repo:a/b", Field::Machine, "box"), "repo:a/b machine:box", "repo and machine edit apart");
         assert_eq!(toggle("machine:box repo:a/b", Field::Repo, "c/d"), "machine:box repo:a/b,c/d");
         assert_eq!(GRAMMAR.keys.contains(&"machine:"), true);
+    }
+
+    #[test]
+    fn archived_tasks_show_only_when_the_query_asks_for_them() {
+        let mut archived = task("done", &[], "");
+        archived["archived_at"] = serde_json::json!("2026-12-01T00:00:00.000000000Z");
+        let open = task("open", &[], "");
+        assert!(!parse("").matches(&archived) && parse("").matches(&open));
+        assert!(parse("is:archived").matches(&archived) && !parse("is:archived").matches(&open));
+        assert!(!parse("-is:archived").matches(&archived));
+        assert_eq!(toggle("", Field::Archived, "yes"), "is:archived");
+        assert!(parse("is:archived").has(Field::Archived, "yes"));
     }
 
     #[test]

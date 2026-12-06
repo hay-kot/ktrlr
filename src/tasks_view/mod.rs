@@ -164,7 +164,7 @@ pub(crate) fn hard_breaks(text: &str) -> String {
 
 /// Values the search field completes for keys the Filter menu does not list.
 fn extra_completes() -> HashMap<String, Vec<String>> {
-    HashMap::from([("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect()), ("is".into(), ["blocked", "assigned", "unassigned"].map(String::from).to_vec())])
+    HashMap::from([("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect()), ("is".into(), ["blocked", "assigned", "unassigned", "archived"].map(String::from).to_vec())])
 }
 
 /// Sessions a task can go to, by name: active ones on the task's machine
@@ -666,6 +666,12 @@ impl TasksView {
                     entries.push(MenuEntry::item("open", "Open", None, false));
                     entries.push(write("edit".into(), "Edit\u{2026}".into(), None, false));
                     entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
+                    // Finished work archives; anything archived comes back. An unfinished task offers neither.
+                    if item.is_some_and(query::is_archived) {
+                        entries.push(write("restore".into(), "Restore".into(), None, false));
+                    } else if tree::finished(&current) {
+                        entries.push(write("archive".into(), "Archive".into(), None, false));
+                    }
                     entries.push(write("delete".into(), "Delete\u{2026}".into(), None, false));
                 }
                 let task = task.clone();
@@ -687,6 +693,9 @@ impl TasksView {
                             this.send("task.update", json!({ "id": task, "assign_session": session }), |_, _, _, _| {}, window, cx);
                         } else if id == "unassign" {
                             this.send("task.update", json!({ "id": task, "unassign": true }), |_, _, _, _| {}, window, cx);
+                        } else if id == "archive" || id == "restore" {
+                            let method = if id == "archive" { "task.archive" } else { "task.restore" };
+                            this.send(method, json!({ "id": task }), |_, _, _, _| {}, window, cx);
                         } else if id == "delete" {
                             cx.emit(TasksEvent::Run("tasks.delete", json!({ "id": task })));
                         }

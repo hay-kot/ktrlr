@@ -90,6 +90,7 @@ pub(super) fn fields(items: &BTreeMap<String, Value>, linked: &[String], query: 
             Icon::Ban,
             vec![fixed(Field::Blocked, "yes", "Blocked", None, count(&|i| i["blocked"] == true)), fixed(Field::Blocked, "no", "Not blocked", None, count(&|i| i["blocked"] != true))],
         ),
+        field(Field::Archived, "Archived", Icon::Folder, vec![fixed(Field::Archived, "yes", "Show archived", None, count(&super::query::is_archived))]),
         field(Field::Repo, "Repository", Icon::GitBranch, listed(repos, query, Field::Repo)),
         field(Field::Tag, "Tag", Icon::Tag, listed(tag_counts, query, Field::Tag)),
     ];
