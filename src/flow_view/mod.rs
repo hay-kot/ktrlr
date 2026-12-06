@@ -39,7 +39,7 @@ const GRID_SPACING: f32 = 24.0;
 const GRID_LEAST_SPACING: f32 = 8.0;
 const WIRE_WIDTH: f32 = 1.5;
 const PORT_SIZE: f32 = 8.0;
-const KIND_EDGE: f32 = 3.0;
+const KIND_DOT: f32 = 6.0;
 const NODE_RADIUS: f32 = 8.0;
 const LINE_HEIGHT_FOR_WHEEL: f32 = 20.0;
 /// Wheel pixels per e-fold of zoom while the modifier is held.
@@ -834,7 +834,6 @@ impl FlowView {
             .bg(if selected { c("row_step") } else { c("raised") })
             .border_1()
             .border_color(if selected { c("focus") } else { c("border") })
-            .child(div().absolute().left_0().top_0().bottom_0().w(z(KIND_EDGE * k)).rounded_l(z(NODE_RADIUS * k)).bg(tint))
             .child(
                 div()
                     .size_full()
@@ -846,7 +845,14 @@ impl FlowView {
                     .pr(z(12.0 * k))
                     .overflow_hidden()
                     .child(div().truncate().text_size(z(12.5 * k)).text_color(if selected { c("focus") } else { c("foreground") }).child(node.id.clone()))
-                    .child(div().truncate().text_size(z(11.0 * k)).text_color(c("dim")).child(node.node_type.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(6.0 * k))
+                            .child(div().flex_none().size(z(KIND_DOT * k)).rounded_full().bg(tint))
+                            .child(div().truncate().text_size(z(11.0 * k)).text_color(c("dim")).child(node.node_type.clone())),
+                    )
                     .children(run.map(|run| {
                         let color = if run.error.is_some() { c("danger") } else { c("muted") };
                         div().truncate().text_size(z(10.5 * k)).text_color(color).child(run.summary())
