@@ -304,6 +304,21 @@ impl NewComment {
     }
 }
 
+/// What `drive.send_comments` answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SentComments {
+    pub sent: u32,
+    /// The session as the daemon names it.
+    pub session: String,
+}
+
+/// Why `drive.send_comments` sent nothing. `text` is the feedback when the daemon could not type it, so a person can copy it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendCommentsError {
+    pub message: String,
+    pub text: Option<String>,
+}
+
 /// What `drive.move` answers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
@@ -350,6 +365,11 @@ pub trait Backend: Send + Sync + 'static {
     fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
         let _ = (project, path, id);
         Err(no_daemon())
+    }
+    /// Types the document's draft comments into the agent of `session`, on any machine (`drive.send_comments`).
+    fn send_comments(&self, project: &str, path: &str, session: &str) -> Result<SentComments, SendCommentsError> {
+        let _ = (project, path, session);
+        Err(SendCommentsError { message: no_daemon().message, text: None })
     }
     /// The file at the absolute `path` of `machine`, outside Drive (`file.read`). Its `project` is the
     /// file's folder as a `file_folder` id and its `path` the file's name, so a page loads the files beside it.
@@ -459,6 +479,12 @@ impl Backend for DaemonBackend {
 
     fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
         write("drive.uncomment", json!({ "project": project, "path": path, "id": id })).map(|v| DocComments::from_json(&v))
+    }
+
+    fn send_comments(&self, project: &str, path: &str, session: &str) -> Result<SentComments, SendCommentsError> {
+        let reply = crate::daemon::call("drive.send_comments", json!({ "project": project, "path": path, "session": session }))
+            .map_err(|e| SendCommentsError { text: e.data.detail.as_ref().and_then(|d| d["text"].as_str()).map(str::to_owned), message: e.message })?;
+        Ok(SentComments { sent: reply["sent"].as_u64().unwrap_or_default() as u32, session: reply["session"].as_str().unwrap_or(session).to_owned() })
     }
 
     fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {

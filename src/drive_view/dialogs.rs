@@ -325,7 +325,9 @@ impl Render for MoveDialog {
 /// Send to agent: the running sessions and chats, where the document's path goes to the one picked. The answer
 /// is the session's id.
 pub struct SendToAgentDialog {
-    name: SharedString,
+    title: SharedString,
+    /// The grey line over the list: what the pick sends.
+    about: SharedString,
     choices: Rc<Vec<AgentChoice>>,
     /// Never a faded row.
     highlighted: Option<usize>,
@@ -342,7 +344,18 @@ const AGENT_ROW_HEIGHT: f32 = 28.0;
 const AGENT_ROWS_SHOWN: f32 = 9.0;
 
 impl SendToAgentDialog {
+    /// Sends the path of the document called `name`.
     pub fn new(name: &str, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build("Send to agent".into(), format!("Sends the path of {name}").into(), choices, window, cx)
+    }
+
+    /// Sends the draft comments on the document called `name`, which carry their quotes.
+    pub fn for_comments(name: &str, count: usize, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let about = format!("Sends {count} {} with their quotes", if count == 1 { "comment" } else { "comments" });
+        Self::build(format!("Send comments on {name}").into(), about.into(), choices, window, cx)
+    }
+
+    fn build(title: SharedString, about: SharedString, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let weak = cx.entity().downgrade();
         let highlighted = choices.iter().position(|c| c.disabled.is_none());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -371,7 +384,7 @@ impl SendToAgentDialog {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        SendToAgentDialog { name: name.to_owned().into(), choices: Rc::new(choices), highlighted, error: None, busy: false, scroll: ScrollHandle::new(), focus, _subscriptions: vec![keys] }
+        SendToAgentDialog { title, about, choices: Rc::new(choices), highlighted, error: None, busy: false, scroll: ScrollHandle::new(), focus, _subscriptions: vec![keys] }
     }
 
     /// The highlight moves over the rows that can be picked and stops at the ends.
@@ -424,6 +437,11 @@ impl SendToAgentDialog {
     #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn title_for_test(&self) -> &str {
+        &self.title
     }
 
     #[cfg(test)]
@@ -504,13 +522,13 @@ impl Render for SendToAgentDialog {
         };
         let working = self.highlighted.and_then(|h| self.choices.get(h)).is_some_and(AgentChoice::working);
         dialog_root(&self.focus).child(
-            Dialog::new("drive-send-dialog", "Send to agent", Icon::Chat)
+            Dialog::new("drive-send-dialog", self.title.clone(), Icon::Chat)
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(z(8.0))
-                        .child(div().text_size(z(11.5)).text_color(c("dim")).truncate().child(format!("Sends the path of {}", self.name)))
+                        .child(div().text_size(z(11.5)).text_color(c("dim")).truncate().child(self.about.clone()))
                         .child(div().p(z(4.0)).rounded(z(8.0)).border_1().border_color(c("border")).child(list))
                         // A fixed row, faded in and out, so the dialog never changes height.
                         .child(div().h(z(16.0)).text_size(z(11.5)).text_color(c("dim")).opacity(if working { 1.0 } else { 0.0 }).child(actions::WORKING_NOTE)),

@@ -73,6 +73,8 @@ pub enum DriveEvent {
     ShowDiagram { index: usize, source: String },
     /// The view asks the window to run a command for the person (the delete confirm is the window's).
     Run { name: &'static str, args: Value },
+    /// A toast built by the view, with actions of its own.
+    Toast(Value),
     /// A toast: what a menu pick did, or why it failed.
     Notice { title: String, body: String, error: bool },
 }
@@ -163,6 +165,7 @@ enum DialogOp {
     Rename { path: String },
     Move { path: String },
     Send { path: String },
+    SendComments { path: String },
 }
 
 /// The dialog's entity. The view owns it and its events; the window draws it (`DriveView::open_dialog`).
@@ -822,7 +825,7 @@ impl DriveView {
     pub fn open_send(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
         let (items, many) = self.agent_items();
-        let choices = actions::agent_choices(&items, many, &self.facts(&project, false).machine);
+        let choices = actions::agent_choices(&items, many, Some(&self.facts(&project, false).machine));
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         let entity = cx.new(|cx| SendToAgentDialog::new(&name, choices, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
@@ -879,6 +882,13 @@ impl DriveView {
     fn dialog_answered(&mut self, event: &DialogEvent, window: &mut Window, cx: &mut Context<Self>) {
         let DialogEvent::Submit(value) = event else { return self.close_dialog(window, cx) };
         let Some(open) = &self.dialog else { return };
+        if let DialogOp::SendComments { path } = &open.op {
+            let (project, path) = (open.project.clone(), path.clone());
+            return self.send_comments_to(project, path, value.clone(), window, cx, |this, result, window, cx| {
+                this.close_dialog(window, cx);
+                this.send_comments_toast(result, cx);
+            });
+        }
         if let DialogOp::Send { path } = &open.op {
             let (project, path, session) = (open.project.clone(), path.clone(), value.clone());
             return self.send_to_agent(project, path, session, window, cx, |this, result, window, cx| match result {
@@ -897,7 +907,7 @@ impl DriveView {
             DialogOp::NewFolder { dir } => (open.project.clone(), Write::Mkdir(child_path(dir, value))),
             DialogOp::Rename { path } => (open.project.clone(), Write::Move { path: path.clone(), to: sibling_path(path, value), rename: true }),
             DialogOp::Move { path } => (open.project.clone(), Write::Move { path: path.clone(), to: child_path(value, path.rsplit('/').next().unwrap_or(path)), rename: false }),
-            DialogOp::Send { .. } => return,
+            DialogOp::Send { .. } | DialogOp::SendComments { .. } => return,
         };
         self.write(project, op, window, cx, |this, result, window, cx| match result {
             Ok(_) => this.close_dialog(window, cx),
@@ -2498,6 +2508,8 @@ mod tests {
         /// The document's comments as the daemon keeps them, and what the comment ops were asked.
         comments: Mutex<super::data::DocComments>,
         comment_calls: Mutex<Vec<String>>,
+        /// What `drive.send_comments` refuses with, until it is cleared.
+        send_error: Mutex<Option<super::data::SendCommentsError>>,
     }
 
     impl Shelf {
@@ -2578,6 +2590,18 @@ mod tests {
                 }
             }
             Ok(all.clone())
+        }
+
+        fn send_comments(&self, project: &str, path: &str, session: &str) -> Result<super::data::SentComments, super::data::SendCommentsError> {
+            self.comment_calls.lock().unwrap().push(format!("send_comments {project} {path} {session}"));
+            if let Some(e) = self.send_error.lock().unwrap().clone() {
+                return Err(e);
+            }
+            let mut all = self.comments.lock().unwrap();
+            let sent = all.draft.len() as u32;
+            let moved: Vec<_> = all.draft.drain(..).map(|c| super::data::DocComment { sent: true, ..c }).collect();
+            all.sent.extend(moved);
+            Ok(super::data::SentComments { sent, session: session.to_owned() })
         }
 
         fn uncomment(&self, _: &str, _: &str, id: &str) -> Result<super::data::DocComments, WriteError> {
@@ -3592,9 +3616,13 @@ mod tests {
     #[gpui::test]
     fn a_comment_event_for_another_document_reads_nothing(cx: &mut gpui::TestAppContext) {
         let (shelf, view, cx) = commented(cx, "# Plan\n", vec![], vec![]);
+        // The daemon's counts are shared by every test, so this one reads a document no other test counts.
+        view.update_in(cx, |v, window, cx| v.read("plans/quiet.md".into(), window, cx));
+        cx.run_until_parked();
         *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![] };
         crate::daemon::count_drive_comment_change_for_test(LOCAL, "plans/elsewhere.md");
-        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        // `changed` also reads again for counts other tests bump, so the event's own check is called.
+        view.update_in(cx, |v, window, cx| v.comments_event(window, cx));
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert!(v.comments.data.draft.is_empty()));
     }
@@ -3674,5 +3702,99 @@ mod tests {
         assert_eq!(call(cx, "box/drive/shared", None, Some("x"), None, false), Err(format!("the pane shows {LOCAL}, not box/drive/shared")));
         assert_eq!(call(cx, LOCAL, None, None, None, true), Ok(json!({ "asked": "text" })));
         view.read_with(cx, |v, _| assert!(v.comments.composer.is_some()));
+    }
+
+    fn toasts(events: &Events) -> Vec<serde_json::Value> {
+        events.borrow().iter().filter_map(|e| match e { super::DriveEvent::Toast(v) => Some(v.clone()), _ => None }).collect()
+    }
+
+    /// A reader with one draft comment and three agents, one of them on another machine.
+    fn sendable<'a>(cx: &'a mut gpui::TestAppContext, draft: bool) -> (Arc<Shelf>, gpui::Entity<DriveView>, Events, &'a mut gpui::VisualTestContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/other.md", &["plans/a.md", "plans/other.md"]);
+        *shelf.body.lock().unwrap() = Some("# Plan\n\nalpha one\n".into());
+        if draft {
+            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-1", "alpha one", false)], sent: vec![] };
+        }
+        running(&view, vec![agent("s-1", "build", "local", "", "working"), agent("s-2", "stuck", "local", "", "blocked"), agent("box/s-3", "far", "box", "", "idle")], true, cx);
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        draw(cx);
+        draw(cx);
+        (shelf, view, events, cx)
+    }
+
+    #[gpui::test]
+    fn send_is_faded_without_a_draft_and_the_key_does_nothing(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = sendable(cx, false);
+        let at = center_of(cx, "drive-send-comments");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none(), "no comments, no dialog"));
+        let focus = view.read_with(cx, |v, _| v.focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.simulate_keystrokes("secondary-enter");
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
+        assert!(shelf.comment_calls.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_send_dialog_enables_another_machines_idle_session_and_picking_it_sends_the_draft_there(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = sendable(cx, true);
+        let focus = view.read_with(cx, |v, _| v.focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.simulate_keystrokes("secondary-enter");
+        let dialog = send_dialog(&view, cx);
+        dialog.read_with(cx, |d, _| {
+            let rows: Vec<_> = d.choices_for_test().iter().map(|c| (c.id.as_str(), c.disabled.as_deref())).collect();
+            assert_eq!(rows, [("s-1", None), ("box/s-3", None), ("s-2", Some("Waiting on a prompt"))], "no row is faded for its machine; a blocked agent still is");
+            assert_eq!(d.title_for_test(), "Send comments on a.md");
+        });
+        draw(cx);
+        let position = center_of(cx, "drive-send-row-box/s-3");
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: 2, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: 2 });
+        cx.run_until_parked();
+        assert_eq!(shelf.comment_calls.lock().unwrap().as_slice(), [format!("send_comments {LOCAL} plans/a.md box/s-3")]);
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none() && v.comments.data.draft.is_empty() && v.comments.data.sent.len() == 1, "the column reads the sent draft again"));
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Sent 1 comment to far")));
+    }
+
+    #[gpui::test]
+    fn a_send_that_could_not_type_raises_a_toast_that_copies_the_text(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = sendable(cx, true);
+        *shelf.send_error.lock().unwrap() = Some(super::data::SendCommentsError { message: "the agent is gone".into(), text: Some("# Document Feedback".into()) });
+        view.update_in(cx, |v, window, cx| v.open_send_comments(window, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let toast = toasts(&events).pop().expect("a toast");
+        assert_eq!(toast["title"], "Couldn't send the comments");
+        assert_eq!(toast["body"], "the agent is gone");
+        assert_eq!(toast["actions"][0], json!({ "label": "Copy comments", "name": "app.copy", "args": { "text": "# Document Feedback" } }));
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none() && v.comments.data.draft.len() == 1, "the draft stays"));
+        *shelf.send_error.lock().unwrap() = Some(super::data::SendCommentsError { message: "nothing".into(), text: None });
+        view.update_in(cx, |v, window, cx| v.open_send_comments(window, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, body, error: true } if title == "Couldn't send the comments" && body == "nothing")));
+    }
+
+    #[gpui::test]
+    fn the_send_comments_command_with_a_session_sends_without_a_dialog_and_a_person_without_one_is_asked(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = sendable(cx, true);
+        let answers: Rc<std::cell::RefCell<Vec<Result<serde_json::Value, String>>>> = Rc::default();
+        let call = |cx: &mut gpui::VisualTestContext, session: Option<&str>, person: bool| {
+            let log = answers.clone();
+            let session = session.map(str::to_owned);
+            view.update_in(cx, |v, window, cx| v.send_comments_command(LOCAL.to_owned(), None, session, person, Box::new(move |r| log.borrow_mut().push(r)), false, window, cx));
+            cx.run_until_parked();
+            answers.borrow().last().cloned().expect("an answer")
+        };
+        assert_eq!(call(cx, None, false), Err("drive.send_comments needs session: the agent to send to".to_owned()));
+        assert_eq!(call(cx, None, true), Ok(json!({ "asked": "session" })));
+        view.read_with(cx, |v, _| assert!(v.dialog.is_some()));
+        view.update_in(cx, |v, window, cx| v.close_dialog(window, cx));
+        assert_eq!(call(cx, Some("box/s-3"), false), Ok(json!({ "project": LOCAL, "path": "plans/a.md", "session": "box/s-3", "sent": 1 })));
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
+        assert_eq!(shelf.comment_calls.lock().unwrap().as_slice(), [format!("send_comments {LOCAL} plans/a.md box/s-3")]);
+        assert_eq!(call(cx, Some("box/s-3"), false), Err("drive.send_comments needs comments: the draft has none".to_owned()));
     }
 }

@@ -2012,6 +2012,7 @@ impl AppWindow {
                     crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(&pane, view, *index, Some(source.clone()), window, cx),
                     crate::drive_view::DriveEvent::Run { name, args } => this.drive_view_runs(&pane, name, args, window, cx),
                     crate::drive_view::DriveEvent::Notice { title, body, error } => this.drive_view_notice(title, body, *error, window, cx),
+                    crate::drive_view::DriveEvent::Toast(notification) => this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx),
                 }
             });
             self.drive_views.insert(pane, (view, subscription));
@@ -2031,6 +2032,7 @@ impl AppWindow {
                 crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(DRIVE_PAGE, view, *index, Some(source.clone()), window, cx),
                 crate::drive_view::DriveEvent::Run { name, args } => this.drive_view_runs(DRIVE_PAGE, name, args, window, cx),
                 crate::drive_view::DriveEvent::Notice { title, body, error } => this.drive_view_notice(title, body, *error, window, cx),
+                crate::drive_view::DriveEvent::Toast(notification) => this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx),
                 _ => {}
             }
         });
@@ -2182,6 +2184,12 @@ impl AppWindow {
                     return done(Err("the pane shows another project: leave project out to be asked for a comment".to_owned()));
                 }
                 view.update(cx, |view, cx| view.comment_command(project, path, text, Self::owned(args, "quote"), person, done, toast, window, cx));
+            }
+            "drive.send_comments" => {
+                if person && Self::owned(args, "session").is_none() && !shows {
+                    return done(Err("the pane shows another project: leave project out to be asked for a session".to_owned()));
+                }
+                view.update(cx, |view, cx| view.send_comments_command(project, path, Self::owned(args, "session"), person, done, toast, window, cx));
             }
             "drive.delete" => {
                 let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.delete needs path: no document is open".to_owned())) };
@@ -6236,7 +6244,7 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" => {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" | "drive.send_comments" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();

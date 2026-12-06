@@ -1108,6 +1108,14 @@ The main ones:
   document, and answers `{project, path, comments: [{id, text, quote}]}`; a
   person's call with no `text` opens the composer, an agent's call without it
   fails.
+  The top bar's Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS;
+  faded with no draft) opens Send comments, a list of the running agents of
+  every machine (the text carries its quotes, so no machine is faded; an agent
+  waiting on a prompt is). `drive.send_comments {path?, session?}` types the
+  draft into that session's agent (`box/s-1a2b` on another machine) and answers
+  `{project, path, session, sent}`; a person's call with no `session` opens the
+  dialog, an agent's call without it fails, and so does an empty draft. When the
+  text cannot be typed a toast offers Copy comments and the draft stays.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, machine?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message; machine without space: that machine's

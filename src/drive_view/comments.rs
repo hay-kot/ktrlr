@@ -11,8 +11,9 @@ use gpui_base::input::{InputEvent, TextareaState};
 use gpui_base::{RangeHighlight, RenderedText};
 use serde_json::{Value, json};
 
-use super::data::{DocComment, DocComments, Kind, NewComment, WriteError};
-use super::{DriveView, Load, Reply, header, reader, search};
+use super::data::{DocComment, DocComments, Kind, NewComment, SendCommentsError, SentComments, WriteError};
+use super::dialogs::{DialogEvent, SendToAgentDialog};
+use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
 
@@ -390,10 +391,19 @@ impl DriveView {
 
     /// Keys for comments, from the view's keystroke interceptor. Returns whether the key was taken.
     pub(super) fn comment_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if keystroke.modifiers.modified() {
+        let composing = self.comments.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window));
+        let modifiers = keystroke.modifiers;
+        // In the composer Cmd+Enter saves; in the reader it sends the draft.
+        if keystroke.key == "enter" && (if cfg!(target_os = "macos") { modifiers.platform && !modifiers.control } else { modifiers.control }) && !modifiers.shift && !modifiers.alt {
+            if composing || !self.can_comment() || self.comments.data.draft.is_empty() || self.dialog.is_some() || !self.reader_has_keys(window, cx) {
+                return false;
+            }
+            self.open_send_comments(window, cx);
+            return true;
+        }
+        if modifiers.modified() {
             return false;
         }
-        let composing = self.comments.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window));
         match keystroke.key.as_str() {
             "escape" if composing => self.close_composer(window, cx),
             "c" if !composing && self.can_comment() && self.dialog.is_none() && self.reader_has_keys(window, cx) => self.open_composer_here(window, cx),
@@ -407,18 +417,27 @@ impl DriveView {
         self.focus.contains_focused(window, cx) && !self.picker.read(cx).has_focus(window, cx) && !self.search.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// The document a comment command means: the open Markdown document of `project`, which `path` may name.
+    fn commentable(&self, command: &str, project: &str, path: Option<&str>) -> Result<(String, String), String> {
+        let Some((shown_project, shown_path)) = self.comments.key.clone().filter(|_| self.can_comment()) else {
+            return Err(format!("{command} needs a Markdown document open in the pane"));
+        };
+        if project != shown_project {
+            return Err(format!("the pane shows {shown_project}, not {project}"));
+        }
+        if path.is_some_and(|p| p != shown_path) {
+            return Err(format!("{command} comments on the open document, {shown_path}: open the other one first"));
+        }
+        Ok((shown_project, shown_path))
+    }
+
     /// `drive.comment`: an agent's call comments on `quote`, else on the reader's selection, else on the whole
     /// document. A person's call with no `text` opens the composer.
     pub fn comment_command(&mut self, project: String, path: Option<String>, text: Option<String>, quote: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((shown_project, shown_path)) = self.comments.key.clone().filter(|_| self.can_comment()) else {
-            return done(Err("drive.comment needs a Markdown document open in the pane".to_owned()));
+        let (shown_project, shown_path) = match self.commentable("drive.comment", &project, path.as_deref()) {
+            Ok(shown) => shown,
+            Err(e) => return done(Err(e)),
         };
-        if project != shown_project {
-            return done(Err(format!("the pane shows {shown_project}, not {project}")));
-        }
-        if path.as_ref().is_some_and(|p| *p != shown_path) {
-            return done(Err(format!("drive.comment comments on the open document, {shown_path}: open the other one first")));
-        }
         let quote = quote.filter(|q| !q.is_empty());
         let selection = if quote.is_none() { self.selection(cx) } else { None };
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
@@ -443,6 +462,83 @@ impl DriveView {
                     this.notice("Couldn't comment", &e.message, true, cx);
                 }
                 done(Err(e.message));
+            }
+        });
+    }
+
+
+    /// Opens the Send dialog for the draft: every machine's agents, since the text carries its quotes.
+    pub(super) fn open_send_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((project, path)), None) = (self.comments.key.clone(), &self.dialog) else { return };
+        let count = self.comments.data.draft.len();
+        if count == 0 || !self.can_comment() {
+            return;
+        }
+        let (items, many) = self.agent_items();
+        let choices = actions::agent_choices(&items, many, None);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        let entity = cx.new(|cx| SendToAgentDialog::for_comments(&name, count, choices, window, cx));
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
+        self.show_dialog(project, DialogOp::SendComments { path }, DialogEntity::Send(entity), events, cx);
+    }
+
+    /// Types the draft into `session`'s agent. The comments are read again on success: the draft is sent now.
+    pub(super) fn send_comments_to(&mut self, project: String, path: String, session: String, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<(SentComments, String), SendCommentsError>, &mut Window, &mut Context<Self>) + 'static) {
+        let (items, _) = self.agent_items();
+        let label = items.get(&session).and_then(|i| i["name"].as_str()).filter(|n| !n.is_empty()).unwrap_or(&session).to_owned();
+        self.load(window, cx, move |b| b.send_comments(&project, &path, &session).map(|sent| (sent, label)), move |this, result, window, cx| {
+            if result.is_ok() {
+                this.fetch_comments(window, cx);
+            }
+            after(this, result, window, cx);
+        });
+    }
+
+    /// One toast for the answer. A failure that carries the text offers to copy it.
+    pub(super) fn send_comments_toast(&mut self, result: Result<(SentComments, String), SendCommentsError>, cx: &mut Context<Self>) {
+        match result {
+            Ok((sent, label)) => self.notice(&format!("Sent {} to {label}", count_label(sent.sent as usize)), "", false, cx),
+            Err(SendCommentsError { message, text: None }) => self.notice("Couldn't send the comments", &message, true, cx),
+            Err(SendCommentsError { message, text: Some(text) }) => {
+                let actions = json!([{ "label": "Copy comments", "name": "app.copy", "args": { "text": text } }, { "label": "Dismiss" }]);
+                cx.emit(DriveEvent::Toast(json!({ "title": "Couldn't send the comments", "body": message, "level": "error", "sticky": true, "actions": actions })));
+            }
+        }
+    }
+
+    /// `drive.send_comments`: with a session an agent's call sends at once; a person's call without one gets the dialog.
+    pub fn send_comments_command(&mut self, project: String, path: Option<String>, session: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (project, path) = match self.commentable("drive.send_comments", &project, path.as_deref()) {
+            Ok(shown) => shown,
+            Err(e) => return done(Err(e)),
+        };
+        if self.comments.data.draft.is_empty() {
+            return done(Err("drive.send_comments needs comments: the draft has none".to_owned()));
+        }
+        let Some(session) = session.filter(|s| !s.is_empty()) else {
+            if !person {
+                return done(Err("drive.send_comments needs session: the agent to send to".to_owned()));
+            }
+            self.open_send_comments(window, cx);
+            return done(Ok(json!({ "asked": "session" })));
+        };
+        let reply = json!({ "project": project, "path": path, "session": session });
+        self.send_comments_to(project, path, session, window, cx, move |this, result, _, cx| match result {
+            Ok((sent, label)) => {
+                let mut reply = reply;
+                reply["sent"] = json!(sent.sent);
+                reply["session"] = json!(sent.session);
+                if toast {
+                    this.send_comments_toast(Ok((sent, label)), cx);
+                }
+                done(Ok(reply));
+            }
+            Err(e) => {
+                let message = e.message.clone();
+                if toast {
+                    this.send_comments_toast(Err(e), cx);
+                }
+                done(Err(message));
             }
         });
     }
@@ -493,7 +589,29 @@ impl DriveView {
             .when(markdown, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, window, cx| this.open_composer_here(window, cx))))
             .when(!markdown, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
             .tooltip(tip(button_tip));
-        div().flex().flex_none().items_center().gap(z(6.0)).child(chip).child(button).into_any_element()
+        let drafts = self.comments.data.draft.len();
+        let can_send = markdown && drafts > 0;
+        let send_tip = if !markdown { NOT_MARKDOWN } else if drafts == 0 { "No comments to send" } else if cfg!(target_os = "macos") { "Send the comments to an agent (Cmd+Enter)" } else { "Send the comments to an agent (Ctrl+Enter)" };
+        let send = div()
+            .id("drive-send-comments")
+            .debug_selector(|| "drive-send-comments".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(5.0))
+            .h(z(24.0))
+            .px(z(8.0))
+            .rounded(z(6.0))
+            .border_1()
+            .border_color(c("border"))
+            .text_size(z(12.0))
+            .text_color(c("foreground"))
+            .child(ui::icon(Icon::Send, 13.0, c("muted")))
+            .child("Send")
+            .when(can_send, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, window, cx| this.open_send_comments(window, cx))))
+            .when(!can_send, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
+            .tooltip(tip(send_tip));
+        div().flex().flex_none().items_center().gap(z(6.0)).child(chip).child(button).child(send).into_any_element()
     }
 
     pub(super) fn comments_visible(&self) -> bool {
@@ -587,6 +705,10 @@ impl DriveView {
             )
             .into_any_element()
     }
+}
+
+fn count_label(n: usize) -> String {
+    if n == 1 { "1 comment".to_owned() } else { format!("{n} comments") }
 }
 
 fn card(id: impl Into<ElementId>) -> Stateful<Div> {

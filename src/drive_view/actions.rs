@@ -217,18 +217,18 @@ fn agent_status(item: &Value) -> Option<&'static str> {
 }
 
 /// The rows of Send to agent: the active sessions and chats of every machine, sessions first. A path means
-/// something only on the document's machine, so the rows of any other machine stay listed, faded.
-pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, document_machine: &str) -> Vec<AgentChoice> {
+/// something only on the document's machine, so with `path_machine` the rows of any other machine stay listed,
+/// faded. Comments carry their quotes and take `None`: every machine's agent can act on them.
+pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, path_machine: Option<&str>) -> Vec<AgentChoice> {
     let mut rows: Vec<AgentChoice> = items
         .iter()
         .filter(|(_, item)| item["state"] == "active")
         .map(|(id, item)| {
             let machine = crate::daemon::machine_of(item);
             let status = agent_status(item);
-            let disabled = if machine != document_machine {
-                Some(format!("The document is on {document_machine}"))
-            } else {
-                (status == Some("blocked")).then(|| WAITING.to_owned())
+            let disabled = match path_machine {
+                Some(document_machine) if machine != document_machine => Some(format!("The document is on {document_machine}")),
+                _ => (status == Some("blocked")).then(|| WAITING.to_owned()),
             };
             AgentChoice {
                 id: id.clone(),
@@ -413,7 +413,7 @@ mod tests {
     }
 
     fn rows(list: Vec<(String, Value)>, many: bool) -> Vec<AgentChoice> {
-        agent_choices(&list.into_iter().collect(), many, "local")
+        agent_choices(&list.into_iter().collect(), many, Some("local"))
     }
 
     #[test]
