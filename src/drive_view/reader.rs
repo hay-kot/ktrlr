@@ -39,7 +39,7 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 /// `images` reads the document's relative images; without it they keep the text view's own handling.
-pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, cx: &App) -> TextView {
+pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, links: Option<super::doc_links::Wiring>, cx: &App) -> TextView {
     let style = super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), settings().text_size);
     let view = TextView::new(state).style(style);
     let view = match images {
@@ -48,6 +48,15 @@ pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Opt
     };
     let view = match on_select {
         Some(on_select) => view.on_selection_change(move |selection, window, cx| on_select(selection, window, cx)),
+        None => view,
+    };
+    let view = match links {
+        Some(wiring) => {
+            let tips = wiring.links.clone();
+            view.link(super::doc_links::hook(wiring.links.clone()))
+                .on_link_click(wiring.on_click())
+                .link_tooltip(move |url, _, cx| cx.new(|_| ui::Tip(super::doc_links::tooltip_text(&tips, url).into())).into())
+        }
         None => view,
     };
     view
@@ -191,7 +200,7 @@ pub fn side_padding(pane: Pixels, column: Pixels, margin: Pixels) -> Pixels {
 /// Called when a selection in the reader settles, and with `None` when it is cleared.
 pub type OnSelect = Rc<dyn Fn(Option<&gpui_base::TextViewSelection>, &mut Window, &mut App)>;
 
-pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, cx: &App) -> Div {
+pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, links: Option<super::doc_links::Wiring>, cx: &App) -> Div {
     let reader = settings();
     let padding = side_padding(pane.get(), z(reader.width), z(28.0));
     column.set((pane.get() - padding * 2.0).max(px(0.0)));
@@ -229,7 +238,7 @@ pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: Col
         .line_height(relative(reader.line_spacing))
         .on_scroll(on_margin_scroll)
         .child(measure)
-        .child(view(state, column, full_screen, images, on_select, cx).size_full().px(padding))
+        .child(view(state, column, full_screen, images, on_select, links, cx).size_full().px(padding))
 }
 
 /// Whether `at` is beside the text column of a reader drawn in `bounds` with `padding` either side.

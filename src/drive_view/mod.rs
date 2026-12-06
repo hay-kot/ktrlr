@@ -15,6 +15,7 @@ pub mod images;
 pub mod fences;
 pub mod mermaid;
 pub mod reader;
+mod doc_links;
 mod typography;
 mod search;
 pub mod web;
@@ -111,6 +112,8 @@ pub struct DriveView {
     markdown: Option<Entity<TextViewState>>,
     /// Paints the search's words once the reader's parse lands, which changes the state without this view.
     markdown_watch: Option<Subscription>,
+    /// Where the shown document's links point, as `drive.resolve` answered.
+    links: doc_links::Links,
     search: search::Search,
     find: Option<search::Find>,
     comments: comments::Comments,
@@ -288,6 +291,7 @@ impl DriveView {
             document: None,
             markdown: None,
             markdown_watch: None,
+            links: doc_links::Links::default(),
             search,
             find: None,
             comments: comments::Comments::new(),
@@ -1019,6 +1023,7 @@ impl DriveView {
                     }
                 }
                 self.ask_for_diagrams(&doc.body, cx);
+                self.resolve_links(&doc, window, cx);
             }
         }
         let markdown = doc.kind == Kind::Markdown;
@@ -1026,6 +1031,45 @@ impl DriveView {
         if markdown {
             self.paint_marks(cx);
         }
+    }
+
+    /// Asks where the document's wikilinks and relative links point. A linked file is no Drive
+    /// document, so its links stay unasked and draw as they are written.
+    fn resolve_links(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {
+        let same = matches!(&self.document, Some(Load::Ready(shown)) if shown.project == doc.project && shown.path == doc.path);
+        if !same {
+            self.links.clear();
+        }
+        if self.file.is_some() {
+            return;
+        }
+        let (names, paths) = doc_links::scan(&doc.body);
+        if names.is_empty() && paths.is_empty() {
+            return;
+        }
+        let (project, from) = (doc.project.clone(), doc.path.clone());
+        let asked = (project.clone(), from.clone());
+        self.load(window, cx, move |b| b.resolve(&project, &from, &names, &paths), move |this, result, _, cx| {
+            if this.path.as_deref() != Some(asked.1.as_str()) || this.project.as_deref() != Some(asked.0.as_str()) {
+                return;
+            }
+            // A failed ask leaves the links as written, not broken: the daemon did not say they point nowhere.
+            let Ok(resolved) = result else { return };
+            this.links.set(resolved.names.into_iter().map(|(name, target)| (doc_links::wiki_url(&name), target)).chain(resolved.paths));
+            if let Some(state) = &this.markdown {
+                state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
+            }
+            cx.notify();
+        });
+    }
+
+    /// What the reader needs to draw and follow the shown document's links.
+    fn link_wiring(&self, cx: &mut Context<Self>) -> doc_links::Wiring {
+        let this = cx.weak_entity();
+        let open: doc_links::Open = Arc::new(move |project, path, window, cx| {
+            this.update(cx, |this, cx| this.open(Some(project), Some(path), window, cx)).ok();
+        });
+        doc_links::Wiring { links: self.links.clone(), open }
     }
 
     /// Reads the linked file of a file view again, and asks its machine to tell when it changes.
@@ -1528,7 +1572,7 @@ impl DriveView {
                 let on_select: reader::OnSelect = Rc::new(move |selection, _, cx| {
                     this.update(cx, |this, cx| this.reader_selected(selection, cx)).ok();
                 });
-                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images), Some(on_select), cx).into_any_element()
+                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images), Some(on_select), Some(self.link_wiring(cx)), cx).into_any_element()
             }
             _ => div().into_any_element(),
         };
@@ -2534,6 +2578,12 @@ mod tests {
                 return Err(e);
             }
             Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new() })
+        }
+
+        /// `[[b]]` and `b.md` point at plans/b.md; every other link points nowhere.
+        fn resolve(&self, project: &str, _: &str, names: &[String], paths: &[String]) -> Result<super::data::Resolved, ReadError> {
+            let answer = |link: &String, hit: &str| (link.clone(), (link == hit).then(|| super::doc_links::Target { project: project.to_owned(), path: "plans/b.md".into() }));
+            Ok(super::data::Resolved { names: names.iter().map(|n| answer(n, "b")).collect(), paths: paths.iter().map(|p| answer(p, "b.md")).collect() })
         }
 
         fn search(&self, project: &str, query: &str) -> Result<super::data::Found, ReadError> {
@@ -4061,6 +4111,33 @@ mod tests {
         }
         view.read_with(cx, |v, _| assert_eq!(v.comments.active.as_deref(), Some("far")));
         assert!(offset(cx) != before, "the reader scrolled from {before:?}");
+    }
+
+    /// t-rqld3w66: wikilinks showed as bracket text. They draw as links without their brackets, the daemon
+    /// says where each one points, and following one opens that document in the view.
+    #[gpui::test]
+    fn wikilinks_and_relative_links_resolve_through_the_daemon_and_open_their_document(cx: &mut gpui::TestAppContext) {
+        let body = "# Plan\n\nSee [[b]], [[gone|the old plan]] and [the B doc](b.md).\n";
+        let (_, view, cx) = commented(cx, body, vec![], vec![]);
+        draw(cx);
+        let state = view.read_with(cx, |v, _| v.markdown.clone().expect("a document"));
+        let shown = state.read_with(cx, |s, _| {
+            let rendered = s.rendered_text();
+            let at = rendered.source().find("[[b]]").expect("the wikilink is in the source");
+            rendered.range_for_source(at..at + "[[b]]".len()).expect("it renders")
+        });
+        assert_eq!(shown.len(), 1, "only the name shows, not its brackets: {shown:?}");
+        let wiring = view.update(cx, |v, cx| v.link_wiring(cx));
+        let opened = |url: &str| super::doc_links::click(&wiring.links, url);
+        assert_eq!(opened("wiki:gone"), super::doc_links::Click::Nothing, "points nowhere");
+        assert_eq!(super::doc_links::tooltip_text(&wiring.links, "wiki:gone"), "No doc named gone");
+        let b = super::doc_links::Target { project: LOCAL.into(), path: "plans/b.md".into() };
+        assert_eq!(opened("b.md"), super::doc_links::Click::Open(b.clone()), "a relative link resolves too");
+        assert_eq!(opened("wiki:b"), super::doc_links::Click::Open(b));
+        let follow = wiring.on_click();
+        cx.update(|window, cx| follow(&"wiki:b".into(), &gpui::ClickEvent::default(), window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.path.as_deref(), Some("plans/b.md"), "the link opened its document"));
     }
 
     /// t-snnd9xut: the wheel scrolled the document only over its text column. The margins beside it

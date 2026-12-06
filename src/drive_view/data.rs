@@ -190,6 +190,34 @@ pub struct Found {
     pub indexing: bool,
 }
 
+/// What `drive.resolve` answers: each asked link with the document it points at, or `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resolved {
+    pub names: Vec<(String, Option<super::doc_links::Target>)>,
+    pub paths: Vec<(String, Option<super::doc_links::Target>)>,
+}
+
+impl Resolved {
+    fn from_json(v: &Value) -> Resolved {
+        let rows = |key: &str| -> Vec<(String, Option<super::doc_links::Target>)> {
+            v[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    let link = row["link"].as_str()?.to_owned();
+                    let target = match (row["project"].as_str(), row["path"].as_str()) {
+                        (Some(project), Some(path)) => Some(super::doc_links::Target { project: project.to_owned(), path: path.to_owned() }),
+                        _ => None,
+                    };
+                    Some((link, target))
+                })
+                .collect()
+        };
+        Resolved { names: rows("names"), paths: rows("paths") }
+    }
+}
+
 /// `drive.projects`: every machine's projects, and each machine that could not answer with why.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Projects {
@@ -362,6 +390,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, query);
         Err(ReadError::Other(no_daemon().message))
     }
+    /// Where a document's wikilinks (`names`) and relative links (`paths`) point (`drive.resolve`), in order.
+    fn resolve(&self, project: &str, from: &str, names: &[String], paths: &[String]) -> Result<Resolved, ReadError> {
+        let _ = (project, from, names, paths);
+        Err(ReadError::Other(no_daemon().message))
+    }
     /// The comments on a Markdown document (`drive.comments`).
     fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
         let _ = (project, path);
@@ -479,6 +512,11 @@ impl Backend for DaemonBackend {
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
         let reply = crate::daemon::call("drive.search", json!({ "query": query, "project": project })).map_err(|e| ReadError::Other(e.message))?;
         Ok(Found { hits: reply["hits"].as_array().into_iter().flatten().filter_map(Hit::from_json).collect(), indexing: reply["indexing"].as_bool().unwrap_or(false) })
+    }
+
+    fn resolve(&self, project: &str, from: &str, names: &[String], paths: &[String]) -> Result<Resolved, ReadError> {
+        let reply = crate::daemon::call("drive.resolve", json!({ "project": project, "from": from, "names": names, "paths": paths })).map_err(|e| ReadError::Other(e.message))?;
+        Ok(Resolved::from_json(&reply))
     }
 
     fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {

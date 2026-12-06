@@ -12,6 +12,7 @@
 
 ### Fixes
 
+- Wikilinks in Drive documents (`[[name]]`, `[[folder/name|label]]`) show as links instead of bracket text, and they and relative links such as `[notes](../research/notes.md)` open the document in Drive. A link that points at no document shows muted with a wavy underline, and its tooltip says so.
 - A dialog that deletes or ends something, such as deleting or recycling a session or closing a space, shows a red Delete button instead of a warm one.
 - A selected agent in the Agents section shows in the focus colour, and its duration no longer truncates when the pin button appears on hover.
 - The Runs page says when the run list failed to load instead of "No runs yet".
