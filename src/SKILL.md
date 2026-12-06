@@ -174,6 +174,16 @@ ktrlr do run.open --id r-k3j9x0ab
 ktrlr do run.retry --id r-k3j9x0ab
 ```
 
+`diff.open {session?}` shows a coding session's diff as a tab in its space
+(default: the shown space's session): what it compares, a changed-files rail,
+and every file in one stream with sticky headers and syntax colors. It reads
+again when the checkout changes. Review only: no stage or commit.
+
+```sh
+ktrlr do diff.open
+ktrlr do diff.open --session box/s-2
+```
+
 A recycle or delete a person confirms takes the session out of the tree at once,
 terminals included. A stop dims the row ("stopping..."). If the daemon fails the
 call, the row comes back marked "recycle failed", "delete failed" or "stop

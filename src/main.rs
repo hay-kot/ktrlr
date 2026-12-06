@@ -51,6 +51,7 @@ mod sound;
 mod spawn;
 mod sprites;
 mod run_view;
+mod diff_view;
 mod workspace_view;
 mod drive_view;
 mod runs_view;

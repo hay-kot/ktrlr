@@ -903,6 +903,20 @@ The main ones:
   log and Cancel. A create that fails while the app runs posts an error toast
   that stays: `Could not create session "<name>"`, the reason, and Open log,
   Retry and Dismiss.
+  `diff.open {session?}` shows a coding session's diff as a tab in its space
+  (default: the shown space's session; the + menu's Diff view does the same),
+  or the tab that shows it already. It reads the session's checkout on the
+  session's machine through `ktrl diff changes` and `ktrl diff files`, against
+  the branch by default: a toolbar with what it compares, the file count and
+  +/-; a changed-files rail (Tree or Flat, a status letter and +/- per file; a
+  click scrolls to the file); and every file in one stream, its header stuck to
+  the top while you read it (a click folds the file), hunks with old and new
+  line numbers, added and removed rows tinted (`diff_added_bg`,
+  `diff_removed_bg`, `diff_hunk`) and syntax colors. Binary, too large,
+  reverted and unreadable files say so in place. It reads again when the
+  checkout changes (the daemon's `diff.changed`), with no polling. Review only:
+  no stage, unstage or commit. A chat or a session without a checkout shows why
+  it has nothing to show.
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status
@@ -1423,8 +1437,8 @@ palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
 The features: `sessions` (Coding sessions: the Code page, the sessions tree
-in the sidebar, which takes the plain spaces list's place, and the Files and
-Changes panels; on by default), `tasks` (the
+in the sidebar, which takes the plain spaces list's place, the Files and
+Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
 `chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default)
 and `drive` (off by default; its views are still to come). Pages need no

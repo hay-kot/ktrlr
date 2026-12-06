@@ -597,6 +597,8 @@ struct Shared {
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
     /// project list: a Drive view reads again when the count it last saw moves.
     drive_changes: HashMap<Option<String>, u64>,
+    /// How many `diff.changed` events named each session, by the app's session id.
+    diff_changes: HashMap<String, u64>,
     /// The moves `drive.changed` events carried, newest last, each with its number and its project's id.
     drive_moves: VecDeque<(u64, String, Move)>,
     /// The number of the newest entry of `drive_moves`; it keeps counting when old entries drop.
@@ -616,7 +618,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), diff_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -681,6 +683,10 @@ impl Shared {
         } else if kind == "drive.changed" {
             *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
             self.note_drive_moves(&data);
+        } else if kind == "diff.changed" {
+            if let Some(session) = data["session"].as_str() {
+                *self.diff_changes.entry(session.to_owned()).or_default() += 1;
+            }
         } else if kind == "drive.show" {
             if let (Some(session), Some(project), Some(path)) = (data["session"].as_str(), data["project"].as_str(), data["path"].as_str()) {
                 let title = data["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
@@ -895,6 +901,11 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
 pub fn drive_changes(project: Option<&str>) -> u64 {
     shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
+}
+
+/// How many `diff.changed` events named `session`: a diff pane reads again when it moves.
+pub fn diff_changes(session: &str) -> u64 {
+    shared().diff_changes.get(session).copied().unwrap_or_default()
 }
 
 /// A document or folder a `drive.changed` event says moved, as project-relative paths.
@@ -1433,6 +1444,16 @@ mod tests {
             DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
             DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
         ]);
+    }
+
+    #[test]
+    fn diff_changed_counts_per_session_under_the_apps_id() {
+        let mut shared = Shared::new();
+        let changed = |seq, machine: &str, session: &str| Event { seq, machine: machine.into(), kind: "diff.changed".into(), data: json!({ "machine": machine, "session": session, "fingerprint": "f" }) };
+        shared.apply_event(changed(1, "local", "local/s-1"));
+        shared.apply_event(changed(2, "box", "box/s-1"));
+        shared.apply_event(changed(3, "box", "box/s-1"));
+        assert_eq!((shared.diff_changes.get("s-1"), shared.diff_changes.get("box/s-1")), (Some(&1), Some(&2)), "the same session id on two machines counts apart");
     }
 
     #[test]

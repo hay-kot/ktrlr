@@ -51,7 +51,7 @@ pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Opt
 }
 
 /// Syntax colors from the theme, as the shipped `files` mod gives its editor.
-fn syntax_colors() -> HashMap<String, Hsla> {
+pub(crate) fn syntax_colors() -> HashMap<String, Hsla> {
     [("keyword", "ansi5"), ("string", "ansi2"), ("comment", "dim"), ("function", "ansi4"), ("type", "ansi3"), ("number", "ansi1"), ("constant", "ansi6")]
         .into_iter()
         .map(|(scope, token)| (scope.to_owned(), c(token)))

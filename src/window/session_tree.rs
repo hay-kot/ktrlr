@@ -190,6 +190,10 @@ impl AppWindow {
                 Some((diagram, _)) => diagram.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::diff_view::VIEW => match self.diff_views.get(block) {
+                Some(diff) => diff.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),

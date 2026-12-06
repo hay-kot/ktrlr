@@ -3,12 +3,13 @@
     {
       "id": "sessions",
       "title": "Coding sessions",
-      "about": "Work in a git checkout: a Files panel to read the code, and a Changes panel with every diff and a commit box.",
+      "about": "Work in a git checkout: a Files panel to read the code, a Changes panel with every diff and a commit box, and a Diff tab to review everything a session changed.",
       "default": true,
       "adds": {
         "mods": ["files", "changes"],
         "nodes": ["sessions", "pinned"],
-        "commands": ["sessions.focus"],
+        "views": [{ "kind": "diff", "title": "Diff", "icon": "diff", "view": "diff", "where": ["sessions"] }],
+        "commands": ["sessions.focus", "diff.open"],
         "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]
       },
       "hides": { "nodes": ["spaces"] }

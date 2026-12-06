@@ -1,0 +1,315 @@
+//! The diff as the list draws it: every file's header, hunks and rows flattened into one stream
+//! of items, the rail's rows, and syntax colors split per row. Pure, so tests need no window.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+
+use gpui::HighlightStyle;
+
+use super::data::{ChangedFile, FileDiff, RowKind};
+
+/// Files `diff.files` reads at once, as Hive's `READ_WINDOW` (the op's own limit).
+pub const WINDOW: usize = 200;
+/// A file with more rows is drawn without syntax colors: highlighting it would hold the
+/// background executor for seconds and the diff reads fine plain.
+const HIGHLIGHT_ROWS: usize = 20_000;
+const TAB: &str = "    ";
+
+/// One line of the stream. Files are indexes into `Changes.files`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Header(usize),
+    Hunk(usize, usize),
+    /// File, hunk, row in hunk.
+    Row(usize, usize, usize),
+    Note(usize, Note),
+    /// Space after a file, before the next one's header.
+    Gap(usize),
+}
+
+impl Item {
+    pub fn file(&self) -> usize {
+        match self {
+            Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Note(f, _) | Item::Gap(f) => *f,
+        }
+    }
+}
+
+/// What a file shows instead of rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    Loading,
+    NoLines,
+    Binary,
+    Truncated,
+    Unavailable,
+    Gone,
+    Error(String),
+}
+
+impl Note {
+    pub fn text(&self) -> String {
+        match self {
+            Note::Loading => "Loading\u{2026}".into(),
+            Note::NoLines => "Renamed, no content changes.".into(),
+            Note::Binary => "Binary file, not shown.".into(),
+            Note::Truncated => "Too large to show: over 20,000 changed lines.".into(),
+            Note::Unavailable => "Nothing to show: not a regular file.".into(),
+            Note::Gone => "No longer changed: it went back to the base since the list was read.".into(),
+            Note::Error(e) => format!("Couldn't read this file: {e}"),
+        }
+    }
+}
+
+fn note_of(diff: &FileDiff) -> Option<Note> {
+    match diff.state.as_str() {
+        "text" if diff.hunks.is_empty() => Some(Note::NoLines),
+        "text" => None,
+        "binary" => Some(Note::Binary),
+        "truncated" => Some(Note::Truncated),
+        "unavailable" => Some(Note::Unavailable),
+        "gone" => Some(Note::Gone),
+        _ => Some(Note::Error(diff.error.clone().unwrap_or_else(|| format!("unknown state {:?}", diff.state)))),
+    }
+}
+
+/// The stream: each shown file's header, then its hunks' rows unless it is folded. `isolate`
+/// shows one file alone.
+pub fn items(files: &[ChangedFile], loaded: &HashMap<String, FileDiff>, folded: &HashSet<String>, isolate: Option<&str>) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (f, file) in files.iter().enumerate() {
+        if isolate.is_some_and(|only| only != file.path) {
+            continue;
+        }
+        items.push(Item::Header(f));
+        if !folded.contains(&file.path) {
+            match loaded.get(&file.path) {
+                None => items.push(Item::Note(f, Note::Loading)),
+                Some(diff) => match note_of(diff) {
+                    Some(note) => items.push(Item::Note(f, note)),
+                    None => {
+                        for (h, hunk) in diff.hunks.iter().enumerate() {
+                            items.push(Item::Hunk(f, h));
+                            items.extend((0..hunk.rows.len()).map(|r| Item::Row(f, h, r)));
+                        }
+                    }
+                },
+            }
+        }
+        items.push(Item::Gap(f));
+    }
+    items
+}
+
+/// The windows of `WINDOW` files that the items in `visible` belong to.
+pub fn windows_of(items: &[Item], visible: Range<usize>) -> Vec<usize> {
+    let end = visible.end.min(items.len());
+    let mut windows: Vec<usize> = items.get(visible.start.min(end)..end).unwrap_or_default().iter().map(|i| i.file() / WINDOW).collect();
+    windows.dedup();
+    windows
+}
+
+/// A line of the changed-files rail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RailRow {
+    /// A folder: its path (the fold key) and its label, which joins folders that hold only one folder (`src/diff_view`).
+    Dir { key: String, label: String, depth: usize, open: bool },
+    File { file: usize, depth: usize },
+}
+
+#[derive(Default)]
+struct Folder {
+    folders: BTreeMap<String, Folder>,
+    files: Vec<usize>,
+}
+
+/// The rail as a tree (folders first, then files, by name) or flat (every path, in the list's order).
+pub fn rail_rows(files: &[ChangedFile], tree: bool, closed: &HashSet<String>) -> Vec<RailRow> {
+    if !tree {
+        return (0..files.len()).map(|file| RailRow::File { file, depth: 0 }).collect();
+    }
+    let mut root = Folder::default();
+    for (i, file) in files.iter().enumerate() {
+        let mut folder = &mut root;
+        let mut parts: Vec<&str> = file.path.split('/').collect();
+        parts.pop();
+        for part in parts {
+            folder = folder.folders.entry(part.to_owned()).or_default();
+        }
+        folder.files.push(i);
+    }
+    let mut rows = Vec::new();
+    emit(&root, "", 0, closed, &mut rows);
+    rows
+}
+
+fn emit(folder: &Folder, prefix: &str, depth: usize, closed: &HashSet<String>, rows: &mut Vec<RailRow>) {
+    for (name, mut inner) in &folder.folders {
+        let mut label = name.clone();
+        while inner.files.is_empty() && inner.folders.len() == 1 {
+            let (next, deeper) = inner.folders.iter().next().expect("one folder");
+            label = format!("{label}/{next}");
+            inner = deeper;
+        }
+        let key = format!("{prefix}{label}");
+        let open = !closed.contains(&key);
+        rows.push(RailRow::Dir { key: key.clone(), label, depth, open });
+        if open {
+            emit(inner, &format!("{key}/"), depth + 1, closed, rows);
+        }
+    }
+    rows.extend(folder.files.iter().map(|&file| RailRow::File { file, depth }));
+}
+
+/// The text a row draws: tabs as spaces, so the gutter columns line up and highlight ranges match.
+pub fn shown_text(text: &str) -> String {
+    text.replace('\t', TAB)
+}
+
+/// Syntax colors for each row of each hunk, as byte ranges of `shown_text`. A file's old side
+/// (context and deletions) and new side (context and additions) are highlighted as two texts,
+/// so a string or comment that spans lines colors right.
+pub type Spans = Vec<Vec<Vec<(Range<usize>, HighlightStyle)>>>;
+
+pub fn highlight(diff: &FileDiff, styles: &ktrlr_shell::SyntaxStyles) -> Option<Spans> {
+    let rows: usize = diff.hunks.iter().map(|h| h.rows.len()).sum();
+    if rows == 0 || rows > HIGHLIGHT_ROWS {
+        return None;
+    }
+    let language = crate::drive_view::reader::language_of(&diff.path);
+    let side = |keep: RowKind| -> (Vec<String>, Vec<(Range<usize>, HighlightStyle)>) {
+        let lines: Vec<String> = diff.hunks.iter().flat_map(|h| h.rows.iter()).filter(|r| r.kind != keep).map(|r| shown_text(&r.text)).collect();
+        let spans = ktrlr_shell::highlight_code(&language, &lines.join("\n"), styles);
+        (lines, spans)
+    };
+    let (old_lines, old_spans) = side(RowKind::Addition);
+    let (new_lines, new_spans) = side(RowKind::Deletion);
+    if old_spans.is_empty() && new_spans.is_empty() {
+        return None;
+    }
+    let mut old = per_line(&old_lines, &old_spans).into_iter();
+    let mut new = per_line(&new_lines, &new_spans).into_iter();
+    let spans = diff
+        .hunks
+        .iter()
+        .map(|h| {
+            h.rows
+                .iter()
+                .map(|r| {
+                    // A context row is on both sides: take the new side's colors and step past the old side's.
+                    let from_old = match r.kind {
+                        RowKind::Deletion => return old.next().unwrap_or_default(),
+                        RowKind::Context => old.next(),
+                        RowKind::Addition => None,
+                    };
+                    new.next().or(from_old).unwrap_or_default()
+                })
+                .collect()
+        })
+        .collect();
+    Some(spans)
+}
+
+/// Splits ranges over `lines.join("\n")` into ranges over each line.
+fn per_line(lines: &[String], spans: &[(Range<usize>, HighlightStyle)]) -> Vec<Vec<(Range<usize>, HighlightStyle)>> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut start = 0;
+    let mut first = 0;
+    for line in lines {
+        let end = start + line.len();
+        while first < spans.len() && spans[first].0.end <= start {
+            first += 1;
+        }
+        let mut own = Vec::new();
+        for (range, style) in spans[first..].iter().take_while(|(r, _)| r.start < end) {
+            let (from, to) = (range.start.max(start), range.end.min(end));
+            if from < to {
+                own.push((from - start..to - start, *style));
+            }
+        }
+        out.push(own);
+        start = end + 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff_view::data::{Hunk, Row};
+
+    fn file(path: &str) -> ChangedFile {
+        ChangedFile { path: path.into(), status: "modified".into(), ..ChangedFile::default() }
+    }
+
+    fn row(kind: RowKind, text: &str) -> Row {
+        Row { kind, text: text.into(), ..Row::default() }
+    }
+
+    fn text_diff(path: &str, hunks: Vec<Vec<Row>>) -> FileDiff {
+        FileDiff { path: path.into(), state: "text".into(), version: "v".into(), hunks: hunks.into_iter().map(|rows| Hunk { header: "@@".into(), rows }).collect(), error: None }
+    }
+
+    #[test]
+    fn the_stream_holds_each_files_header_hunks_and_rows_and_a_note_for_the_rest() {
+        let files = [file("a.rs"), file("b.png"), file("c.rs")];
+        let loaded = HashMap::from([
+            ("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x"), row(RowKind::Addition, "y")]])),
+            ("b.png".to_owned(), FileDiff { path: "b.png".into(), state: "binary".into(), ..FileDiff::default() }),
+        ]);
+        let items = items(&files, &loaded, &HashSet::new(), None);
+        assert_eq!(
+            items,
+            [Item::Header(0), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Row(0, 0, 1), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Binary), Item::Gap(1), Item::Header(2), Item::Note(2, Note::Loading), Item::Gap(2)]
+        );
+    }
+
+    #[test]
+    fn a_folded_file_keeps_its_header_and_isolate_shows_one_file() {
+        let files = [file("a.rs"), file("c.rs")];
+        let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x")]]))]);
+        let folded = HashSet::from(["a.rs".to_owned()]);
+        assert_eq!(items(&files, &loaded, &folded, None), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(items(&files, &loaded, &HashSet::new(), Some("c.rs")), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+    }
+
+    #[test]
+    fn the_visible_items_name_their_read_windows() {
+        let items = [Item::Header(0), Item::Gap(199), Item::Header(200), Item::Header(450)];
+        assert_eq!(windows_of(&items, 0..2), [0]);
+        assert_eq!(windows_of(&items, 1..4), [0, 1, 2]);
+        assert_eq!(windows_of(&items, 3..9), [2], "a range past the end stops at the end");
+    }
+
+    #[test]
+    fn the_rail_tree_joins_single_folders_and_puts_folders_first() {
+        let files = [file("README.md"), file("src/diff_view/data.rs"), file("src/diff_view/mod.rs"), file("src/main.rs")];
+        let rows = rail_rows(&files, true, &HashSet::new());
+        let dir = |key: &str, label: &str, depth| RailRow::Dir { key: key.into(), label: label.into(), depth, open: true };
+        assert_eq!(rows, [dir("src", "src", 0), dir("src/diff_view", "diff_view", 1), RailRow::File { file: 1, depth: 2 }, RailRow::File { file: 2, depth: 2 }, RailRow::File { file: 3, depth: 1 }, RailRow::File { file: 0, depth: 0 }]);
+        let only = [file("crates/gitdiff/src/lib.rs")];
+        assert_eq!(rail_rows(&only, true, &HashSet::new())[0], dir("crates/gitdiff/src", "crates/gitdiff/src", 0));
+        let closed = HashSet::from(["src/diff_view".to_owned()]);
+        assert_eq!(rail_rows(&files, true, &closed).len(), 4, "a closed folder hides its files");
+        assert_eq!(rail_rows(&files, false, &HashSet::new()).len(), 4);
+    }
+
+    #[test]
+    fn spans_split_per_line_and_clip_at_line_ends() {
+        let style = HighlightStyle::default();
+        let lines = ["ab".to_owned(), "cde".to_owned(), String::new(), "f".to_owned()];
+        let spans = [(1..5, style), (8..9, style)];
+        assert_eq!(per_line(&lines, &spans), [vec![(1..2, style)], vec![(0..2, style)], vec![], vec![(0..1, style)]]);
+    }
+
+    #[test]
+    fn each_row_gets_its_own_sides_colors() {
+        let styles = ktrlr_shell::SyntaxStyles(HashMap::from([("keyword".to_owned(), gpui::red()), ("string".to_owned(), gpui::green())]));
+        let diff = text_diff("a.rs", vec![vec![row(RowKind::Deletion, "let a = \"x\";"), row(RowKind::Addition, "fn b() {}"), row(RowKind::Context, "\tlet c = 1;")]]);
+        let spans = highlight(&diff, &styles).expect("rust highlights");
+        let colored = |r: usize| spans[0][r].iter().any(|(_, s)| s.color.is_some());
+        assert!(colored(0) && colored(1) && colored(2));
+        let context = &spans[0][2];
+        assert!(context.iter().all(|(r, _)| r.end <= shown_text("\tlet c = 1;").len()), "ranges count the tab as spaces: {context:?}");
+    }
+}
