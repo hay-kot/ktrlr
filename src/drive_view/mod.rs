@@ -5,6 +5,7 @@
 //! the open project and document again. An HTML document shows in a web view where ktrlr can
 //! embed one (`web`), and as source elsewhere.
 
+mod browser;
 pub mod data;
 pub mod fences;
 pub mod icons;
@@ -532,7 +533,7 @@ impl DriveView {
                     // panel) and the tree's own resize need to follow it across the pane.
                     web.surface.element(cx.has_active_drag() || self.tree.resizing.is_some())
                 }
-                None => html_source(self.code.as_ref().map(|(_, state)| state)),
+                None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
             },
             (Kind::Other, _) => match &self.code {
                 Some((_, state)) => reader::code_view(state).into_any_element(),
@@ -584,9 +585,35 @@ fn header(doc: &Document) -> reader::Header {
     }
 }
 
-/// An HTML document's source under a one-line note, where the page cannot render.
-fn html_source(code: Option<&Entity<gpui_base::input::EditorState>>) -> AnyElement {
-    let note = div().flex().flex_none().items_center().h(z(NOTE_ROW_HEIGHT)).px(z(16.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).text_color(c("dim")).child("Rendered HTML needs ktrlr on macOS for now.");
+/// An HTML document's source under a one-line note, where the page cannot render here: the note
+/// offers the system browser instead.
+fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorState>>) -> AnyElement {
+    let copy = doc.clone();
+    let open = div()
+        .id("drive-open-in-browser")
+        .flex_none()
+        .text_color(c("accent"))
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .child("Open in browser")
+        .on_click(move |_, _, _| {
+            if let Err(e) = browser::open(&copy, &std::env::temp_dir().join("ktrlr-drive")) {
+                tracing::warn!("cannot open {} in the browser: {e}", copy.path);
+            }
+        });
+    let note = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(12.0))
+        .h(z(NOTE_ROW_HEIGHT))
+        .px(z(16.0))
+        .border_b_1()
+        .border_color(c("border"))
+        .text_size(z(12.0))
+        .text_color(c("dim"))
+        .child(div().flex_1().min_w_0().truncate().child("This ktrlr shows HTML as source. The browser runs it without the sandbox."))
+        .child(open);
     let source = match code {
         Some(state) => reader::code_view(state).into_any_element(),
         None => div().into_any_element(),

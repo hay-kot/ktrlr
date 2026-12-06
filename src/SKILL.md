@@ -392,8 +392,8 @@ capture or permissions. It needs a running window that has drawn a frame;
 `KTRLR_APP_HOME` selects the window, as for `status`.
 
 A Drive pane shows an HTML document as a page in a web view on macOS, and as
-source with a note on Linux and Windows. The page reloads when its document
-changes. A web view (an HTML document in a Drive pane, on macOS) is a hole in
+source with a note and an Open in browser action on Linux and Windows. The page
+reloads when its document changes. A web view (an HTML document in a Drive pane, on macOS) is a hole in
 `shot`'s frame. `ktrlr do drive.snapshot --out /abs/page.png [--pane <id>]` writes a PNG of
 the page alone and prints `{ "snapshot": ... }`, or fails with "no HTML document
 on screen". The pane's chrome and overlays are not in that picture.
