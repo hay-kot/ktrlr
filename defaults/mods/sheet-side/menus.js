@@ -79,7 +79,8 @@ export function lifecycleItems(state, command, chat, refuses = []) {
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;
-    this.at = 0;
+    // No keyboard cursor until an arrow key: a highlighted first row on open reads as the chosen one (t-lhqsntjy).
+    this.at = -1;
     this.colors = false;
     this.notifyOpen = false;
     this.focus = cx.focus_handle();
@@ -224,7 +225,8 @@ export class SidebarMenu {
           else closeOverlay(props().overlay);
         } else if (e.key === "up" || e.key === "down") {
           this.colorAt = -1;
-          this.at = (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
+          this.at = this.at < 0 ? (e.key === "down" ? 0 : menu.length - 1)
+            : (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
           this.scroll?.scroll_to_item(this.at);
         } else if (this.colors && (e.key === "left" || e.key === "right")) {
           const count = swatches().length;
@@ -245,7 +247,6 @@ export class SidebarMenu {
           .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
           .when(!item.disabled && Boolean(item.tip), el => el.tooltip(item.tip))
           .on_click((_e, cx) => {
-            this.at = i;
             if (!item.disabled) item.action();
             cx.notify();
           })

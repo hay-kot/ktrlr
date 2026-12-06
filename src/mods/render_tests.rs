@@ -716,6 +716,24 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// t-lhqsntjy: the sections menu opens with no row highlighted, so no section reads as the chosen one, and every
+/// section has its own icon, not the square fallback.
+#[gpui::test]
+fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, json!({"menu":"sections"}), updates("current", "current"));
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/code.json")).unwrap());
+    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+    let rows: Vec<&str> = tree.lines().filter(|l| l.contains(":id[Str(\"menu-item-")).collect();
+    assert!(rows.len() > 1, "{tree}");
+    for row in rows {
+        assert!(!row.contains(" .bg["), "a row is filled on open, so it reads as chosen: {row}");
+    }
+    assert!(tree.contains("text \"Inbox\"") && tree.contains("workspace-chrome/inbox.svg"), "Inbox has its icon: {tree}");
+    assert!(!tree.contains("\"mods/workspace-chrome/square.svg\""), "no section falls back to the square: {tree}");
+}
+
 /// hc-igoad824: the sidebar's machine picker reads and writes the shown Code tab's machine: term.
 #[gpui::test]
 fn the_machine_picker_shows_the_tabs_machine_scope(cx: &mut TestAppContext) {
