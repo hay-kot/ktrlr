@@ -458,10 +458,38 @@ pub fn apply() -> std::io::Result<bool> {
     swap(&root).map(|()| true)
 }
 
+/// Names only a daemon's data home or a core install holds, never an app folder or bundle.
+const NOT_APP_FILES: &[&str] = &["machine_id", "core", "bin", "run", "drive", "repos"];
+
+/// Refuses a folder that holds daemon data or a core: the updater replaces and deletes whole
+/// folders, and an app installed in the data home once took every database with it (t-erw08upb).
+fn only_app(dir: &Path) -> std::io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if NOT_APP_FILES.contains(&name.as_str()) || name.ends_with(".db") {
+            return Err(std::io::Error::other(format!("{} holds {name}: it is not only the app, so the update leaves it alone", dir.display())));
+        }
+    }
+    Ok(())
+}
+
+fn remove_old(old: &Path) -> std::io::Result<()> {
+    only_app(old)?;
+    match std::fs::remove_dir_all(old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn swap(root: &Path) -> std::io::Result<()> {
     let staged = beside(root, ".new");
     let old = beside(root, ".old");
-    let _ = std::fs::remove_dir_all(&old);
+    if let Err(e) = only_app(root).and_then(|()| only_app(&old)) {
+        tracing::warn!("update: {e}");
+        return Err(e);
+    }
+    let _ = remove_old(&old);
     if let Err(e) = std::fs::rename(root, &old) {
         tracing::warn!("update: cannot move {} aside: {e}", root.display());
         return Err(e);
@@ -572,8 +600,10 @@ pub fn after_update(connected: std::sync::Arc<core_client::Core>) {
         core.updating = false;
         match result {
             Ok(now) => {
-                if let Some(root) = root() {
-                    let _ = std::fs::remove_dir_all(beside(&root, ".old"));
+                if let Some(root) = root()
+                    && let Err(e) = remove_old(&beside(&root, ".old"))
+                {
+                    tracing::warn!("update: {e}");
                 }
                 tracing::info!("herdr-core is {now}");
                 core.version = Some(now.trim_start_matches("hc ").to_owned());
@@ -756,6 +786,60 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert_eq!(std::fs::read_to_string(root.join("previous")).unwrap(), "keep me");
         assert!(!beside(&root, ".old").exists());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn a_folder_holding_daemon_data_or_a_core_is_never_swapped_or_deleted() {
+        for kept in ["machine_id", "sessions.db", "core", "bin"] {
+            let work = std::env::temp_dir().join(format!("ktrlr-update-data-{kept}-{}", std::process::id()));
+            let root = work.join(PACKED);
+            let staged = beside(&root, ".new");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&staged).unwrap();
+            std::fs::create_dir_all(root.join("app-file")).unwrap();
+            if kept.ends_with(".db") || kept == "machine_id" {
+                std::fs::write(root.join(kept), "data").unwrap();
+            } else {
+                std::fs::create_dir_all(root.join(kept)).unwrap();
+            }
+            let error = swap(&root).unwrap_err();
+            assert!(error.to_string().contains(kept), "{error}");
+            assert!(root.join(kept).exists() && root.join("app-file").exists(), "{kept}: the folder stays as it was");
+            assert!(staged.is_dir(), "{kept}: the download stays for later");
+            assert!(!beside(&root, ".old").exists());
+
+            // An old folder that holds data is kept too, and blocks the swap.
+            std::fs::remove_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&root).unwrap();
+            let old = beside(&root, ".old");
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("machine_id"), "data").unwrap();
+            assert!(swap(&root).is_err());
+            assert!(remove_old(&old).is_err());
+            assert!(old.join("machine_id").is_file(), "{kept}: data in .old is never deleted");
+            std::fs::remove_dir_all(work).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_app_only_folder_still_swaps_and_drops_the_old_one() {
+        let work = std::env::temp_dir().join(format!("ktrlr-update-app-only-{}", std::process::id()));
+        let root = work.join(PACKED);
+        let staged = beside(&root, ".new");
+        let old = beside(&root, ".old");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("version"), "old").unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("version"), "new").unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("version"), "older").unwrap();
+        swap(&root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("version")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(old.join("version")).unwrap(), "old");
+        remove_old(&old).unwrap();
+        assert!(!old.exists());
+        remove_old(&old).unwrap();
         std::fs::remove_dir_all(work).unwrap();
     }
 

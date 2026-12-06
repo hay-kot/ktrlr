@@ -119,6 +119,78 @@ printf 'dev PATH added' >> "$3"''')
                                 capture_output=True, text=True, check=False)
         return result, installed.read_bytes(), log.read_text().splitlines(), plist_log.exists(), plist
 
+    def linux_installer(self, prepare):
+        """Runs install.sh as Linux in a scratch HOME after `prepare(data)` set up ~/.local/share."""
+        home = self.bin / "home"
+        data = home / ".local/share"
+        data.mkdir(parents=True)
+        prepare(data)
+        source = self.bin / "source/ktrlr"
+        source.mkdir(parents=True)
+        (source / "ktrlr").write_text("#!/bin/sh\necho ktrlr 1.0.0\n")
+        (source / "ktrlr").chmod(0o755)
+        (source / "ktrl").write_text("#!/bin/sh\n")
+        (source / "ktrl").chmod(0o755)
+        (source / "ktrlr.svg").write_text("<svg/>")
+        archive = self.bin / "release.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(source, arcname="ktrlr")
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest = self.bin / "manifest.json"
+        manifest.write_text('{"version":"1.0.0","targets":{"linux-x86_64":{"url":"release","sha256":"%s"}}}' % sha)
+        self.stub("curl", f'''url=; out=; prev=
+for a; do
+  if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi
+  prev=$a
+done
+case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$out" ;; *) exit 97 ;; esac''')
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Linux", TEST_ARCH="x86_64", HOME=str(home))
+        env.pop("XDG_DATA_HOME", None)
+        result = subprocess.run(["sh", str(ROOT / "distribution/install.sh")], cwd=ROOT, env=env,
+                                capture_output=True, text=True, check=False)
+        return result, home, data
+
+    def test_linux_installer_puts_the_app_in_its_own_folder_and_keeps_data_and_core(self):
+        def prepare(data):
+            ktrlr = data / "ktrlr"
+            (ktrlr / "core/0.1.23").mkdir(parents=True)
+            (ktrlr / "core/0.1.23/herdr-core").write_text("core")
+            (ktrlr / "bin").mkdir()
+            (ktrlr / "sessions.db").write_text("sessions")
+            (ktrlr / "machine_id").write_text("id")
+            (ktrlr / "app").mkdir()
+            (ktrlr / "app/ktrlr").write_text("previous app")
+        result, home, data = self.linux_installer(prepare)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ktrlr = data / "ktrlr"
+        self.assertEqual((ktrlr / "app/ktrlr").read_text(), "#!/bin/sh\necho ktrlr 1.0.0\n")
+        self.assertEqual((ktrlr / "sessions.db").read_text(), "sessions")
+        self.assertEqual((ktrlr / "machine_id").read_text(), "id")
+        self.assertEqual((ktrlr / "core/0.1.23/herdr-core").read_text(), "core")
+        self.assertTrue((ktrlr / "bin").is_dir())
+        self.assertFalse((ktrlr / "app.new").exists())
+        self.assertEqual(os.readlink(home / ".local/bin/ktrlr"), str(ktrlr / "app/ktrlr"))
+        self.assertEqual(os.readlink(home / ".local/bin/ktrl"), str(ktrlr / "app/ktrl"))
+        self.assertIn(f"Exec={home}/.local/bin/ktrlr", (data / "applications/ktrlr.desktop").read_text())
+
+    def test_linux_installer_refuses_an_app_folder_that_holds_daemon_data_or_a_core(self):
+        for kept in ["machine_id", "sessions.db", "core", "bin"]:
+            with self.subTest(kept=kept):
+                self.setUp()
+
+                def prepare(data, kept=kept):
+                    app = data / "ktrlr/app"
+                    app.mkdir(parents=True)
+                    if kept in ("core", "bin"):
+                        (app / kept).mkdir()
+                    else:
+                        (app / kept).write_text("data")
+                result, home, data = self.linux_installer(prepare)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"holds {kept}, so it is not only the app", result.stderr)
+                self.assertTrue((data / "ktrlr/app" / kept).exists(), "the folder stays as it was")
+                self.assertFalse((home / ".local/bin/ktrlr").exists())
+
     def test_mac_installer_preserves_certificate_signed_bundle(self):
         fixture = (ROOT / "scripts/fixtures/codesign/developer-id.txt").read_text()
         result, installed, calls, edited, plist = self.mac_installer(fixture, 0)

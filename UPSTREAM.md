@@ -21,7 +21,7 @@ Most identifiers were renamed mechanically (`herdr` to `ktrlr`, `Herdr` to `Ktrl
 | `defaults/herdr.d.ts`, `api/herdr.d.ts`, `api/released/herdr.d.ts` | `defaults/ktrlr.d.ts`, `api/ktrlr.d.ts`, `api/released/ktrlr.d.ts` |
 | mod API global `herdr` | `ktrlr` |
 | config home `~/.config/herdr-app`, `HERDR_APP_HOME` | `~/.config/ktrlr`, `KTRLR_APP_HOME` |
-| Linux install dir `~/.local/share/herdr-app` | `~/.local/share/ktrlr` (core goes in its `bin/`) |
+| Linux install dir `~/.local/share/herdr-app` | `~/.local/share/ktrlr/app` (the rest of `~/.local/share/ktrlr` is the daemon's data and the core, in `core/` and `bin/`) |
 | other env `HERDR_*`, `HERDR_APP_*` | `KTRLR_*`, `KTRLR_APP_*` |
 | macOS bundle `Herdr.app`, id `dev.herdr.app` | `Ktrlr.app`, `dev.ktrlr.app` |
 | icons `Herdr.icns`, `herdr-app.ico`, `herdr-ui-icon-clean.*` | `Ktrlr.icns`, `ktrlr.ico`, `ktrlr.svg`, `ktrlr.png`: new art, not herdr's ram (`just icons` regenerates them) |

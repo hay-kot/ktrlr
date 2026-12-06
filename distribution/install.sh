@@ -6,7 +6,9 @@
 # macOS: Ktrlr.app into /Applications (KTRLR_INSTALL_DIR to pick another
 # folder), keeping a certificate signature intact; ad hoc and unsigned builds
 # get a PATH for Finder launches and are signed ad hoc again. Linux: the app
-# into ~/.local/share/ktrlr with a launcher entry. Both link `ktrlr` in
+# into ~/.local/share/ktrlr/app with a launcher entry; the rest of
+# ~/.local/share/ktrlr is the daemon's data and the core, which a reinstall
+# keeps. Both link `ktrlr` in
 # ~/.local/bin. The app installs its pinned herdr-core itself on first start
 # and keeps itself current after that. Running this again reinstalls.
 set -eu
@@ -63,10 +65,25 @@ curl -fsSL "$url" -o "$tmp/app.tar.gz" || fail "download failed"
 tar -xzf "$tmp/app.tar.gz" -C "$tmp"
 mkdir -p "$bin"
 
+# Daemon data and the core never sit in an app folder: replacing one that holds
+# them would delete the person's sessions, tasks and core (t-erw08upb).
+only_app() {
+  [ -d "$1" ] || return 0
+  for kept in machine_id core bin run drive repos; do
+    [ -e "$1/$kept" ] && fail "$1 holds $kept, so it is not only the app; move it away and run this again"
+  done
+  for db in "$1"/*.db; do
+    [ -e "$db" ] && fail "$1 holds $(basename "$db"), so it is not only the app; move it away and run this again"
+  done
+  return 0
+}
+
 if [ "$os" = linux ]; then
   data=${XDG_DATA_HOME:-$HOME/.local/share}
-  home="$data/ktrlr"
-  mkdir -p "$data"
+  home="$data/ktrlr/app"
+  only_app "$home"
+  only_app "$home.new"
+  mkdir -p "$data/ktrlr"
   rm -rf "$home.new"
   mv "$tmp/ktrlr" "$home.new"
   rm -rf "$home"
