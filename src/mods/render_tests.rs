@@ -2708,10 +2708,14 @@ fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx:
         let bar = lines.iter().find(|l| l.contains("\"toast-bar\""));
         if level == "error" {
             let bar = bar.unwrap_or_else(|| panic!("no bar: {tree}"));
-            assert_eq!(attr(bar, "bg"), Some(dot), "a blocked toast's bar is its amber dot's color: {tree}");
+            assert_eq!(attr(bar, "bg").as_ref(), Some(&dot), "a blocked toast's bar is its amber dot's color: {tree}");
             assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the bar is a 2 px strip over the edge, not a border: {tree}");
         } else {
             assert!(bar.is_none(), "{level}: no bar: {tree}");
+        }
+        if level == "info" {
+            let accent = crate::settings::theme()["accent"].clone();
+            assert!(dot.eq_ignore_ascii_case(&accent), "an info dot is the accent (amber in hive), not blue: {dot} vs {accent}");
         }
     }
 }

@@ -83,16 +83,16 @@ const PAPER: Palette = Palette {
     ],
 };
 
-/// Hive's dark palette, made quieter: near-black neutral surfaces, a blue
-/// accent for selection and focus, and Hive's amber kept for what needs you
-/// (blocked, the cursor). The sidebar and bars sit a step lighter than the
-/// panes, as in Hive, so the panel colors are set outright.
+/// Hive's dark palette, made quieter: near-black neutral surfaces and Hive's
+/// amber for the accent, selection and focus, as in hive-light. The sidebar
+/// and bars sit a step lighter than the panes, as in Hive, so the panel colors
+/// are set outright.
 /// `.hive/research/hive-theme-map.md` maps each slot to its Hive token.
 const HIVE: Palette = Palette {
     background: 0x111318,
     foreground: 0xc9ccd1,
     // The accent at about 35% over the background.
-    selection: 0x243554,
+    selection: 0x614b26,
     cursor: Some(0xe5a33a),
     status: None,
     ansi: [
@@ -108,7 +108,8 @@ const HIVE: Palette = Palette {
         ("popover", "#1a1d28"),
         ("raised", "#212533"),
         ("hover", "#ffffff0d"),
-        ("selected", "#1d2a40"),
+        // The accent at about 15% over the background (Hayden: move towards amber).
+        ("selected", "#332b1e"),
         ("border", "#252935"),
         ("input", "#212533"),
         ("foreground", "#e6e7ea"),
@@ -539,8 +540,8 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("label", "dim"),
     // The bar on the row the keys act on, and on a selected row.
     ("focus", "accent"),
-    // A notice that is neither good nor bad news (an info toast's dot): the palette's blue, which every theme
-    // has. Not `accent`: in hive-light that is amber, the colour of `blocked`, and the two would read alike.
+    // Neutral marks that sit beside `blocked` (a diff's renamed files and hunk headers): the palette's blue,
+    // which every theme has. Not `accent`: in the hive themes that is amber, the colour of `blocked`.
     ("info", "ansi4"),
     // Errors and destructive actions: the palette's red.
     ("danger", "ansi1"),

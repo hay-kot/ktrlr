@@ -12,7 +12,8 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, daemonCall, run, theme } from "ktrlr";
 
-const DOT = { error: "blocked", warning: "working", success: "done", info: "info" };
+// An info dot is the accent (amber in the hive themes); an error toast's bar keeps it apart from blocked.
+const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
 export default class Toast extends View {
   init(_props, cx) {
@@ -55,7 +56,7 @@ export default class Toast extends View {
       .child(h_flex().flex_1().min_w(0).gap(12).items_start()
       // The title's line height, whatever the font: the mark sits level with the title however many lines follow.
       .child(h_flex().id("toast-mark").flex_none().items_center().text_size(13).child("\u200b")
-        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "info"])))
+        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"])))
       .child(
         v_flex()
           .flex_1()
