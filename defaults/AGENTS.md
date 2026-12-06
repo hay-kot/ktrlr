@@ -961,8 +961,8 @@ The main ones:
   changes, are listed in the Overview. The toolbar's Send pill (the count of your comments and the agent's open
   ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
-  same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with the reason, when there is nothing to send or the agent waits on a prompt (the other places
-  still work). A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text.
+  same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with
+  the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
@@ -975,7 +975,10 @@ The main ones:
   editor. `zed` or `code` open the file through their URL instead, in their ssh
   remote mode for another machine (Zed takes no line there). The session's
   daemon finds the file (`ktrl diff locate <session> <path>`); a deleted file
-  or a path outside the checkout is refused, with a toast for a click.
+  or a path outside the checkout is refused, with a toast for a click. In a diff
+  pane, each file header's Edit button opens its file, and Cmd-click (Ctrl-click
+  off macOS) on a line number opens it at that line; a removed line opens at the
+  nearest new line below it. A deleted file's Edit fades.
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status

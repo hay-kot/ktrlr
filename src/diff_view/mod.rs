@@ -37,6 +37,8 @@ pub enum DiffEvent {
     Keep(&'static str, Value),
     /// A toast to show over the window: its notification, as a mod's `notify` takes it.
     Toast(Value),
+    /// A window command to run with these args, such as `file.edit`; the window adds the pane.
+    Run(&'static str, Value),
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -2019,27 +2021,31 @@ impl DiffView {
             }
             Item::Row(_, h, r) => {
                 let Some(row) = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r)) else { return div().into_any_element() };
-                diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, row, cx))).into_any_element()
+                let rows = &self.loaded[&file.path].hunks[h].rows;
+                diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, rows, r, cx))).into_any_element()
             }
             Item::Pair(_, h, old, new) => {
                 let rows = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
                 // A row on both sides was searched once, as side 0.
                 let side = |r: Option<usize>, s: u8| r.and_then(|r| Some((rows?.get(r)?, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, if old == new { 0 } else { s })))));
-                let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, rows?.get(r)?, cx)));
+                let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, rows.filter(|rows| r < rows.len())?, r, cx)));
                 split_row(side(old, 0), side(new, 1), [hook(old), hook(new)]).into_any_element()
             }
         })
         .into_any_element()
     }
 
-    /// What a row does with the pointer: a button down on its line numbers starts a selection, and moving over it with the button down extends one.
-    fn row_hook(&self, path: &str, row: &Row, cx: &mut Context<Self>) -> RowHook {
-        let coord = row_coord(row);
+    /// What a row does with the pointer: a button down on its line numbers starts a selection (with Cmd, or Ctrl off macOS,
+    /// it opens the file there in the editor instead), and moving over it with the button down extends one.
+    fn row_hook(&self, path: &str, rows: &[Row], r: usize, cx: &mut Context<Self>) -> RowHook {
+        let coord = row_coord(&rows[r]);
+        let line = editor_line(rows, r);
         let view = cx.entity().downgrade();
-        let down: Rc<dyn Fn(&mut App)> = {
+        let down: Rc<dyn Fn(&MouseDownEvent, &mut App)> = {
             let (view, path) = (view.clone(), path.to_owned());
-            Rc::new(move |cx| {
-                view.update(cx, |this, cx| this.drag_start(&path, coord, cx)).ok();
+            Rc::new(move |event, cx| {
+                let edit = event.modifiers.secondary(cx);
+                view.update(cx, |this, cx| if edit { this.open_in_editor(&path, Some(line), cx) } else { this.drag_start(&path, coord, cx) }).ok();
             })
         };
         let over: Rc<dyn Fn(&mut App)> = {
@@ -2084,7 +2090,43 @@ impl DiffView {
                     .child(file.path.clone()),
             )
             .child(counts(file, 12.0))
+            .child(self.edit_button(f, file, cx))
             .child(self.viewed_box(f, &file.path, cx))
+    }
+
+    /// Opens the file in the person's editor (`file.edit`). A deleted file has nothing to open, so the button fades.
+    fn edit_button(&self, f: usize, file: &ChangedFile, cx: &mut Context<Self>) -> Stateful<Div> {
+        let deleted = file.status == "deleted";
+        let path = file.path.clone();
+        let tip = if deleted {
+            "This change deletes the file: there is nothing to open"
+        } else if cfg!(target_os = "macos") {
+            "Open in editor (Cmd-click a line number to open at that line)"
+        } else {
+            "Open in editor (Ctrl-click a line number to open at that line)"
+        };
+        div()
+            .id(("diff-edit", f))
+            .debug_selector(move || format!("diff-edit-{f}"))
+            .flex_none()
+            .when(deleted, |d| d.opacity(0.4))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if !deleted {
+                    this.open_in_editor(&path, None, cx);
+                }
+            }))
+            .child(ui::icon_button(("diff-edit-icon", f), Icon::Pencil, false))
+    }
+
+    fn open_in_editor(&mut self, path: &str, line: Option<u32>, cx: &mut Context<Self>) {
+        let mut args = json!({ "session": self.session, "path": path });
+        if let Some(line) = line {
+            args["line"] = json!(line);
+        }
+        cx.emit(DiffEvent::Run("file.edit", args));
     }
 
     /// The header's Viewed check. A file not read yet has no version to mark, so the check fades.
@@ -2487,6 +2529,13 @@ fn row_tint(kind: RowKind) -> (Option<Hsla>, &'static str) {
     }
 }
 
+/// The new-side line the editor opens a row at. A removed row is not in the new file, so it opens at the nearest new-side line
+/// below it in its hunk, else the line after the last one above it.
+fn editor_line(rows: &[Row], r: usize) -> u32 {
+    let new_line = |row: &Row| Some(row.new_line).filter(|_| row.kind != RowKind::Deletion).filter(|l| *l > 0);
+    rows[r..].iter().find_map(new_line).or_else(|| rows[..r].iter().rev().find_map(new_line).map(|l| l + 1)).unwrap_or(1)
+}
+
 /// The line a row counts as when a comment points at it: a removed row by its old line, any other by its new one.
 fn row_coord(row: &Row) -> (Side, u32) {
     if row.kind == RowKind::Deletion { (Side::Deletions, row.old_line) } else { (Side::Additions, row.new_line) }
@@ -2494,16 +2543,16 @@ fn row_coord(row: &Row) -> (Side, u32) {
 
 /// A row's pointer handlers and whether a selection covers it.
 struct RowHook {
-    down: Rc<dyn Fn(&mut App)>,
+    down: Rc<dyn Fn(&MouseDownEvent, &mut App)>,
     over: Rc<dyn Fn(&mut App)>,
     selected: bool,
 }
 
 impl RowHook {
-    /// The line numbers start a selection when pressed.
+    /// The line numbers start a selection when pressed, or open the editor with the platform modifier.
     fn gutter(&self, gutter: Div) -> Div {
         let down = self.down.clone();
-        gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
+        gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |event, _, cx| down(event, cx))
     }
 
     /// The row extends a selection that is being dragged, and shows one it is part of: the quiet selection, a left bar and a faint step.
@@ -2638,7 +2687,7 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use std::sync::{Arc, Mutex};
 
-    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::json;
 
     use super::data::{Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, Side, Target};
@@ -3213,6 +3262,47 @@ mod tests {
             })
         });
         (seen, keep)
+    }
+
+    fn runs(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> (Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>, gpui::Subscription) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let keep = cx.update(|_, cx| {
+            let seen = seen.clone();
+            cx.subscribe(view, move |_, event: &super::DiffEvent, _| {
+                if let super::DiffEvent::Run(name, args) = event {
+                    seen.lock().unwrap().push((*name, args.clone()));
+                }
+            })
+        });
+        (seen, keep)
+    }
+
+    #[gpui::test]
+    fn the_header_edit_button_opens_the_file_and_a_deleted_file_has_nothing_to_open(cx: &mut TestAppContext) {
+        let mut changes = changed(2);
+        changes.files[1].status = "deleted".into();
+        let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
+        let (seen, _keep) = runs(&view, cx);
+        let edit = |cx: &mut VisualTestContext, button: &'static str| {
+            let bounds = cx.debug_bounds(button).expect("the header shows Edit");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+        };
+        edit(cx, "diff-edit-0");
+        assert_eq!(*seen.lock().unwrap(), [("file.edit", json!({ "session": "s-1", "path": "src/f0000.rs" }))]);
+        cx.read(|cx| assert!(!view.read(cx).folded.contains("src/f0000.rs"), "the click does not fold the file"));
+        view.update(cx, |v, cx| v.reveal(1, cx));
+        cx.run_until_parked();
+        edit(cx, "diff-edit-1");
+        assert_eq!(seen.lock().unwrap().len(), 1, "a deleted file's Edit fades and does nothing");
+    }
+
+    #[test]
+    fn the_editor_opens_a_removed_row_at_the_nearest_new_line_below_it() {
+        let row = |kind, old_line, new_line| Row { kind, old_line, new_line, text: String::new() };
+        let rows = [row(RowKind::Context, 4, 4), row(RowKind::Deletion, 5, 0), row(RowKind::Deletion, 6, 0), row(RowKind::Addition, 0, 5), row(RowKind::Deletion, 7, 0)];
+        assert_eq!([0, 1, 2, 3].map(|r| super::editor_line(&rows, r)), [4, 5, 5, 5]);
+        assert_eq!(super::editor_line(&rows, 4), 6, "a removed row at the end of its hunk opens after the last line above it");
+        assert_eq!(super::editor_line(&[row(RowKind::Deletion, 1, 0)], 0), 1, "a hunk with no new lines opens at the top");
     }
 
     fn items_under(view: &Entity<DiffView>, cx: &mut VisualTestContext, anchor: Item, n: usize) -> Vec<Item> {

@@ -1830,6 +1830,12 @@ impl AppWindow {
                     crate::diff_view::DiffEvent::Toast(notification) => {
                         this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
                     }
+                    crate::diff_view::DiffEvent::Run(name, args) => {
+                        let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                        let mut args = args.clone();
+                        args["pane"] = json!(pane);
+                        this.run(name, args, window, cx);
+                    }
                 }
             });
             self.diff_views.insert(pane, (view, subscription));
