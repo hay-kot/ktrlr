@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.103] - 2026-12-06
+
+### Features
+
+- Wikilinks (`[[name]]` and `[[name|label]]`) and relative links in Drive documents are links now: a click opens the target document in the same Drive view, and a link that points at nothing shows muted with a wavy underline and a "No doc named ..." tooltip.
+
+### Improvements
+
+- Text sizes, corner radii and fades follow one scale across the app, so the same kind of text, control or faded row looks the same in every view. Mods lose the `micro` and `label` text sizes from `shell().text`.
+
 ## [0.1.102] - 2026-12-06
 
 ### Features
