@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.85] - 2026-12-06
+
+### Features
+
+- Diff comments are threads: the agent's comment, your replies and the agent's answers, in time order, with a reply box on every thread. An agent answers with `ktrl review reply`, which opens the thread again and marks the session as having a new review.
+- In the Drive reader, a Comment button appears at the end of any text you select. New comments and edits open in place in the comments column, and Esc cancels. Feedback on the whole document goes in the Send dialog's note.
+- [UI coming] Inboxes and inbox folders take tags, with the same tag commands as sessions and terminals. Try it: `ktrl tag edit <machine>/<sheet>/<node> --add urgent`
+
+### Fixes
+
+- A draft reply shows under its comment card.
+
+### Improvements
+
+- Every page has a 1 px line under the page bar.
+
 ## [0.1.84] - 2026-12-06
 
 ### Features
