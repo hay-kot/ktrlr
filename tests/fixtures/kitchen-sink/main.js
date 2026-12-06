@@ -116,6 +116,7 @@ import {
   machines,
   daemonMachines,
   workspaces,
+  notifications,
   daemonCall,
   spaces,
   agents,
@@ -457,6 +458,7 @@ export default class KitchenSink extends View {
     void machines();
     void daemonMachines();
     void workspaces();
+    void notifications();
     void spaces();
     void agents();
     void panes();

@@ -1,13 +1,14 @@
 // The tab bar across the top of every page: the sidebar toggle (faded on a
 // page without a sidebar, never removed), back and forward through the tabs
 // shown, a tab per open page (pages()), and + right after the last tab, which
-// opens the page menu, as the terminal tabs' + does. Every page tab closes
+// opens the page menu, as the terminal tabs' + does. The bell at the right
+// opens the notification history and counts the unread rows. Every page tab closes
 // (its X, middle-click) like a session tab; the + menu opens any page again.
 // A double-click or the tab's menu renames it in place; an empty name gives
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, shared, setShared, run, openOverlay, theme, window, settings, nextCommand } from "ktrlr";
+import { pages, layout, notifications, shared, setShared, run, openOverlay, theme, window, settings, nextCommand } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
@@ -149,6 +150,13 @@ export default class PageBar extends View {
       .border_1().border_color(t.blocked).text_color(t.blocked).text_size(11.5).max_w(260).truncate()
       .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
       .child(d.label);
+    // The bell is always there; the count badge only fills in while rows are unread, so the bar never shifts.
+    const unread = notifications().unread;
+    const bell = () => button("page-bell", "mods/page-bar/bell.svg", "Notifications", () => openOverlay({ mod: "notifications", kind: "popup", width: 420, height: 0.7 }))
+      .relative()
+      .child(div().id("page-bell-badge").absolute().top(1).right(0).h(14).min_w(14).px(3).rounded(7).flex().items_center().justify_center()
+        .bg(t.badge).text_color(t.badge_foreground).text_size(9.5).font_semibold().opacity(unread > 0 ? 1 : 0)
+        .child(unread > 99 ? "99+" : String(unread)));
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `mods/tabs/win-${name}.svg`, label, () => run(command));
     return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
@@ -161,6 +169,7 @@ export default class PageBar extends View {
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
+      .child(bell())
       .when(sidebarRight, el => el.child(sidebarButton()))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
         .child(caption("page-minimize", "min", "Minimize", "window.minimize"))

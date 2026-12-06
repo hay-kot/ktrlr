@@ -787,6 +787,8 @@ pub struct Snapshot {
     pub daemon_machines: Value,
     /// The agent workspaces of every machine that can start a chat now: { id, machine, name }.
     pub workspaces: Value,
+    /// { unread, changed } of the daemon's notification history.
+    notifications: Value,
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
@@ -802,7 +804,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -850,6 +852,9 @@ pub fn publish_daemon_machines(v: Value) -> bool {
 }
 pub fn publish_workspaces(v: Value) -> bool {
     publish("workspaces", |s| (std::mem::replace(&mut s.workspaces, v.clone()), v))
+}
+pub fn publish_notifications(v: Value) -> bool {
+    publish("notifications", |s| (std::mem::replace(&mut s.notifications, v.clone()), v))
 }
 pub fn publish_spaces(v: Value) -> bool {
     publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
@@ -1665,6 +1670,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("workspaces", reader(reads.clone(), "workspaces", |s| &s.workspaces))
+        .function("notifications", reader(reads.clone(), "notifications", |s| &s.notifications))
         .function("daemonMachines", reader(reads.clone(), "daemonMachines", |s| &s.daemon_machines))
         .async_function("daemonCall", |a| {
             let method = a.string(0)?.to_owned();

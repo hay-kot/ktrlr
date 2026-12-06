@@ -1442,6 +1442,14 @@ the tabs shown and a + right after the last tab. Switching pages is
 (and chats shown in Code), and a page remembers its last one.
 A form opened on a page stays on that page.
 
+The bell at the right end of the page bar opens the notification history, a
+popup hung from it (`notifications` mod): rows newest first by day, filters
+(All, Needs you, Finished, Other), Unread only, a search, and Mark all read. A
+count badge shows the unread rows. A click goes to the agent or session the row
+is about and marks it read. Mods read `notifications()`, which answers
+`{ unread, changed }` (`changed` moves with every new or read row), and list the
+rows themselves with `daemonCall("notification.list", { limit: 200 })`.
+
 Page tabs act like tabs: the bar shows only the pages someone opened. A new
 window has Code alone; the + at the end of the bar lists every kind there is
 and opens one. Drag a tab to move it (`page.move`), and close any tab with

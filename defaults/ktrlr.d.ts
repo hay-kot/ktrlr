@@ -61,6 +61,11 @@ export function daemonMachines(): {
  *  computer. A workspace with problems, or on a machine whose link is down, is not listed. */
 export function workspaces(): { id: string; machine: string; name: string }[];
 
+/** The daemon's notification history as the bell shows it: `unread` rows in all, and `changed`, a
+ *  counter that moves whenever a row is added or read, so a mod that lists the rows
+ *  (`daemonCall("notification.list")`) reloads when it moves. The rows themselves are not here. */
+export function notifications(): { unread: number; changed: number };
+
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own

@@ -152,6 +152,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
         ("daemonMachines".into(), json!([])),
         ("workspaces".into(), json!([])),
+        ("notifications".into(), json!({ "unread": 0, "changed": 0 })),
         ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
@@ -191,8 +192,10 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
     let settings_frame = values.contains_key("unavailableLayoutOptions");
+    // Not a host function: the rows `notification.list` answers with.
+    let notification_rows = values.remove("notificationRows");
     let mut module = HostModule::new("ktrlr");
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
@@ -226,12 +229,14 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             })
         });
     }
-    module = module.async_function("daemonCall", |a| {
+    module = module.async_function("daemonCall", move |a| {
         let method = a.string(0)?.to_owned();
         let input = a.get(1).map(from_host).unwrap_or(Value::Null);
         let reply = match (method.as_str(), input["target"].as_str()) {
             ("machine.add", Some("host")) => json!({"ok":false,"error":{"kind":"unavailable","message":"hc: unknown host key","hint":"","reason":"host_key"}}),
             ("machine.list", _) => json!({"ok":true,"result":{"machines":[]}}),
+            ("notification.list", _) => json!({"ok":true,"result":{"notifications":notification_rows.clone().unwrap_or(json!([])),"unread":0}}),
+            ("notification.read", _) => json!({"ok":true,"result":{"changed":1}}),
             _ => json!({"ok":false,"error":{"kind":"internal","message":format!("unexpected daemonCall {method}"),"hint":"","reason":null}}),
         };
         Ok(std::future::ready(Ok(to_host(&reply))))
@@ -735,6 +740,110 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     assert!(tree.contains("page-menu-view-tasks-orch") && tree.contains("tag:orchestrator"), "{tree}");
     assert!(at("Work") < at("Code") && at("Orchestrator Backlog") < at("Activity") && at("Activity") < at("Runs"), "a label over each group: {tree}");
     assert_eq!(tree.matches("page-menu-group-").count(), 2, "one label per group, not per page: {tree}");
+}
+
+/// The page bar's bell is always there and shows the unread count as a badge.
+#[gpui::test]
+fn the_page_bar_bell_shows_the_unread_count(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (unread, badge) in [(0, "0"), (7, "7"), (250, "99+")] {
+        let mut values = fixture(true, json!({}), updates("current", "current"));
+        values.insert("notifications".into(), json!({ "unread": unread, "changed": 1 }));
+        let tree = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
+        assert!(tree.contains("page-bell") && tree.contains("Notifications"), "the bell never goes away: {tree}");
+        assert!(tree.contains(&format!("\"{badge}\"")), "{unread}: {tree}");
+        if unread == 0 {
+            assert!(tree.contains("bell.svg"), "{tree}");
+        }
+    }
+}
+
+/// The history popup: rows load from the daemon, group by day, count in the pills, and style unread rows.
+#[gpui::test]
+fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    // Offsets from now, so the local day grouping holds in any time zone.
+    let ago = |seconds: i64| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - seconds;
+        // Days since 1970 to a civil date (Hinnant's algorithm).
+        let z = now.div_euclid(86_400) + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let of_day = now.rem_euclid(86_400);
+        format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000000000Z", of_day / 3600, of_day % 3600 / 60, of_day % 60)
+    };
+    let row = |id: i64, at: String, level: &str, event: &str, title: &str, read: bool, machine: &str| json!({
+        "id": id, "machine": machine, "at": at, "kind": "agent", "level": level, "event": event,
+        "title": title, "body": format!("{title} body"), "source": "pi", "read_at": read.then_some("2026-01-01T00:00:00.000000000Z"),
+    });
+    let rows = json!([
+        row(4, ago(60), "needs", "needs_you", "Needs a decision", false, "local"),
+        row(3, ago(120), "info", "finished", "Build done", true, "box"),
+        row(2, ago(86_400), "info", "stopped", "Stopped midway", true, "local"),
+        row(1, ago(40 * 86_400), "info", "raised", "Old note", true, "local"),
+    ]);
+    let mut values = fixture(true, json!({ "overlay": "o1" }), updates("current", "current"));
+    values.insert("notificationRows".into(), rows);
+    values.insert("notifications".into(), json!({ "unread": 1, "changed": 1 }));
+    let tree = describe_loaded(cx, &staged, "mods/notifications", values);
+    for text in ["Today", "Yesterday", "Needs a decision", "Build done", "Stopped midway", "Old note", "Mark all read", "Showing 4 of 4"] {
+        assert!(tree.contains(&format!("\"{text}\"")), "{text} missing: {tree}");
+    }
+    assert_eq!(tree.matches("notif-day-").count(), 3, "Today, Yesterday and an older date: {tree}");
+    let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
+    assert!(at("Today") < at("Needs a decision") && at("Needs a decision") < at("Yesterday") && at("Yesterday") < at("Old note"), "{tree}");
+    // Pills: All 4, Needs you 1, Finished 2 (finished and stopped), Other 1.
+    for (pill, count) in [("all", "4"), ("needs", "1"), ("finished", "2"), ("other", "1")] {
+        let block = &tree[tree.find(&format!("notif-pill-{pill}")).unwrap_or_else(|| panic!("{pill} pill missing: {tree}"))..];
+        let counts: Vec<&str> = block.lines().skip(1).take(4).filter(|l| l.trim().starts_with("text ")).collect();
+        assert!(counts.last().is_some_and(|l| l.trim() == format!("text \"{count}\"")), "{pill} should count {count}: {counts:?}");
+    }
+    assert!(tree.contains("box"), "another machine shows in the detail line: {tree}");
+    // Unread rows read in the foreground color, read rows muted.
+    let title_color = |title: &str| {
+        let line = tree.lines().position(|l| l.trim() == format!("text \"{title}\"")).unwrap();
+        tree.lines().nth(line - 1).unwrap().to_owned()
+    };
+    assert_ne!(title_color("Needs a decision"), title_color("Build done"), "unread and read titles differ");
+    assert!(title_color("Needs a decision").contains("font_medium") || title_color("Needs a decision").contains(".text_color"), "{tree}");
+}
+
+#[gpui::test]
+fn the_notifications_popup_says_when_there_is_nothing(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let values = fixture(true, json!({ "overlay": "o1" }), updates("current", "current"));
+    let tree = describe_loaded(cx, &staged, "mods/notifications", values);
+    assert!(tree.contains("No notifications yet"), "{tree}");
+    assert!(tree.contains("Mark all read"), "the button stays, faded: {tree}");
+}
+
+/// The description after the mod's async loads finished.
+fn describe_loaded(cx: &mut TestAppContext, staged: &Staged, entry: &str, values: BTreeMap<String, Value>) -> String {
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls)).unwrap();
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let root = staged.0.join(entry);
+    let window = cx.add_window(|_, _| Empty);
+    let mut session = window.update(cx, |_, window, cx| {
+        let mut session = DescriptionSession::load(runtime, root, policy, window, cx).unwrap();
+        session.describe(window, cx).unwrap();
+        session
+    }).unwrap();
+    cx.run_until_parked();
+    let tree = window.update(cx, |_, window, cx| session.describe(window, cx).unwrap()).unwrap();
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    tree
 }
 
 /// The view switcher's menu: each view (the tab's checked), then Save and Revert when the tab

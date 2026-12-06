@@ -601,6 +601,8 @@ struct Shared {
     drive_shows: Vec<DriveShow>,
     /// Notification rows the daemon appended, oldest first, until `take_notifications` hands them out.
     notification_news: Vec<Value>,
+    /// The history's unread count and how many times it was read: mods redraw on a change of either.
+    notification_state: NotificationState,
     /// This machine's daemon.json error as the daemon last said it; None while the file is good.
     config_error: Option<String>,
     /// A new daemon.json error that no toast has shown yet.
@@ -610,7 +612,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), notification_news: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -816,6 +818,17 @@ pub fn take_drive_shows() -> Vec<DriveShow> {
     std::mem::take(&mut shared().drive_shows)
 }
 
+/// The unread count the daemon's notification history had at the last read, and how many reads there were.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct NotificationState {
+    pub unread: u64,
+    pub changed: u64,
+}
+
+pub fn notification_state() -> NotificationState {
+    shared().notification_state
+}
+
 /// The notification rows appended since the last call, oldest first. Rows already in the history when the app connected are never in it.
 pub fn take_notifications() -> Vec<Value> {
     std::mem::take(&mut shared().notification_news)
@@ -825,6 +838,13 @@ pub fn take_notifications() -> Vec<Value> {
 #[cfg(test)]
 pub fn push_notification_for_test(row: Value) {
     shared().notification_news.push(row);
+}
+
+/// Sets the unread count a window test shows, without waking the watchers of other tests.
+#[cfg(test)]
+pub fn set_notification_state_for_test(unread: u64) {
+    let mut s = shared();
+    s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
 }
 
 /// The `notification.read` calls a window made, for window tests: they never reach a daemon.
@@ -1097,7 +1117,8 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     loop {
         match events.next() {
             Ok(Notice::Event(event)) => {
-                if event.kind == "notification" && event.data["op"] == "appended" {
+                // A read changes the unread count that the bell shows, so every notification event refreshes it.
+                if event.kind == "notification" {
                     request_notification_fetch();
                 }
                 let mut left = false;
@@ -1150,9 +1171,11 @@ fn notification_loop() {
         };
         let rows = reply["notifications"].as_array().map(Vec::as_slice).unwrap_or_default();
         let fresh = take_fresh(&mut delivered, rows);
-        if !fresh.is_empty() {
-            change(|s| s.notification_news.extend(fresh));
-        }
+        let unread = reply["unread"].as_u64().unwrap_or(0);
+        change(|s| {
+            s.notification_news.extend(fresh);
+            s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
+        });
     }
 }
 

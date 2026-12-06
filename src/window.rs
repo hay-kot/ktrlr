@@ -583,6 +583,11 @@ struct Watched {
     features: Option<SystemTime>,
 }
 
+fn notifications_value() -> Value {
+    let state = crate::daemon::notification_state();
+    json!({ "unread": state.unread, "changed": state.changed })
+}
+
 /// What of the daemon's state the published model is built from: the sessions' change count and the pins' seq.
 fn published_daemon_state() -> (u64, u64) {
     (crate::daemon::with_sessions(|d| d.changes), crate::daemon::with_pins(|p| p.seq))
@@ -1059,7 +1064,8 @@ impl AppWindow {
             while daemon_changes.recv().await.is_ok() {
                 if this.update_in(cx, |this, window, cx| {
                     let workspaces = mods::publish_workspaces(startable_workspaces());
-                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces {
+                    let notifications = mods::publish_notifications(notifications_value());
+                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications {
                         this.refresh_snapshot_mods(cx);
                     }
                     this.settle_sessions(cx);
@@ -3507,6 +3513,7 @@ impl AppWindow {
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_workspaces(startable_workspaces());
+        changed |= mods::publish_notifications(notifications_value());
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         let named: Vec<usize> = (0..panes.len()).filter(|&i| panes[i].get("display").is_some()).collect();

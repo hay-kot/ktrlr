@@ -156,6 +156,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("machines", json!([{ "name": null, "layout": "ready" }])),
         ("daemonMachines", json!([])),
         ("workspaces", json!([])),
+        ("notifications", json!({ "unread": 0, "changed": 0 })),
         (
             "spaces",
             json!([{
