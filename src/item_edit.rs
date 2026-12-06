@@ -1,4 +1,4 @@
-//! Edit session, chat, terminal or task: its name and its tags in one dialog,
+//! Edit session, chat, terminal, task, inbox, folder or workflow: its name and its tags in one dialog,
 //! and the remote of a session whose create failed, so a retry clones another.
 //! It is built from the same dialog and fields as New Session, so the two look
 //! alike (t-3qbeh2ek). Every taggable kind uses this one dialog, so tags have
@@ -22,14 +22,16 @@ pub enum EditKind {
     /// An empty name gives the terminal its automatic one back.
     Terminal,
     Task,
-    /// An inbox or a folder of the Inbox panel. Its name comes from a workflow file, so only its tags change.
+    /// An inbox or a folder of the Inbox panel.
     Inbox,
     Folder,
+    /// A workflow of the Workflows panel. It has no tags yet, so the dialog edits only its title.
+    Workflow,
 }
 
 impl EditKind {
-    fn has_name(self) -> bool {
-        !matches!(self, EditKind::Inbox | EditKind::Folder)
+    fn has_tags(self) -> bool {
+        self != EditKind::Workflow
     }
 
     fn word(self) -> &'static str {
@@ -40,6 +42,7 @@ impl EditKind {
             EditKind::Task => "task",
             EditKind::Inbox => "inbox",
             EditKind::Folder => "folder",
+            EditKind::Workflow => "workflow",
         }
     }
 
@@ -49,7 +52,9 @@ impl EditKind {
             EditKind::Chat => Icon::Chat,
             EditKind::Terminal => Icon::Terminal,
             EditKind::Task => Icon::StatusOpen,
-            EditKind::Inbox | EditKind::Folder => Icon::Tag,
+            EditKind::Inbox => Icon::Inbox,
+            EditKind::Folder => Icon::Folder,
+            EditKind::Workflow => Icon::GitBranch,
         }
     }
 }
@@ -153,13 +158,23 @@ impl ItemEdit {
     }
 
     #[cfg(test)]
+    pub fn name_value(&self, cx: &App) -> String {
+        self.name.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn shows_tags(&self) -> bool {
+        self.kind.has_tags()
+    }
+
+    #[cfg(test)]
     pub fn name_selection(&self, cx: &App) -> std::ops::Range<usize> {
         self.name.read(cx).selected_range()
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() && self.kind.has_name() && self.kind != EditKind::Terminal {
+        if name.is_empty() && self.kind != EditKind::Terminal {
             self.error = Some(match self.kind {
                 EditKind::Task => "A task needs a title".to_owned(),
                 kind => format!("A {} needs a name", kind.word()),
@@ -167,11 +182,13 @@ impl ItemEdit {
             return cx.notify();
         }
         // A tag still being typed counts, as if Enter had committed it.
-        let pending = self.tags.read(cx).pending().to_owned();
         let mut tags = tag_input::Tags::new(self.tags.read(cx).tags().to_vec());
-        if let Err(e) = tags.commit(&pending) {
-            self.error = Some(e);
-            return cx.notify();
+        if self.kind.has_tags() {
+            let pending = self.tags.read(cx).pending().to_owned();
+            if let Err(e) = tags.commit(&pending) {
+                self.error = Some(e);
+                return cx.notify();
+            }
         }
         let remote = match &self.remote {
             Some((was, field)) => {
@@ -185,7 +202,8 @@ impl ItemEdit {
             None => None,
         };
         let name = (name != self.name_was).then_some(name);
-        cx.emit(ItemEditEvent::Save(Saved { name, tags: diff(&self.tags_were, &tags.list), remote }));
+        let tags = if self.kind.has_tags() { diff(&self.tags_were, &tags.list) } else { TagChange::default() };
+        cx.emit(ItemEditEvent::Save(Saved { name, tags, remote }));
     }
 }
 
@@ -193,15 +211,11 @@ impl Render for ItemEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
-            if self.kind.has_name() {
-                // Selected after the focus, which puts the caret back at the end.
-                self.name.update(cx, |s, cx| {
-                    s.focus(window, cx);
-                    s.select_all(window, cx);
-                });
-            } else {
-                self.tags.update(cx, |t, cx| t.focus(window, cx));
-            }
+            // Selected after the focus, which puts the caret back at the end.
+            self.name.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
         }
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let remote = self.remote.as_ref().map(|(_, input)| {
@@ -210,10 +224,10 @@ impl Render for ItemEdit {
         });
         let weak = cx.entity().downgrade();
         div().id("session-edit").absolute().inset_0().track_focus(&self.focus).child(
-            Dialog::new("session-edit-panel", if self.kind.has_name() { format!("Edit {}", self.kind.word()) } else { format!("Edit {} tags", self.kind.word()) }, self.kind.icon())
-                .when(self.kind.has_name(), |d| d.child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused)))
+            Dialog::new("session-edit-panel", format!("Edit {}", self.kind.word()), self.kind.icon())
+                .child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused))
                 .when_some(remote, |d, remote| d.child(remote))
-                .child(form_field("Tags", false, self.tags.clone()))
+                .when(self.kind.has_tags(), |d| d.child(form_field("Tags", false, self.tags.clone())))
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("session-edit-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel))),
@@ -243,11 +257,33 @@ pub fn patch(saved: &Saved) -> Option<serde_json::Value> {
     (patch.as_object().is_some_and(|o| !o.is_empty())).then_some(patch)
 }
 
+/// The daemon writes a save of an inbox, a folder or a workflow makes, in order. The name goes to the op of the kind and
+/// the tags to `tag.edit`; a workflow has no tags yet, so none go out for it.
+pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static str, serde_json::Value)> {
+    let mut writes = Vec::new();
+    if let Some(name) = &saved.name {
+        writes.push(match kind {
+            EditKind::Folder => ("inbox_folder.update", serde_json::json!({ "folder": id, "name": name })),
+            EditKind::Workflow => ("workflow.rename", serde_json::json!({ "workflow": id, "title": name })),
+            _ => ("inbox.update", serde_json::json!({ "inbox": id, "title": name })),
+        });
+    }
+    let wire_kind = match kind {
+        EditKind::Inbox => Some("inbox"),
+        EditKind::Folder => Some("folder"),
+        _ => None,
+    };
+    if let (Some(wire_kind), false) = (wire_kind, saved.tags.is_empty()) {
+        writes.push(("tag.edit", serde_json::json!({ "kind": wire_kind, "id": id, "add": saved.tags.add, "remove": saved.tags.remove })));
+    }
+    writes
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{Saved, patch};
+    use super::{EditKind, Saved, patch, record_writes};
     use crate::session_tags::TagChange;
 
     #[test]
@@ -259,5 +295,17 @@ mod tests {
         assert_eq!(patch(&Saved { tags, ..Saved::default() }), Some(json!({"add_tags": ["ui"], "remove_tags": ["bug"]})));
         assert_eq!(patch(&Saved { remote: Some("git@host:o/r.git".into()), ..Saved::default() }), Some(json!({"remote": "git@host:o/r.git"})));
         assert_eq!(patch(&Saved::default()), None);
+    }
+
+    #[test]
+    fn a_record_save_sends_the_name_to_its_kinds_op_and_the_tags_to_tag_edit() {
+        let tags = TagChange { add: vec!["ui".into()], remove: vec!["bug".into()] };
+        let saved = Saved { name: Some("Docs".into()), tags: tags.clone(), remote: None };
+        let tag_edit = |kind: &str, id: &str| ("tag.edit", json!({ "kind": kind, "id": id, "add": ["ui"], "remove": ["bug"] }));
+        assert_eq!(record_writes(EditKind::Inbox, "box/in-1", &saved), [("inbox.update", json!({ "inbox": "box/in-1", "title": "Docs" })), tag_edit("inbox", "box/in-1")]);
+        assert_eq!(record_writes(EditKind::Folder, "local/fo-1", &saved), [("inbox_folder.update", json!({ "folder": "local/fo-1", "name": "Docs" })), tag_edit("folder", "local/fo-1")]);
+        assert_eq!(record_writes(EditKind::Workflow, "local/wf-1", &saved), [("workflow.rename", json!({ "workflow": "local/wf-1", "title": "Docs" }))], "a workflow never sends tags");
+        assert_eq!(record_writes(EditKind::Inbox, "local/in-1", &Saved { tags, ..Saved::default() }), [tag_edit("inbox", "local/in-1")], "a tag-only save sends no rename");
+        assert!(record_writes(EditKind::Folder, "local/fo-1", &Saved::default()).is_empty(), "nothing changed, nothing sent");
     }
 }

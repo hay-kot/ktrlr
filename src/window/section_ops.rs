@@ -1,6 +1,6 @@
-//! The commands behind the Workflows and Inbox sections' menus and header buttons: make, rename, move and delete
+//! The commands behind the Workflows and Inbox sections' menus and header buttons: make, move and delete
 //! a workflow, an inbox or a folder. Each is an app command over the daemon's ops (`workflow.create`, `inbox.update`,
-//! `inbox_folder.delete` ...). A person's call that lacks what it needs asks for it on the name dialog or a confirm,
+//! `inbox_folder.delete` ...). A person's call that lacks what it needs asks for it on the create dialog or a confirm,
 //! and an agent's call that lacks it fails, so nothing waits on a dialog nobody sees.
 
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::AppWindow;
 use crate::inbox_view::{normalize_folder, normalize_inbox};
-use crate::name_dialog::{NameDialogEvent, NameSpec, machine_choices};
+use crate::create_dialog::{CreateDialogEvent, CreateSpec, machine_choices};
 use crate::new_session::machine_label;
 use crate::ui::{Icon, SelectItem};
 use gpui::*;
@@ -58,21 +58,21 @@ fn machine_rows() -> Vec<SelectItem> {
 }
 
 impl AppWindow {
-    /// Asks for a name on the shared dialog and hands it, with the machine the picker chose, to `then`.
-    fn ask_title(&mut self, spec: NameSpec, then: impl Fn(&mut Self, String, Option<String>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = cx.new(|cx| crate::name_dialog::NameDialog::new(spec, window, cx));
-        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &NameDialogEvent, window, cx| {
-            this.close_name_dialog(window, cx);
-            if let NameDialogEvent::Submit { name, machine } = event {
+    /// Asks for a name on the create dialog and hands it, with the machine the picker chose, to `then`.
+    fn ask_title(&mut self, spec: CreateSpec, then: impl Fn(&mut Self, String, Option<String>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| crate::create_dialog::CreateDialog::new(spec, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &CreateDialogEvent, window, cx| {
+            this.close_create_dialog(window, cx);
+            if let CreateDialogEvent::Submit { name, machine } = event {
                 then(this, name.clone(), machine.clone(), window, cx);
             }
         });
-        self.name_dialog = Some((dialog, subscription));
+        self.create_dialog = Some((dialog, subscription));
         cx.notify();
     }
 
-    pub(super) fn close_name_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.name_dialog.take().is_some() {
+    pub(super) fn close_create_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.create_dialog.take().is_some() {
             self.restore_focus(window, cx);
             cx.notify();
         }
@@ -109,31 +109,15 @@ impl AppWindow {
         if machines.is_empty() {
             return self.new_workflow(machine, title.unwrap_or_else(|| NEW_WORKFLOW_TITLE.to_owned()), window, cx);
         }
-        let spec = NameSpec {
+        let spec = CreateSpec {
             title: "New workflow".to_owned(),
             icon: Icon::GitBranch,
             label: "workflow",
             value: NEW_WORKFLOW_TITLE.to_owned(),
             placeholder: "Workflow name".to_owned(),
-            primary: "Create".to_owned(),
             machines,
         };
         self.ask_title(spec, |this, name, machine, window, cx| this.run("workflow.new", with_machine(json!({ "title": name }), machine), window, cx), window, cx);
-    }
-
-    pub(super) fn workflow_rename(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let workflow = crate::flow_view::normalize_workflow(&text_arg(a, "workflow").ok_or("workflow.rename needs workflow")?)?;
-        if let Some(title) = text_arg(a, "title") {
-            self.section_write("workflow.rename", json!({ "workflow": workflow, "title": title }), "Couldn't rename the workflow", window, cx);
-            return Ok(json!({ "renaming": workflow }));
-        }
-        if !person {
-            return Err("workflow.rename needs title".to_owned());
-        }
-        let current = self.workflows_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&workflow)).unwrap_or_default();
-        let target = workflow.clone();
-        self.ask_title(rename_spec("Rename workflow", Icon::GitBranch, "workflow", current), move |this, name, _, window, cx| this.run("workflow.rename", json!({ "workflow": target, "title": name }), window, cx), window, cx);
-        Ok(json!({ "asked": "name" }))
     }
 
     // ---- inboxes
@@ -153,7 +137,7 @@ impl AppWindow {
         }
         // A folder or a machine from the caller already says where it goes.
         let machines = if machine.is_none() && folder.is_none() { machine_rows() } else { Vec::new() };
-        let spec = NameSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), primary: "Create".to_owned(), machines };
+        let spec = CreateSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), machines };
         self.ask_title(
             spec,
             move |this, name, picked, window, cx| {
@@ -166,21 +150,6 @@ impl AppWindow {
             window,
             cx,
         );
-        Ok(json!({ "asked": "name" }))
-    }
-
-    pub(super) fn inbox_rename(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let inbox = normalize_inbox(&text_arg(a, "inbox").ok_or("inbox.rename needs inbox")?)?;
-        if let Some(title) = text_arg(a, "title") {
-            self.section_write("inbox.update", json!({ "inbox": inbox, "title": title }), "Couldn't rename the inbox", window, cx);
-            return Ok(json!({ "renaming": inbox }));
-        }
-        if !person {
-            return Err("inbox.rename needs title".to_owned());
-        }
-        let current = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&inbox)).unwrap_or_default();
-        let target = inbox.clone();
-        self.ask_title(rename_spec("Rename inbox", Icon::Inbox, "inbox", current), move |this, name, _, window, cx| this.run("inbox.rename", json!({ "inbox": target, "title": name }), window, cx), window, cx);
         Ok(json!({ "asked": "name" }))
     }
 
@@ -241,7 +210,7 @@ impl AppWindow {
     /// "New inbox..." in a deliver node's picker: asks for a title, makes the inbox on the workflow's machine (the node
     /// can only name an inbox there) and hands its id back to the editor, which selects it.
     pub(super) fn new_inbox_for_node(&mut self, view: Entity<crate::flow_view::FlowView>, machine: String, node: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = NameSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), primary: "Create".to_owned(), machines: Vec::new() };
+        let spec = CreateSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), machines: Vec::new() };
         self.ask_title(
             spec,
             move |this, title, _, window, cx| {
@@ -279,23 +248,8 @@ impl AppWindow {
             return Err("inbox_folder.new needs name".to_owned());
         }
         let machines = if machine.is_none() { machine_rows() } else { Vec::new() };
-        let spec = NameSpec { title: "New folder".to_owned(), icon: Icon::Folder, label: "folder", value: String::new(), placeholder: "Folder name".to_owned(), primary: "Create".to_owned(), machines };
+        let spec = CreateSpec { title: "New folder".to_owned(), icon: Icon::Folder, label: "folder", value: String::new(), placeholder: "Folder name".to_owned(), machines };
         self.ask_title(spec, move |this, name, picked, window, cx| this.run("inbox_folder.new", with_machine(json!({ "name": name }), picked.or_else(|| machine.clone())), window, cx), window, cx);
-        Ok(json!({ "asked": "name" }))
-    }
-
-    pub(super) fn folder_rename(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let folder = normalize_folder(&text_arg(a, "folder").ok_or("inbox_folder.rename needs folder")?)?;
-        if let Some(name) = text_arg(a, "name") {
-            self.section_write("inbox_folder.update", json!({ "folder": folder, "name": name }), "Couldn't rename the folder", window, cx);
-            return Ok(json!({ "renaming": folder }));
-        }
-        if !person {
-            return Err("inbox_folder.rename needs name".to_owned());
-        }
-        let current = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).folder(&folder)).map(|f| f.name).unwrap_or_default();
-        let target = folder.clone();
-        self.ask_title(rename_spec("Rename folder", Icon::Folder, "folder", current), move |this, name, _, window, cx| this.run("inbox_folder.rename", json!({ "folder": target, "name": name }), window, cx), window, cx);
         Ok(json!({ "asked": "name" }))
     }
 
@@ -335,10 +289,6 @@ impl AppWindow {
             self.run_as(command, args, false, window, cx);
         }
     }
-}
-
-fn rename_spec(title: &str, icon: Icon, label: &'static str, current: String) -> NameSpec {
-    NameSpec { title: title.to_owned(), icon, label, value: current, placeholder: format!("{}{} name", label[..1].to_uppercase(), &label[1..]), primary: "Rename".to_owned(), machines: Vec::new() }
 }
 
 #[cfg(test)]

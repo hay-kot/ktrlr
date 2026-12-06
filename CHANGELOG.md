@@ -6,6 +6,7 @@
 
 ### Improvements
 
+- Inboxes, folders and workflows have one Edit... entry in their menu, which opens the same Edit dialog as sessions, terminals and tasks: an inbox's or a folder's name and tags change together, and a workflow's name (workflow tags come later). The separate Rename and Edit tags entries are gone.
 - Drive documents read larger and brighter: 15 pt text in full-strength ink, 1.6 line spacing, a shorter line and more room between paragraphs, after comparing Hive, Tailwind's prose and GitHub. Inline code is a tinted chip in its own ink, so it stands out in both light and dark themes. Settings > Drive sets the text size, line spacing, paragraph spacing and line length, and a change shows at once in open documents. Try it: `drive.reader.text_size` in settings.json.
 - The + in a workflow's or an inbox's tab bar makes a new workflow or inbox instead of a terminal. Right-click + for the other kinds of tab, such as a terminal.
 - The shipped mods and the settings, welcome, palette and What's New windows use the same text sizes as the rest of the app.

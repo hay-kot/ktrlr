@@ -3279,10 +3279,10 @@ sessions' sections and the Inbox and Workflows sections alone, and puts the sect
 (each Code tab keeps its own). Workflows have a section of their own beside Inbox: each machine is a label, then its
 workflows by title, and a row shows an alert mark with the error on hover when the workflow's file was refused or one of its
 nodes fails (otherwise the hover says when it last polled). Its + button makes a workflow (`workflow.new`), a click opens it, and a
-row's menu (the ⋮ button or a right-click) has Rename, Refresh and Delete. The Inbox section's header has a + button
-(`inbox.new`) and a folder button (`inbox_folder.new`). An inbox row's menu has Rename, Move to folder (only when its machine has a
-folder, or it sits in one; the choices are that machine's folders and No folder), Edit tags and Delete. A folder's menu has Rename,
-Edit tags and Delete (its inboxes stay, with no folder). When the app knows other machines, a create asks which one in the same dialog as the
+row's menu (the ⋮ button or a right-click) has Edit..., Refresh and Delete. The Inbox section's header has a + button
+(`inbox.new`) and a folder button (`inbox_folder.new`). An inbox row's menu has Edit..., Move to folder (only when its machine has a
+folder, or it sits in one; the choices are that machine's folders and No folder) and Delete. A folder's menu has Edit... and
+Delete (its inboxes stay, with no folder). When the app knows other machines, a create asks which one in the same dialog as the
 name (this computer first, a machine that is not connected is listed faded); with only this computer there is no picker. Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
@@ -3337,23 +3337,22 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   `show` is `inbox` or `sessions`; without it the sidebar flips.
 - `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
   one) with `workflow.create` and opens it. A person's call with neither, on an app that knows other machines, opens a dialog
-  with a name and a machine picker first. `workflow.rename {workflow, title?}` changes a workflow's title with the daemon's
-  `workflow.rename` (the file's `name:`; its comments and the id stay): a person's call without `title` opens a prompt with the
-  current title, and an agent's call needs it.
+  with a name and a machine picker first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
+  `<id>`): its title, saved with the daemon's `workflow.rename` (the file's `name:`; its comments and the id stay). Workflows
+  have no tags yet, so the dialog has no tags field. An agent renames one with `ktrl workflow rename`.
   `workflow.delete {workflow, confirmed?}` deletes a workflow (`<machine>/<id>`, or a bare
   `<id>` for this machine) with `workflow.delete` of the daemon and closes its tabs; a person is asked first unless
   `confirmed` is true, and an agent's call deletes at once. The items it delivered stay in their inboxes.
 - `inbox.new {title?, machine?, folder?}` makes an inbox with `inbox.create` (on `machine`, default this one, or the folder's
   machine; in `folder`, `<machine>/<id>`, default none). A person's call without `title` opens a dialog with a name, and a
   machine picker when other machines are known and `machine` is not given; an agent's call needs `title`.
-  `inbox.rename {inbox, title?}` changes the title (`inbox.update`; the id stays), asking a person for it as `workflow.rename` does.
   `inbox.move {inbox, folder?}` moves an inbox to `folder` (`<machine>/<id>` of a folder on its machine) or, with an empty
   text, out of its folder; a person's call without `folder` opens a menu of the choices, an agent's call needs it.
   `inbox.delete {inbox, confirmed?, force?}` deletes an inbox with `inbox.delete` and closes its tabs. A person is asked first
   unless `confirmed` is true. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person
   then gets a second dialog that deletes anyway, and an agent's call fails with the daemon's words unless it passed `force: true`.
-  `inbox_folder.new {name?, machine?}`, `inbox_folder.rename {folder, name?}` and `inbox_folder.delete {folder, confirmed?}` do the
-  same for folders with `inbox_folder.create|update|delete` (deleting a folder keeps its inboxes, with no folder).
+  `inbox_folder.new {name?, machine?}` and `inbox_folder.delete {folder, confirmed?}` do the
+  same for folders with `inbox_folder.create|delete` (deleting a folder keeps its inboxes, with no folder).
 - `workflow.open {workflow}` opens a workflow as a tab in its own space (`workflow:<machine>/<id>`): the workflow view
   (view kind `workflow`, props `{ "workflow": "<machine>/<id>" }`), a graph of its
   nodes and wires. `workflow` is `<machine>/<id>` (`ktrl workflow list`),
@@ -3392,12 +3391,12 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   dropped` for a script, items for an inbox), and the drawer of the selected
   node shows its logs, error and the messages it sent on. Any edit or a new
   read of the workflow clears the results.
-- `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
-  `id` `<machine>/<workflow>/<node>`) or of a folder (`kind` `folder`, `id`
-  `<machine>/<workflow>/<folder>` as `inbox.list` shows it). A right-click on an
-  inbox or a folder heading opens a menu with the same Edit tags. Rows show
-  the tag mark that session rows show, with the tags as its tooltip, and the
-  tag suggestions of every Edit dialog include them.
+- `inbox.edit {id, kind?}` opens Edit for an inbox (`kind` `inbox`, the default, `id` like `local/in-3k9x0abq`) or a folder
+  (`kind` `folder`, `id` like `local/fo-3k9x0abq`): its name and its tags in one dialog, the same Edit that terminals and tasks
+  use. A changed name goes to `inbox.update` or `inbox_folder.update` and the tags to `tag.edit`, on the daemon of the
+  record's machine. The Edit... entry of an inbox's or a folder's row menu does the same. Rows show the tag mark that session
+  rows show, with the tags as its tooltip, and the tag suggestions of every Edit dialog include them. An agent renames an
+  inbox with `ktrl inbox update` and a folder with `ktrl inbox folder update`.
 
 The section follows the Code tab's filter, the one that lists sessions
 (`page.filter`): it shows only the inboxes the filter matches (`tag:` takes an

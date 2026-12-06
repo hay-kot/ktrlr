@@ -1,4 +1,4 @@
-//! One name, asked on the shared dialog: a new workflow, inbox or folder, or a rename of one. A create flow
+//! The name of a new workflow, inbox or folder, asked on one dialog. A create flow
 //! on an app that knows more than one machine adds the machine picker below the name (default: this
 //! computer, a machine that is not connected is listed faded). With only this computer there is no
 //! picker. Enter saves, Esc cancels, and the window turns the answer into the daemon's write.
@@ -13,30 +13,28 @@ use crate::ui::form::{error_band, form_field, text_field};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem};
 
 /// What the dialog asks and how it words it.
-pub struct NameSpec {
+pub struct CreateSpec {
     pub title: String,
     pub icon: Icon,
     /// The field's label, and the noun of "A <noun> needs a name".
     pub label: &'static str,
     pub value: String,
     pub placeholder: String,
-    pub primary: String,
     /// The machine picker's rows. Empty: no picker, the caller already knows the machine.
     pub machines: Vec<SelectItem>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum NameDialogEvent {
+pub enum CreateDialogEvent {
     Cancel,
     /// `machine` is Some only when the dialog showed the picker.
     Submit { name: String, machine: Option<String> },
 }
 
-pub struct NameDialog {
+pub struct CreateDialog {
     noun: &'static str,
     title: SharedString,
     icon: Icon,
-    primary: SharedString,
     name: Entity<InputState>,
     picker: Option<Entity<Select>>,
     machine: String,
@@ -45,7 +43,7 @@ pub struct NameDialog {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<NameDialogEvent> for NameDialog {}
+impl EventEmitter<CreateDialogEvent> for CreateDialog {}
 
 /// The machine picker's rows for a create flow: empty while this computer is the only machine the app knows,
 /// where a picker could never apply.
@@ -54,8 +52,8 @@ pub fn machine_choices(linked: &[Value]) -> Vec<SelectItem> {
     if items.len() > 1 { items } else { Vec::new() }
 }
 
-impl NameDialog {
-    pub fn new(spec: NameSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl CreateDialog {
+    pub fn new(spec: CreateSpec, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let value = spec.value;
         let name = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(spec.placeholder);
@@ -91,11 +89,10 @@ impl NameDialog {
                 cx.stop_propagation();
             }
         }));
-        NameDialog {
+        CreateDialog {
             noun: spec.label,
             title: spec.title.into(),
             icon: spec.icon,
-            primary: spec.primary.into(),
             name,
             picker,
             machine: LOCAL.to_owned(),
@@ -131,7 +128,7 @@ impl NameDialog {
             self.error = Some(format!("A {} needs a name", self.noun));
             return cx.notify();
         }
-        cx.emit(NameDialogEvent::Submit { name, machine: self.picker.is_some().then(|| self.machine.clone()) });
+        cx.emit(CreateDialogEvent::Submit { name, machine: self.picker.is_some().then(|| self.machine.clone()) });
     }
 
     /// Esc closes unless the picker's list is open (it closes first), and Tab moves between the name and the picker.
@@ -153,14 +150,14 @@ impl NameDialog {
             }
         }
         if keystroke.key == "escape" && !keystroke.modifiers.modified() {
-            cx.emit(NameDialogEvent::Cancel);
+            cx.emit(CreateDialogEvent::Cancel);
             return true;
         }
         false
     }
 }
 
-impl Render for NameDialog {
+impl Render for CreateDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
@@ -178,11 +175,11 @@ impl Render for NameDialog {
                 .when_some(self.picker.clone(), |d, picker| d.child(form_field("Machine", false, picker)))
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
-                    Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NameDialogEvent::Cancel))),
-                    Button::new("name-dialog-save", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateDialogEvent::Cancel))),
+                    Button::new("name-dialog-save", "Create", ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
-                    weak.update(cx, |_, cx| cx.emit(NameDialogEvent::Cancel)).ok();
+                    weak.update(cx, |_, cx| cx.emit(CreateDialogEvent::Cancel)).ok();
                 }),
         )
     }

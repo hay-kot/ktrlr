@@ -882,7 +882,7 @@ impl AppWindow {
             ktrlr_shell::clicked::set(bounds);
         }
         let spec = items_menu(&[
-            ("Rename".to_owned(), "square-pen", "workflow.rename", json!({ "workflow": workflow }), false),
+            ("Edit...".to_owned(), "square-pen", "workflow.edit", json!({ "workflow": workflow }), false),
             ("Refresh".to_owned(), "rotate-ccw", "inbox.refresh", json!({ "workflow": workflow }), false),
             ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
         ]);

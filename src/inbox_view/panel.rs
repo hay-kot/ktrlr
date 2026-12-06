@@ -418,11 +418,10 @@ pub type MenuRow = (String, &'static str, &'static str, Value, bool);
 
 /// The right-click and ⋮ menu of an inbox. Move to folder is there only when it has somewhere to go: the machine has a folder, or the inbox sits in one.
 pub fn inbox_menu(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
-    let mut rows: Vec<MenuRow> = vec![("Rename".to_owned(), "square-pen", "inbox.rename", json!({ "inbox": inbox.id }), false)];
+    let mut rows: Vec<MenuRow> = vec![("Edit...".to_owned(), "square-pen", "inbox.edit", json!({ "kind": "inbox", "id": inbox.id }), false)];
     if inbox.folder.is_some() || folders.iter().any(|f| f.machine == inbox.machine) {
         rows.push(("Move to folder...".to_owned(), "folder", "inbox.move", json!({ "inbox": inbox.id }), false));
     }
-    rows.push(("Edit tags...".to_owned(), "tag", "inbox.tags", json!({ "kind": "inbox", "id": inbox.id }), false));
     rows.push(("Delete inbox".to_owned(), "x", "inbox.delete", json!({ "inbox": inbox.id }), true));
     rows
 }
@@ -442,8 +441,7 @@ pub fn folder_choices(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRo
 
 pub fn folder_menu(folder: &FolderEntry) -> Vec<MenuRow> {
     vec![
-        ("Rename".to_owned(), "square-pen", "inbox_folder.rename", json!({ "folder": folder.id }), false),
-        ("Edit tags...".to_owned(), "tag", "inbox.tags", json!({ "kind": "folder", "id": folder.id }), false),
+        ("Edit...".to_owned(), "square-pen", "inbox.edit", json!({ "kind": "folder", "id": folder.id }), false),
         ("Delete folder".to_owned(), "x", "inbox_folder.delete", json!({ "folder": folder.id }), true),
     ]
 }
@@ -612,14 +610,13 @@ mod tests {
     }
 
     #[test]
-    fn an_inbox_menu_has_rename_move_tags_and_delete() {
+    fn an_inbox_menu_has_edit_move_and_delete() {
         let l = listing();
         let review = &l.inboxes[0];
         let rows = super::inbox_menu(review, &l.folders);
-        assert_eq!(commands(&rows), [("Rename", "inbox.rename"), ("Move to folder...", "inbox.move"), ("Edit tags...", "inbox.tags"), ("Delete inbox", "inbox.delete")]);
-        assert_eq!(rows[0].3, serde_json::json!({ "inbox": "local/in-review" }));
-        assert_eq!(rows[2].3, serde_json::json!({ "kind": "inbox", "id": "local/in-review" }), "the tags entry keeps its command");
-        assert!(rows[3].4, "Delete sits under a rule");
+        assert_eq!(commands(&rows), [("Edit...", "inbox.edit"), ("Move to folder...", "inbox.move"), ("Delete inbox", "inbox.delete")]);
+        assert_eq!(rows[0].3, serde_json::json!({ "kind": "inbox", "id": "local/in-review" }), "one Edit entry for the name and the tags");
+        assert!(rows[2].4, "Delete sits under a rule");
     }
 
     #[test]
@@ -644,10 +641,10 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_menu_has_rename_tags_and_delete() {
+    fn a_folder_menu_has_edit_and_delete() {
         let rows = super::folder_menu(&listing().folders[0]);
-        assert_eq!(commands(&rows), [("Rename", "inbox_folder.rename"), ("Edit tags...", "inbox.tags"), ("Delete folder", "inbox_folder.delete")]);
-        assert_eq!(rows[1].3, serde_json::json!({ "kind": "folder", "id": "local/fo-prs" }));
+        assert_eq!(commands(&rows), [("Edit...", "inbox.edit"), ("Delete folder", "inbox_folder.delete")]);
+        assert_eq!(rows[0].3, serde_json::json!({ "kind": "folder", "id": "local/fo-prs" }));
     }
 
     #[test]

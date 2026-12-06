@@ -635,15 +635,6 @@ Make an empty workflow (`workflow.create` of the daemon) on machine (default: th
 | `machine` | no |
 | `title` | no |
 
-## `workflow.rename`
-
-Change a workflow's title (`workflow.rename` of the daemon): the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person's call without title opens a prompt with the current title; an agent's call needs title. A row's menu in the Workflows section does the same. Needs the inbox feature.
-
-| Argument | Required |
-|---|---|
-| `workflow` | yes |
-| `title` | no |
-
 ## `workflow.delete`
 
 Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it delivered stay in their inboxes, and its tabs close. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Workflows section does the same. Needs the inbox feature.
@@ -662,15 +653,6 @@ Make an inbox (`inbox.create` of the daemon) on machine (default: this one; the 
 | `title` | no |
 | `machine` | no |
 | `folder` | no |
-
-## `inbox.rename`
-
-Change an inbox's title (`inbox.update` of the daemon); its id stays, so workflows and tags keep working. inbox is `<machine>/<id>` or a bare `<id>` for this machine. A person's call without title opens a prompt with the current title; an agent's call needs title. Needs the inbox feature.
-
-| Argument | Required |
-|---|---|
-| `inbox` | yes |
-| `title` | no |
 
 ## `inbox.move`
 
@@ -699,15 +681,6 @@ Make an inbox folder (`inbox_folder.create` of the daemon) named name on machine
 |---|---|
 | `name` | no |
 | `machine` | no |
-
-## `inbox_folder.rename`
-
-Change an inbox folder's name (`inbox_folder.update` of the daemon). folder is `<machine>/<id>` or a bare `<id>` for this machine. A person's call without name opens a prompt with the current name; an agent's call needs name. Needs the inbox feature.
-
-| Argument | Required |
-|---|---|
-| `folder` | yes |
-| `name` | no |
 
 ## `inbox_folder.delete`
 
@@ -795,14 +768,22 @@ In an inbox tab, clear the search; with no search, clear the selection. The Esc 
 |---|---|
 | `pane` | no |
 
-## `inbox.tags`
+## `inbox.edit`
 
-Open Edit for an inbox's or a folder's tags (`tag.edit` of the daemon). kind is inbox (id `<machine>/<id>`, the default) or folder (id `<machine>/<id>`, as `inbox.list` shows it). The Inbox panel's right-click menu does the same. Needs the inbox feature.
+Open Edit for an inbox or a folder: its name and its tags in one dialog. The name goes to `inbox.update` or `inbox_folder.update` and the tags to `tag.edit`, on the daemon of the record's machine. kind is inbox (the default) or folder; id is `<machine>/<id>` as `inbox.list` shows it (`local/in-xxxxxxxx`, `local/fo-xxxxxxxx`), or a bare id for this machine. The Edit... entry of the Inbox panel's row menu does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
 | `kind` | no |
+
+## `workflow.edit`
+
+Open Edit for a workflow: its title in one dialog (workflows have no tags yet), saved with `workflow.rename` of the daemon: the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. The Edit... entry of a row's menu in the Workflows section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `workflow` | yes |
 
 ## `inbox.panel`
 
