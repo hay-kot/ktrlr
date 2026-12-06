@@ -52,6 +52,9 @@ export function formatShortcut(keys, mac) {
 }
 
 // The color row: "No color" first, then the palette.
+// How an item notifies: the Notifications settings, or its own say.
+const NOTIFY_MODES = [["default", "Default"], ["always", "Always"], ["mute", "Mute"]];
+
 const swatches = () => [[null, "No color"], ...PALETTE];
 
 export function icon(name, size) {
@@ -74,6 +77,7 @@ export class SidebarMenu {
     this.options = options;
     this.at = 0;
     this.colors = false;
+    this.notifyOpen = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
     if (["sections", "agent", "items", "space"].includes(options.menu)) return;
@@ -142,11 +146,8 @@ export class SidebarMenu {
     // A daemon session or chat edits its name and tags in one dialog; a plain space only has a name.
     return [
       this.sessionState() ? command("Edit...", "square-pen", "session.edit") : command("Rename", "square-pen", "space.rename"),
-      { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
-      { label: "Notify me", icon: "bell", checked: spaces().find(s => s.id === id)?.notify === true, action: () => {
-        closeOverlay(props().overlay);
-        run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
-      } },
+      { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; this.notifyOpen = false; } },
+      { label: "Notify me", icon: "bell", action: () => { this.notifyOpen = !this.notifyOpen; this.colors = false; this.colorAt = -1; } },
       // The tree row says whether it is pinned, since the spaces list has no entry for a stopped session or chat.
       ...(this.sessionState() ? [(this.options.pinned ?? spaces().find(s => s.id === id)?.pinned === true)
         ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
@@ -165,11 +166,16 @@ export class SidebarMenu {
 
   agentItems() {
     const { terminal } = this.options;
-    const on = () => agents().find(a => a.address === terminal)?.notify === true;
-    return [{ label: "Notify me", icon: "bell", checked: on(), action: () => {
-      closeOverlay(props().overlay);
-      run("agent.notify", { terminal, on: !on() });
-    } }];
+    const mode = agents().find(a => a.address === terminal)?.notify ?? "default";
+    return NOTIFY_MODES.map(([value, label]) => ({
+      label: value === "default" ? "Notify by default" : value === "always" ? "Always notify" : "Mute",
+      icon: value === "mute" ? "ban" : "bell",
+      checked: mode === value,
+      action: () => {
+        closeOverlay(props().overlay);
+        run("agent.notify", { terminal, mode: value });
+      },
+    }));
   }
 
   // Stays open, so several sections can be turned on or off in one go.
@@ -201,7 +207,7 @@ export class SidebarMenu {
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
-          if (this.colors) { this.colors = false; this.colorAt = -1; }
+          if (this.colors || this.notifyOpen) { this.colors = false; this.notifyOpen = false; this.colorAt = -1; }
           else closeOverlay(props().overlay);
         } else if (e.key === "up" || e.key === "down") {
           this.colorAt = -1;
@@ -220,6 +226,7 @@ export class SidebarMenu {
       })
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
+        const notify = item.label === "Notify me";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
@@ -232,8 +239,17 @@ export class SidebarMenu {
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
-          .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
+          .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)))
+          .when(notify, el => el.child(icon(`chevron-${this.notifyOpen ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
+        if (notify && this.notifyOpen) {
+          const mode = this.options.notify ?? spaces().find(s => s.id === this.options.space)?.notify ?? "default";
+          return [row, h_flex().h(33).px(6).gap(3).items_center().children(NOTIFY_MODES.map(([value, label]) =>
+            h_flex().id(`notify-${value}`).h(28).px(10).items_center().rounded(5).text_color(mode === value ? t.foreground : t.muted)
+              .cursor_pointer().hover(s => s.bg(t.hover)).when(mode === value, el => el.bg(t.selected))
+              .on_click(() => { run("session.notify", { id: this.options.space, mode: value }); closeOverlay(props().overlay); })
+              .child(label)))];
+        }
         if (!color || !this.colors) return [row];
         return [row, h_flex().h(33).px(6).gap(3).items_center().children(swatches().map(([token, name], j) =>
           h_flex().id(`swatch-${token ?? "none"}`).size(28).items_center().justify_center().rounded(5)

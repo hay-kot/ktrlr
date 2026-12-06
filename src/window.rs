@@ -2905,17 +2905,51 @@ impl AppWindow {
         self.agent = Some(addr.to_owned());
     }
 
-    /// The parent chain's top: the agent a sub-agent belongs to in the agent order.
-    fn session_notifies(&self, id: &str) -> bool {
+    fn session_notify_mode(&self, id: &str) -> crate::sessions::notify::Mode {
         let daemon = crate::daemon::with_sessions(|d| d.items.get(id).map(|item| item["props"].clone()));
-        crate::sessions::notify::session_opted_in(daemon.as_ref(), mods::shared(crate::sessions::notify::SESSION_FLAGS).as_ref(), id)
+        crate::sessions::notify::session_mode(daemon.as_ref(), mods::shared(crate::sessions::notify::SESSION_FLAGS).as_ref(), id)
     }
 
-    /// Opted in by its own flag or by the session it lives in.
-    fn agent_notifies(&self, addr: &str) -> bool {
+    /// The agent's own mode, else the mode of the session it lives in.
+    fn agent_notify_mode(&self, addr: &str, row_session: Option<&str>) -> crate::sessions::notify::Mode {
         let space = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.space_of(&p)).map(|s| s.id.clone());
-        let session = space.is_some_and(|id| self.session_notifies(&id));
-        crate::sessions::notify::agent_opted_in(mods::shared(crate::sessions::notify::AGENT_FLAGS).as_ref(), addr, session)
+        let session = space.as_deref().or(row_session).map_or(Default::default(), |id| self.session_notify_mode(id));
+        crate::sessions::notify::agent_mode(mods::shared(crate::sessions::notify::AGENT_FLAGS).as_ref(), addr, session)
+    }
+
+    /// What the agent's own flag says, as the menu shows it.
+    fn agent_own_notify(&self, addr: &str) -> &'static str {
+        crate::sessions::notify::agent_mode(mods::shared(crate::sessions::notify::AGENT_FLAGS).as_ref(), addr, Default::default()).name()
+    }
+
+    /// What settings and the item's own mode let through for one history row. The daemon keeps the
+    /// row either way: this only decides how the person is told.
+    fn delivery_for(&self, row: &Value, address: Option<&str>, looking: bool) -> crate::sessions::notify::Delivery {
+        use crate::sessions::notify::{self, Kind};
+        let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
+        let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));
+        let item = session.as_deref().and_then(|id| crate::daemon::with_sessions(|d| d.items.get(id).cloned()));
+        let kind = match (&item, &session, address) {
+            _ if machine.is_some() && (session.is_some() || address.is_some()) => Some(Kind::Remote),
+            (Some(item), _, _) if item["kind"] == "chat" => Some(Kind::Chat),
+            (Some(_), _, _) => Some(Kind::Code),
+            (None, Some(_), _) | (None, None, Some(_)) => Some(Kind::Terminal),
+            _ => None,
+        };
+        let mode = match address {
+            Some(addr) => self.agent_notify_mode(addr, session.as_deref()),
+            None => session.as_deref().map_or(Default::default(), |id| self.session_notify_mode(id)),
+        };
+        let mut tags = item.as_ref().map(|i| crate::session_tags::tags_of(&i["tags"])).unwrap_or_default();
+        if let Some(addr) = address {
+            tags.extend(crate::daemon::with_terminal_tags(|t| t.of(addr).to_vec()));
+        }
+        let settings = settings::get();
+        notify::delivery(
+            &settings.notifications,
+            &notify::Row { event: notify::Event::from_row(row["event"].as_str().unwrap_or_default()), needs: row["level"] == "needs", kind, mode, tags: &tags },
+            &notify::Moment { minutes: crate::ui::time::local_minutes(), window_active: self.window_active, looking, sounds: settings.sounds.enabled },
+        )
     }
 
     fn root_agent(&self, addr: &str) -> String {
@@ -3406,7 +3440,7 @@ impl AppWindow {
                 "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(&addr), "title": name,
                 "seq": a.map(|a| a.seq).unwrap_or(0),
                 "since": self.live.get(&addr).and_then(crate::events::agent_since),
-                "notify": self.agent_notifies(&addr),
+                "notify": self.agent_own_notify(&addr),
                 "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, &addr),
                 "focused": false,
             }));
@@ -3485,7 +3519,7 @@ impl AppWindow {
                 json["session"] = json!(is_session);
                 // Whether the shown page tab's filter can list its terminals under Terminals; each pane's `listed` says which it does.
                 json["listed"] = json!(is_session || !p.is_page_space() && filter.shows(crate::sessions::filter::Kind::Terminal) && filter.shows_machine(p.machine.as_deref()));
-                json["notify"] = json!(self.session_notifies(&p.id));
+                json["notify"] = json!(self.session_notify_mode(&p.id).name());
                 json["pinned"] = json!(pins.is_pinned(crate::daemon::PinKind::Session, &p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
                 json["refuses"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["refuses"].clone())).filter(Value::is_array).unwrap_or_else(|| json!([]));
@@ -3548,7 +3582,7 @@ impl AppWindow {
                         "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(addr), "title": title.unwrap_or_default(),
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::events::agent_since),
-                        "notify": self.agent_notifies(addr),
+                        "notify": self.agent_own_notify(addr),
                         "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, addr),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
@@ -3984,17 +4018,16 @@ impl AppWindow {
     /// looking at that agent, whose row is then read at once.
     fn alert(&mut self, addr: &str, alert: model::Alert, row: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let looking = self.window_active && self.visible_addresses().iter().any(|a| a == addr);
-        // Finishing in front of the person is not news; needing them always is.
-        let loud = alert == model::Alert::Blocked || !looking;
-        if loud && settings::get().sounds.enabled {
+        let delivery = self.delivery_for(row, Some(addr), looking);
+        if delivery.sound {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
         }
-        // Away from the app, the Dock is all the person may see of a blocked agent.
-        if alert == model::Alert::Blocked && !self.window_active {
+        if delivery.bounce {
             crate::desktop_notify::attention();
         }
         // Needing the person brings a settled tab back.
-        if loud
+        if !delivery.is_silent()
+            && (alert == model::Alert::Blocked || !looking)
             && let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
         {
@@ -4005,17 +4038,19 @@ impl AppWindow {
             read_notifications(json!({ "ids": [row["id"]] }));
             return;
         }
+        self.unread_terminals.insert(addr.to_owned());
+        if delivery.is_silent() {
+            return;
+        }
         let rec = self.live.get(addr);
         let mut notification = if rec.is_some() { self.agent_notification(addr, alert) } else { row_notification(row, if alert == model::Alert::Blocked { "error" } else { "info" }) };
-        // Away from the app a toast is not seen, so every agent notifies the
-        // desktop; the per-agent and per-session opt-in also covers the app in front.
-        let notify = (!self.window_active || self.agent_notifies(addr)) && crate::sessions::notify::event_wanted(alert, &self.person.notify_on);
-        if notify {
+        if delivery.desktop {
             self.send_desktop(addr, &notification);
         }
         notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
-        self.unread_terminals.insert(addr.to_owned());
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        if delivery.toast {
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        }
     }
 
     /// A row raised by `ktrl notify` or a mod: its own title and body, and a click goes to what it is about.
@@ -4029,17 +4064,20 @@ impl AppWindow {
             (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "space.select", "args": { "id": id } }),
             _ => {}
         }
-        if !self.window_active {
-            if needs {
-                crate::desktop_notify::attention();
-            }
+        let delivery = self.delivery_for(row, address.as_deref(), false);
+        if delivery.bounce {
+            crate::desktop_notify::attention();
+        }
+        if delivery.desktop {
             let key = address.clone().unwrap_or_else(|| format!("notification-{}", row["id"]));
             self.send_desktop(&key, &notification);
         }
         if let Some(addr) = address {
             self.unread_terminals.insert(addr);
         }
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        if delivery.toast {
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        }
     }
 
     /// One desktop notification per key: a later one for the same terminal replaces it.
@@ -4861,14 +4899,19 @@ impl AppWindow {
     }
 
     /// Sets or clears `key` in a shared object of flags.
-    fn set_flag(store: &str, key: &str, on: bool) {
+    /// Stores `value` under `key`, or forgets the key when there is none.
+    fn set_flag(store: &str, key: &str, value: Option<&str>) {
         let mut flags = mods::shared(store).filter(Value::is_object).unwrap_or_else(|| json!({}));
-        if on {
-            flags[key] = json!(true);
+        if let Some(value) = value {
+            flags[key] = json!(value);
         } else if let Some(o) = flags.as_object_mut() {
             o.remove(key);
         }
         mods::set_shared(store.into(), flags);
+    }
+
+    fn notify_mode(a: &Value) -> Option<crate::sessions::notify::Mode> {
+        crate::sessions::notify::Mode::parse(a.get("mode").and_then(Value::as_str)?)
     }
 
     fn answer(&mut self, r: Result<Value, String>) {
@@ -5475,15 +5518,15 @@ impl AppWindow {
             }
             "session.notify" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to notify for") };
-                let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.notify needs on (true or false)") };
+                let Some(mode) = Self::notify_mode(a) else { return self.fail("session.notify needs mode (default, always or mute)") };
                 let daemon = crate::daemon::with_sessions(|d| d.items.contains_key(&id));
                 if daemon {
-                    self.update_session(id, json!({ "props": { crate::sessions::notify::SESSION_PROP: on.then_some(true) } }), window, cx);
+                    self.update_session(id, json!({ "props": { crate::sessions::notify::SESSION_PROP: mode.to_stored() } }), window, cx);
                 } else {
                     if self.model.space(&id).is_none() {
                         return self.fail(format!("no session {id:?}"));
                     }
-                    Self::set_flag(crate::sessions::notify::SESSION_FLAGS, &id, on);
+                    Self::set_flag(crate::sessions::notify::SESSION_FLAGS, &id, mode.to_stored());
                 }
             }
             "session.open" => {
@@ -5658,8 +5701,8 @@ impl AppWindow {
             }
             "agent.notify" => {
                 let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
-                let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("agent.notify needs on (true or false)") };
-                Self::set_flag(crate::sessions::notify::AGENT_FLAGS, &terminal, on);
+                let Some(mode) = Self::notify_mode(a) else { return self.fail("agent.notify needs mode (default, always or mute)") };
+                Self::set_flag(crate::sessions::notify::AGENT_FLAGS, &terminal, mode.to_stored());
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
@@ -12534,11 +12577,11 @@ mod tests {
             assert_eq!(this.sessions_published, super::published_daemon_state(), "a snapshot publishes");
         });
         let before = view.update(cx, |this, _| this.sessions_published);
-        crate::daemon::apply_session_event_for_test(2, json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {crate::sessions::notify::SESSION_PROP: true}, "terminals": []}));
+        crate::daemon::apply_session_event_for_test(2, json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {crate::sessions::notify::SESSION_PROP: "always"}, "terminals": []}));
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(this.sessions_published.0 > before.0, "the daemon's change wakes the window, and it publishes again");
-            assert!(this.session_notifies("s-1"), "what the next menu reads has the new state");
+            assert_eq!(this.session_notify_mode("s-1"), crate::sessions::notify::Mode::Always, "what the next menu reads has the new state");
         });
         crate::daemon::apply_session_event_for_test(2, json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {}, "terminals": []}));
         let unchanged = view.update(cx, |this, _| this.sessions_published);
@@ -12549,6 +12592,69 @@ mod tests {
         crate::daemon::apply_event_for_test(json!({"seq": pins + 1, "machine": "local", "type": "pins", "data": {"pins": [{"machine": "local", "kind": "terminal", "target": "t7", "pinned_at": "2026-12-05T10:00:00Z"}]}}));
         cx.run_until_parked();
         assert_eq!(view.update(cx, |this, _| this.sessions_published.1), pins + 1, "a pin publishes again too");
+    }
+
+    #[test]
+    fn notification_settings_and_item_modes_change_delivery_live() {
+        in_own_process("notification_delivery_live");
+    }
+
+    /// settings.json `notifications` and a session's or agent's mode decide what a history row does
+    /// as soon as the file changes, with no restart; the row itself is untouched.
+    #[gpui::test]
+    fn notification_delivery_live(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::notify::Delivery;
+        use serde_json::json;
+        if !running_alone("notification_delivery_live") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "chat", "kind": "chat", "state": "active", "path": "/d/c", "props": {}, "tags": ["noisy"], "terminals": []}),
+        ]);
+        let row = |event: &str, level: &str, machine: &str| json!({"id": 1, "machine": machine, "kind": "agent", "level": level, "event": event, "session": "s-1", "terminal": "t1", "read_at": null});
+        let write = |text: &str| std::fs::write(crate::settings::path(), text).unwrap();
+        let delivery = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, row: &serde_json::Value| {
+            view.update_in(cx, |this, window, cx| {
+                this.reload_config(window, cx);
+                this.window_active = false;
+                this.delivery_for(row, Some("t1"), false)
+            })
+        };
+        let needs = row("needs_you", "needs", "local");
+        let everything = Delivery { sound: true, toast: true, desktop: true, bounce: true };
+        write("{}");
+        assert_eq!(delivery(&view, cx, &needs), Delivery { sound: crate::settings::get().sounds.enabled, ..everything });
+
+        write(r#"{"notifications":{"desktop":"never"}}"#);
+        assert!(!delivery(&view, cx, &needs).desktop, "desktop never");
+        write(r#"{"notifications":{"do_not_disturb":true}}"#);
+        assert_eq!(delivery(&view, cx, &needs), Delivery { toast: true, ..Delivery::default() }, "do not disturb leaves a toast");
+        write(r#"{"notifications":{"events":["finished"]}}"#);
+        assert!(delivery(&view, cx, &needs).is_silent(), "needs_you is no longer wanted");
+        assert!(!delivery(&view, cx, &row("finished", "info", "local")).is_silent());
+        write(r#"{"notifications":{"kinds":["code"]}}"#);
+        assert!(delivery(&view, cx, &needs).is_silent(), "a chat is not a wanted kind");
+        write(r#"{"notifications":{"kinds":["chat"]}}"#);
+        assert!(!delivery(&view, cx, &needs).is_silent());
+        assert!(delivery(&view, cx, &row("needs_you", "needs", "box")).is_silent(), "another machine is its own kind");
+        write(r#"{"notifications":{"mute_tags":["Noisy"]}}"#);
+        assert!(delivery(&view, cx, &needs).is_silent(), "the session's tag is muted");
+        write("{}");
+        assert!(!delivery(&view, cx, &needs).is_silent());
+
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "mute" }), false, window, cx);
+            assert_eq!(this.agent_own_notify("t1"), "mute");
+            assert!(this.delivery_for(&needs, Some("t1"), false).is_silent(), "a muted agent delivers nothing");
+            assert!(this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "loud" }), false, window, cx)["error"].is_string(), "an unknown mode is refused");
+            this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "default" }), false, window, cx);
+            assert_eq!(this.agent_own_notify("t1"), "default");
+            assert!(!this.delivery_for(&needs, Some("t1"), false).is_silent());
+            for args in [json!({ "id": "s-1" }), json!({ "id": "s-1", "mode": "on" }), json!({ "id": "s-1", "on": true })] {
+                assert!(this.run_as("session.notify", args, false, window, cx)["error"].is_string(), "session.notify needs a known mode");
+            }
+        });
     }
 
     #[test]

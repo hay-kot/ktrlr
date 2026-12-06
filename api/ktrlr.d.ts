@@ -257,8 +257,8 @@ export interface SpaceInfo {
   tabs: TabInfo[];
   /** The session's mark color (`session.color`): a theme token such as "ansi6", or "#rrggbb". */
   color: string | null;
-  /** OS notifications are on for the session (`session.notify`). */
-  notify: boolean;
+  /** How the session notifies: "default", "always" or "mute" (`session.notify`). */
+  notify: "default" | "always" | "mute";
   /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
   pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
@@ -345,8 +345,8 @@ export interface AgentInfo {
   seq: number;
   /** Pinned with `pin.add {terminal}`. The daemon keeps pins, by machine, for every client of it. */
   pinned: boolean;
-  /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
-  notify: boolean;
+  /** How this agent notifies by its own flag: "default" (its session's mode), "always" or "mute" (`agent.notify`). */
+  notify: "default" | "always" | "mute";
   focused: boolean;
 }
 

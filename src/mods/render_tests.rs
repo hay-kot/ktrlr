@@ -1739,6 +1739,43 @@ fn option_key_settings_are_only_shown_on_macos(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_alerts_lists_the_notification_choices(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for platform in ["linux", "macos"] {
+        let mut p = props();
+        p["section"] = json!("alerts");
+        let mut values = fixture(true, p, updates("current", "current"));
+        values.insert("window".into(), json!({"platform":platform}));
+        let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.loaded = true;")).unwrap();
+        assert!(tree.contains("Notifications") && tree.contains("Sounds"), "{platform}: {tree}");
+        for id in ["st-n-desktop", "st-n-event-needs_you", "st-n-event-finished", "st-n-event-stopped", "st-n-kind-code", "st-n-kind-chat", "st-n-kind-terminal", "st-n-kind-remote", "st-n-dnd", "st-n-quiet", "st-n-tags"] {
+            assert!(tree.contains(id), "{platform}: {id} missing: {tree}");
+        }
+        assert_eq!(tree.contains("st-n-bounce"), platform == "macos", "the Dock only bounces on macOS: {platform}");
+    }
+}
+
+#[gpui::test]
+fn settings_alerts_reads_the_saved_notifications_and_an_old_notify_on(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let checks = |cx: &mut TestAppContext, text: &str| {
+        let mut p = props();
+        p["section"] = json!("alerts");
+        let values = fixture(true, p, updates("current", "current"));
+        let setup = format!("this.person = {text}; this.loaded = true;");
+        let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(&setup)).unwrap();
+        // The Setup entry in the section list draws a check of its own.
+        tree.matches("check.svg").count() - 1
+    };
+    let all_kinds = 4;
+    assert_eq!(checks(cx, "{}"), 3 + all_kinds, "every event and kind by default");
+    assert_eq!(checks(cx, r#"{"notify_on":["blocked"]}"#), 1 + all_kinds, "an old notify_on stands in for events");
+    assert_eq!(checks(cx, r#"{"notify_on":["blocked"],"notifications":{"events":["finished","stopped"],"kinds":["chat"]}}"#), 2 + 1, "events and kinds as saved");
+}
+
+#[gpui::test]
 fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let start = Instant::now();

@@ -856,12 +856,12 @@ The main ones:
   for the automatic one, and its tags; a pane's right-click Edit... opens it),
   `task.edit {id}` (Edit for a task: its title and tags in one `task.update`; the task
   menu's Edit... opens it),
-  `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications while
-  Ktrlr is in front, off by default; with Ktrlr in the back every agent notifies: turn
-  them on for a session, so all its top-level agents notify, or for
-  one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
-  `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
-  setting picks the events),
+  `session.notify {id?, mode}` and `agent.notify {terminal, mode}` (how one session or
+  agent notifies: `default` follows the `notifications` setting, `always` also sends a
+  desktop notification while Ktrlr is in front, `mute` delivers nothing; the history keeps
+  the rows. An agent's own mode wins over its session's. A daemon session keeps the mode
+  in its props as `ktrlr.notify`; `spaces()[i].notify` and `agents()[i].notify` give it, and
+  "Notify me" in the right-click menu sets it),
   `session.open {id?, terminal?}` (start one terminal in a daemon session: `agent`, the default, `shell`, or a name it was created with; a stopped session becomes active),
   `session.tasks {id?}` (show the session's own Tasks pane inside it: the tab that
   has one, else a new tab, filtered to the session's repository; Runs is global only,
@@ -1169,17 +1169,26 @@ What's about the user, never a look:
   goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
   including the Play buttons in Settings > Alerts.
-- `notify_on`: `["blocked", "done"]` (the default; either one, or `[]`). Which
-  events send an OS notification: an agent needs the person, or finished (or
-  stopped mid-work) while they weren't looking at it. With Ktrlr in the back
-  every agent notifies; in front only a session or agent opted in with
-  `session.notify` / `agent.notify` (or "Notify me" in its right-click menu)
-  does. One notification per agent: a repeat replaces it, and it goes away
-  once the agent is seen. A blocked agent also bounces the Dock once while
-  Ktrlr is in the back. Toasts wait while Ktrlr is in the back and get their
-  full time when it comes to the front. Linux needs `notify-send` (its
-  notifications are not replaced or taken back); Windows doesn't notify yet.
-  The macOS app must run from its bundle.
+- `notifications`: how the rows of the daemon's notification history reach the person.
+  The history keeps every row; these keys only stop delivery. Changes apply live.
+  `desktop`: `"background"` (the default: an OS notification only while Ktrlr is not
+  the active window, or for an item set to `always`), `"always"` (whenever the person is
+  not looking at the item) or `"never"`. `dock_bounce`: `true` (the default); the Dock
+  bounces once for a row that needs the person while Ktrlr is in the back.
+  `events`: `["needs_you", "finished", "stopped"]` (the default, any of them; a row
+  raised by a mod or `ktrl notify` is not filtered by it). `kinds`: `["code", "chat",
+  "terminal", "remote"]` (the default): which items notify (code sessions, chats, plain
+  terminals, items on another machine). `do_not_disturb`: `false`; when on, a toast is
+  all that is delivered. `quiet_hours`: `null` (the default) or `{"from": "22:00",
+  "to": "08:00"}` on this computer's clock (it may cross midnight): the same as do not
+  disturb inside it. `mute_tags`: `[]`; an item with any of these tags (any case)
+  notifies nobody. A session or agent set to `mute` delivers nothing whatever these say.
+  One notification per agent: a repeat replaces it, and it goes away once the agent is
+  seen. Toasts wait while Ktrlr is in the back and get their full time when it comes to
+  the front. Linux needs `notify-send` (its notifications are not replaced or taken
+  back); Windows doesn't notify yet. The macOS app must run from its bundle. An old
+  `notify_on` (`"blocked"`, `"done"`) is read as `notifications.events` while that is
+  missing; Settings > Alerts removes it when it saves.
 - `session_age_days`: `7` (the default). A session in the Code tree shows a
   small `Nd` badge once it is at least this many whole days old, counted from
   when it was created; `0` shows no badges. Changes apply live.

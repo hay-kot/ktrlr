@@ -738,6 +738,7 @@ impl AppWindow {
         match node {
             NodeId::Session(id) => {
                 let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, id));
+                let notify = self.session_notify_mode(id).name();
                 let (state, run, offline, chat, refuses) = crate::daemon::with_sessions(|d| {
                     let item = d.items.get(id);
                     (
@@ -748,7 +749,7 @@ impl AppWindow {
                         item.map_or_else(|| json!([]), |s| s["refuses"].clone()),
                     )
                 });
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "refuses": refuses } }))
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => Some(items_menu(&[

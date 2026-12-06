@@ -539,8 +539,7 @@ pub struct Person {
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
     pub zoom: f32,
     pub sounds: Sounds,
-    /// Which events send an OS notification to an opted-in session or agent: "blocked", "done".
-    pub notify_on: Vec<String>,
+    pub notifications: crate::sessions::notify::Notifications,
     /// Whole days since a session was created before its Code row shows an age badge; 0 shows none.
     pub session_age_days: u32,
     /// The herdr-core to use, when it isn't where Ktrlr looks (core_bin.rs).
@@ -687,7 +686,7 @@ impl Default for Person {
         Person {
             zoom: 1.0,
             sounds: Sounds::default(),
-            notify_on: vec!["blocked".into(), "done".into()],
+            notifications: Default::default(),
             session_age_days: SESSION_AGE_DAYS,
             core: None,
             wsl: None,
@@ -765,6 +764,7 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
     pub sounds: Sounds,
+    pub notifications: crate::sessions::notify::Notifications,
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -816,6 +816,7 @@ impl Default for Settings {
             option_as_alt: OptionAsAlt::Auto,
             wsl: crate::wsl::active().map(str::to_owned),
             sounds: Sounds::default(),
+            notifications: Default::default(),
         }
     }
 }
@@ -858,6 +859,7 @@ impl Settings {
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             sounds: person.sounds.clone(),
+            notifications: person.notifications.clone(),
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
@@ -1038,6 +1040,10 @@ fn normalize_wsl(wsl: Option<String>) -> Option<String> {
 fn parse_person(text: &str) -> Result<Person, String> {
     let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
     person.wsl = normalize_wsl(person.wsl);
+    migrate_notify_on(&mut person, text);
+    if let Some(problem) = person.notifications.quiet_hours.as_ref().and_then(|q| q.problem()) {
+        return Err(problem);
+    }
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -1048,6 +1054,18 @@ fn parse_person(text: &str) -> Result<Person, String> {
         return Err(problem);
     }
     Ok(person)
+}
+
+/// A settings.json written before `notifications` has `notify_on` ("blocked", "done") and no
+/// `notifications.events`: carry its choice over, so the person's muted events stay muted.
+fn migrate_notify_on(person: &mut Person, text: &str) {
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    if raw.pointer("/notifications/events").is_some() {
+        return;
+    }
+    if let Some(old) = raw.get("notify_on").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()) {
+        person.notifications.events = crate::sessions::notify::events_from_notify_on(&old);
+    }
 }
 
 /// The value of settings.json's own `telemetry`, read even when the file has
@@ -1430,6 +1448,33 @@ mod tests {
         for broken in ["{", "null", "[]", r#"{"zoom":"big"}"#] {
             assert!(person_text(&person, broken).is_err());
         }
+    }
+
+    #[test]
+    fn notifications_default_to_everything_in_the_back() {
+        use crate::sessions::notify::{Desktop, Event, Kind};
+        let n = super::parse_person("{}").unwrap().notifications;
+        assert_eq!(n.desktop, Desktop::Background);
+        assert!(n.dock_bounce && !n.do_not_disturb && n.quiet_hours.is_none() && n.mute_tags.is_empty());
+        assert_eq!(n.events, [Event::NeedsYou, Event::Finished, Event::Stopped]);
+        assert_eq!(n.kinds, [Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote]);
+        let set = super::parse_person(r#"{"notifications":{"desktop":"never","quiet_hours":{"from":"22:00","to":"08:00"},"mute_tags":["x"]}}"#).unwrap().notifications;
+        assert_eq!((set.desktop, set.mute_tags.as_slice()), (Desktop::Never, ["x".to_owned()].as_slice()));
+        assert!(super::parse_person(r#"{"notifications":{"desktop":"sometimes"}}"#).is_err());
+        assert!(super::parse_person(r#"{"notifications":{"events":["raised"]}}"#).is_err());
+        assert!(super::parse_person(r#"{"notifications":{"quiet_hours":{"from":"25:00","to":"08:00"}}}"#).unwrap_err().contains("quiet_hours.from"));
+    }
+
+    #[test]
+    fn an_old_notify_on_carries_over_until_events_is_set() {
+        use crate::sessions::notify::Event;
+        let events = |text: &str| super::parse_person(text).unwrap().notifications.events;
+        assert_eq!(events(r#"{"notify_on":["blocked"]}"#), [Event::NeedsYou]);
+        assert_eq!(events(r#"{"notify_on":["done"]}"#), [Event::Finished, Event::Stopped]);
+        assert_eq!(events(r#"{"notify_on":[]}"#), []);
+        assert_eq!(events(r#"{"notify_on":["blocked","done"]}"#), [Event::NeedsYou, Event::Finished, Event::Stopped]);
+        assert_eq!(events(r#"{"notify_on":["blocked"],"notifications":{"events":["finished"]}}"#), [Event::Finished], "events wins once it exists");
+        assert_eq!(events(r#"{"notifications":{"desktop":"always"}}"#), [Event::NeedsYou, Event::Finished, Event::Stopped]);
     }
 
     #[test]

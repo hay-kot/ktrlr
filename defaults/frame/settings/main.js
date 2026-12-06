@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, TagInput } from "ktrlr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -34,6 +34,47 @@ const LINK_LABELS = {
   not_installed: "ktrl not installed",
 };
 
+const NOTIFY_DESKTOP = [
+  { value: "background", label: "In the back" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
+
+const NOTIFY_EVENTS = [
+  ["needs_you", "Needs you"],
+  ["finished", "Finished"],
+  ["stopped", "Stopped"],
+];
+
+const NOTIFY_KINDS = [
+  ["code", "Code sessions"],
+  ["chat", "Chats"],
+  ["terminal", "Terminals"],
+  ["remote", "Other machines"],
+];
+
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DEFAULT_QUIET = { from: "22:00", to: "08:00" };
+
+// What settings.json's `notifications` means with its defaults filled in. An
+// old `notify_on` stands in for `events` until the first save here.
+function notificationsOf(person) {
+  const saved = person.notifications ?? {};
+  const old = Array.isArray(person.notify_on)
+    ? [...(person.notify_on.includes("blocked") ? ["needs_you"] : []), ...(person.notify_on.includes("done") ? ["finished", "stopped"] : [])]
+    : null;
+  return {
+    desktop: "background",
+    dock_bounce: true,
+    events: old ?? NOTIFY_EVENTS.map(([v]) => v),
+    kinds: NOTIFY_KINDS.map(([v]) => v),
+    do_not_disturb: false,
+    quiet_hours: null,
+    mute_tags: [],
+    ...saved,
+  };
+}
+
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -60,7 +101,15 @@ export default class Settings extends View {
       const edit = this.machineEdit;
       if (edit?.action === "rename") this.machineAction(edit.machine, "rename", cx, edit.name);
     });
+    this.quietFrom = InputState.new({ placeholder: "22:00", value: DEFAULT_QUIET.from });
+    this.quietTo = InputState.new({ placeholder: "08:00", value: DEFAULT_QUIET.to });
+    for (const field of [this.quietFrom, this.quietTo]) {
+      field.on("change", (_e, cx) => this.quietHoursTyped(cx));
+      field.on("focus", (_e, cx) => { this.quietFocused = field; cx.notify(); });
+      field.on("blur", (_e, cx) => { if (this.quietFocused === field) this.quietFocused = null; cx.notify(); });
+    }
     this.person = {};
+    this.loaded = false;
     this.raw = null;
     this.showData = false;
     this.wslLoading = false;
@@ -117,10 +166,16 @@ export default class Settings extends View {
       const person = this.raw ? JSON.parse(this.raw) : {};
       this.broken = !person || typeof person !== "object" || Array.isArray(person);
       this.person = this.broken ? {} : person;
+      const quiet = this.person.notifications?.quiet_hours;
+      if (quiet && !this.quietFocused) {
+        if (this.quietFrom.value() !== quiet.from) this.quietFrom.set_value(quiet.from);
+        if (this.quietTo.value() !== quiet.to) this.quietTo.set_value(quiet.to);
+      }
     } catch {
       this.person = {};
       this.broken = true;
     }
+    this.loaded = true;
   }
 
   // Changes settings.json the way an agent would: read, change, write back
@@ -1018,11 +1073,83 @@ export default class Settings extends View {
 
   // Alerts ---------------------------------------------------------------
 
-  alerts(t) {
+  // Changes `notifications` and nothing else in it; drops the old `notify_on`
+  // the first save carries over.
+  setNotifications(patch, cx) {
+    this.change((p) => {
+      p.notifications = { ...notificationsOf(p), ...patch };
+      delete p.notify_on;
+    }, cx);
+  }
+
+  quietHoursTyped(cx) {
+    const quiet = notificationsOf(this.person).quiet_hours;
+    const [from, to] = [this.quietFrom.value(), this.quietTo.value()];
+    if (!quiet || !CLOCK.test(from) || !CLOCK.test(to) || (quiet.from === from && quiet.to === to)) return;
+    this.setNotifications({ quiet_hours: { from, to } }, cx);
+  }
+
+  // A row of boxes, each a yes or no on its own.
+  checks(t, id, choices, selected, toggle) {
+    return h_flex().max_w(360).flex_wrap().gap(14).children(
+      choices.map(([value, label]) => {
+        const on = selected.includes(value);
+        return h_flex().id(`${id}-${value}`).gap(7).items_center().cursor_pointer().on_click((_e, cx) => toggle(value, !on, cx))
+          .child(div().w(16).h(16).rounded(4).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
+            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.accent_foreground))))
+          .child(div().text_size(13).text_color(t.foreground).child(label));
+      }),
+    );
+  }
+
+  clockField(t, state, faded) {
+    return Input.new(state).w(64).h(28).px(8).rounded(7).border_1().border_color(this.quietFocused === state ? t.accent : t.input).bg(t.background)
+      .text_size(13).text_color(t.foreground).when(faded, (el) => el.opacity(0.4));
+  }
+
+  notifications(t, cx) {
+    const n = notificationsOf(this.person);
+    const set = (patch) => (_e, cx) => this.setNotifications(patch, cx);
+    const list = (key) => (value, on, cx) => {
+      const have = n[key].filter((v) => v !== value);
+      this.setNotifications({ [key]: on ? [...have, value] : have }, cx);
+    };
+    // TagInput keeps its own state and reports every change in shared state; save what it says once.
+    const typed = shared("settings.mute_tags");
+    if (this.loaded && Array.isArray(typed) && JSON.stringify(typed) !== JSON.stringify(n.mute_tags) && JSON.stringify(typed) !== this.savedTags) {
+      this.savedTags = JSON.stringify(typed);
+      this.setNotifications({ mute_tags: typed }, cx);
+    }
+    const quiet = n.quiet_hours;
+    const rows = [
+      this.row(t, "Desktop notifications", "An OS notification when you're not looking at the agent. \"In the back\" waits until Ktrlr is not the active window, unless the session or agent is set to Always.",
+        this.layoutOptionPicker(t, "st-n-desktop", NOTIFY_DESKTOP, n.desktop, (value, cx) => this.setNotifications({ desktop: value }, cx), {})),
+      ...(window()?.platform === "macos"
+        ? [this.row(t, "Bounce the Dock", "Once, when an agent needs you and Ktrlr is in the back.", this.toggle(t, "st-n-bounce", n.dock_bounce, set({ dock_bounce: !n.dock_bounce })))]
+        : []),
+      this.row(t, "Events", "Which events tell you. Anything raised by a mod or ktrl notify always does.", this.checks(t, "st-n-event", NOTIFY_EVENTS, n.events, list("events"))),
+      this.row(t, "Kinds", "Where they come from.", this.checks(t, "st-n-kind", NOTIFY_KINDS, n.kinds, list("kinds"))),
+      this.row(t, "Do not disturb", "Only a toast, no sound, desktop notification or Dock bounce.", this.toggle(t, "st-n-dnd", n.do_not_disturb, set({ do_not_disturb: !n.do_not_disturb }))),
+      this.row(t, "Quiet hours", "The same as Do not disturb between these times on this computer.",
+        h_flex().gap(8).items_center()
+          .child(this.clockField(t, this.quietFrom, !quiet))
+          .child(div().text_size(12).text_color(t.muted).opacity(quiet ? 1 : 0.4).child("to"))
+          .child(this.clockField(t, this.quietTo, !quiet))
+          .child(this.toggle(t, "st-n-quiet", Boolean(quiet), (_e, cx) => {
+            const [from, to] = [this.quietFrom.value(), this.quietTo.value()];
+            this.setNotifications({ quiet_hours: quiet ? null : { from: CLOCK.test(from) ? from : DEFAULT_QUIET.from, to: CLOCK.test(to) ? to : DEFAULT_QUIET.to } }, cx);
+          }))),
+      this.row(t, "Muted tags", "Sessions, chats and terminals with one of these tags never notify.",
+        div().w(260).when(this.loaded, (el) => el.child(TagInput.new("st-n-tags", { tags: n.mute_tags, placeholder: "Add a tag", shared: "settings.mute_tags" })))),
+    ];
+    return this.group(t, "Notifications", rows, "Every notification stays in the history whatever you pick here. Mute one session or agent from its right-click menu.");
+  }
+
+  alerts(t, cx) {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
     const file = (f) => (f ? f.split(/[\\/]/).pop() : "Ktrlr's sound");
-    return this.group(t, "Sounds", [
+    return v_flex().w_full().gap(26).child(this.notifications(t, cx)).child(this.group(t, "Sounds", [
       this.row(
           t,
           "Play sounds",
@@ -1031,7 +1158,7 @@ export default class Settings extends View {
       ),
       this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
       this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
-    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.");
+    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."));
   }
 
   // Updates --------------------------------------------------------------
@@ -1291,7 +1418,7 @@ export default class Settings extends View {
                       : this.section === "machines"
                         ? this.machines(t)
                       : this.section === "alerts"
-                        ? this.alerts(t)
+                        ? this.alerts(t, cx)
                         : this.section === "privacy"
                           ? this.privacy(t)
                           : this.updates(t),

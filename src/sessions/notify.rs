@@ -1,38 +1,260 @@
-//! Who asked for desktop notifications, and for which events. Pure, so the
-//! window only gathers the stored flags.
+//! How a notification reaches the person: which of sound, toast, desktop and
+//! Dock bounce fire for one history row. Pure, so the window only gathers the
+//! facts (the row, the item it came from, the clock, where the person is).
+//! The row stays in the daemon's history whatever this says; muting only stops delivery.
 
-use crate::model::Alert;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Where a daemon session keeps its flag: a client prop, so it follows the
+/// Where a daemon session keeps its mode: a client prop, so it follows the
 /// session to every machine.
 pub const SESSION_PROP: &str = "ktrlr.notify";
 
-/// Shared state for a plain space (no daemon session): space id -> true.
+/// Shared state for a plain space (no daemon session): space id -> mode.
 pub const SESSION_FLAGS: &str = "session.notify";
 
-/// Shared state for one agent: terminal address -> true.
+/// Shared state for one agent: terminal address -> mode.
 pub const AGENT_FLAGS: &str = "agent.notify";
 
-/// A daemon session answers from its props alone; a plain space from the shared flags.
-pub fn session_opted_in(daemon_props: Option<&Value>, shared_flags: Option<&Value>, id: &str) -> bool {
-    match daemon_props {
-        Some(props) => props[SESSION_PROP] == true,
-        None => shared_flags.is_some_and(|f| f[id] == true),
+/// What one session or agent asks for, on top of the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Default,
+    /// Desktop notifications even while the app is in front (but not while looking at the item).
+    Always,
+    /// Nothing is delivered for it.
+    Mute,
+}
+
+impl Mode {
+    pub fn parse(name: &str) -> Option<Mode> {
+        match name {
+            "default" => Some(Mode::Default),
+            "always" => Some(Mode::Always),
+            "mute" => Some(Mode::Mute),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Default => "default",
+            Mode::Always => "always",
+            Mode::Mute => "mute",
+        }
+    }
+
+    /// A stored flag. `true` is what the on/off flag wrote before modes existed; it meant "always".
+    pub fn from_stored(value: &Value) -> Mode {
+        match value {
+            Value::Bool(true) => Mode::Always,
+            Value::String(name) => Mode::parse(name).unwrap_or_default(),
+            _ => Mode::Default,
+        }
+    }
+
+    /// What is stored: nothing for the default.
+    pub fn to_stored(self) -> Option<&'static str> {
+        (self != Mode::Default).then(|| self.name())
     }
 }
 
-pub fn agent_opted_in(agent_flags: Option<&Value>, address: &str, session_opted_in: bool) -> bool {
-    session_opted_in || agent_flags.is_some_and(|f| f[address] == true)
+/// A daemon session answers from its props alone; a plain space from the shared flags.
+pub fn session_mode(daemon_props: Option<&Value>, shared_flags: Option<&Value>, id: &str) -> Mode {
+    match daemon_props {
+        Some(props) => Mode::from_stored(&props[SESSION_PROP]),
+        None => shared_flags.map_or(Mode::Default, |f| Mode::from_stored(&f[id])),
+    }
 }
 
-/// `notify_on` names the events ("blocked", "done"); unknown names match nothing.
-pub fn event_wanted(alert: Alert, notify_on: &[String]) -> bool {
-    let name = match alert {
-        Alert::Blocked => "blocked",
-        Alert::Done | Alert::Exited => "done",
-    };
-    notify_on.iter().any(|n| n == name)
+/// An agent's own mode wins over its session's; the default defers to the session.
+pub fn agent_mode(agent_flags: Option<&Value>, address: &str, session: Mode) -> Mode {
+    match agent_flags.map_or(Mode::Default, |f| Mode::from_stored(&f[address])) {
+        Mode::Default => session,
+        own => own,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Desktop {
+    /// While the app is not the active window, or for an item set to Always.
+    Background,
+    /// Whenever the person is not looking at the item.
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    NeedsYou,
+    Finished,
+    Stopped,
+    /// Raised by a mod or `ktrl notify`: the `events` setting always allows it.
+    #[serde(skip)]
+    Raised,
+}
+
+impl Event {
+    /// From the history row's `event`.
+    pub fn from_row(name: &str) -> Event {
+        match name {
+            "needs_you" => Event::NeedsYou,
+            "finished" => Event::Finished,
+            "stopped" => Event::Stopped,
+            _ => Event::Raised,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Code,
+    Chat,
+    Terminal,
+    Remote,
+}
+
+/// `from` and `to` as `HH:MM` on this computer's clock. A range may cross midnight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietHours {
+    pub from: String,
+    pub to: String,
+}
+
+impl QuietHours {
+    pub fn problem(&self) -> Option<String> {
+        [("from", &self.from), ("to", &self.to)]
+            .into_iter()
+            .find(|(_, time)| minutes_of(time).is_none())
+            .map(|(key, time)| format!("notifications.quiet_hours.{key} {time:?} is not HH:MM"))
+    }
+
+    fn contains(&self, now: u32) -> bool {
+        let (Some(from), Some(to)) = (minutes_of(&self.from), minutes_of(&self.to)) else { return false };
+        match from.cmp(&to) {
+            std::cmp::Ordering::Equal => false,
+            std::cmp::Ordering::Less => (from..to).contains(&now),
+            std::cmp::Ordering::Greater => now >= from || now < to,
+        }
+    }
+}
+
+fn minutes_of(time: &str) -> Option<u32> {
+    let bytes = time.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' || ![0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit()) {
+        return None;
+    }
+    let (h, m) = (time[..2].parse::<u32>().ok()?, time[3..].parse::<u32>().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// settings.json `notifications`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Notifications {
+    pub desktop: Desktop,
+    pub dock_bounce: bool,
+    pub events: Vec<Event>,
+    pub kinds: Vec<Kind>,
+    pub do_not_disturb: bool,
+    pub quiet_hours: Option<QuietHours>,
+    pub mute_tags: Vec<String>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications {
+            desktop: Desktop::Background,
+            dock_bounce: true,
+            events: vec![Event::NeedsYou, Event::Finished, Event::Stopped],
+            kinds: vec![Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote],
+            do_not_disturb: false,
+            quiet_hours: None,
+            mute_tags: Vec::new(),
+        }
+    }
+}
+
+/// The events an old `notify_on` list ("blocked", "done") asked for.
+pub fn events_from_notify_on(names: &[String]) -> Vec<Event> {
+    let mut events = Vec::new();
+    if names.iter().any(|n| n == "blocked") {
+        events.push(Event::NeedsYou);
+    }
+    if names.iter().any(|n| n == "done") {
+        events.extend([Event::Finished, Event::Stopped]);
+    }
+    events
+}
+
+/// A history row and the item it is about.
+pub struct Row<'a> {
+    pub event: Event,
+    /// The row's level is `needs`.
+    pub needs: bool,
+    /// None when the row names nothing the kind filter knows (a mod's note with no target).
+    pub kind: Option<Kind>,
+    pub mode: Mode,
+    pub tags: &'a [String],
+}
+
+/// Where the person is, and what the clock says.
+pub struct Moment {
+    /// Minutes since local midnight.
+    pub minutes: u32,
+    pub window_active: bool,
+    /// The item is on screen in the active window.
+    pub looking: bool,
+    /// settings.json `sounds.enabled`.
+    pub sounds: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Delivery {
+    pub sound: bool,
+    pub toast: bool,
+    pub desktop: bool,
+    pub bounce: bool,
+}
+
+impl Delivery {
+    pub fn is_silent(&self) -> bool {
+        *self == Delivery::default()
+    }
+}
+
+pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
+    let wanted = row.mode != Mode::Mute
+        && (row.event == Event::Raised || n.events.contains(&row.event))
+        && row.kind.is_none_or(|k| n.kinds.contains(&k))
+        && !row.tags.iter().any(|t| n.mute_tags.iter().any(|m| m.eq_ignore_ascii_case(t)));
+    if !wanted {
+        return Delivery::default();
+    }
+    let toast = !at.looking;
+    let quiet = n.do_not_disturb || n.quiet_hours.as_ref().is_some_and(|q| q.contains(at.minutes));
+    if quiet {
+        return Delivery { toast, ..Delivery::default() };
+    }
+    let desktop = !at.looking
+        && match n.desktop {
+            Desktop::Never => false,
+            Desktop::Background => !at.window_active || row.mode == Mode::Always,
+            Desktop::Always => true,
+        };
+    Delivery {
+        // Finishing in front of the person is not news; needing them always is.
+        sound: at.sounds && row.event != Event::Raised && (row.event == Event::NeedsYou || !at.looking),
+        toast,
+        desktop,
+        // Away from the app the Dock may be all the person sees of a row that needs them.
+        bounce: n.dock_bounce && row.needs && !at.window_active,
+    }
 }
 
 #[cfg(test)]
@@ -40,44 +262,195 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn an_agent_is_opted_in_by_its_own_flag() {
-        let flags = json!({ "t1": true, "t2": false });
-        assert!(agent_opted_in(Some(&flags), "t1", false));
-        assert!(!agent_opted_in(Some(&flags), "t2", false));
-        assert!(!agent_opted_in(Some(&flags), "t3", false));
-        assert!(!agent_opted_in(None, "t1", false));
+    const NOON: u32 = 12 * 60;
+
+    fn row(event: Event) -> Row<'static> {
+        Row { event, needs: event == Event::NeedsYou, kind: Some(Kind::Code), mode: Mode::Default, tags: &[] }
+    }
+
+    fn away() -> Moment {
+        Moment { minutes: NOON, window_active: false, looking: false, sounds: true }
+    }
+
+    fn front() -> Moment {
+        Moment { window_active: true, ..away() }
+    }
+
+    fn all() -> Delivery {
+        Delivery { sound: true, toast: true, desktop: true, bounce: true }
     }
 
     #[test]
-    fn a_session_flag_covers_its_agents() {
-        assert!(agent_opted_in(None, "t1", true));
+    fn a_stored_true_means_always() {
+        assert_eq!(Mode::from_stored(&json!(true)), Mode::Always);
+        assert_eq!(Mode::from_stored(&json!("always")), Mode::Always);
+        assert_eq!(Mode::from_stored(&json!("mute")), Mode::Mute);
+        assert_eq!(Mode::from_stored(&json!(false)), Mode::Default);
+        assert_eq!(Mode::from_stored(&json!("bogus")), Mode::Default);
+        assert_eq!(Mode::from_stored(&Value::Null), Mode::Default);
+        assert_eq!(Mode::Default.to_stored(), None);
+        assert_eq!(Mode::Mute.to_stored(), Some("mute"));
     }
 
     #[test]
     fn a_daemon_session_answers_from_its_props() {
         let props = json!({ "props": {} });
-        let on = json!({ SESSION_PROP: true });
-        let shared = json!({ "s1": true });
-        assert!(session_opted_in(Some(&on), None, "s1"));
-        assert!(!session_opted_in(Some(&props), Some(&shared), "s1"), "a daemon session ignores the shared flag");
+        let on = json!({ SESSION_PROP: "mute" });
+        let shared = json!({ "s1": "always" });
+        assert_eq!(session_mode(Some(&on), None, "s1"), Mode::Mute);
+        assert_eq!(session_mode(Some(&props), Some(&shared), "s1"), Mode::Default, "a daemon session ignores the shared flag");
     }
 
     #[test]
     fn a_plain_space_answers_from_shared_flags() {
-        let shared = json!({ "s1": true });
-        assert!(session_opted_in(None, Some(&shared), "s1"));
-        assert!(!session_opted_in(None, Some(&shared), "s2"));
-        assert!(!session_opted_in(None, None, "s1"));
+        let shared = json!({ "s1": "mute", "s3": true });
+        assert_eq!(session_mode(None, Some(&shared), "s1"), Mode::Mute);
+        assert_eq!(session_mode(None, Some(&shared), "s3"), Mode::Always);
+        assert_eq!(session_mode(None, Some(&shared), "s2"), Mode::Default);
+        assert_eq!(session_mode(None, None, "s1"), Mode::Default);
     }
 
     #[test]
-    fn notify_on_filters_events() {
-        let both = vec!["blocked".to_owned(), "done".to_owned()];
-        let blocked = vec!["blocked".to_owned()];
-        assert!(event_wanted(Alert::Blocked, &both) && event_wanted(Alert::Done, &both));
-        assert!(event_wanted(Alert::Blocked, &blocked) && !event_wanted(Alert::Done, &blocked));
-        assert!(!event_wanted(Alert::Blocked, &[]));
-        assert!(!event_wanted(Alert::Done, &["bogus".to_owned()]));
+    fn an_agents_own_mode_wins_over_its_sessions() {
+        let flags = json!({ "t1": "mute", "t2": "always", "t3": "default" });
+        assert_eq!(agent_mode(Some(&flags), "t1", Mode::Always), Mode::Mute);
+        assert_eq!(agent_mode(Some(&flags), "t2", Mode::Mute), Mode::Always);
+        assert_eq!(agent_mode(Some(&flags), "t3", Mode::Mute), Mode::Mute);
+        assert_eq!(agent_mode(None, "t1", Mode::Always), Mode::Always);
+    }
+
+    #[test]
+    fn by_default_the_app_in_the_back_gets_everything() {
+        let n = Notifications::default();
+        assert_eq!(delivery(&n, &row(Event::NeedsYou), &away()), all());
+        let finished = delivery(&n, &row(Event::Finished), &away());
+        assert_eq!(finished, Delivery { bounce: false, ..all() });
+    }
+
+    #[test]
+    fn the_app_in_front_shows_a_toast_and_no_desktop_notification() {
+        let n = Notifications::default();
+        let d = delivery(&n, &row(Event::Finished), &front());
+        assert_eq!(d, Delivery { sound: true, toast: true, desktop: false, bounce: false });
+        assert!(!delivery(&n, &row(Event::NeedsYou), &front()).bounce, "the Dock only bounces for the app in the back");
+    }
+
+    #[test]
+    fn looking_at_the_item_shows_no_toast_and_a_blocked_one_still_sounds() {
+        let n = Notifications::default();
+        let looking = Moment { looking: true, ..front() };
+        assert_eq!(delivery(&n, &row(Event::Finished), &looking), Delivery::default());
+        assert_eq!(delivery(&n, &row(Event::NeedsYou), &looking), Delivery { sound: true, ..Delivery::default() });
+    }
+
+    #[test]
+    fn sounds_follow_the_sounds_setting_and_a_raised_row_has_none() {
+        let n = Notifications::default();
+        let silent = Moment { sounds: false, ..away() };
+        assert!(!delivery(&n, &row(Event::NeedsYou), &silent).sound);
+        assert!(!delivery(&n, &row(Event::Raised), &away()).sound);
+    }
+
+    #[test]
+    fn desktop_modes() {
+        let mut n = Notifications::default();
+        let always = Row { mode: Mode::Always, ..row(Event::Finished) };
+        n.desktop = Desktop::Background;
+        assert!(delivery(&n, &row(Event::Finished), &away()).desktop);
+        assert!(!delivery(&n, &row(Event::Finished), &front()).desktop);
+        assert!(delivery(&n, &always, &front()).desktop, "an item set to Always notifies the desktop with the app in front");
+        n.desktop = Desktop::Always;
+        assert!(delivery(&n, &row(Event::Finished), &front()).desktop);
+        let looking = Moment { looking: true, ..front() };
+        assert!(!delivery(&n, &always, &looking).desktop, "never for what the person is looking at");
+        n.desktop = Desktop::Never;
+        assert!(!delivery(&n, &row(Event::Finished), &away()).desktop);
+        assert!(!delivery(&n, &always, &away()).desktop);
+        assert!(delivery(&n, &row(Event::Finished), &away()).toast, "a toast does not depend on the desktop setting");
+    }
+
+    #[test]
+    fn the_dock_bounce_has_its_own_switch() {
+        let n = Notifications { dock_bounce: false, ..Notifications::default() };
+        let d = delivery(&n, &row(Event::NeedsYou), &away());
+        assert!(!d.bounce && d.desktop && d.sound);
+    }
+
+    #[test]
+    fn a_muted_item_delivers_nothing() {
+        let muted = Row { mode: Mode::Mute, ..row(Event::NeedsYou) };
+        assert!(delivery(&Notifications::default(), &muted, &away()).is_silent());
+    }
+
+    #[test]
+    fn events_filter_agent_rows_but_not_raised_ones() {
+        let n = Notifications { events: vec![Event::NeedsYou], ..Notifications::default() };
+        assert!(!delivery(&n, &row(Event::NeedsYou), &away()).is_silent());
+        assert!(delivery(&n, &row(Event::Finished), &away()).is_silent());
+        assert!(delivery(&n, &row(Event::Stopped), &away()).is_silent());
+        let none = Notifications { events: vec![], ..Notifications::default() };
+        assert!(!delivery(&none, &row(Event::Raised), &away()).is_silent());
+    }
+
+    #[test]
+    fn kinds_filter_rows_that_have_one() {
+        let n = Notifications { kinds: vec![Kind::Code], ..Notifications::default() };
+        let of = |kind| Row { kind, ..row(Event::NeedsYou) };
+        assert!(!delivery(&n, &of(Some(Kind::Code)), &away()).is_silent());
+        for kind in [Kind::Chat, Kind::Terminal, Kind::Remote] {
+            assert!(delivery(&n, &of(Some(kind)), &away()).is_silent(), "{kind:?}");
+        }
+        assert!(!delivery(&n, &of(None), &away()).is_silent(), "a row about nothing in particular is not filtered");
+    }
+
+    #[test]
+    fn a_muted_tag_silences_its_items_whatever_the_case() {
+        let n = Notifications { mute_tags: vec!["Noisy".into()], ..Notifications::default() };
+        let tags = vec!["a".to_owned(), "noisy".to_owned()];
+        assert!(delivery(&n, &Row { tags: &tags, ..row(Event::NeedsYou) }, &away()).is_silent());
+        let other = vec!["a".to_owned()];
+        assert!(!delivery(&n, &Row { tags: &other, ..row(Event::NeedsYou) }, &away()).is_silent());
+    }
+
+    #[test]
+    fn do_not_disturb_and_quiet_hours_leave_the_toast_only() {
+        let toast_only = Delivery { toast: true, ..Delivery::default() };
+        let dnd = Notifications { do_not_disturb: true, ..Notifications::default() };
+        assert_eq!(delivery(&dnd, &row(Event::NeedsYou), &away()), toast_only);
+        let looking = Moment { looking: true, ..front() };
+        assert!(delivery(&dnd, &row(Event::NeedsYou), &looking).is_silent(), "no toast for what the person is looking at");
+        let quiet = Notifications { quiet_hours: Some(QuietHours { from: "09:00".into(), to: "17:00".into() }), ..Notifications::default() };
+        assert_eq!(delivery(&quiet, &row(Event::NeedsYou), &away()), toast_only);
+        let after = Moment { minutes: 17 * 60, ..away() };
+        assert_eq!(delivery(&quiet, &row(Event::NeedsYou), &after), all(), "the end is outside the range");
+    }
+
+    #[test]
+    fn quiet_hours_cross_midnight() {
+        let quiet = QuietHours { from: "22:00".into(), to: "08:00".into() };
+        let at = |h: u32, m: u32| quiet.contains(h * 60 + m);
+        assert!(at(22, 0) && at(23, 59) && at(0, 0) && at(7, 59));
+        assert!(!at(8, 0) && !at(12, 0) && !at(21, 59));
+        let empty = QuietHours { from: "10:00".into(), to: "10:00".into() };
+        assert!(!empty.contains(10 * 60), "equal times name no hours");
+    }
+
+    #[test]
+    fn quiet_hours_must_be_clock_times() {
+        let ok = QuietHours { from: "00:00".into(), to: "23:59".into() };
+        assert_eq!(ok.problem(), None);
+        for bad in ["24:00", "9:00", "12:60", "noon", "12-00", ""] {
+            let q = QuietHours { from: bad.into(), to: "08:00".into() };
+            assert!(q.problem().is_some(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn notify_on_maps_to_events() {
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(events_from_notify_on(&names(&["blocked", "done"])), vec![Event::NeedsYou, Event::Finished, Event::Stopped]);
+        assert_eq!(events_from_notify_on(&names(&["blocked"])), vec![Event::NeedsYou]);
+        assert_eq!(events_from_notify_on(&names(&["done"])), vec![Event::Finished, Event::Stopped]);
+        assert!(events_from_notify_on(&names(&["bogus"])).is_empty());
     }
 }

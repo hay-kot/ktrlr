@@ -36,6 +36,12 @@ pub fn clock(stamp: &str) -> String {
     format!("{:02}:{:02}:{:02}", day / 3600, day % 3600 / 60, day % 60)
 }
 
+/// Minutes since midnight on this computer's clock.
+pub fn local_minutes() -> u32 {
+    let now = now();
+    ((now + local_offset(now)).rem_euclid(86_400) / 60) as u32
+}
+
 /// `2026-12-05 14:30` on this computer's clock, for a time that may fall on another day.
 pub fn local_date_time(stamp: &str) -> String {
     let Some(seconds) = unix_seconds(stamp) else { return String::new() };

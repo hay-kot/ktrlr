@@ -70,12 +70,12 @@ Mark a session (default: the shown one) with a color: a theme token such as ansi
 
 ## `session.notify`
 
-Turn OS (desktop) notifications on or off for a session (default: the shown one): it notifies when one of its agents needs you or finishes and you aren't looking at it. The events are settings.json `notify_on`. A daemon session keeps the flag with the session.
+Set how a session notifies you (default: the shown one): default (the Notifications settings), always (a desktop notification also while Ktrlr is in front, unless you look at it) or mute (nothing is delivered; the history keeps the rows). A daemon session keeps the mode with the session.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
-| `on` | yes |
+| `mode` | yes |
 
 ## `session.edit`
 
@@ -224,12 +224,12 @@ Cancel a run that has not ended: its process is stopped. A creating session whos
 
 ## `agent.notify`
 
-Turn OS (desktop) notifications on or off for one agent, by terminal address, on top of its session's.
+Set how one agent notifies you, by terminal address: default (its session's mode), always or mute. It wins over its session's mode.
 
 | Argument | Required |
 |---|---|
 | `terminal` | yes |
-| `on` | yes |
+| `mode` | yes |
 
 ## `space.rename`
 
