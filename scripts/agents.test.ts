@@ -343,13 +343,13 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   expect(row("🔴 claude")).toBe("🔴 claude");
 });
 
-async function newMenu(menuProps: Record<string, unknown>, plain = false) {
+async function newMenu(menuProps: Record<string, unknown>, plain = false, own: Record<string, unknown> | null = null) {
   const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const runs: unknown[][] = [];
   const closed: unknown[] = [];
   const asked: unknown[] = [];
-  const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }] };
+  const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }], new: own };
   const globals = {
     View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
     // The app's gate: Tasks opens only in a session.
@@ -441,4 +441,18 @@ test("in the plain terminals space the + menu offers only a terminal", async () 
   expect(menu.find("claude")).toBeFalsy();
   expect(text).not.toContain("Start an agent");
   expect(text).not.toContain("Lazygit");
+});
+
+test("in a workflow's space the + menu leads with a new workflow, then a terminal", async () => {
+  const menu = await newMenu({ space: "s1" }, true, { kind: "workflow", title: "Workflow", icon: "flow", command: "workflow.new" });
+  expect(menu.highlighted()).toEqual(["new-workflow"]);
+  menu.key("enter");
+  menu.find("terminal").click();
+  expect(menu.runs).toEqual([["workflow.new", {}], ["tab.new", { space: "s1" }]]);
+});
+
+test("a split never offers the space's own kind: a workflow is a tab, not a pane", async () => {
+  const menu = await newMenu({ split: { pane: "p1", direction: "right" } }, true, { kind: "workflow", title: "Workflow", icon: "flow", command: "workflow.new" });
+  expect(menu.find("new-workflow")).toBeFalsy();
+  expect(menu.highlighted()).toEqual(["terminal"]);
 });

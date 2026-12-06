@@ -89,6 +89,19 @@ pub struct SessionView {
     /// The view draws its own header row, so its pane frame draws none: one row above the content, not two.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_header: bool,
+    /// The command that makes a new one of this kind for a person (`workflow.new`: a dialog, or
+    /// at once). A space that holds this kind (`model::window_space_kind`) runs it from its tab
+    /// bar's +, since a bare `tab.new {view}` of a commands-only kind has nothing to show.
+    #[serde(default, rename = "new", skip_serializing_if = "Option::is_none")]
+    pub create: Option<String>,
+}
+
+/// What the + of `space`'s tab bar makes when it is not a terminal or the new-tab menu: the
+/// kind the space exists to hold, when that kind has a `new` command (a workflow's space makes a
+/// new workflow). None for sessions, plain terminals and page spaces.
+pub fn new_in_space<'a>(kinds: &'a [SessionView], space: &str) -> Option<&'a SessionView> {
+    let kind = crate::model::window_space_kind(space)?;
+    kinds.iter().find(|k| k.kind == kind && k.create.is_some())
 }
 
 /// The view kind a pane shows: a view by its kind, a mod pane by the kind its mod declares.
@@ -428,6 +441,20 @@ pub(crate) fn reset_for_test() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spaces_plus_makes_the_kind_the_space_holds() {
+        let kinds: Vec<SessionView> = registry().iter().flat_map(|f| f.adds.views.iter().cloned()).collect();
+        let new = |space: &str| new_in_space(&kinds, space).and_then(|k| k.create.as_deref());
+        assert_eq!(new(&crate::model::workflow_space("local/w1")), Some("workflow.new"));
+        assert_eq!(new(&crate::model::workflow_space("box/w1")), Some("workflow.new"));
+        assert_eq!(new(&crate::model::inbox_space("local/i1")), Some("inbox.new"));
+        for space in ["terminals", "box/terminals", "hive-y940sb", &crate::model::page_space("tasks")] {
+            assert_eq!(new(space), None, "{space}: a terminal or the new-tab menu");
+        }
+        let without: Vec<SessionView> = kinds.iter().filter(|k| k.kind != "workflow").cloned().collect();
+        assert!(new_in_space(&without, &crate::model::workflow_space("local/w1")).is_none(), "a kind that is off makes nothing");
+    }
 
     #[test]
     fn a_commands_only_view_fits_no_space() {

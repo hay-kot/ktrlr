@@ -5,6 +5,7 @@ import { h_flex } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, shell } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
+import { newTab, newMenu, newTip } from "./new.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -36,7 +37,6 @@ export default class SessionTabs extends View {
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
-    const plain = !space || space.plain;
     const all = panes();
     const tabs = space?.tabs ?? [];
     const ids = tabs.map(c => c.id);
@@ -93,11 +93,10 @@ export default class SessionTabs extends View {
       .when(Boolean(space?.color), el => el.child(div().size(8).mr(4).flex_none().rounded(2).bg(t[space.color] ?? space.color)))
       .children(tabs.map(item))
       .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted)
-        .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(plain ? "New terminal" : "New tab")
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(newTip(space))
         .on_mouse_down("left", stop)
-        // Plain terminals are terminals only: agents and views belong to sessions.
-        .on_click(() => plain ? run("tab.new", { space: space?.id ?? "terminals" })
-          : openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 420 }))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space, 420); })
+        .on_click(() => newTab(space, 420))
         .child(svg("mods/workspace-chrome/plus.svg").size(14)));
   }
 }

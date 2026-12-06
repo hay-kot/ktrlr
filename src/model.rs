@@ -105,6 +105,17 @@ pub fn is_workflow_space(id: &str) -> bool {
     id.starts_with(WORKFLOW_SPACE_PREFIX)
 }
 
+/// The view kind a window space exists to hold (`workflow`, `inbox`), named by its id's prefix.
+pub fn window_space_kind(id: &str) -> Option<&'static str> {
+    if is_inbox_space(id) {
+        Some("inbox")
+    } else if is_workflow_space(id) {
+        Some("workflow")
+    } else {
+        None
+    }
+}
+
 /// A space that exists only in this window and is no session.
 pub fn is_window_space(id: &str) -> bool {
     is_page_space(id) || is_inbox_space(id) || is_workflow_space(id)

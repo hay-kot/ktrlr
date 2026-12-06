@@ -285,6 +285,10 @@ export interface SpaceInfo {
   pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null; title: string; additions: number; deletions: number } | null;
   /** A ktrl daemon session's tags (`session.update --tag`); empty for a plain space. */
   tags: string[];
+  /** What a tab bar's + makes in a space made for one view kind (a workflow's or an inbox's):
+   *  `run(command, {})`, which is that kind's own create flow. Null elsewhere: a terminal in a
+   *  plain space, the new-tab menu in a session. */
+  new: { kind: string; title: string; icon: string; command: string } | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */

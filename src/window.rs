@@ -4182,6 +4182,9 @@ impl AppWindow {
                         out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
                     }
                 }
+                // What the tab bar's + makes here when it is neither a terminal nor the new-tab menu.
+                json["new"] = crate::features::new_in_space(&view_kinds, &p.id)
+                    .map_or(Value::Null, |k| json!({ "kind": k.kind, "title": k.title, "icon": k.icon, "command": k.create }));
                 json["color"] = match session {
                     Some(s) => s.color.as_ref().map_or(Value::Null, |c| json!(c)),
                     None => space_colors.get(&p.id).filter(|c| c.is_string()).cloned().unwrap_or(Value::Null),

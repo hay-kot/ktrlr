@@ -1341,6 +1341,30 @@ fn tab_rows_leave_the_diff_to_the_status_bar(cx: &mut TestAppContext) {
     }
 }
 
+/// t-fzvr95ws: a tab bar's + makes the kind of tab its space is for: the space's `new` (a workflow's space makes a
+/// workflow), a terminal among plain terminals, the new-tab menu in a session. Both tab bars agree.
+#[gpui::test]
+fn tab_bar_plus_names_the_kind_its_space_makes(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let space = |id: &str, plain: bool, session: bool, new: Value| json!({"id":id,"index":1,"name":"x","folder":"","machine":null,"plain":plain,"session":session,"branch":null,"active":true,"status":null,"tabs":[],"new":new});
+    let workflow = json!({"kind":"workflow","title":"Workflow","icon":"flow","command":"workflow.new"});
+    let cases = [
+        (space("workflow:local/w1", true, false, workflow), "New workflow"),
+        (space("terminals", true, false, Value::Null), "New terminal"),
+        (space("s-1", false, true, Value::Null), "New tab"),
+    ];
+    for module in ["mods/session-tabs", "mods/sheet-tabs"] {
+        for (space, tip) in &cases {
+            let mut values = fixture(true, props(), updates("current", "current"));
+            values.insert("spaces".into(), json!([space]));
+            values.insert("panes".into(), json!([]));
+            let tree = describe_with_values(cx, &staged, module, values, None).unwrap();
+            assert!(tree.contains(&format!("{tip:?}")), "{module}, {}: wants {tip:?}: {tree}", space["id"]);
+        }
+    }
+}
+
 #[gpui::test]
 fn ktrlr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);

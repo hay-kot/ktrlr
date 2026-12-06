@@ -62,6 +62,8 @@ async function tabBar(space: Record<string, unknown> | null) {
     spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => [],
     run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(),
   };
+  const plus = (await source("new.js", "")).replace(/^export function/gm, "function");
+  Object.assign(values, new Function("run", "openOverlay", `${plus}; return { newTab, newMenu, newTip };`)(values.run, values.openOverlay));
   const SessionTabs = new Function(...Object.keys(values), await source("main.js", "SessionTabs"))(...Object.values(values));
   const view = new SessionTabs();
   view.init();
@@ -89,7 +91,27 @@ test("+ with no space open starts a plain terminal too", async () => {
 test("+ in a session opens the agents and views menu", async () => {
   const click = await clickPlus({ id: "s1", plain: false });
   expect(click.ran).toEqual([]);
-  expect(click.opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, height: 420 }]);
+  expect(click.opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, height: 420, props: { space: "s1" } }]);
+  expect(click.tooltip).toBe("New tab");
+});
+
+const workflowSpace = { id: "workflow:local/w1", plain: true, new: { kind: "workflow", title: "Workflow", icon: "flow", command: "workflow.new" } };
+
+test("+ in a workflow's space makes a new workflow, as the Workflows section's + does", async () => {
+  const click = await clickPlus(workflowSpace);
+  expect(click.ran).toEqual([["workflow.new", {}]]);
+  expect(click.opened).toEqual([]);
+  expect(click.tooltip).toBe("New workflow");
+});
+
+test("a right-click on + opens the new-tab menu for the shown space", async () => {
+  for (const space of [workflowSpace, { id: "terminals", plain: true }, { id: "s1", plain: false }]) {
+    const { ran, opened, render } = await tabBar(space);
+    const plus = render().findById("stab-new")!;
+    (plus.calls["on_mouse_down:right"][0] as (e: unknown, cx: unknown) => void)({}, cx);
+    expect(ran).toEqual([]);
+    expect(opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, height: 420, props: { space: space.id } }]);
+  }
 });
 
 const session = { id: "s1", plain: false, tabs: [

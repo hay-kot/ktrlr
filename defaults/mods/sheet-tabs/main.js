@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { inkOn, spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, modEnabled, shell } from "ktrlr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { newTab, newMenu, newTip } from "./new.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -148,7 +149,6 @@ export default class Tabs extends View {
   render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
-    const plain = !space || space.plain;
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
@@ -266,10 +266,8 @@ export default class Tabs extends View {
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .child(div().h(TAB_HEIGHT).self_end().flex_none().flex().items_center()
-        // Plain terminals are terminals only: agents and views belong to sessions.
-        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), plain ? "New terminal" : "New tab", () => plain
-          ? run("tab.new", { space: space?.id ?? "terminals" })
-          : openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), newTip(space), () => newTab(space, 512))
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space, 512); })))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))

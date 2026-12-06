@@ -62,7 +62,8 @@ function shortcut(name) {
 
 // What goes in a new pane: the + menu opens it as a tab, a pane header's split
 // icon in a session (props.split = { pane, direction }) puts it beside that
-// pane. One list for both: Terminal first, the session's own agent (a session
+// pane. One list for both: a new one of the space's own kind (a workflow's
+// space: a workflow; tabs only), Terminal, the session's own agent (a session
 // row's +) and the agents installed, then the
 // views that open in that space (viewKinds(space): Tasks only in a session).
 // Launchers stay on keys and the palette. The plain terminals space is
@@ -117,8 +118,15 @@ export default class NewMenu extends View {
         pick: () => open({ argv: a.run }) }))),
     ].map((c, i) => ({ ...c, hint: i < 9 ? String(i + 1) : "" }));
     const views = space ? viewKinds(space.id) : [];
-    const choices = [
+    // A space made for one kind (a workflow's) leads with a new one of it, as its tab bar's + does.
+    const own = !split && space?.new ? [{ id: `new-${space.new.kind}`, icon: svg(`mods/page-bar/${space.new.icon}.svg`).size(14).text_color(t.foreground),
+      name: space.new.title, pick: () => run(space.new.command, {}) }] : [];
+    const head = [
+      ...own,
       { id: "terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal", pick: terminal, hint: split ? "" : shortcut("tab.new") },
+    ];
+    const choices = [
+      ...head,
       ...starters,
       ...views.map(v => ({ id: `view-${v.kind}`, icon: svg(`mods/page-bar/${v.icon}.svg`).size(14).text_color(t.foreground), name: v.title,
         pick: () => session && v.kind === "tasks" ? run("session.tasks", { id: session }) : open({ view: v.kind }) })),
@@ -126,8 +134,9 @@ export default class NewMenu extends View {
     this.at = Math.min(this.at, choices.length - 1);
     const rows = (from, list) => list.map((_, i) => { const c = choices[from + i]; return this.row(from + i, c.id, c.icon, c.name, c.pick, c.hint); });
     const agentsHeight = plain ? 0 : 30 + Math.max(1, starters.length + (this.failed ? 1 : 0)) * 31;
+    const lead = head.length;
     const section = title => div().px(9).pt(8).pb(4).text_size(TEXT.caption).text_color(t.dim).child(title);
-    return v_flex().min_h(0).w_full().h(Math.min(491, 10 + 31 + agentsHeight + (views.length ? 30 + views.length * 31 : 0))).bg(t.popover).p(5).text_size(TEXT.field)
+    return v_flex().min_h(0).w_full().h(Math.min(491, 10 + lead * 31 + agentsHeight + (views.length ? 30 + views.length * 31 : 0))).bg(t.popover).p(5).text_size(TEXT.field)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -135,20 +144,20 @@ export default class NewMenu extends View {
           this.at = (this.at + (e.key === "down" ? 1 : choices.length - 1)) % choices.length;
           return cx.notify();
         }
-        // Terminal is highlighted first: Enter keeps what the split icon always did.
-        const choice = e.key === "enter" ? choices[this.at] : /^[1-9]$/.test(e.key) ? choices[Number(e.key)] : null;
+        // The first row is highlighted: Enter does what a click on the + or the split icon does.
+        const choice = e.key === "enter" ? choices[this.at] : /^[1-9]$/.test(e.key) ? choices[lead - 1 + Number(e.key)] : null;
         if (!choice || (e.key !== "enter" && !starters[Number(e.key) - 1])) return;
         closeOverlay(props().overlay);
         choice.pick();
       })
-      .child(rows(0, [0])[0])
+      .children(rows(0, head))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .when(!plain, el => el
           .child(section("Start an agent"))
-          .children(rows(1, starters))
+          .children(rows(lead, starters))
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
         .when(views.length > 0, el => el
           .child(section("Views"))
-          .children(rows(1 + starters.length, views))));
+          .children(rows(lead + starters.length, views))));
   }
 }
