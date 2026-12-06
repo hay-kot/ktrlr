@@ -198,6 +198,18 @@ pub(crate) fn ssh_base(target: &str) -> Vec<String> {
     argv
 }
 
+/// `ssh -N -L` from this computer's 127.0.0.1:`local` to `localhost:remote` on the machine at `target`.
+/// `KTRLR_SSH` names another ssh program: the tests' stand-in, or an ssh outside PATH.
+pub(crate) fn forward_argv(target: &str, local: u16, remote: u16) -> Vec<String> {
+    let mut argv = ssh_base(target);
+    let host = argv.pop().unwrap_or_default();
+    argv.extend(["-N".to_owned(), "-o".to_owned(), "ExitOnForwardFailure=yes".to_owned(), "-L".to_owned(), format!("127.0.0.1:{local}:localhost:{remote}"), host]);
+    if let Some(ssh) = std::env::var_os("KTRLR_SSH").filter(|s| !s.is_empty()) {
+        argv[0] = ssh.to_string_lossy().into_owned();
+    }
+    argv
+}
+
 /// The command that reaches the machine's `ktrl daemon stdio` over ssh.
 pub(crate) fn default_argv(target: &str) -> Vec<String> {
     let mut argv = ssh_base(target);
@@ -231,6 +243,15 @@ mod tests {
         assert_eq!(host_of("vps"), "vps");
         assert_eq!(host_of("can@10.0.0.7"), "10.0.0.7");
         assert_eq!(host_of("can@10.0.0.7:2222"), "10.0.0.7");
+    }
+
+    #[test]
+    fn a_forward_listens_on_loopback_here_and_reaches_localhost_there() {
+        let argv = forward_argv("can@10.0.0.7:2222", 4000, 3000);
+        assert!(argv.windows(2).any(|w| w == ["-L", "127.0.0.1:4000:localhost:3000"]), "{argv:?}");
+        assert!(argv.windows(2).any(|w| w == ["-o", "ExitOnForwardFailure=yes"]) && argv.contains(&"-N".to_owned()), "{argv:?}");
+        assert_eq!(&argv[argv.len() - 3..], ["-L", "127.0.0.1:4000:localhost:3000", "can@10.0.0.7"], "the host comes last, with no command");
+        assert!(argv.windows(2).any(|w| w == ["-p", "2222"]), "{argv:?}");
     }
 
     #[test]

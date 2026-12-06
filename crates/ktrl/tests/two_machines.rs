@@ -2347,3 +2347,102 @@ fn a_machine_on_another_ktrl_version_lists_as_outdated_and_one_on_this_version_d
     local.wait_for_link(REMOTE, "connected");
     assert_eq!(outdated(&local), [("local".to_owned(), false), (REMOTE.to_owned(), true)], "a connected 9.9.9 is not this hub's version");
 }
+
+// ---- ports forwarded from a machine (t-eceueieg) ---------------------------------
+
+/// A TCP echo server on this computer: with the fake ssh it plays a port on the machine's localhost.
+fn echo_server() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut out = stream.try_clone().unwrap();
+                let _ = std::io::copy(&mut &stream, &mut out);
+            });
+        }
+    });
+    port
+}
+
+fn echoes(local_port: u64) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", local_port as u16)) else { return false };
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    if stream.write_all(b"ping").is_err() {
+        return false;
+    }
+    let mut answer = [0u8; 4];
+    stream.read_exact(&mut answer).is_ok() && &answer == b"ping"
+}
+
+fn forwarded(m: &Machines, port: u16) -> Value {
+    m.local.json(&["port", "forward", REMOTE, &port.to_string()])
+}
+
+#[test]
+fn two_machines_port_forward() {
+    let m = Machines::new();
+    m.link(json!({}));
+    let port = echo_server();
+    let forward = forwarded(&m, port);
+    let local_port = forward["local_port"].as_u64().unwrap();
+    assert_eq!((forward["machine"].as_str(), forward["port"].as_u64()), (Some(REMOTE), Some(u64::from(port))), "{forward}");
+    assert_ne!(local_port, u64::from(port), "the machine's number is taken here (by the echo server), so another one: {forward}");
+    assert_eq!(forward["url"], format!("http://127.0.0.1:{local_port}"));
+    assert!(echoes(local_port), "a connection here reaches the port there");
+    let calls = m.local.dir.path().join("ssh-calls.log");
+    let log = std::fs::read_to_string(&calls).unwrap();
+    assert!(log.contains(&format!("-L 127.0.0.1:{local_port}:localhost:{port} {REMOTE}.example")), "ssh to core's target for the machine: {log}");
+
+    let again = forwarded(&m, port);
+    assert_eq!(again["local_port"].as_u64(), Some(local_port), "a live forward answers as it is");
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1, "and runs no second ssh");
+
+    let here = m.local.run(&["port", "forward", "local", "3000"]);
+    assert_ne!(here.status.code(), Some(0), "a port on this computer needs no forward");
+    let nowhere = m.local.run(&["port", "forward", "nowhere", "3000"]);
+    assert_ne!(nowhere.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&nowhere.stderr).contains("nowhere"), "{}", String::from_utf8_lossy(&nowhere.stderr));
+}
+
+#[test]
+fn a_forward_whose_ssh_cannot_log_in_says_why_and_leaves_nothing() {
+    let local = Scratch::new();
+    local.link_to("refuser", &silent_remote(&local), json!({}));
+    let failed = local.run(&["port", "forward", "refuser", "3000"]);
+    assert_ne!(failed.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Permission denied"), "ssh's own words: {}", String::from_utf8_lossy(&failed.stderr));
+    assert_eq!(local.json(&["port", "list"])["forwards"], json!([]));
+}
+
+#[test]
+fn two_machines_port_list() {
+    let m = Machines::new();
+    m.link(json!({}));
+    let (a, b) = (echo_server(), echo_server());
+    forwarded(&m, a);
+    forwarded(&m, b);
+    let listed = m.local.json(&["port", "list", "--machine", REMOTE]);
+    let mut ports: Vec<u64> = listed["forwards"].as_array().unwrap().iter().map(|f| f["port"].as_u64().unwrap()).collect();
+    ports.sort_unstable();
+    let mut want = vec![u64::from(a), u64::from(b)];
+    want.sort_unstable();
+    assert_eq!(ports, want, "{listed}");
+    assert_eq!(m.local.json(&["port", "list", "--machine", "elsewhere"])["forwards"], json!([]));
+    assert_eq!(m.local.json(&["port", "list"])["forwards"].as_array().unwrap().len(), 2);
+    assert_eq!(m.remote.json(&["port", "list"])["forwards"], json!([]), "the forward lives on the hub, not on the machine");
+}
+
+#[test]
+fn two_machines_port_close() {
+    let m = Machines::new();
+    m.link(json!({}));
+    let port = echo_server();
+    let local_port = forwarded(&m, port)["local_port"].as_u64().unwrap();
+    let closed = m.local.json(&["port", "close", REMOTE, &port.to_string()]);
+    assert_eq!(closed["closed"], true, "{closed}");
+    assert!(!echoes(local_port), "nothing listens here once it is closed");
+    assert_eq!(m.local.json(&["port", "list"])["forwards"], json!([]));
+    assert_eq!(m.local.json(&["port", "close", REMOTE, &port.to_string()])["closed"], false);
+}

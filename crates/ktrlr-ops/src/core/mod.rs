@@ -7,6 +7,7 @@
 pub mod drive;
 pub mod kv;
 pub mod machines;
+pub mod ports;
 pub mod runs;
 pub mod tasks;
 pub mod terminals;

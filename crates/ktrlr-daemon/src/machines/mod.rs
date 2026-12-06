@@ -39,7 +39,7 @@ use serde_json::Value;
 
 pub use catalog::{HcMachines, HcOutput, MachineCatalog};
 pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
-pub(crate) use catalog::capture_command_capped;
+pub(crate) use catalog::{capture_command_capped, forward_argv};
 use catalog::{CHANGE_TIMEOUT, CoreMachine, hc_error, host_of, transport_argv};
 use conn::Conn;
 use link::{Progress, Wake};
@@ -246,6 +246,16 @@ pub(crate) fn effective_argv(config: &Config, name: &str, entry: Option<&Entry>)
 
 fn has_argv_override(inner: &Inner, name: &str) -> bool {
     lock(&inner.config).machines.get(name).is_some_and(|m| m.argv.is_some())
+}
+
+/// The ssh target core reaches `name` at, for a forward from this computer. A `--via` machine has none.
+pub(crate) fn ssh_target(inner: &Inner, name: &str) -> Result<String, RpcError> {
+    inner.machines.await_first_sync(Duration::from_secs(3));
+    let entry = inner.state().links.entries.get(name).cloned().ok_or_else(|| route::not_linked(name))?;
+    if entry.via {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{name} is reached with a command, not ssh, so its ports cannot be forwarded")).hint("add the machine with `hc machine add <user@host>` to reach it over ssh"));
+    }
+    entry.target.ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core has no ssh target for {name} yet")).hint(format!("ktrl machine connect {name} retries now")))
 }
 
 pub(crate) fn view(name: &str, entry: &Entry) -> MachineView {

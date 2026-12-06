@@ -2818,6 +2818,13 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
 - A launcher or popup that should run there needs its program on that
   machine: `ktrl machine which lazygit --machine box` looks for it the way
   the launcher does.
+- A port on the machine (a dev server) reaches this computer with
+  `ktrl port forward box 3000`: this daemon runs `ssh -N -L` to the
+  machine's ssh target and answers the `url` here (the same port number
+  when it is free here, else any; `--local-port` picks one). `ktrl port list`
+  shows live forwards and `ktrl port close box 3000` ends one; all end when
+  this daemon stops. Only machines reached over ssh forward, not `--via`
+  ones, and ssh must log in without asking.
 
 ## Keep in mind
 

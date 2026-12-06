@@ -71,6 +71,50 @@ while True:
     out.flush()
 "#;
 
+/// A stand-in for `ssh` in `port.forward`: it records its arguments in `ssh-calls.log`, then
+/// listens where `-L 127.0.0.1:<local>:localhost:<port>` says and relays each connection to
+/// 127.0.0.1:<port> here, which plays the machine's localhost. A host with `refuse` in its name
+/// fails as ssh does on a refused login.
+const FAKE_SSH: &str = r#"#!/usr/bin/env python3
+import os, socket, sys, threading
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "ssh-calls.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+if "refuse" in sys.argv[-1]:
+    sys.stderr.write(sys.argv[-1] + ": Permission denied (publickey).\n")
+    sys.exit(255)
+spec = sys.argv[sys.argv.index("-L") + 1]
+_, local, _, port = spec.split(":")
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", int(local)))
+server.listen(16)
+def pipe(a, b):
+    try:
+        while True:
+            data = a.recv(65536)
+            if not data:
+                break
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+def relay(client):
+    try:
+        upstream = socket.create_connection(("127.0.0.1", int(port)))
+    except OSError:
+        client.close()
+        return
+    threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
+    pipe(upstream, client)
+while True:
+    client, _ = server.accept()
+    threading.Thread(target=relay, args=(client,), daemon=True).start()
+"#;
+
 impl Scratch {
     pub fn new() -> Self {
         let scratch = Scratch {
@@ -80,6 +124,7 @@ impl Scratch {
                 .unwrap(),
         };
         scratch.write_executable("hc", FAKE_HC);
+        scratch.write_executable("ssh", FAKE_SSH);
         scratch.write_file("fake-core.py", FAKE_CORE);
         scratch.write_file("machines.json", r#"{"machines":[]}"#);
         scratch
@@ -118,6 +163,7 @@ impl Scratch {
             .env("KTRLR_APP_HOME", root.join("config"))
             .env("KTRLR_SOCKET", root.join("s.sock"))
             .env("KTRLR_HC", root.join("hc"))
+            .env("KTRLR_SSH", root.join("ssh"))
             .env("KTRLR_HC_SESSION", "ktrl-test")
             // The daemon marks a claude chat's folder trusted in Claude Code's config; keep that off the real ~/.claude.json.
             .env("CLAUDE_CONFIG_DIR", root.join("claude"))

@@ -62,6 +62,7 @@ impl Daemon {
             let _ = UnixStream::connect(socket);
         }
         crate::machines::stop(inner);
+        inner.forwards.close_all();
         inner.state().hub.close();
         for stream in lock(&inner.connections).streams.values() {
             let _ = stream.shutdown(Shutdown::Both);

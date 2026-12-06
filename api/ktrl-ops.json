@@ -4247,6 +4247,227 @@
     },
     {
       "effect": "write",
+      "guidance": "Ends the forward's ssh. Closing a port that is not forwarded answers closed: false.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "port": {
+            "description": "The port on the machine.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "port"
+        ],
+        "title": "PortCloseIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "port.close",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "closed": {
+            "description": "False when there was no forward to close.",
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "port",
+          "closed"
+        ],
+        "title": "PortCloseOut",
+        "type": "object"
+      },
+      "summary": "Stop forwarding a port of another machine",
+      "toolset": "machines"
+    },
+    {
+      "effect": "write",
+      "guidance": "Runs `ssh -N -L` from this computer to the machine's ssh target, so `url` here reaches `localhost:<port>` there, for a dev server you want in a browser. A live forward of the same machine and port answers as it is. Only machines reached over ssh can forward (not `--via` ones). The forward ends with `port.close` or when this daemon stops.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "local_port": {
+            "description": "The port on this computer. Default: the machine's port number when it is free here, else any free one.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose port to forward.",
+            "type": "string"
+          },
+          "port": {
+            "description": "The port on the machine (its `localhost`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "port"
+        ],
+        "title": "PortForwardIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "port.forward",
+      "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One forward: `url` on this computer reaches `localhost:<port>` on `machine`.",
+        "properties": {
+          "local_port": {
+            "description": "The port on this computer, on 127.0.0.1.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "port": {
+            "description": "The port on the machine.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "url": {
+            "description": "`http://127.0.0.1:<local_port>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "port",
+          "local_port",
+          "url",
+          "started_at"
+        ],
+        "title": "PortForwardView",
+        "type": "object"
+      },
+      "summary": "Forward a port of another machine to this computer",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
+      "guidance": "Only live forwards: one whose ssh ended is gone from the list.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's forwards. Default: every machine's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "PortListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "port.list",
+      "output_schema": {
+        "$defs": {
+          "PortForwardView": {
+            "description": "One forward: `url` on this computer reaches `localhost:<port>` on `machine`.",
+            "properties": {
+              "local_port": {
+                "description": "The port on this computer, on 127.0.0.1.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "port": {
+                "description": "The port on the machine.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "started_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "url": {
+                "description": "`http://127.0.0.1:<local_port>`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "port",
+              "local_port",
+              "url",
+              "started_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "forwards": {
+            "description": "Live forwards, by machine and port.",
+            "items": {
+              "$ref": "#/$defs/PortForwardView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "forwards"
+        ],
+        "title": "PortListOut",
+        "type": "object"
+      },
+      "summary": "List the ports forwarded from other machines to this computer",
+      "toolset": "machines"
+    },
+    {
+      "effect": "write",
       "guidance": "Runs `git add -A` and then `git commit -m <message>` on that machine, in the repository's top folder. A failing git (nothing to commit, a hook, a missing identity) is a conflict error that carries git's message. When the machine is offline, nothing changed.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

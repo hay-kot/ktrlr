@@ -14,6 +14,7 @@ pub mod config;
 mod drive;
 mod events;
 mod forge;
+mod forwards;
 mod herdr_labels;
 mod item_tags;
 mod kv;
@@ -80,6 +81,7 @@ pub fn all_handlers(router: &mut Router) {
     diff::diff_handlers(router);
     run_handlers(router);
     machine_handlers(router);
+    forwards::port_handlers(router);
     pin_handlers(router);
     notification_handlers(router);
     item_tags::tag_handlers(router);
@@ -177,6 +179,8 @@ struct Inner {
     config: Arc<Mutex<Config>>,
     terminals: Arc<dyn Terminals>,
     machines: machines::Hub,
+    /// Ports of other machines forwarded here (`port.*`).
+    forwards: forwards::Forwards,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
     drive_watch: drive::DriveWatch,
@@ -250,6 +254,7 @@ impl Daemon {
             #[cfg(unix)]
             connections: Mutex::default(),
             config_watcher: Mutex::new(None),
+            forwards: Default::default(),
         };
         let inner = Arc::new(inner);
         let reach = Arc::downgrade(&inner);
