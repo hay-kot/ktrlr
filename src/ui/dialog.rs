@@ -9,7 +9,8 @@ use crate::settings::{color as c, z};
 
 /// Above the window's other overlays and menus; a select's popover goes higher.
 pub const DIALOG_PRIORITY: usize = 20;
-const WIDTH: f32 = 520.0;
+const FORM_WIDTH: f32 = 520.0;
+const NARROW_WIDTH: f32 = 400.0;
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -19,6 +20,10 @@ type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// band for the buttons. A click on the scrim calls `on_dismiss`, as does the
 /// close button; Esc is the owner's to handle, since it may close a popover
 /// first. It draws deferred, so it needs no place in the layout.
+///
+/// A form (New Session, Edit) is 520px wide and its primary button may grow
+/// to fill the footer. `.narrow()` is for a confirm: a short question at 400px
+/// with both buttons sized to their labels at the right of the footer.
 #[derive(IntoElement)]
 pub struct Dialog {
     id: ElementId,
@@ -29,11 +34,12 @@ pub struct Dialog {
     error: Option<AnyElement>,
     actions: Option<(Button, Button)>,
     on_dismiss: Option<DismissHandler>,
+    narrow: bool,
 }
 
 impl Dialog {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, icon: Icon) -> Self {
-        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None }
+        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None, narrow: false }
     }
 
     /// A control in the header, left of the close button.
@@ -61,6 +67,11 @@ impl Dialog {
         self
     }
 
+    pub fn narrow(mut self) -> Self {
+        self.narrow = true;
+        self
+    }
+
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
@@ -69,6 +80,8 @@ impl Dialog {
 
 impl RenderOnce for Dialog {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let narrow = self.narrow;
+        let actions = self.actions.map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel, primary) });
         let dismiss = self.on_dismiss;
         let close = dismiss.clone();
         let scrim_dismiss = dismiss;
@@ -89,7 +102,7 @@ impl RenderOnce for Dialog {
             .occlude()
             .flex()
             .flex_col()
-            .w(z(WIDTH))
+            .w(z(if narrow { NARROW_WIDTH } else { FORM_WIDTH }))
             .max_w(relative(0.94))
             .rounded(z(12.0))
             .border_1()
@@ -100,7 +113,7 @@ impl RenderOnce for Dialog {
             .child(header)
             .child(div().flex().flex_col().gap(z(16.0)).p(z(20.0)).children(self.body))
             .children(self.error)
-            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).bg(c("chrome")).rounded_b(z(12.0)).when_some(self.actions, |d, (cancel, primary)| d.child(cancel).child(primary)));
+            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).bg(c("chrome")).rounded_b(z(12.0)).when(narrow, |d| d.justify_end()).when_some(actions, |d, (cancel, primary)| d.child(cancel).child(primary)));
         deferred(
             div()
                 .id("dialog-scrim")

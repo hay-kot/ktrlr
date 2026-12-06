@@ -1,18 +1,18 @@
 //! Edit session, chat, terminal or task: its name and its tags in one dialog,
-//! and the remote of a session whose create failed, so a retry clones another. As
-//! tight as the Rename prompt (`defaults/mods/prompt`), which Hayden likes. Every
-//! taggable kind uses this one dialog, so tags have no second editor. Cancel is
-//! on the left and Save on the right; Enter saves and Esc cancels, unless the
-//! tag field has a use for them (a tag to commit, a suggestion to close). The
-//! window turns the answer into the kind's writes.
+//! and the remote of a session whose create failed, so a retry clones another.
+//! It is built from the same dialog and fields as New Session, so the two look
+//! alike (t-3qbeh2ek). Every taggable kind uses this one dialog, so tags have
+//! no second editor. Enter saves and Esc cancels, unless the tag field has a
+//! use for them (a tag to commit, a suggestion to close). The window turns the
+//! answer into the kind's writes.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState};
 
 use crate::session_tags::{TagChange, diff};
-use crate::settings::{color as c, z};
-use crate::ui::{TagInput, TagInputEvent, tag_input};
+use crate::ui::form::{error_band, form_field, text_field};
+use crate::ui::{Button, ButtonKind, Dialog, Icon, TagInput, TagInputEvent, tag_input};
 
 /// What the dialog edits; the kind decides its words and whether a name can be empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,15 @@ impl EditKind {
             EditKind::Chat => "chat",
             EditKind::Terminal => "terminal",
             EditKind::Task => "task",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            EditKind::Session => Icon::Play,
+            EditKind::Chat => Icon::Chat,
+            EditKind::Terminal => Icon::Terminal,
+            EditKind::Task => Icon::StatusOpen,
         }
     }
 }
@@ -170,44 +179,6 @@ impl ItemEdit {
     }
 }
 
-/// A one-line field in the dialog's look, its border the accent while it has focus.
-fn field(input: &Entity<InputState>, focused: bool) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(z(36.0))
-        .px(z(10.0))
-        .rounded(z(9.0))
-        .border_1()
-        .border_color(if focused { c("accent") } else { c("input") })
-        .bg(c("background"))
-        .text_size(z(12.8))
-        .child(div().flex_1().min_w_0().child(Input::new(input)))
-}
-
-fn label(text: &'static str) -> Div {
-    div().pt(z(16.0)).pb(z(7.0)).text_size(z(11.5)).text_color(c("dim")).child(text)
-}
-
-fn button(id: &'static str, text: &'static str, primary: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(z(32.0))
-        .px(z(14.0))
-        .rounded(z(8.0))
-        .border_1()
-        .border_color(if primary { c("solid") } else { c("input") })
-        .bg(if primary { c("solid") } else { c("raised") })
-        .text_color(if primary { c("solid_foreground") } else { c("foreground") })
-        .text_size(z(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
-        .child(text)
-}
-
 impl Render for ItemEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
@@ -221,57 +192,23 @@ impl Render for ItemEdit {
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let remote = self.remote.as_ref().map(|(_, input)| {
             input.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
-            field(input, input.read(cx).focus_handle(cx).is_focused(window))
+            text_field("Remote", false, input, input.read(cx).focus_handle(cx).is_focused(window))
         });
-        let title = format!("Edit {}", self.kind.word());
-        let panel = div()
-            .id("session-edit-panel")
-            .track_focus(&self.focus)
-            .flex()
-            .flex_col()
-            .w(z(380.0))
-            .p(z(18.0))
-            .rounded(z(8.0))
-            .border_1()
-            .border_color(c("border"))
-            .bg(c("popover"))
-            .text_color(c("foreground"))
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(z(11.0)).text_color(c("dim")).child("Esc")),
-            )
-            .child(label(if self.kind == EditKind::Task { "Title" } else { "Name" }))
-            .child(field(&self.name, name_focused))
-            .when_some(remote, |d, remote| d.child(label("Remote")).child(remote))
-            .child(label("Tags"))
-            .child(self.tags.clone())
-            .when_some(self.error.clone(), |d, e| d.child(div().pt(z(6.0)).text_size(z(11.5)).text_color(crate::ui::danger()).child(e)))
-            .child(
-                div()
-                    .flex()
-                    .pt(z(20.0))
-                    .gap(z(8.0))
-                    .justify_end()
-                    .child(button("session-edit-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel))))
-                    .child(button("session-edit-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
-            );
-        div()
-            .id("session-edit")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(0.0, 0.0, 0.0, 0.35))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel)))
-            .child(panel)
+        let weak = cx.entity().downgrade();
+        div().id("session-edit").absolute().inset_0().track_focus(&self.focus).child(
+            Dialog::new("session-edit-panel", format!("Edit {}", self.kind.word()), self.kind.icon())
+                .child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused))
+                .when_some(remote, |d, remote| d.child(remote))
+                .child(form_field("Tags", false, self.tags.clone()))
+                .error(self.error.clone().map(|e| error_band(e, None)))
+                .actions(
+                    Button::new("session-edit-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel))),
+                    Button::new("session-edit-save", "Save", ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                )
+                .on_dismiss(move |_, cx| {
+                    weak.update(cx, |_, cx| cx.emit(ItemEditEvent::Cancel)).ok();
+                }),
+        )
     }
 }
 

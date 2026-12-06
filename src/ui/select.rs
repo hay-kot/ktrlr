@@ -9,7 +9,7 @@ use super::{Icon, icon, input_style, program_mark, warm};
 use crate::settings::{color as c, z};
 
 /// Above the dialog the select sits in.
-const POPOVER_PRIORITY: usize = 40;
+pub(crate) const POPOVER_PRIORITY: usize = 40;
 const TRIGGER_HEIGHT: f32 = 40.0;
 const COMPACT_TRIGGER_HEIGHT: f32 = 28.0;
 const GAP: f32 = 6.0;

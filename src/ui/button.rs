@@ -49,6 +49,12 @@ impl Button {
         self
     }
 
+    /// Undoes `grow`: a narrow dialog sizes its buttons to their labels.
+    pub(crate) fn fit(mut self) -> Self {
+        self.grow = false;
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self

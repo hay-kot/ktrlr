@@ -384,7 +384,8 @@ impl Render for TagInput {
                         })),
                 ),
             )
-            .with_priority(1)
+            // Above a dialog, which the field often sits in.
+            .with_priority(super::select::POPOVER_PRIORITY)
         });
         div()
             .flex()
@@ -396,14 +397,14 @@ impl Render for TagInput {
                     .flex_wrap()
                     .items_center()
                     .gap(z(4.0))
-                    .min_h(z(36.0))
-                    .px(z(6.0))
-                    .py(z(4.0))
-                    .rounded(z(9.0))
+                    .min_h(z(40.0))
+                    .px(z(8.0))
+                    .py(z(5.0))
+                    .rounded(z(10.0))
                     .border_1()
-                    .border_color(if focused { c("accent") } else { c("input") })
-                    .bg(c("background"))
-                    .text_size(z(12.8))
+                    .border_color(crate::ui::form::ring(focused))
+                    .bg(c("canvas"))
+                    .text_size(z(13.0))
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| this.focus(window, cx)))
                     .children(chips)

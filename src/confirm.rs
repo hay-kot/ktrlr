@@ -60,8 +60,9 @@ impl Render for Confirm {
                 .child(div().text_size(z(13.0)).text_color(c("muted")).child(self.detail.clone()))
                 .actions(
                     Button::new("confirm-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Cancel))),
-                    Button::new("confirm-primary", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
+                    Button::new("confirm-primary", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
                 )
+                .narrow()
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(ConfirmEvent::Cancel)).ok();
                 }),
