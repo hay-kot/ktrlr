@@ -2,18 +2,19 @@
 # Cuts a ktrlr release on GitHub from this Mac, without prompts:
 #
 #   scripts/release 0.1.1           (or: just release 0.1.1)
-#   scripts/release 0.1.1 <sha>     release that commit of main, not its head
+#   scripts/release 0.1.1 <sha>     release only if <sha> is still main's head
 #
-# 1. Needs a clean main. Pulls origin/main with rebase.
+# 1. Needs a clean main. Fast-forwards it to origin/main.
 # 2. Sets the version in Cargo.toml and Cargo.lock, adds the version's entry
 #    to CHANGELOG.md from KTRLR_RELEASE_NOTES (an entry already in
-#    CHANGELOG.md is kept), commits "chore: release v<version>" and pushes it to main
-#    (rebases and retries when another session pushed first). The app ships
-#    CHANGELOG.md as What's New, and a test checks its top entry is the
-#    Cargo version. Regenerates THIRD-PARTY-NOTICES, which records the
-#    Cargo.toml hash and so changes with every bump.
+#    CHANGELOG.md is kept), commits "chore: release v<version>" on main's head
+#    and pushes it to main. The app ships CHANGELOG.md as What's New, and a
+#    test checks its top entry is the Cargo version. Regenerates
+#    THIRD-PARTY-NOTICES, which records the Cargo.toml hash and so changes
+#    with every bump.
 # 3. Builds the release app with scripts/package (KTRLR_APP_RELEASE set,
-#    ad hoc signed), then tags v<version> and pushes the tag.
+#    ad hoc signed) from that pushed commit, then tags it v<version> and
+#    pushes the tag.
 # 4. Writes dist/release/v<version>/: the tarball, latest.json (the updater's
 #    manifest), changelog.md (the version's CHANGELOG.md entry) and install.sh.
 # 5. Creates the GitHub release with those files, or uploads them again with
@@ -23,10 +24,13 @@
 #    merges them into latest.json under "ktrl". The rerun path in step 5 only
 #    touches a release that is not complete, so it runs before that workflow.
 #
-# With <sha>, the release is that commit plus the version commit, so a gate
-# that tested <sha> can release it after main moved on. The version commit
-# is built and tagged on a side branch from <sha>, then cherry-picked onto
-# main after the upload (THIRD-PARTY-NOTICES regenerated if Cargo.toml moved).
+# The tag is always the version commit on main, and its parent is the commit
+# that was tested. The script never rebases or cherry-picks the version
+# commit: content that moves under it is content nobody tested, and the tag
+# would no longer match main. So with <sha> (the commit a gate tested), the
+# release stops with exit 3 when main's head is not <sha>, and also when
+# another push lands before the version commit does. Nothing is tagged then:
+# test the new head and release that.
 #
 # Release notes are for people, not commit subjects. KTRLR_RELEASE_NOTES names
 # a file with the entry's body: "### Features", "### Fixes" and
@@ -38,9 +42,9 @@
 # the entry has no notes or reads like commit subjects. `git log <last tag>..`
 # lists what to write about.
 #
-# Run it again after a failure: a version already on main is not bumped twice,
-# and a tag that exists is reused when dist/release/v<version>/ holds its
-# build. It stops on a dirty tree, a version not newer than the last tag, a
+# Run it again after a failure: a version commit already on main is built
+# and tagged where it is, not bumped twice, and a tag that exists is reused
+# when dist/release/v<version>/ holds its build. It stops on a dirty tree, a version not newer than the last tag, a
 # tag without its build here, and a release that is already complete.
 #
 # Only macOS (Apple Silicon) is built: the app updates from latest.json, so a
@@ -56,6 +60,8 @@ assets=("$tarball" latest.json changelog.md install.sh)
 
 say() { printf 'release: %s\n' "$*"; }
 fail() { printf 'release: %s\n' "$*" >&2; exit 1; }
+# Exit 3: main is not the tested commit. A gate tests the new head and retries.
+moved() { printf 'release: %s\n' "$*" >&2; exit 3; }
 
 version=${1:-}
 from=${2:-}
@@ -77,12 +83,17 @@ gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run gh auth login"
 [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || fail "check out main first"
 [[ -z $(git status --porcelain) ]] || fail "the working tree is dirty: commit or stash first"$'\n'"$(git status --short)"
 
-git pull --rebase --quiet origin main
+git fetch --quiet origin main
 git fetch --quiet --tags origin
+git merge --quiet --ff-only origin/main || fail "main has commits that origin/main does not: push or drop them first"
+head=$(git rev-parse HEAD)
+# A version commit that reached main in an earlier, failed run is built where it is.
+landed=$(git log --format='%H %s' origin/main | awk -v want="chore: release $tag" 'substr($0, 42) == want { print $1; exit }')
 if [[ -n $from ]]; then
   from=$(git rev-parse --verify --quiet "$from^{commit}") || fail "$2 is not a commit"
-  git merge-base --is-ancestor "$from" origin/main || fail "$2 is not on origin/main"
-  git checkout --quiet --detach "$from"
+  if [[ -z $landed && $from != "$head" ]]; then
+    moved "main moved past $2 to $(git rev-parse --short "$head"): test that commit and release it"
+  fi
 fi
 
 # The version's CHANGELOG.md entry, without its "## [version]" line.
@@ -104,60 +115,12 @@ cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1; }
 newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-# Regenerates THIRD-PARTY-NOTICES for the Cargo.toml now checked out and
-# amends the version commit when it changed.
-refresh_notices() {
-  bun scripts/notices.ts >/dev/null
-  if [[ -n $(git status --porcelain THIRD-PARTY-NOTICES) ]]; then
-    git add THIRD-PARTY-NOTICES
-    git commit --quiet --amend --no-edit
-  fi
-}
-
-# Rebases the version commit onto origin/main. THIRD-PARTY-NOTICES conflicts
-# whenever another commit changed Cargo.toml; it is generated, so the
-# conflict resolves by generating it again. Any other conflict stops.
-rebase_onto_main() {
-  git pull --rebase --quiet origin main >/dev/null 2>&1 && return 0
-  if [[ $(git diff --name-only --diff-filter=U) != THIRD-PARTY-NOTICES ]]; then
-    git rebase --abort
-    fail "the version commit conflicts with main in $(git diff --name-only --diff-filter=U | tr '\n' ' '); rebase it by hand"
-  fi
-  bun scripts/notices.ts >/dev/null
-  git add THIRD-PARTY-NOTICES
-  GIT_EDITOR=true git rebase --continue >/dev/null
-}
-
-# Pushes HEAD to main, rebasing when another session pushed first. A rebase
-# can change Cargo.toml under the version commit, so the notices follow it.
+# Pushes the version commit to main without a rebase. When another push
+# landed first, the commit is dropped and the release stops untagged.
 push_to_main() {
-  for attempt in 1 2 3 4 5; do
-    [[ -z $(git rev-list "origin/main..HEAD") ]] && return 0
-    git push --quiet origin HEAD:main && return 0
-    [[ $attempt == 5 ]] && fail "cannot push the version commit to main"
-    say "main moved; rebasing and pushing again"
-    rebase_onto_main
-    refresh_notices
-  done
-}
-
-# With <sha>: puts the tagged version commit on main after the release.
-land_on_main() {
-  git checkout --quiet main
-  git pull --rebase --quiet origin main
-  if [[ $(cargo_version) != "$version" ]]; then
-    if ! git cherry-pick "$tag" >/dev/null 2>&1; then
-      if [[ $(git diff --name-only --diff-filter=U) != THIRD-PARTY-NOTICES ]]; then
-        git cherry-pick --abort
-        fail "$tag is released, but its version commit does not apply to main: apply $(git rev-parse --short "$tag") by hand"
-      fi
-      bun scripts/notices.ts >/dev/null
-      git add THIRD-PARTY-NOTICES
-      GIT_EDITOR=true git cherry-pick --continue >/dev/null
-    fi
-    refresh_notices
-  fi
-  push_to_main
+  git push --quiet origin HEAD:main && return 0
+  git reset --quiet --hard "$head"
+  moved "another push reached main before the version commit: test the new head and release it"
 }
 
 release_complete() {
@@ -167,12 +130,7 @@ release_complete() {
 }
 
 if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-  if release_complete; then
-    [[ -n $from ]] || fail "$tag is already released: $base/tag/$tag"
-    land_on_main
-    say "$tag was released; its version commit is on main"
-    exit 0
-  fi
+  release_complete && fail "$tag is already released: $base/tag/$tag"
   for asset in "${assets[@]}"; do
     [[ -s $out/$asset ]] || fail "$tag exists but $out/$asset is missing: delete the tag (git push origin :refs/tags/$tag; git tag -d $tag) and rerun"
   done
@@ -183,6 +141,10 @@ else
     fail "$version is not newer than the last release $last"
   fi
 
+  if [[ -n $landed ]]; then
+    say "the version commit $(git rev-parse --short "$landed") is on main; building it"
+    git checkout --quiet --detach "$landed"
+  fi
   if [[ $(cargo_version) != "$version" ]]; then
     say "setting the version to $version"
     sed -i '' "1,/^version = \".*\"/s/^version = \".*\"/version = \"$version\"/" Cargo.toml
@@ -208,11 +170,14 @@ else
   # THIRD-PARTY-NOTICES records the Cargo.toml hash and the workspace
   # version, so a bump without it leaves the notices test red on main.
   bun scripts/notices.ts >/dev/null
+  if [[ -n $landed && -n $(git status --porcelain) ]]; then
+    fail "the version commit on main is not complete (THIRD-PARTY-NOTICES or CHANGELOG.md differ): fix it on main and rerun"
+  fi
   if [[ -n $(git status --porcelain Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES) ]]; then
     git add Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES
     git commit --quiet -m "chore: release $tag"
   fi
-  [[ -n $from ]] || push_to_main
+  [[ -n $landed ]] || push_to_main
 
   rm -rf "$out"
   mkdir -p "$out"
@@ -239,5 +204,5 @@ else
   gh release create "$tag" -R "$repo" --verify-tag --title "ktrlr $version" --notes-file "$out/changelog.md" ${prerelease[@]+"${prerelease[@]}"} "${files[@]}"
 fi
 release_complete || fail "the upload did not finish; rerun scripts/release $version${from:+ $from}"
-[[ -z $from ]] || land_on_main
+git checkout --quiet main
 say "released $base/tag/$tag"
