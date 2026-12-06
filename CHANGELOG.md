@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.60] - 2026-12-06
+
+### Features
+- Pane headers show the session's checkout state and pull request: changed files, ahead and behind, and the PR number with a checks dot. Click the number to open the pull request.
+- Notification settings: desktop mode, Dock bounce, which events and kinds, do not disturb, quiet hours and muted tags. A session or agent can be set to Default, Always or Mute. Muting stops alerts but keeps the history.
+- [CLI only] Import chosen parts of a Hive setup into a machine's ktrlr config: repo folders, agents, rules, the Drive root and agent workspaces. What you already have stays, and a second import changes nothing. Try it: `ktrl hive inventory`, then `ktrl hive import`.
+
+### Fixes
+- A Drive pane reopened after an update loads its files instead of showing Loading forever, reloads after the daemon reconnects, and shows an error with Retry when a load fails.
+
 ## [0.1.59] - 2026-12-06
 
 ### Features
