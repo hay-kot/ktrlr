@@ -186,14 +186,17 @@ pub fn diff(want: &Tree, got: &Tree) -> String {
             (Some(w), Some(g)) if w == g => {}
             (Some(_), None) => out.push_str(&format!("{path}: missing from the port's output\n")),
             (None, Some(_)) => out.push_str(&format!("{path}: only in the port's output\n")),
+            // Off Unix there are no modes to compare: mode_of makes them up.
             (Some(Entry::Dir { mode: wm }), Some(Entry::Dir { mode: gm })) => {
-                out.push_str(&format!("{path}: dir mode golden {wm:o}, port {gm:o}\n"));
+                if cfg!(unix) {
+                    out.push_str(&format!("{path}: dir mode golden {wm:o}, port {gm:o}\n"));
+                }
             }
             (
                 Some(Entry::File { mode: wm, data: wd }),
                 Some(Entry::File { mode: gm, data: gd }),
             ) => {
-                if wm != gm {
+                if cfg!(unix) && wm != gm {
                     out.push_str(&format!("{path}: file mode golden {wm:o}, port {gm:o}\n"));
                 }
                 if wd != gd {
