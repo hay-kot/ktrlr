@@ -9,6 +9,7 @@ mod actions;
 mod browser;
 pub mod data;
 mod dialogs;
+mod export;
 pub mod fences;
 pub mod icons;
 pub mod mermaid;
@@ -92,6 +93,11 @@ pub struct DriveView {
     code: Option<(String, Entity<gpui_base::input::EditorState>)>,
     picker: Entity<Select>,
     menu: Option<OpenMenu>,
+    /// The top bar's item that shows its confirmation (`Copied`, `Saved`) for a moment after a pick.
+    flash: Option<Action>,
+    _flash: Option<Task<()>>,
+    /// Stands in for the native save dialog, which a test cannot answer.
+    save_chooser: Option<Rc<dyn Fn(&std::path::Path, &str) -> Option<std::path::PathBuf>>>,
     dialog: Option<ActionDialog>,
     /// Where the "..." buttons were drawn, so their menu hangs from them.
     anchors: ui::Anchors,
@@ -124,6 +130,8 @@ pub struct DriveView {
 struct OpenMenu {
     target: Target,
     at: ui::MenuAt,
+    /// The reader's More actions menu, which has the Markdown items and shows their confirmation in place.
+    top_bar: bool,
 }
 
 /// What a name dialog is for, and the project it acts on.
@@ -251,6 +259,9 @@ impl DriveView {
             code: None,
             picker,
             menu: None,
+            flash: None,
+            _flash: None,
+            save_chooser: None,
             dialog: None,
             anchors: ui::Anchors::default(),
             focus: cx.focus_handle(),
@@ -480,6 +491,15 @@ impl DriveView {
         self.entry(path).is_some_and(|e| e.kind == Kind::Dir)
     }
 
+    /// The open document counts too: it can be missing from a listing that is still loading.
+    fn is_markdown(&self, path: &str) -> bool {
+        match (self.entry(path), &self.document) {
+            (Some(entry), _) => entry.kind == Kind::Markdown,
+            (None, Some(Load::Ready(doc))) => doc.path == path && doc.kind == Kind::Markdown,
+            _ => false,
+        }
+    }
+
     fn has_children(&self, folder: &str) -> bool {
         match &self.entries {
             Load::Ready(entries) => entries.iter().any(|e| e.path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))),
@@ -500,12 +520,13 @@ impl DriveView {
         let record = self.project_record(project);
         let machine = record.map_or_else(|| project.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine).to_owned(), |p| p.machine.clone());
         let link = crate::daemon::with_machines(|m| m.items.get(&machine).cloned());
-        Facts { local: machine == crate::daemon::LOCAL_MACHINE, root: record.and_then(|p| p.root.clone()), offline: offline_text(&machine, link.as_ref()), has_children, machine }
+        Facts { local: machine == crate::daemon::LOCAL_MACHINE, root: record.and_then(|p| p.root.clone()), offline: offline_text(&machine, link.as_ref()), has_children, markdown: false, machine }
     }
 
     fn target_facts(&self, target: &Target) -> Option<Facts> {
         let project = self.project.as_deref()?;
-        Some(self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))))
+        let markdown = matches!(target, Target::Document(path) if self.is_markdown(path));
+        Some(Facts { markdown, ..self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))) })
     }
 
     fn project_name(&self, id: &str) -> String {
@@ -513,8 +534,15 @@ impl DriveView {
     }
 
     fn open_menu(&mut self, target: Target, at: ui::MenuAt, cx: &mut Context<Self>) {
-        self.menu = Some(OpenMenu { target, at });
+        self.menu = Some(OpenMenu { target, at, top_bar: false });
         cx.notify();
+    }
+
+    fn open_top_bar_menu(&mut self, target: Target, at: ui::MenuAt, cx: &mut Context<Self>) {
+        self.open_menu(target, at, cx);
+        if let Some(open) = &mut self.menu {
+            open.top_bar = true;
+        }
     }
 
     /// A right click: the target's menu at the pointer, and not the page's.
@@ -529,6 +557,11 @@ impl DriveView {
         let open = self.menu.as_ref()?;
         let facts = self.target_facts(&open.target)?;
         let target = open.target.clone();
+        let top_bar = open.top_bar;
+        let mut entries = actions::entries(&open.target, &facts, top_bar);
+        if let Some(done) = self.flash.filter(|_| top_bar) {
+            entries = actions::flashed(entries, done);
+        }
         let dismiss = cx.listener(|this, _: &(), _, cx| {
             this.menu = None;
             cx.notify();
@@ -537,10 +570,14 @@ impl DriveView {
             ui::menu(
                 "drive-menu",
                 open.at,
-                actions::entries(&open.target, &facts),
+                entries,
                 cx.listener(move |this, id: &SharedString, window, cx| {
-                    this.menu = None;
-                    if let Some(action) = actions::parse(id) {
+                    let action = actions::parse(id);
+                    // The top bar's Markdown items stay on screen to say Copied or Saved.
+                    if !(top_bar && action.is_some_and(|a| actions::flash_label(a).is_some())) {
+                        this.menu = None;
+                    }
+                    if let Some(action) = action {
                         this.run_action(action, &target, window, cx);
                     }
                     cx.notify();
@@ -571,8 +608,93 @@ impl DriveView {
                 Ok(_) => self.notice("Copied the path", "", false, cx),
                 Err(e) => self.notice("Could not copy the path", &e, true, cx),
             },
+            Action::CopyMarkdown => self.copy_markdown(project, path, window, cx),
+            Action::SaveMarkdown => self.save_markdown(project, path, window, cx),
             Action::Delete => cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": path }) }),
         }
+    }
+
+    /// Copy as Markdown: the file's exact bytes, front matter kept, as text on the clipboard. The daemon of the
+    /// project's machine sends them, so another machine's document copies too.
+    pub fn copy_markdown(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (fetch_project, fetch_path) = (project.clone(), path.clone());
+        self.load(window, cx, move |b| b.file(&fetch_project, &fetch_path), move |this, result, _, cx| {
+            let failed = |this: &Self, why: &str, cx: &mut Context<Self>| this.notice(&format!("Could not copy {path}."), why, true, cx);
+            match result {
+                Ok(file) => match String::from_utf8(file.bytes) {
+                    Ok(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        this.confirm_export(Action::CopyMarkdown, "Copied as Markdown", cx);
+                    }
+                    Err(_) => failed(this, "", cx),
+                },
+                Err(e) => failed(this, &file_error_text(e), cx),
+            }
+        });
+    }
+
+    /// Save as Markdown: the same bytes, written where the person chooses in the save dialog. The file lands on
+    /// this computer, whichever machine the document is on. A cancelled dialog does nothing.
+    pub fn save_markdown(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (fetch_project, fetch_path) = (project, path.clone());
+        self.load(window, cx, move |b| b.file(&fetch_project, &fetch_path), move |this, result, window, cx| {
+            let file = match result {
+                Ok(file) => file,
+                Err(e) => return this.notice(&format!("Could not export {path}."), &file_error_text(e), true, cx),
+            };
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let dir = export::home_dir();
+            let chosen = match this.save_chooser.clone() {
+                Some(choose) => {
+                    let answer = choose(&dir, &name);
+                    this.finish_save(&file.bytes, &dir, &name, &path, Ok(answer), cx);
+                    return;
+                }
+                None => cx.prompt_for_new_path(&dir, Some(&name)),
+            };
+            cx.spawn_in(window, async move |this, cx| {
+                let answer = chosen.await;
+                this.update(cx, |this, cx| {
+                    let answer = match answer {
+                        Ok(answer) => answer.map_err(|e| e.to_string()),
+                        Err(_) => Err("the save dialog closed".to_owned()),
+                    };
+                    this.finish_save(&file.bytes, &dir, &name, &path, answer, cx);
+                })
+                .ok();
+            })
+            .detach();
+        });
+    }
+
+    fn finish_save(&mut self, bytes: &[u8], dir: &std::path::Path, name: &str, path: &str, chosen: Result<Option<std::path::PathBuf>, String>, cx: &mut Context<Self>) {
+        let saved = chosen.map_err(|e| e.to_string()).and_then(|answer| export::save_markdown(bytes, dir, name, |_, _| answer).map_err(|e| e.to_string()));
+        match saved {
+            Ok(Some(_)) => self.confirm_export(Action::SaveMarkdown, "Saved as Markdown", cx),
+            Ok(None) => {}
+            Err(why) => self.notice(&format!("Could not export {path}."), &why, true, cx),
+        }
+    }
+
+    /// Says a copy or save worked: in the top bar's open menu the item's own label does it for a moment, with
+    /// the menu closing after; with no such menu a toast does.
+    fn confirm_export(&mut self, action: Action, toast: &str, cx: &mut Context<Self>) {
+        if !self.menu.as_ref().is_some_and(|m| m.top_bar) {
+            return self.notice(toast, "", false, cx);
+        }
+        self.flash = Some(action);
+        self._flash = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(actions::FLASH).await;
+            this.update(cx, |this, cx| {
+                this.flash = None;
+                if this.menu.as_ref().is_some_and(|m| m.top_bar) {
+                    this.menu = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// `drive.reveal`: the item selected in the system's file manager. Only the computer the person sits at has
@@ -1168,7 +1290,7 @@ impl DriveView {
             .tooltip(|_, cx| cx.new(|_| ui::Tip("More actions".into())).into())
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let at = this.anchors.below("reader-more", event.position());
-                this.open_menu(target.clone(), at, cx);
+                this.open_top_bar_menu(target.clone(), at, cx);
             }));
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => match &self.web {
@@ -1223,6 +1345,12 @@ fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>, more: Option<Stateful<
         .when(!age.is_empty(), |d| d.child(quiet(age)))
         .child(div().flex_1())
         .children(more)
+}
+
+fn file_error_text(error: data::FileError) -> String {
+    match error {
+        data::FileError::NotFound(m) | data::FileError::Invalid(m) | data::FileError::Unavailable(m) => m,
+    }
 }
 
 /// The title a document goes by: its own, else its file name.
@@ -2086,6 +2214,8 @@ mod tests {
         writes: Mutex<Vec<String>>,
         /// A refusal every write answers with, until it is cleared.
         write_error: Mutex<Option<WriteError>>,
+        /// What `drive.file` sends, by path.
+        files: Mutex<Vec<(String, Vec<u8>)>>,
     }
 
     impl Shelf {
@@ -2114,7 +2244,10 @@ mod tests {
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
-            Err(FileError::NotFound(path.into()))
+            match self.files.lock().unwrap().iter().find(|(p, _)| p == path) {
+                Some((_, bytes)) => Ok(FileBytes { bytes: bytes.clone(), mime: "text/markdown".into(), modified: String::new() }),
+                None => Err(FileError::NotFound(path.into())),
+            }
         }
 
         fn mkdir(&self, _: &str, path: &str) -> Result<Vec<String>, WriteError> {
@@ -2163,7 +2296,7 @@ mod tests {
             Some(folder) => entry(folder, Kind::Dir),
             None => entry(p, Kind::Markdown),
         });
-        let shelf = Arc::new(Shelf { entries: Mutex::new(listed.collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) });
+        let shelf = Arc::new(Shelf { entries: Mutex::new(listed.collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None), files: Mutex::new(Vec::new()) });
         let backend: Arc<dyn Backend> = shelf.clone();
         let props = json!({ "project": LOCAL, "path": path });
         let (host, cx) = cx.add_window_view(|window, cx| {
@@ -2655,6 +2788,89 @@ mod tests {
         assert_eq!(remote, Err(super::actions::NO_ROOT.to_owned()), "a project the list does not know has no path to give");
     }
 
+    const FRONT_MATTER_DOC: &[u8] = b"---\ntitle: Plan\n---\n# Plan\r\n";
+
+    fn pick(view: &gpui::Entity<DriveView>, action: super::Action, cx: &mut gpui::VisualTestContext) {
+        view.update_in(cx, |v, window, cx| {
+            let target = super::Target::Document("plans/a.md".into());
+            v.run_action(action, &target, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn clipboard(cx: &mut gpui::VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn copy_as_markdown_puts_the_exact_text_with_its_front_matter_on_the_clipboard(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        shelf.files.lock().unwrap().push(("plans/a.md".into(), FRONT_MATTER_DOC.to_vec()));
+        pick(&view, super::Action::CopyMarkdown, cx);
+        assert_eq!(clipboard(cx).as_deref(), Some("---\ntitle: Plan\n---\n# Plan\r\n"));
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Copied as Markdown")), "no menu is open, so a toast says it");
+    }
+
+    #[gpui::test]
+    fn a_file_that_is_not_utf8_or_not_there_does_not_copy_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        shelf.files.lock().unwrap().push(("plans/a.md".into(), vec![b'#', 0xff, 0xfe]));
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into())));
+        pick(&view, super::Action::CopyMarkdown, cx);
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+        shelf.files.lock().unwrap().clear();
+        pick(&view, super::Action::CopyMarkdown, cx);
+        let errors: Vec<String> = events.borrow().iter().filter_map(|e| match e { super::DriveEvent::Notice { title, error: true, .. } => Some(title.clone()), _ => None }).collect();
+        assert_eq!(errors, ["Could not copy plans/a.md.", "Could not copy plans/a.md."]);
+    }
+
+    #[gpui::test]
+    fn the_top_bar_menu_shows_copied_for_a_moment_then_closes(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        shelf.files.lock().unwrap().push(("plans/a.md".into(), FRONT_MATTER_DOC.to_vec()));
+        draw(cx);
+        let anchor = view.read_with(cx, |v, _| v.anchors.bounds("reader-more")).expect("a document is open");
+        cx.simulate_click(anchor.center(), gpui::Modifiers::none());
+        pick(&view, super::Action::CopyMarkdown, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.flash, Some(super::Action::CopyMarkdown));
+            assert!(v.menu.is_some(), "the menu stays to show the label");
+        });
+        assert!(!events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { .. })), "no toast from the top bar menu");
+        cx.executor().advance_clock(super::actions::FLASH + std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.flash.is_none() && v.menu.is_none()));
+    }
+
+    #[gpui::test]
+    fn save_as_markdown_writes_the_exact_bytes_where_the_chooser_says_and_a_cancel_is_silent(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("ktrlr-drive-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("out.md");
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        shelf.files.lock().unwrap().push(("plans/a.md".into(), FRONT_MATTER_DOC.to_vec()));
+
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        view.update(cx, |v, _| v.save_chooser = Some(Rc::new(move |_, name| { log.borrow_mut().push(name.to_owned()); None })));
+        pick(&view, super::Action::SaveMarkdown, cx);
+        assert_eq!(*asked.borrow(), ["a.md"], "the suggested name is the document's");
+        assert!(events.borrow().is_empty(), "a cancelled chooser says nothing");
+        assert!(!target.exists());
+
+        let answer = target.clone();
+        view.update(cx, |v, _| v.save_chooser = Some(Rc::new(move |_, _| Some(answer.clone()))));
+        pick(&view, super::Action::SaveMarkdown, cx);
+        assert_eq!(std::fs::read(&target).unwrap(), FRONT_MATTER_DOC);
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Saved as Markdown")));
+
+        let missing = dir.join("nope/out.md");
+        view.update(cx, |v, _| v.save_chooser = Some(Rc::new(move |_, _| Some(missing.clone()))));
+        pick(&view, super::Action::SaveMarkdown, cx);
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: true, .. } if title == "Could not export plans/a.md.")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A key binding is dispatched before any key listener, so a parent that handles `tab.rename` would win over a
     /// key handler in the view. The view handles the action itself, where the focus is.
     #[gpui::test]
@@ -2676,7 +2892,7 @@ mod tests {
 
         cx.update(ktrlr_shell::init);
         cx.update(|cx| cx.bind_keys([gpui::KeyBinding::new("f2", ShellAction::new("tab.rename"), None)]));
-        let shelf = Arc::new(Shelf { entries: Mutex::new(vec![entry("plans/a.md", Kind::Markdown)]), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) });
+        let shelf = Arc::new(Shelf { entries: Mutex::new(vec![entry("plans/a.md", Kind::Markdown)]), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) , files: Mutex::new(Vec::new()) });
         let backend: Arc<dyn Backend> = shelf.clone();
         let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = seen.clone();

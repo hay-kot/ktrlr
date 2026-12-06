@@ -972,7 +972,10 @@ The main ones:
   while a document is open. It offers New folder here (a folder or the
   project), Rename (F2, which the Drive view takes from `tab.rename` while it
   has the keyboard and a document is open), Move to (a folder list), Reveal in Finder (Show in folder
-  off macOS), Copy path and Delete (Delete folder), as they apply: an item that
+  off macOS), Copy path and Delete (Delete folder), as they apply. For a Markdown
+  document the top bar menu also has Copy as Markdown and Save as Markdown (the
+  file's exact text, front matter kept; they are not commands, an agent uses
+  `ktrl drive file`). An item that
   cannot act now is faded with its reason (a project on a machine that is
   offline, Reveal on another machine, a folder with something in it). Rename
   and New folder open a dialog that shows the daemon's refusal and stays open.

@@ -40,6 +40,8 @@ pub struct Facts {
     pub offline: Option<String>,
     /// The folder has something listed in it.
     pub has_children: bool,
+    /// The target is a Markdown document.
+    pub markdown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,8 @@ pub enum Action {
     Move,
     Reveal,
     CopyPath,
+    CopyMarkdown,
+    SaveMarkdown,
     Delete,
 }
 
@@ -60,13 +64,17 @@ impl Action {
             Action::Move => "move",
             Action::Reveal => "reveal",
             Action::CopyPath => "copy-path",
+            Action::CopyMarkdown => "copy-markdown",
+            Action::SaveMarkdown => "save-markdown",
             Action::Delete => "delete",
         }
     }
 }
 
+const ALL: [Action; 8] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::Delete];
+
 pub fn parse(id: &str) -> Option<Action> {
-    [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::Delete].into_iter().find(|a| a.id() == id)
+    ALL.into_iter().find(|a| a.id() == id)
 }
 
 pub const NO_ROOT: &str = "This machine's daemon is too old to give the path";
@@ -77,9 +85,37 @@ pub fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in folder" }
 }
 
+/// The reader top bar's two Markdown items show this for about this long after a pick.
+pub const FLASH: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// What the top bar's menu item says right after a pick, or None for an item that does not flash.
+pub fn flash_label(action: Action) -> Option<&'static str> {
+    match action {
+        Action::CopyMarkdown => Some("Copied"),
+        Action::SaveMarkdown => Some("Saved"),
+        _ => None,
+    }
+}
+
+/// `label` for `entries` with `flashed`'s item showing its confirmation. The text is padded with no-break spaces
+/// to the length of the label it replaces, so the menu keeps its width.
+pub fn flashed(mut menu: Vec<MenuEntry>, flashed: Action) -> Vec<MenuEntry> {
+    let Some(done) = flash_label(flashed) else { return menu };
+    for entry in &mut menu {
+        if let MenuEntry::Item { id, label, .. } = entry
+            && id.as_ref() == flashed.id()
+        {
+            let pad = label.chars().count().saturating_sub(done.chars().count());
+            *label = format!("{done}{}", "\u{a0}".repeat(pad)).into();
+        }
+    }
+    menu
+}
+
 /// The menu for `target`, in Hive's order. An item that can never apply to the target is not listed; one
-/// that cannot apply now stays, faded, and its tooltip says why.
-pub fn entries(target: &Target, facts: &Facts) -> Vec<MenuEntry> {
+/// that cannot apply now stays, faded, and its tooltip says why. `top_bar` is the reader's More actions menu,
+/// the only one with the Markdown items.
+pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> {
     let write = |action: Action, label: &str, blocked: Option<&str>| match facts.offline.as_deref().or(blocked) {
         Some(why) => MenuEntry::disabled(label.to_owned(), None, why.to_owned()),
         None => MenuEntry::item(action.id(), label.to_owned(), None, false),
@@ -107,6 +143,10 @@ pub fn entries(target: &Target, facts: &Facts) -> Vec<MenuEntry> {
         Some(_) => MenuEntry::item(Action::CopyPath.id(), "Copy path", None, false),
         None => MenuEntry::disabled("Copy path", None, NO_ROOT),
     });
+    if top_bar && facts.markdown && matches!(target, Target::Document(_)) {
+        out.push(MenuEntry::item(Action::CopyMarkdown.id(), "Copy as Markdown", None, false));
+        out.push(MenuEntry::item(Action::SaveMarkdown.id(), "Save as Markdown\u{2026}", None, false));
+    }
     match target {
         Target::Root => {}
         Target::Folder(_) => {
@@ -170,7 +210,7 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts {
-        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false }
+        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false, markdown: false }
     }
 
     fn labels(entries: &[MenuEntry]) -> Vec<String> {
@@ -191,27 +231,52 @@ mod tests {
 
     #[test]
     fn the_root_offers_a_new_folder_reveal_and_copy_path_and_nothing_to_rename_or_delete() {
-        assert_eq!(labels(&entries(&Target::Root, &facts())), ["New folder here\u{2026}", "-", &reveal(), "Copy path"]);
+        assert_eq!(labels(&entries(&Target::Root, &facts(), false)), ["New folder here\u{2026}", "-", &reveal(), "Copy path"]);
     }
 
     #[test]
     fn a_folder_offers_everything_and_a_document_no_new_folder() {
-        let folder = labels(&entries(&Target::Folder("plans".into()), &facts()));
+        let folder = labels(&entries(&Target::Folder("plans".into()), &facts(), false));
         assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete folder"]);
-        let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts()));
+        let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts(), false));
         assert_eq!(document, ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete"]);
     }
 
     #[test]
+    fn only_a_markdown_document_in_the_top_bar_offers_copy_and_save_as_markdown_after_copy_path() {
+        let md = Facts { markdown: true, ..facts() };
+        let document = Target::Document("plans/a.md".into());
+        assert_eq!(labels(&entries(&document, &md, true)), ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "-", "Delete"]);
+        assert!(!labels(&entries(&document, &md, false)).iter().any(|l| l.contains("as Markdown")), "the tree menu has neither");
+        assert!(!labels(&entries(&document, &facts(), true)).iter().any(|l| l.contains("as Markdown")), "an HTML or other file has neither");
+        for target in [Target::Root, Target::Folder("plans".into())] {
+            assert!(!labels(&entries(&target, &md, true)).iter().any(|l| l.contains("as Markdown")), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn the_confirmation_label_keeps_the_width_of_the_label_it_replaces() {
+        let menu = entries(&Target::Document("a.md".into()), &Facts { markdown: true, ..facts() }, true);
+        for (action, label, done) in [(Action::CopyMarkdown, "Copy as Markdown", "Copied"), (Action::SaveMarkdown, "Save as Markdown\u{2026}", "Saved")] {
+            let after = flashed(menu.clone(), action);
+            let text = |m: &[MenuEntry], id: &str| m.iter().find_map(|e| match e { MenuEntry::Item { id: i, label, .. } if i == id => Some(label.to_string()), _ => None }).unwrap();
+            let (before, now) = (text(&menu, action.id()), text(&after, action.id()));
+            assert_eq!(before, label);
+            assert!(now.starts_with(done) && now.trim_end_matches('\u{a0}') == done, "{now:?}");
+            assert_eq!(now.chars().count(), before.chars().count());
+        }
+    }
+
+    #[test]
     fn rename_carries_the_f2_chip() {
-        let menu = entries(&Target::Document("a.md".into()), &facts());
+        let menu = entries(&Target::Document("a.md".into()), &facts(), false);
         assert!(matches!(&menu[0], MenuEntry::Item { id, hint: Some(hint), .. } if id == "rename" && hint == "F2"));
     }
 
     #[test]
     fn reveal_is_faded_off_the_local_machine_and_names_the_machine() {
         let remote = Facts { machine: "box".into(), local: false, ..facts() };
-        let menu = labels(&entries(&Target::Document("a.md".into()), &remote));
+        let menu = labels(&entries(&Target::Document("a.md".into()), &remote, false));
         assert!(menu.contains(&format!("{} (faded: On box)", reveal())), "{menu:?}");
         assert!(menu.contains(&"Copy path".to_owned()), "copy path still works for another machine");
     }
@@ -219,7 +284,7 @@ mod tests {
     #[test]
     fn writes_on_an_offline_machine_are_faded_with_its_state_and_reads_stay() {
         let offline = Facts { machine: "box".into(), local: false, offline: Some("box is offline".into()), ..facts() };
-        let menu = labels(&entries(&Target::Folder("plans".into()), &offline));
+        let menu = labels(&entries(&Target::Folder("plans".into()), &offline, false));
         assert_eq!(
             menu,
             [
@@ -238,16 +303,16 @@ mod tests {
     #[test]
     fn a_folder_with_children_cannot_be_deleted_and_says_so() {
         let full = Facts { has_children: true, ..facts() };
-        let menu = labels(&entries(&Target::Folder("plans".into()), &full));
+        let menu = labels(&entries(&Target::Folder("plans".into()), &full, false));
         assert_eq!(menu.last().unwrap(), "Delete folder (faded: Only an empty folder can be deleted)");
-        let document = labels(&entries(&Target::Document("plans/a.md".into()), &full));
+        let document = labels(&entries(&Target::Document("plans/a.md".into()), &full, false));
         assert_eq!(document.last().unwrap(), "Delete", "children only matter to a folder");
     }
 
     #[test]
     fn a_machine_that_sends_no_root_fades_what_needs_the_path() {
         let old = Facts { root: None, ..facts() };
-        let menu = labels(&entries(&Target::Document("a.md".into()), &old));
+        let menu = labels(&entries(&Target::Document("a.md".into()), &old, false));
         assert!(menu.contains(&format!("{} (faded: {NO_ROOT})", reveal())), "{menu:?}");
         assert!(menu.contains(&format!("Copy path (faded: {NO_ROOT})")), "{menu:?}");
         assert_eq!(copy_path_text(&old, "a.md"), None);
@@ -255,7 +320,7 @@ mod tests {
 
     #[test]
     fn every_item_id_parses_back_to_its_action() {
-        for action in [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::Delete] {
+        for action in ALL {
             assert_eq!(parse(action.id()), Some(action));
         }
         assert_eq!(parse("nope"), None);
