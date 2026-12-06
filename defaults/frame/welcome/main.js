@@ -8,7 +8,7 @@ const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
-const MIGRATE = "Read `ktrlr --skill`, then migrate my keybinds and settings from ~/.config/ktrlr/config.toml";
+const MIGRATE = "Run `ktrl rules import-hive`, show me what it found in my Hive config, and add the agents and rules I pick to ~/.config/ktrlr/daemon.json.";
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -304,7 +304,7 @@ export default class Welcome extends View {
       );
   }
 
-  comingFromKtrlr(t) {
+  comingFromHive(t) {
     return v_flex()
       .gap(12)
       .p(16)
@@ -317,11 +317,10 @@ export default class Welcome extends View {
           .gap(10)
           .items_center()
           .child(svg(I("terminal")).size(16).text_color(t.muted))
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from ktrlr?")),
+          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from Hive?")),
       )
-      .child(this.para(t, "This is a new app on a new core. Your ktrlr workspaces stay where they are; nothing moves over."))
-      .child(this.para(t, "Same idea as before: sessions, tabs and terminals."))
-      .child(this.para(t, "Want your keybinds and settings carried over? Give your agent this line:"))
+      .child(this.para(t, "Ktrlr doesn\u2019t read Hive\u2019s config, and nothing in Hive changes. Same idea as before: sessions, tasks and agents."))
+      .child(this.para(t, "Want your agents and session rules carried over? Give your agent this line:"))
       .child(this.copyLine(t, MIGRATE, "w-migrate-copy"));
   }
 
@@ -330,14 +329,14 @@ export default class Welcome extends View {
   pageOne(t) {
     return v_flex()
       .gap(18)
-      .child(this.title(t, "Ktrlr runs your terminals in the background", "The terminals and agents you open here don't live in this window. They run in herdr-core, a small background program on your computer. Close Ktrlr, update it, or let it crash, and your agents keep working. Open it again and everything is where you left it, as long as the computer is on."))
+      .child(this.title(t, "A control plane for your coding agents", "Ktrlr runs your agents in sessions: a checkout, its agents and terminals, its changes and tasks, on this computer and your others. Agents run in the background, so closing Ktrlr, updating it or a crash doesn\u2019t stop them. Open it again and everything is where you left it."))
       .child(this.feature(t, "bot", "Agents tell you when they need you", "A ring while one works, \u201cNeeds you\u201d when it asks something, a sound when it finishes."))
       .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
-      .child(this.feature(t, "layers", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
+      .child(this.feature(t, "layers", "Your other machines, in the same window", "Sessions on a server or a Mac mini keep going even while this laptop sleeps."))
       .child(div().h(1).bg(t.border))
       .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
       .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
-      .child(this.comingFromKtrlr(t));
+      .child(this.comingFromHive(t));
   }
 
   machineRow(t, icon, name, note, ok) {
@@ -357,7 +356,7 @@ export default class Welcome extends View {
   pageTwo(t) {
     return v_flex()
       .gap(18)
-      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Ktrlr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own sessions."))
+      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Ktrlr connects, installs what it needs there, and lists that machine in the sidebar with its own sessions."))
       .child(
         v_flex()
           .rounded(12)
@@ -492,8 +491,8 @@ export default class Welcome extends View {
           .p(12)
           .rounded(10)
           .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
-          .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
+          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your agents can drive Ktrlr too"))
+          .child(this.para(t, "ktrl is Ktrlr\u2019s command line, and ktrl mcp serves the same tools to agents. With it an agent starts sessions, files tasks and reads Drive for you. Run ktrl --help in any terminal.")),
       )
       .child(
         v_flex()
