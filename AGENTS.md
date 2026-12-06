@@ -130,6 +130,8 @@ Load `.claude/skills/ui-design/SKILL.md` before any UI work, every time. Every s
 
 Colours come from the theme: UI code and bundled mods name theme tokens, never a literal colour. A missing role gets a derived token in `add_component_tokens` (`src/settings.rs`). `tests/theme_colors.rs` fails on a literal outside its short allowlist.
 
+Statuses and sizes have one owner. `src/status.rs` gives each status (agent, notification level, PR, CI, changed file, run, machine link) its token, words and tone, and `src/ui/tokens.rs` holds the text, radius, fade, tint, size and motion scales; mods read both from `shell()`. A view never maps a status word to a colour itself, and `tests/theme_colors.rs` fails when one does. The skill's "One owner per status, one scale per number" has the details.
+
 ## Code
 
 - Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.
