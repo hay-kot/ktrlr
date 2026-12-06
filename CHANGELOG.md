@@ -1,5 +1,12 @@
 # ktrlr changelog
 
+## [0.1.62] - 2026-12-06
+
+### Features
+- A status bar under each session's panes shows its machine, branch, lines added and removed, uncommitted and unpushed work, the pull request with its checks and a copy link, and the session's tags. It replaces the mark in the pane header.
+- Pick one custom notification sound in Settings > Alerts, with Preview and Reset. ktrlr keeps a copy, so the sound stays if the original file moves.
+- The welcome's second step wires ktrl's tools and skills into each agent you picked, and says which agents can take which.
+
 ## [0.1.61] - 2026-12-06
 
 ### Features
