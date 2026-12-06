@@ -1039,6 +1039,7 @@ impl AppWindow {
                     }
                     this.settle_sessions(cx);
                     this.toast_failed_creates(window, cx);
+                    this.toast_config_error(window, cx);
                     this.open_drive_shows(window, cx);
                     cx.notify();
                 }).is_err() {
@@ -2095,6 +2096,22 @@ impl AppWindow {
             });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
+    }
+
+    /// One toast per new daemon.json error, at start too. The daemon keeps the last good config, so nothing stops working.
+    fn toast_config_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(error) = crate::daemon::take_config_error() else { return };
+        let notification = json!({
+            "title": "daemon.json has an error",
+            "body": format!("The last good settings still apply. {error}"),
+            "level": "error",
+            "sticky": true,
+            "actions": [
+                { "label": "Open Setup", "name": "app.settings", "args": { "section": "setup" } },
+                { "label": "Dismiss" },
+            ],
+        });
+        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
     }
 
     /// The tasks view the keyboard is on: the focused pane's, else the page's.
@@ -12296,6 +12313,22 @@ mod tests {
         view.update(cx, |this, _| assert!(this.overlays.iter().rev().find(|o| o.kind == super::OverlayKind::Toast).is_some_and(|o| o.expires.is_none()), "it stays until dismissed"));
         view.update_in(cx, |this, window, cx| this.toast_failed_creates(window, cx));
         assert_eq!(toasts(&view, cx), before + 1, "once");
+
+        // A bad daemon.json: one toast per new error, not one per reload that repeats it.
+        let before = toasts(&view, cx);
+        crate::daemon::apply_event_for_test(json!({"seq": 5, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 3"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "the error toasts");
+        crate::daemon::apply_event_for_test(json!({"seq": 6, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 3"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "the same error again is not news");
+        crate::daemon::apply_event_for_test(json!({"seq": 7, "machine": "box", "type": "config.invalid", "data": {"file": "daemon.json", "error": "remote"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "another machine's daemon.json is its own");
+        crate::daemon::apply_event_for_test(json!({"seq": 8, "machine": "local", "type": "config.changed", "data": {"file": "daemon.json", "error": null}}));
+        crate::daemon::apply_event_for_test(json!({"seq": 9, "machine": "local", "type": "config.invalid", "data": {"file": "daemon.json", "error": "expected `,` at line 3"}}));
+        view.update_in(cx, |this, window, cx| this.toast_config_error(window, cx));
+        assert_eq!(toasts(&view, cx), before + 2, "fixed, then broken again, toasts again");
 
         // The run opens as a tab, once, and holds each live line once.
         let opened = view.update_in(cx, |this, window, cx| this.run_as("run.open", json!({ "id": "r-2" }), false, window, cx));

@@ -599,12 +599,16 @@ struct Shared {
     drive_changes: HashMap<Option<String>, u64>,
     /// `drive.show` events until `take_drive_shows` hands them out.
     drive_shows: Vec<DriveShow>,
+    /// This machine's daemon.json error as the daemon last said it; None while the file is good.
+    config_error: Option<String>,
+    /// A new daemon.json error that no toast has shown yet.
+    config_error_news: Option<String>,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -625,6 +629,9 @@ impl Shared {
         }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
+            if let Some(config) = &snapshot.config {
+                self.note_config_error(config["error"].as_str());
+            }
             self.machines.replace(seq, snapshot.machines.unwrap_or_default());
             self.pins.replace(seq, &snapshot.pins.unwrap_or_default());
         }
@@ -655,6 +662,8 @@ impl Shared {
             }
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
+        } else if kind == "config.invalid" || kind == "config.changed" {
+            self.note_config_error(data["error"].as_str());
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
@@ -670,6 +679,15 @@ impl Shared {
             return left;
         }
         false
+    }
+
+    /// Only a change to a new error is news: a reconnect that sends the same error again shows no second toast.
+    fn note_config_error(&mut self, error: Option<&str>) {
+        if self.config_error.as_deref() == error {
+            return;
+        }
+        self.config_error = error.map(str::to_owned);
+        self.config_error_news = self.config_error.clone();
     }
 
     /// The event names the workspace by the owning daemon's own machine name ("local"); the key is rebuilt under the machine the event came from, which is how the app names it.
@@ -784,6 +802,11 @@ pub struct DriveShow {
     pub project: String,
     pub path: String,
     pub title: Option<String>,
+}
+
+/// This machine's daemon.json error, once per new error.
+pub fn take_config_error() -> Option<String> {
+    shared().config_error_news.take()
 }
 
 /// The `drive.show` requests seen since the last call, in order. Only events count: a snapshot is never a request.
@@ -1038,7 +1061,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Config])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
@@ -1323,6 +1346,18 @@ mod tests {
         let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
         assert_eq!(runs.last_line("r-1"), Some(5));
+    }
+
+    #[test]
+    fn a_daemon_json_error_in_the_snapshot_is_news_once() {
+        let mut s = Shared::new();
+        let snapshot = |error: Value| serde_json::from_value::<Snapshot>(json!({"machine": "local", "config": {"file": "daemon.json", "error": error}})).unwrap();
+        s.apply_snapshot(1, snapshot(json!("bad")));
+        assert_eq!(s.config_error_news.take().as_deref(), Some("bad"), "an error at start toasts");
+        s.apply_snapshot(2, snapshot(json!("bad")));
+        assert_eq!(s.config_error_news, None, "a reconnect that repeats it does not");
+        s.apply_snapshot(3, snapshot(Value::Null));
+        assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None));
     }
 
     #[test]
