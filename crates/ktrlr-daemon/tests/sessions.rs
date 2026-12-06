@@ -5888,6 +5888,39 @@ fn workflow_create_makes_an_empty_workflow_with_a_generated_id() {
     );
 }
 
+#[test]
+fn workflow_rename_changes_the_title_and_keeps_the_rest_of_the_file() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let file = h.paths.config_home.join("workflows/work.yaml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let before = "# my notes\nname: Work\nnodes: []\n# tail\n";
+    std::fs::write(&file, before).unwrap();
+    wait_until("the workflow to list", || {
+        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
+    });
+    let renamed = conn
+        .call("workflow.rename", json!({"workflow": "local/work", "title": "  Next: one "}))
+        .unwrap();
+    assert_eq!(renamed, json!({"id": "local/work", "machine": "local", "title": "Next: one"}));
+    assert_eq!(
+        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"],
+        "Next: one",
+        "the list shows the new title at once"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# my notes\nname: "), "{text}");
+    assert!(text.ends_with("\nnodes: []\n# tail\n"), "{text}");
+    assert_eq!(
+        kind(&conn.call("workflow.rename", json!({"workflow": "nowhere", "title": "X"})).unwrap_err()),
+        "not_found"
+    );
+    assert_eq!(
+        kind(&conn.call("workflow.rename", json!({"workflow": "work", "title": "  "})).unwrap_err()),
+        "invalid"
+    );
+}
+
 const OLD_SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n  - id: mine\n    type: inbox\n    title: My PRs\n    folder: Pull requests\n  - id: other\n    type: inbox\n    title: Loose\nwires:\n  - { from: prs, to: mine }\n";
 
 /// An old install: a sheet file, two inboxes' worth of rows keyed by the old ids, a seen mark and tags in `sessions.db`.
