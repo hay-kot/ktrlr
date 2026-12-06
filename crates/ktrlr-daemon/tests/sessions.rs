@@ -3801,3 +3801,44 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
     std::fs::write(h.paths.data_home.join("tea.yml"), "logins: []\n").unwrap();
     sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
 }
+
+#[test]
+fn a_raised_notification_is_listed_announced_and_cleared_by_a_read() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let reply = sub.call("events.subscribe", json!({"topics": ["notifications"]})).unwrap();
+    assert!(reply["snapshot"].get("sessions").is_none());
+
+    let raised = conn.call("notification.raise", json!({"title": "Deploy done", "body": "api", "level": "needs", "source": "ktrl", "session": "box/s-1", "terminal": "t7"})).unwrap();
+    assert_eq!((raised["id"].as_i64(), raised["machine"].as_str(), raised["kind"].as_str(), raised["level"].as_str(), raised["event"].as_str()), (Some(1), Some("box"), Some("system"), Some("needs"), Some("raised")));
+    assert_eq!((raised["session"].as_str(), raised["terminal"].as_str(), raised["source"].as_str()), (Some("s-1"), Some("t7"), Some("ktrl")), "ids are bare on the row's machine");
+    assert!(raised["at"].is_string() && raised.get("read_at").is_none());
+    let event = sub.event_until(|kind, _| kind == "notification");
+    assert_eq!(event, json!({"machine": "box", "op": "appended", "ids": [1]}));
+
+    let defaulted = conn.call("notification.raise", json!({"title": "Plain"})).unwrap();
+    assert_eq!((defaulted["machine"].as_str(), defaulted["level"].as_str(), defaulted["kind"].as_str()), (Some("local"), Some("info"), Some("system")));
+    sub.event_until(|kind, _| kind == "notification");
+
+    let listed = conn.call("notification.list", json!({})).unwrap();
+    let titles: Vec<&str> = listed["notifications"].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap()).collect();
+    assert_eq!((titles, listed["unread"].as_u64()), (vec!["Plain", "Deploy done"], Some(2)));
+    assert_eq!(conn.call("notification.list", json!({"machine": "box"})).unwrap()["notifications"].as_array().unwrap().len(), 1);
+    let page = conn.call("notification.list", json!({"before": 2, "limit": 1})).unwrap();
+    assert_eq!(page["notifications"][0]["id"], 1);
+
+    let read = conn.call("notification.read", json!({"machine": "box", "session": "s-1"})).unwrap();
+    assert_eq!(read, json!({"changed": 1}));
+    let event = sub.event_until(|kind, _| kind == "notification");
+    assert_eq!(event, json!({"machine": "box", "op": "read", "ids": [1]}));
+    let unread = conn.call("notification.list", json!({"unread": true})).unwrap();
+    assert_eq!((unread["notifications"].as_array().unwrap().len(), unread["unread"].as_u64()), (1, Some(1)));
+    assert_eq!(conn.call("notification.read", json!({"ids": [1]})).unwrap(), json!({"changed": 0}), "a read row does not change twice");
+
+    assert_eq!(conn.call("notification.read", json!({"all": true})).unwrap(), json!({"changed": 1}));
+    sub.event_until(|kind, _| kind == "notification");
+    assert_eq!(conn.call("notification.list", json!({})).unwrap()["unread"], 0);
+    assert!(conn.call("notification.read", json!({})).is_err(), "a read needs a way to choose rows");
+    assert!(conn.call("notification.raise", json!({"title": " "})).is_err());
+}

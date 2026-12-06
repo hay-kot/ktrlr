@@ -2237,6 +2237,21 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   stays until `pin remove`, and an offline machine loses no pin. `--before`
   names another pin as `kind:target`, with the machine prefix for another
   machine (`terminal:box/t7`).
+- Notifications are the history of alerts for the person. `ktrl notification
+  raise --title T [--body B] [--level info|needs] [--source S] [--kind
+  system|mod|task] [--session s-1a2b] [--terminal t7] [--task t-1a2b]
+  [--machine box]` adds one and answers with the row; `ktrl notify --title T
+  [--body B] [--session S] [--level info|needs]` is short for it with source
+  `ktrl`. `--level needs` asks the person to act, so use it only for that. An
+  id may name its machine (`box/s-1a2b`); the row keeps the target's machine and
+  bare ids. `ktrl notification list [--before <id>] [--limit 200] [--unread]
+  [--kind agent|task|mod|system] [--machine box]` answers `{notifications,
+  unread}`, newest first (limit at most 1000); pass the last row's id as
+  `--before` for the next page. `ktrl notification read` marks rows read with
+  exactly one of `--ids 1,2`, a target (`--session`, `--terminal` or `--task`,
+  with `--machine`) or `--all`, and answers `{changed}`. The daemon keeps the
+  newest 1000 rows and sends `notification {machine, op: appended|read, ids}`
+  on the `notifications` topic; read the list again when it arrives.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,

@@ -41,9 +41,17 @@ fn root() -> Command {
                     Arg::new("topic")
                         .long("topic")
                         .action(clap::ArgAction::Append)
-                        .value_parser(["tasks", "sessions", "config", "runs", "machines", "pins", "workspaces", "drive", "tags"])
+                        .value_parser(["tasks", "sessions", "config", "runs", "machines", "pins", "workspaces", "drive", "tags", "notifications"])
                         .help("Only this topic; repeat for more (default: every topic)"),
                 ),
+        )
+        .subcommand(
+            Command::new("notify")
+                .about("Raise a notification: short for `notification raise --source ktrl`")
+                .arg(Arg::new("title").long("title").required(true).help("One line that says what happened"))
+                .arg(Arg::new("body").long("body").help("More detail"))
+                .arg(Arg::new("session").long("session").help("The session it is about: `s-1a2b` or `box/s-1a2b`"))
+                .arg(Arg::new("level").long("level").value_parser(["info", "needs"]).help("`needs` asks the person to act (default: info)")),
         )
         .subcommand(
             Command::new("doctor")
@@ -170,6 +178,15 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let caller = std::env::var("KTRLR_SESSION")
         .ok()
         .filter(|s| !s.is_empty());
+    if let Some(("notify", notify)) = matches.subcommand() {
+        let mut input = json!({"title": notify.get_one::<String>("title"), "source": "ktrl"});
+        for field in ["body", "session", "level"] {
+            if let Some(value) = notify.get_one::<String>(field) {
+                input[field] = json!(value);
+            }
+        }
+        return connect(&paths, caller)?.call("notification.raise", with_key(input, matches)).map(Some);
+    }
     if let Some(("events", events)) = matches.subcommand() {
         let topics = events.get_many::<String>("topic").into_iter().flatten().map(|t| serde_json::from_value(json!(t)).expect("clap checked the topic")).collect();
         return follow(connect(&paths, caller)?, topics).map(|()| None);

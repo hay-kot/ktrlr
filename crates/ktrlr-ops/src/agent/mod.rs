@@ -4,6 +4,7 @@
 
 pub mod agents;
 pub mod drive;
+pub mod notifications;
 pub mod pins;
 pub mod repos;
 pub mod rules;

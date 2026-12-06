@@ -110,6 +110,17 @@ CREATE TABLE item_tags (
 INSERT OR IGNORE INTO item_tags (machine, kind, target, tag, position)
   SELECT s.machine, 'session', s.id, j.value, j.key FROM sessions s, json_each(s.tags) j WHERE j.type = 'text';
 ALTER TABLE sessions DROP COLUMN tags;
+",
+// Alerts for the person, about targets on any machine. Append only; `notifications.rs` keeps the newest 1000.
+"
+CREATE TABLE notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')),
+  level TEXT NOT NULL CHECK (level IN ('info','needs')),
+  event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')),
+  title TEXT NOT NULL, body TEXT, source TEXT,
+  target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER);
+CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 "];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -120,7 +131,7 @@ const READ_COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, pr
 
 /// The session records of one machine.
 pub struct SessionStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl SessionStore {
@@ -1013,7 +1024,7 @@ mod tests {
     fn the_tag_migration_moves_session_tags_into_item_tags_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 1;
+        let before = 10;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {

@@ -347,7 +347,7 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
-    "drive.projects", "drive.show", "machine.add", "machine.update", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
+    "drive.projects", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
     "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
@@ -375,6 +375,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         drive_reply(machine, method, reply);
     } else if matches!(method, "tag.edit" | "tag.set") {
         qualify_field(machine, reply, "id");
+    } else if method.starts_with("notification.") {
+        // A row's id is a number of the hub's history, and its target ids are bare on the row's own `machine`.
     } else {
         session_reply(machine, method, reply);
     }

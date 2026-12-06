@@ -10,6 +10,7 @@ pub mod discover;
 pub mod git;
 pub mod input;
 mod model;
+pub mod notifications;
 pub mod name;
 pub mod pr;
 pub mod remote;
@@ -29,6 +30,7 @@ pub fn machine_of(address: &str) -> &str {
 
 pub use git::{GitRunner, Risk};
 pub use model::{ItemKind, KIND_ONLY, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
+pub use notifications::{NewNotification, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
 pub use tags::TagChanges;
 pub use store::{ItemKey, PinKey, SessionStore, new_agent_session_id, new_id, new_session, random_chars};
 

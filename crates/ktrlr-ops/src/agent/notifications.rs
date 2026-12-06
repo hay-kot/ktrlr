@@ -1,0 +1,361 @@
+//! Notifications: the history of alerts about agents, tasks, mods and the system.
+//! The daemon the client talks to keeps one list for targets on any machine, so every
+//! client of that daemon shows the same history and the same unread count.
+
+use clap::{Args, ValueEnum};
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sessions::{Notification, NotificationTarget};
+
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+use super::sessions::TOOLSET;
+
+/// The most rows `notification.list` answers, and the most the history keeps.
+pub const MAX_LIMIT: u32 = sessions::notifications::KEEP as u32;
+const DEFAULT_LIMIT: u32 = 200;
+const MAX_TITLE: usize = 200;
+const MAX_BODY: usize = 4000;
+
+fn local() -> String {
+    sessions::LOCAL_MACHINE.to_owned()
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// `needs` asks the person to act; `info` only tells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    #[default]
+    Info,
+    Needs,
+}
+
+impl From<Level> for sessions::NotificationLevel {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Info => sessions::NotificationLevel::Info,
+            Level::Needs => sessions::NotificationLevel::Needs,
+        }
+    }
+}
+
+/// What a raised notification counts as. Agent notifications come from the daemon's own watch of the agents, never from a caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum RaiseKind {
+    System,
+    Mod,
+    Task,
+}
+
+impl From<RaiseKind> for sessions::NotificationKind {
+    fn from(kind: RaiseKind) -> Self {
+        match kind {
+            RaiseKind::System => sessions::NotificationKind::System,
+            RaiseKind::Mod => sessions::NotificationKind::Mod,
+            RaiseKind::Task => sessions::NotificationKind::Task,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ListKind {
+    Agent,
+    Task,
+    Mod,
+    System,
+}
+
+impl From<ListKind> for sessions::NotificationKind {
+    fn from(kind: ListKind) -> Self {
+        match kind {
+            ListKind::Agent => sessions::NotificationKind::Agent,
+            ListKind::Task => sessions::NotificationKind::Task,
+            ListKind::Mod => sessions::NotificationKind::Mod,
+            ListKind::System => sessions::NotificationKind::System,
+        }
+    }
+}
+
+/// The machine and bare ids of a target. An id with its machine (`box/s-1a2b`) names that machine; it must agree with `machine` unless that is `local`, its default.
+pub fn resolve_target(machine: &str, session: &Option<String>, terminal: &Option<String>, task: &Option<String>) -> Result<(String, NotificationTarget), RpcError> {
+    if machine.trim().is_empty() {
+        return Err(invalid("give the machine's name"));
+    }
+    let mut found: Option<String> = None;
+    let mut split = |id: &Option<String>, what: &str| -> Result<Option<String>, RpcError> {
+        let Some(id) = id else { return Ok(None) };
+        let (named, bare) = match id.split_once('/') {
+            Some((named, bare)) => (Some(named), bare),
+            None => (None, id.as_str()),
+        };
+        if bare.is_empty() || bare.contains('/') || named == Some("") {
+            return Err(invalid(format!("{what} is an id such as s-1a2b, or one with its machine, such as box/s-1a2b; got {id:?}")));
+        }
+        if let Some(named) = named {
+            if found.as_deref().is_some_and(|f| f != named) || (machine != sessions::LOCAL_MACHINE && machine != named) {
+                return Err(invalid(format!("{what} {id} is on {named}, but the target is on {}", found.as_deref().unwrap_or(machine))));
+            }
+            found = Some(named.to_owned());
+        }
+        Ok(Some(bare.to_owned()))
+    };
+    let target = NotificationTarget { session: split(session, "session")?, terminal: split(terminal, "terminal")?, task: split(task, "task")? };
+    Ok((found.unwrap_or_else(|| machine.to_owned()), target))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct NotificationRaiseIn {
+    /// The machine of the target. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = sessions::LOCAL_MACHINE)]
+    pub machine: String,
+    /// One line that says what happened.
+    #[arg(long)]
+    pub title: String,
+    /// More detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub body: Option<String>,
+    /// `needs` asks the person to act. Default: info.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub level: Option<Level>,
+    /// What raised it, such as `ktrl` or a mod's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub source: Option<String>,
+    /// How the history files it. Default: system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub kind: Option<RaiseKind>,
+    /// The session it is about: `s-1a2b` on machine, or with its machine, `box/s-1a2b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// The terminal it is about: `t7` on machine, or `box/t7`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The task it is about: `t-1a2b` on machine, or `box/t-1a2b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub task: Option<String>,
+}
+
+impl NotificationRaiseIn {
+    pub fn target(&self) -> Result<(String, NotificationTarget), RpcError> {
+        resolve_target(&self.machine, &self.session, &self.terminal, &self.task)
+    }
+}
+
+impl Validate for NotificationRaiseIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.title.trim().is_empty() {
+            return Err(invalid("give a title"));
+        }
+        if self.title.chars().count() > MAX_TITLE {
+            return Err(invalid(format!("the title is at most {MAX_TITLE} characters")));
+        }
+        if self.body.as_deref().is_some_and(|b| b.chars().count() > MAX_BODY) {
+            return Err(invalid(format!("the body is at most {MAX_BODY} characters")));
+        }
+        if self.source.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            return Err(invalid("source is not empty"));
+        }
+        self.target().map(|_| ())
+    }
+}
+
+pub struct NotificationRaise;
+
+impl Op for NotificationRaise {
+    const SPEC: Spec = Spec {
+        name: "notification.raise",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Raise a notification for the person",
+        guidance: "Answer with the stored row. The row names the machine of its target, and its ids are bare ids on that machine. \
+                   Use level needs only when the person has to act. The history keeps the newest 1000 rows. Clients get a `notification` event on the `notifications` topic.",
+    };
+    type In = NotificationRaiseIn;
+    type Out = Notification;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct NotificationListIn {
+    /// Only rows with an id below this one: the id of the oldest row of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub before: Option<i64>,
+    /// The most rows to answer. Default 200, at most 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<u32>,
+    /// Only rows nobody has read.
+    #[serde(default)]
+    #[arg(long)]
+    pub unread: bool,
+    /// Only this kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub kind: Option<ListKind>,
+    /// Only the rows whose target is on this machine. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl NotificationListIn {
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT) as usize
+    }
+}
+
+impl Validate for NotificationListIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.limit == Some(0) {
+            return Err(invalid("limit is at least 1"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NotificationListOut {
+    /// Newest first.
+    pub notifications: Vec<Notification>,
+    /// Every unread row of the history, whatever the filters.
+    pub unread: u64,
+}
+
+pub struct NotificationList;
+
+impl Op for NotificationList {
+    const SPEC: Spec = Spec {
+        name: "notification.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List notifications, newest first",
+        guidance: "Answer with a page of rows and the unread count of the whole history. For the next page, pass the id of the last row as before.",
+    };
+    type In = NotificationListIn;
+    type Out = NotificationListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct NotificationReadIn {
+    /// The machine of the target, for session, terminal and task. Default: local.
+    #[serde(default = "local")]
+    #[arg(long, default_value = sessions::LOCAL_MACHINE)]
+    pub machine: String,
+    /// Mark these rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_delimiter = ',')]
+    pub ids: Option<Vec<i64>>,
+    /// Mark the rows about this session: `s-1a2b`, or `box/s-1a2b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// Mark the rows about this terminal: `t7`, or `box/t7`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// Mark the rows about this task: `t-1a2b`, or `box/t-1a2b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub task: Option<String>,
+    /// Mark every unread row.
+    #[serde(default)]
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// Which rows a read marks, from the one way the input chose.
+pub enum ReadSelection {
+    Ids(Vec<i64>),
+    Target { machine: String, target: NotificationTarget },
+    All,
+}
+
+impl NotificationReadIn {
+    pub fn selection(&self) -> Result<ReadSelection, RpcError> {
+        let (machine, target) = resolve_target(&self.machine, &self.session, &self.terminal, &self.task)?;
+        let ways = usize::from(self.ids.is_some()) + usize::from(!target.is_empty()) + usize::from(self.all);
+        if ways != 1 {
+            return Err(invalid("give exactly one of ids, a target (session, terminal or task) or all"));
+        }
+        Ok(match (&self.ids, self.all) {
+            (Some(ids), _) => ReadSelection::Ids(ids.clone()),
+            (None, true) => ReadSelection::All,
+            (None, false) => ReadSelection::Target { machine, target },
+        })
+    }
+}
+
+impl Validate for NotificationReadIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.selection().map(|_| ())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NotificationReadOut {
+    /// How many unread rows it marked. Rows that were read already do not count.
+    pub changed: u64,
+}
+
+pub struct NotificationRead;
+
+impl Op for NotificationRead {
+    const SPEC: Spec = Spec {
+        name: "notification.read",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Mark notifications as read",
+        guidance: "Give exactly one of ids, a target or all. Answer with how many unread rows changed; a read row keeps its first read time.",
+    };
+    type In = NotificationReadIn;
+    type Out = NotificationReadOut;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(machine: &str, session: Option<&str>, terminal: Option<&str>) -> Result<(String, NotificationTarget), RpcError> {
+        resolve_target(machine, &session.map(str::to_owned), &terminal.map(str::to_owned), &None)
+    }
+
+    #[test]
+    fn a_qualified_id_names_its_machine_and_must_agree_with_the_rest() {
+        assert_eq!(resolve("local", Some("box/s-1"), Some("box/t7")).unwrap(), ("box".into(), NotificationTarget { session: Some("s-1".into()), terminal: Some("t7".into()), task: None }));
+        assert_eq!(resolve("box", Some("s-1"), None).unwrap().0, "box");
+        assert_eq!(resolve("local", Some("local/s-1"), None).unwrap().0, "local");
+        assert_eq!(resolve("local", Some("s-1"), None).unwrap().0, "local");
+        assert!(resolve("vps", Some("box/s-1"), None).is_err());
+        assert!(resolve("local", Some("box/s-1"), Some("vps/t7")).is_err());
+        for bad in ["", "/s-1", "box/", "box/a/b"] {
+            assert!(resolve("local", Some(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_gives_exactly_one_way_to_choose_rows() {
+        let read = |ids: Option<Vec<i64>>, session: Option<&str>, all: bool| NotificationReadIn { machine: "local".into(), ids, session: session.map(str::to_owned), terminal: None, task: None, all };
+        assert!(read(None, None, false).selection().is_err());
+        assert!(read(Some(vec![1]), Some("s-1"), false).selection().is_err());
+        assert!(read(None, None, true).selection().is_ok());
+        assert!(read(Some(vec![]), None, true).selection().is_err());
+        assert!(matches!(read(None, Some("box/s-1"), false).selection(), Ok(ReadSelection::Target { machine, .. }) if machine == "box"));
+    }
+}

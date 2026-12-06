@@ -242,10 +242,13 @@ pub enum Topic {
     /// Tags of items that carry no record of their own (plain terminals): `tag.changed {kind, id, tags}`
     /// whenever one changes or ends. Sessions and chats carry their tags in `session.updated`.
     Tags,
+    /// Notification history: `notification {machine, op, ids}` after rows are appended (`op` is `appended`) or marked read (`read`).
+    /// It only says the history changed; a client reads `notification.list` again.
+    Notifications,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
