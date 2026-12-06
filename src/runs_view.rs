@@ -333,7 +333,7 @@ impl Render for RunsView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .children(rows)
-            .when_some(empty, |d, text| d.child(div().debug_selector(|| "runs-list-empty".into()).px(z(14.0)).py(z(14.0)).text_size(z(12.5)).text_color(c("dim")).child(text)));
+            .when_some(empty, |d, text| d.child(ui::empty_hint(text).debug_selector(|| "runs-list-empty".into())));
 
         let right = match &self.detail {
             Some((view, _)) => div().size_full().child(view.clone()).into_any_element(),
@@ -343,17 +343,7 @@ impl Render for RunsView {
                 .flex()
                 .flex_col()
                 .child(div().flex_none().h(z(ui::shell::BAR)).border_b_1().border_color(c("border")))
-                .child(
-                    div()
-                        .debug_selector(|| "runs-detail-empty".into())
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(z(13.0))
-                        .text_color(c("dim"))
-                        .child("Select a run to see its steps and log."),
-                )
+                .child(div().debug_selector(|| "runs-detail-empty".into()).flex_1().min_h_0().child(ui::empty_state("No run selected", Some("Pick one in the list to see its steps and log.".into()))))
                 .into_any_element(),
         };
 

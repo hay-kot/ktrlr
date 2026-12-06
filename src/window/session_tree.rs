@@ -43,7 +43,7 @@ fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": height, "props": { "menu": "items", "items": rows } })
 }
 /// What Pinned says while nothing is pinned, so the feature can be found.
-const PINNED_EMPTY: &str = "Pin a chat, session or terminal to keep it here.";
+const PINNED_EMPTY: &str = "Pin sessions and terminals here.";
 /// A session or terminal row: its X shows while it is hovered.
 const ROW: &str = "sessions-row";
 
@@ -294,11 +294,11 @@ impl AppWindow {
                     let empty = if chats {
                         crate::sessions::CHATS_EMPTY
                     } else if self.code_filter().is_empty() {
-                        "Sessions show up here: a checkout, its terminals and its agents."
+                        "No sessions yet."
                     } else {
-                        "No session matches this tab's filter."
+                        "No session matches the filter."
                     };
-                    d.child(empty_hint(empty))
+                    d.child(ui::empty_hint(empty))
                 }), cx))
             .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).when(!rows.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
@@ -404,7 +404,7 @@ impl AppWindow {
             }))
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
-                .when(loaded && pins.is_empty() && !narrow, |d| d.child(empty_hint(PINNED_EMPTY))), cx))
+                .when(loaded && pins.is_empty() && !narrow, |d| d.child(ui::empty_hint(PINNED_EMPTY))), cx))
             .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().when(!pins.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
@@ -1386,11 +1386,6 @@ fn age_badge(row: &Row) -> Option<Stateful<Div>> {
 
 /// What an empty section says, where its first row would be: `session_row`'s gap, height and inset, quiet
 /// text that wraps (so not a flex row: the padding around one 18 px line makes the row's 30 px). `emptyHint` in defaults/mods/sheet-side/rows.js draws the mod sections' copy; keep the two in step.
-fn empty_hint(text: &'static str) -> Div {
-    div().mt(z(4.0)).py(z(6.0)).pl(z(14.0)).pr(z(12.0))
-        .text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text)
-}
-
 fn machine_label(machine: String) -> Div {
     div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(machine)
 }

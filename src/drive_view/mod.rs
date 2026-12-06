@@ -1225,7 +1225,7 @@ impl DriveView {
         let files = self.files_heading(cx);
         // An empty project keeps its Files heading: it is where New folder here lives.
         if entries.is_empty() {
-            return div().id("drive-tree").flex().flex_col().child(files).child(note(words::empty_tree())).into_any_element();
+            return div().id("drive-tree").flex().flex_col().child(files).child(ui::empty_hint(words::empty_tree())).into_any_element();
         }
         let recent = data::recent(entries, RECENT);
         let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
@@ -1395,7 +1395,7 @@ impl DriveView {
                 let body = match other {
                     Some(Load::Loading) => note("Loading…").into_any_element(),
                     Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
-                    _ => note("Pick a document").into_any_element(),
+                    _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
                 return div().flex().flex_col().size_full().child(top_bar(toggle, None, None)).child(body).into_any_element();
             }

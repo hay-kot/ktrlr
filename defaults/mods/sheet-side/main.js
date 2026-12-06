@@ -171,7 +171,7 @@ export default class SheetSide extends View {
       .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
         .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals", count,
           this.headerButton(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
-        .when(!narrow && count === 0, el => el.child(emptyHint(t, "sheet-terminals-empty", "Terminals outside any session show up here."))))
+        .when(!narrow && count === 0, el => el.child(emptyHint(t, "sheet-terminals-empty", "Terminals outside sessions show here."))))
       .child(v_flex().id("sheet-terminals").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))

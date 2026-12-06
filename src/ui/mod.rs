@@ -268,6 +268,28 @@ pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -
         .child(div().flex().justify_end().text_size(z(11.0)).text_color(c("dim")).child(hint.into()))
 }
 
+/// What a pane shows when it has nothing to show: a title and an optional body, centred. The bundled
+/// `placeholder` mod (Inbox) draws the same, so every empty pane reads alike.
+pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(z(8.0))
+        .p(z(24.0))
+        .child(div().text_size(z(14.0)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(title.into()))
+        .when_some(body, |d, body| d.child(div().max_w(z(320.0)).text_size(z(12.5)).text_center().text_color(c("muted")).child(body)))
+}
+
+/// An empty sidebar list's one line, in the place and box of its first row: the session tree's sections, the
+/// sheet-side mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
+pub fn empty_hint(text: impl Into<SharedString>) -> Div {
+    div().mt(z(4.0)).py(z(6.0)).pl(z(14.0)).pr(z(12.0))
+        .text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text.into())
+}
+
 /// The search box: a field with a magnifier.
 pub fn search_field(state: &Entity<InputState>) -> Div {
     field(state, Some(Icon::Search))

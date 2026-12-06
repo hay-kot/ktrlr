@@ -12,8 +12,8 @@ export const GROUP_HEIGHT = 30;
 
 // A section with nothing in it says so where its first row would be: the row's
 // gap, height and inset, quiet text that wraps. Not a flex row: that would stop
-// the wrap. The padding around one 18 px line makes the row's 30 px. `empty_hint` in
-// src/window/session_tree.rs draws the Rust sections' copy; keep the two in step.
+// the wrap. The padding around one 18 px line makes the row's 30 px. `ui::empty_hint` in
+// src/ui/mod.rs draws the Rust sections' copy; keep the two in step.
 export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).pl(ROW_INSET).pr(ROW_RIGHT)
   .text_size(12).line_height("18px").text_color(t.dim).child(text);
 
