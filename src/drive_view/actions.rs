@@ -182,7 +182,7 @@ pub struct AgentChoice {
     pub name: String,
     /// A chat (it belongs to a workspace) and not a coding session.
     pub chat: bool,
-    /// The machine's label, only when the app knows more than one.
+    /// The machine's label, only when the rows are on more than one machine.
     pub machine: Option<String>,
     /// The agent's status word: blocked, working, idle or done.
     pub status: Option<&'static str>,
@@ -240,6 +240,11 @@ pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, path_
             }
         })
         .collect();
+    // A machine label on every row says nothing when every session is on one machine (t-rb0s3yr9).
+    let first = rows.first().map(|r| r.machine.clone());
+    if rows.iter().all(|r| Some(&r.machine) == first.as_ref()) {
+        rows.iter_mut().for_each(|r| r.machine = None);
+    }
     rows.sort_by_cached_key(|r| (r.chat, r.name.to_lowercase()));
     rows
 }
@@ -445,6 +450,14 @@ mod tests {
         assert_eq!((far.machine.as_deref(), far.disabled.as_deref()), (Some("box"), Some("The document is on local")));
         let near = out.iter().find(|r| r.name == "near").unwrap();
         assert_eq!((near.machine.as_deref(), near.disabled.as_deref()), (Some("This computer"), None));
+    }
+
+    /// t-rb0s3yr9: "This computer" on every row said nothing when every session was local, though the app knew
+    /// other machines.
+    #[test]
+    fn many_machines_label_no_row_while_every_session_is_on_one_of_them() {
+        let out = rows(vec![session("s-1", "a", "local", "active", "", "idle"), session("c-1", "notes", "local", "active", "local/workspace/w", "idle")], true);
+        assert!(out.iter().all(|r| r.machine.is_none()), "{out:?}");
     }
 
     #[test]

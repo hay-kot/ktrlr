@@ -313,7 +313,7 @@ impl Render for MoveDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").grow().disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
@@ -326,7 +326,7 @@ impl Render for MoveDialog {
 /// is the session's id.
 pub struct SendToAgentDialog {
     title: SharedString,
-    /// The grey line over the list: what the pick sends.
+    /// The grey line under the rows: what the pick sends.
     about: SharedString,
     /// A comment on the whole document, sent first. Only the comments dialog has one.
     note: Option<Entity<TextareaState>>,
@@ -342,7 +342,17 @@ pub struct SendToAgentDialog {
 
 impl EventEmitter<DialogEvent> for SendToAgentDialog {}
 
-const AGENT_ROW_HEIGHT: f32 = 28.0;
+/// The list's rows share `ui::tree::LIST`'s height and insets; the machine and status sit in fixed columns at its
+/// right edge, so a short chip or a long machine name never moves the column beside it.
+const MACHINE_COLUMN: f32 = 104.0;
+const STATUS_COLUMN: f32 = 72.0;
+/// A group's label ("Code", "Chats") over its rows, with more room above it when a group ends above.
+const HEADER_HEIGHT: f32 = 26.0;
+const SECTION_GAP: f32 = 10.0;
+/// Above the first row and below the last, inside the list's border.
+const LIST_PAD: f32 = 4.0;
+#[cfg(test)]
+pub const LIST_PAD_FOR_TEST: f32 = LIST_PAD;
 const AGENT_ROWS_SHOWN: f32 = 9.0;
 
 impl SendToAgentDialog {
@@ -425,8 +435,28 @@ impl SendToAgentDialog {
 
     /// The row's place among the list's children, which also holds a header before each group.
     fn child_index(&self, row: usize) -> usize {
-        let headers = (0..=row).filter(|&i| i == 0 || self.choices[i].chat != self.choices[i - 1].chat).count();
+        let headers = (0..=row).filter(|&i| self.starts_group(i)).count();
         row + headers
+    }
+
+    fn starts_group(&self, row: usize) -> bool {
+        row == 0 || self.choices[row].chat != self.choices[row - 1].chat
+    }
+
+    /// The list's height when it shows `AGENT_ROWS_SHOWN` rows and the labels among them: it ends on a whole row,
+    /// never half of one.
+    fn list_height(&self) -> f32 {
+        let mut height = LIST_PAD * 2.0;
+        for (shown, row) in (0..self.choices.len()).enumerate() {
+            if shown as f32 >= AGENT_ROWS_SHOWN {
+                break;
+            }
+            if self.starts_group(row) {
+                height += HEADER_HEIGHT + if row > 0 { SECTION_GAP } else { 0.0 };
+            }
+            height += ui::tree::ROW_HEIGHT;
+        }
+        height
     }
 
     fn pick(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -505,27 +535,26 @@ fn status_chip(status: &str) -> Div {
     ui::chip(label, None, tone)
 }
 
-fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentChoice, highlighted: bool) -> Stateful<Div> {
-    let row = div()
+fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentChoice, highlighted: bool, machines: bool) -> Stateful<Div> {
+    let faded = choice.disabled.is_some();
+    let lead = ui::icon(if choice.chat { Icon::Chat } else { Icon::Code }, 14.0, c(if faded { "dim" } else { "muted" }));
+    let detail = |text: SharedString| div().min_w_0().truncate().text_size(z(11.0)).text_color(c("dim")).child(text);
+    let row = ui::tree::LIST
+        .row(0, None, lead, choice.name.clone())
         .id(SharedString::from(format!("drive-send-row-{index}")))
         .debug_selector(|| format!("drive-send-row-{}", choice.id))
-        .flex()
-        .items_center()
         .w_full()
-        .gap(z(8.0))
-        .h(z(AGENT_ROW_HEIGHT))
-        .px(z(10.0))
-        .rounded(z(6.0))
-        .text_size(z(13.0))
-        .child(ui::icon(if choice.chat { Icon::Chat } else { Icon::Code }, 14.0, c(if choice.disabled.is_some() { "dim" } else { "muted" })))
-        .child(div().flex_1().min_w_0().truncate().child(choice.name.clone()))
-        .when_some(choice.machine.clone(), |d, machine| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(machine)))
-        .when_some(choice.status, |d, status| d.child(status_chip(status)));
-    if let Some(why) = choice.disabled.clone() {
-        return row.opacity(0.5).text_color(c("muted")).child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(why));
+        .when_some(choice.disabled.clone(), |d, why| d.child(div().flex_none().max_w(z(200.0)).flex().child(detail(why.into()))))
+        .when(machines, |d| {
+            let machine = div().debug_selector(|| format!("drive-send-machine-{}", choice.id)).flex_none().w(z(MACHINE_COLUMN)).flex().justify_end();
+            d.child(machine.when_some(choice.machine.clone(), |m, label| m.child(detail(label.into()))))
+        })
+        .child(div().debug_selector(|| format!("drive-send-status-{}", choice.id)).flex_none().w(z(STATUS_COLUMN)).flex().justify_end().when_some(choice.status, |d, status| d.child(status_chip(status))));
+    if faded {
+        return row.opacity(0.5).text_color(c("muted"));
     }
     let dialog = dialog.clone();
-    let row = if highlighted { ui::quiet_selection(row) } else { row.text_color(c("foreground")).hover(|s| s.bg(c("row_step"))) };
+    let row = if highlighted { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) };
     row.cursor_pointer().on_click(move |event, _, cx| {
         dialog.update(cx, |this, cx| {
             this.pick(index, cx);
@@ -536,8 +565,17 @@ fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentCho
     })
 }
 
-fn group_header(label: &'static str) -> Div {
-    div().w_full().h(z(22.0)).px(z(10.0)).flex().items_center().text_size(z(11.0)).text_color(c("dim")).child(label)
+fn group_header(label: &'static str, first: bool) -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .h(z(HEADER_HEIGHT))
+        .when(!first, |d| d.mt(z(SECTION_GAP)))
+        .pl(z(ui::tree::LIST.indent(0)))
+        .pb(z(4.0))
+        .flex()
+        .items_end()
+        .child(ui::section_label(label))
 }
 
 impl Render for SendToAgentDialog {
@@ -548,40 +586,59 @@ impl Render for SendToAgentDialog {
         let weak = cx.entity().downgrade();
         let dialog = cx.entity();
         let mut rows = Vec::new();
+        let machines = self.choices.iter().any(|c| c.machine.is_some());
         for (i, choice) in self.choices.iter().enumerate() {
-            if i == 0 || choice.chat != self.choices[i - 1].chat {
-                rows.push(group_header(if choice.chat { "Chats" } else { "Code" }).into_any_element());
+            if self.starts_group(i) {
+                rows.push(group_header(if choice.chat { "Chats" } else { "Code" }, i == 0).into_any_element());
             }
-            rows.push(agent_row(&dialog, i, choice, self.highlighted == Some(i)).into_any_element());
+            rows.push(agent_row(&dialog, i, choice, self.highlighted == Some(i), machines).into_any_element());
         }
-        let shown = (self.choices.len() as f32).min(AGENT_ROWS_SHOWN);
         let list = if self.choices.is_empty() {
-            div().w_full().h(z(AGENT_ROW_HEIGHT)).px(z(10.0)).flex().items_center().text_size(z(13.0)).text_color(c("muted")).child(actions::NO_AGENTS).into_any_element()
+            div().w_full().h(z(ui::tree::ROW_HEIGHT)).pl(z(ui::tree::LIST.indent(0))).flex().items_center().text_size(z(12.5)).text_color(c("muted")).child(actions::NO_AGENTS).into_any_element()
         } else {
-            div().id("drive-send-rows").flex().flex_col().w_full().max_h(z(AGENT_ROW_HEIGHT * shown + 44.0)).overflow_y_scroll().track_scroll(&self.scroll).children(rows).into_any_element()
+            div().id("drive-send-rows").debug_selector(|| "drive-send-rows".into()).flex().flex_col().w_full().py(z(LIST_PAD)).max_h(z(self.list_height())).overflow_y_scroll().track_scroll(&self.scroll).children(rows).into_any_element()
         };
         let working = self.highlighted.and_then(|h| self.choices.get(h)).is_some_and(AgentChoice::working);
         dialog_root(&self.focus).child(
             Dialog::new("drive-send-dialog", self.title.clone(), Icon::Chat)
                 .child(
                     div()
+                        .id("drive-send-list")
+                        .debug_selector(|| "drive-send-list".into())
                         .flex()
                         .flex_col()
-                        .gap(z(8.0))
-                        .child(div().text_size(z(11.5)).text_color(c("dim")).truncate().child(self.about.clone()))
-                        .child(div().p(z(4.0)).rounded(z(8.0)).border_1().border_color(c("border")).child(list))
-                        .when_some(self.note.clone(), |d, note| {
-                            note.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-                            let hint = format!("{} to send", if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" });
-                            d.child(ui::section_label("Note (optional)")).child(ui::text_area(&note, hint))
-                        })
-                        // A fixed row, faded in and out, so the dialog never changes height.
-                        .child(div().h(z(16.0)).text_size(z(11.5)).text_color(c("dim")).opacity(if working { 1.0 } else { 0.0 }).child(actions::WORKING_NOTE)),
+                        .rounded(z(8.0))
+                        .border_1()
+                        .border_color(c("border"))
+                        .overflow_hidden()
+                        .child(list)
+                        // One fixed line under the rows: what the pick sends, or that the picked agent is working and
+                        // when it reads the message. A line that held only the working note left an empty row while
+                        // it was faded out.
+                        .child(
+                            div()
+                                .debug_selector(|| "drive-send-about".into())
+                                .flex_none()
+                                .h(z(30.0))
+                                .px(z(ui::tree::LIST.indent(0)))
+                                .flex()
+                                .items_center()
+                                .border_t_1()
+                                .border_color(c("border"))
+                                .text_size(z(11.5))
+                                .text_color(c("dim"))
+                                .child(div().min_w_0().truncate().child(if working { SharedString::from(actions::WORKING_NOTE) } else { self.about.clone() })),
+                        ),
                 )
+                .when_some(self.note.clone(), |d, note| {
+                    note.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+                    let hint = format!("{} to send", if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" });
+                    d.child(div().flex().flex_col().gap(z(8.0)).child(ui::section_label("Note (optional)")).child(ui::text_area(&note, hint)))
+                })
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary).kbd("\u{21b5}").grow().disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
@@ -614,7 +671,7 @@ impl Render for NameDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", self.button.clone(), ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || empty).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", self.button.clone(), ButtonKind::Primary).kbd("\u{21b5}").grow().disabled(self.busy || empty).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();

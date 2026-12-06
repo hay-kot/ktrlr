@@ -34,6 +34,10 @@ pub const FILES: Tree = Tree { left: 10.0, right: 10.0, folds: true };
 /// A tree inside a sidebar section, at the sections' row insets. Its levels do not fold.
 pub const SIDEBAR: Tree = Tree { left: 16.0, right: 12.0, folds: false };
 
+/// A flat list in a dialog's bordered box (Drive's Send to agent): one inset on both sides, so a row's text, its
+/// trailing columns and the section labels line up with the box's edge.
+pub const LIST: Tree = Tree { left: 12.0, right: 12.0, folds: false };
+
 impl Tree {
     /// A row: the depth's indent and guides, a fold chevron where the tree folds (`fold` is a folder's
     /// open state, `None` a leaf), the icon (`file_tree::row_icon` or a mark of the same size) and the
@@ -60,6 +64,11 @@ impl Tree {
     }
 
     /// Where a row at `depth` starts its first column (the chevron, or the icon).
+    /// Where the row's trailing parts end: this far in from its right edge.
+    pub fn right(&self) -> f32 {
+        self.right
+    }
+
     pub fn indent(&self, depth: usize) -> f32 {
         self.left + STEP * depth as f32
     }

@@ -3034,6 +3034,46 @@ mod tests {
 
     const READ_A: &str = if cfg!(windows) { r"Read C:\srv\drive\hay-kot\ktrlr\plans\a.md" } else { "Read /srv/drive/hay-kot/ktrlr/plans/a.md" };
 
+    fn ui_row() -> f32 {
+        crate::ui::tree::ROW_HEIGHT
+    }
+
+    /// t-rb0s3yr9: chips of different widths moved the machine label row by row, the highlight ran past the
+    /// chips, and the list cut a row in half. The machine and the status now sit in fixed columns that end one
+    /// inset from the list's edge, the highlight spans the list, and the list ends on a whole row.
+    #[gpui::test]
+    fn the_send_list_keeps_machine_and_status_in_fixed_columns_and_ends_on_a_whole_row(cx: &mut gpui::TestAppContext) {
+        let (_shelf, view, _events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        let statuses = ["working", "idle", "done", "working", "idle", "done", "working", "idle", "done", "idle", "working", "done"];
+        let mut agents: Vec<_> = statuses.iter().enumerate().map(|(i, status)| agent(&format!("s-{i:02}"), &format!("session {i:02}"), "local", "", status)).collect();
+        agents.push(agent("box/s-far", "far", "box", "", "idle"));
+        agents.push(agent("c-1", "notes", "local", "local/workspace/w", "working"));
+        running(&view, agents, true, cx);
+        open_send(&view, cx);
+        let bounds = |cx: &mut gpui::VisualTestContext, name: String| {
+            let name: &'static str = Box::leak(name.into_boxed_str());
+            cx.debug_bounds(name).unwrap_or_else(|| panic!("nothing drawn as {name}"))
+        };
+        let list = cx.debug_bounds("drive-send-list").expect("the list is drawn");
+        let shown: Vec<String> = (0..4).map(|i| format!("s-{i:02}")).collect();
+        let first_row = bounds(cx, format!("drive-send-row-{}", shown[0]));
+        for id in &shown {
+            let (row, machine, status) = (bounds(cx, format!("drive-send-row-{id}")), bounds(cx, format!("drive-send-machine-{id}")), bounds(cx, format!("drive-send-status-{id}")));
+            assert_eq!((machine.left(), status.left(), status.right()), (bounds(cx, format!("drive-send-machine-{}", shown[0])).left(), bounds(cx, format!("drive-send-status-{}", shown[0])).left(), bounds(cx, format!("drive-send-status-{}", shown[0])).right()), "{id}: the columns do not move with the chip");
+            assert_eq!((row.left(), row.right()), (first_row.left(), first_row.right()));
+            assert_eq!(row.right() - status.right(), gpui::px(crate::ui::tree::LIST.right()), "{id}: the chip ends one inset from the row's edge");
+        }
+        assert!((first_row.left() - list.left()).abs() <= gpui::px(1.0) && (list.right() - first_row.right()).abs() <= gpui::px(1.0), "rows, and so the highlight, span the list: {first_row:?} in {list:?}");
+        let dialog = send_dialog(&view, cx);
+        let rows_bottom: Vec<gpui::Pixels> = dialog.read_with(cx, |d, _| d.choices_for_test().iter().map(|c| c.id.clone()).collect::<Vec<_>>()).into_iter().filter_map(|id| cx.debug_bounds(Box::leak(format!("drive-send-row-{id}").into_boxed_str())).map(|b| b.bottom())).collect();
+        let scroller = cx.debug_bounds("drive-send-rows").expect("the rows scroll");
+        let inner_bottom = scroller.bottom() - gpui::px(super::dialogs::LIST_PAD_FOR_TEST);
+        assert!(rows_bottom.iter().any(|b| (*b - inner_bottom).abs() < gpui::px(0.5)), "a row ends where the list does: {rows_bottom:?}, list inner bottom {inner_bottom:?}");
+        assert!(rows_bottom.iter().all(|b| (*b - inner_bottom).abs() < gpui::px(0.5) || *b < inner_bottom - gpui::px(1.0) || *b >= inner_bottom + gpui::px(ui_row() - 0.5)), "no row is cut in half: {rows_bottom:?}");
+        let about = cx.debug_bounds("drive-send-about").expect("the line under the rows");
+        assert!(about.top() >= scroller.bottom() && about.bottom() <= list.bottom(), "the line sits inside the list, under the rows");
+    }
+
     #[gpui::test]
     fn send_to_agent_lists_sessions_then_chats_fades_blocked_and_other_machine_rows_and_sends_the_path(cx: &mut gpui::TestAppContext) {
         let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);

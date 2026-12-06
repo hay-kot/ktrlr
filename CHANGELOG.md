@@ -25,6 +25,7 @@
 
 ### Improvements
 
+- Drive's Send comments and Send to agent dialogs are easier to scan: taller rows, status chips in one column at the right edge, a selection that spans the list, more space between Code and Chats, and a list that ends on a whole row. The machine shows only when sessions are on more than one machine, the "agent is working" note sits under the list instead of leaving a gap, and every Drive dialog's main button fills its footer, as in the other dialogs.
 - An inbox tab drops its header row: the filter row is the top row, with Refresh as an icon next to Sort.
 
 ## [0.1.95] - 2026-12-06
