@@ -855,7 +855,9 @@ fn two_machines_hive_inventory() {
     assert_eq!(group(&there, "repo_folders")["count"], 1, "the remote read the file on its own disk: {there}");
 
     let missing = machines.local.json(&["hive", "inventory", "--file", "/no/such/ktrlr/config.yaml", "--machine", REMOTE]);
-    assert!(missing["found"] == false && missing["machine"] == REMOTE && missing["groups"].as_array().unwrap().is_empty(), "{missing}");
+    assert!(missing["found"] == false && missing["machine"] == REMOTE, "{missing}");
+    let rows = missing["groups"].as_array().unwrap();
+    assert!(rows.len() == 6 && rows.iter().all(|g| g["available"] == false), "every group, unavailable: {missing}");
 
     let nowhere = machines.local.run(&["hive", "inventory", "--machine", "nowhere"]);
     assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));

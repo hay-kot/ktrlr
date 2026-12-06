@@ -56,11 +56,29 @@ pub struct HiveInventoryOut {
     pub found: bool,
     /// The path that was read, with `~` expanded.
     pub file: String,
+    /// Every group, in a fixed order; without a Hive config each one is there and unavailable.
     pub groups: Vec<HiveGroup>,
     /// Hive keys that no import brings.
     pub not_imported: Vec<String>,
     /// What the translation of agents and rules dropped, one line each.
     pub dropped: Vec<String>,
+    /// Hive's look in the names of the app's settings.json. Not imported by `hive.import`:
+    /// the app writes it to its own settings, and only for the computer it runs on.
+    #[serde(default)]
+    pub look: HiveLook,
+}
+
+/// Hive's appearance. Each field is absent when Hive does not set it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HiveLook {
+    /// `light` or `dark`. Hive's `system` and themes ktrlr does not know leave it absent: ktrlr follows the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<String>,
+    /// The terminal font family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_line_height: Option<f64>,
 }
 
 pub struct HiveInventory;

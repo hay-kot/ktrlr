@@ -2030,6 +2030,33 @@
               "available"
             ],
             "type": "object"
+          },
+          "HiveLook": {
+            "description": "Hive's appearance. Each field is absent when Hive does not set it.",
+            "properties": {
+              "appearance": {
+                "description": "`light` or `dark`. Hive's `system` and themes ktrlr does not know leave it absent: ktrlr follows the system.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "font": {
+                "description": "The terminal font family.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminal_line_height": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2049,10 +2076,16 @@
             "type": "boolean"
           },
           "groups": {
+            "description": "Every group, in a fixed order; without a Hive config each one is there and unavailable.",
             "items": {
               "$ref": "#/$defs/HiveGroup"
             },
             "type": "array"
+          },
+          "look": {
+            "$ref": "#/$defs/HiveLook",
+            "default": {},
+            "description": "Hive's look in the names of the app's settings.json. Not imported by `hive.import`:\nthe app writes it to its own settings, and only for the computer it runs on."
           },
           "machine": {
             "type": "string"

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ktrlr_ops::agent::hive::{HiveGroup, HiveImport, HiveInventory, HiveInventoryIn, HiveInventoryOut};
+use ktrlr_ops::agent::hive::{HiveGroup, HiveImport, HiveInventory, HiveInventoryIn, HiveInventoryOut, HiveLook};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_yaml::Value;
@@ -20,6 +20,16 @@ const NEVER_IMPORTED: [&str; 6] = ["usercommands", "todos", "views", "plugins", 
 /// Keys of Hive's `settings.yaml` that never import either; listed only when the person has them.
 const NEVER_IMPORTED_SETTINGS: [&str; 3] = ["menu_bar", "profiles", "applets"];
 const PREVIEW_ITEMS: usize = 4;
+/// Every group, in the order an inventory lists them. Without a Hive config the inventory
+/// still lists each one, unavailable, so a view keeps the same rows either way.
+const GROUPS: [(&str, &str); 6] = [
+    ("repo_folders", "Repo folders"),
+    ("agents", "Agents"),
+    ("rules", "Rules"),
+    ("drive_root", "Drive root"),
+    ("agent_workspaces", "Agent workspaces"),
+    ("look", "Look"),
+];
 
 fn run(inner: &Arc<Inner>, input: HiveInventoryIn) -> Result<HiveInventoryOut, RpcError> {
     if input.machine != LOCAL {
@@ -34,7 +44,10 @@ pub(crate) fn inventory(file: &Path, configured_folders: &[String]) -> Result<Hi
     let shown = file.display().to_string();
     let yaml = match std::fs::read_to_string(file) {
         Ok(yaml) => yaml,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HiveInventoryOut { machine: LOCAL.to_owned(), found: false, file: shown, groups: Vec::new(), not_imported: Vec::new(), dropped: Vec::new() }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let groups = GROUPS.iter().map(|(key, title)| nothing(key, title, "no Hive config on this machine")).collect();
+            return Ok(HiveInventoryOut { machine: LOCAL.to_owned(), found: false, file: shown, groups, not_imported: Vec::new(), dropped: Vec::new(), look: HiveLook::default() });
+        }
         Err(e) => return Err(format!("cannot read {shown}: {e}")),
     };
     let root: Value = serde_yaml::from_str(&yaml).map_err(|e| format!("{shown} is not YAML: {e}"))?;
@@ -46,15 +59,16 @@ pub(crate) fn inventory(file: &Path, configured_folders: &[String]) -> Result<Hi
     let mut not_imported: Vec<String> = NEVER_IMPORTED.iter().map(|k| (*k).to_owned()).collect();
     not_imported.extend(NEVER_IMPORTED_SETTINGS.iter().filter(|k| settings.as_ref().is_some_and(|s| s.get(**k).is_some())).map(|k| (*k).to_owned()));
 
+    let (look_group, look) = look(settings.as_ref());
     let groups = vec![
         repo_folders(&root, configured_folders),
         agents(&translation),
         rules(&translation),
         drive_root(&root),
         agent_workspaces(hive_home),
-        look(settings.as_ref()),
+        look_group,
     ];
-    Ok(HiveInventoryOut { machine: LOCAL.to_owned(), found: true, file: shown, groups, not_imported, dropped: translation.dropped })
+    Ok(HiveInventoryOut { machine: LOCAL.to_owned(), found: true, file: shown, groups, not_imported, dropped: translation.dropped, look })
 }
 
 fn group(key: &str, title: &str, count: usize, preview: String, available: bool) -> HiveGroup {
@@ -150,10 +164,10 @@ fn agent_workspaces(hive_home: &Path) -> HiveGroup {
     group("agent_workspaces", title, names.len(), listed(&names), true)
 }
 
-fn look(settings: Option<&Value>) -> HiveGroup {
+fn look(settings: Option<&Value>) -> (HiveGroup, HiveLook) {
     let title = "Look";
     let Some(appearance) = settings.and_then(|s| s.get("appearance")) else {
-        return nothing("look", title, "Hive's settings.yaml has no appearance section");
+        return (nothing("look", title, "Hive's settings.yaml has no appearance section"), HiveLook::default());
     };
     let text = |key: &str| appearance.get(key).and_then(Value::as_str).map(str::to_owned);
     let number = |key: &str| appearance.get(key).and_then(Value::as_f64);
@@ -162,9 +176,14 @@ fn look(settings: Option<&Value>) -> HiveGroup {
     parts.extend(text("terminal_font_family"));
     parts.extend(number("terminal_line_height").map(|h| format!("line height {h}")));
     if parts.is_empty() {
-        return nothing("look", title, "Hive's appearance section sets no theme, font or line height");
+        return (nothing("look", title, "Hive's appearance section sets no theme, font or line height"), HiveLook::default());
     }
-    group("look", title, parts.len(), parts.join(", "), true)
+    let look = HiveLook {
+        appearance: text("theme").filter(|t| t == "light" || t == "dark"),
+        font: text("terminal_font_family"),
+        terminal_line_height: number("terminal_line_height"),
+    };
+    (group("look", title, parts.len(), parts.join(", "), true), look)
 }
 
 pub fn hive_handlers(router: &mut Router) {
@@ -215,8 +234,12 @@ usercommands: {}
     fn no_file_is_not_found_and_not_an_error() {
         let home = tempfile::tempdir().unwrap();
         let out = inventory(&home.path().join("config.yaml"), &[]).unwrap();
-        assert!(!out.found && out.groups.is_empty() && out.dropped.is_empty());
+        assert!(!out.found && out.dropped.is_empty());
+        assert!(out.groups.iter().all(|g| !g.available && g.count == 0), "{:?}", out.groups);
         assert!(out.file.ends_with("config.yaml"));
+        let found = inventory(&hive_home().path().join("config.yaml"), &[]).unwrap();
+        let rows = |o: &HiveInventoryOut| o.groups.iter().map(|g| (g.key.clone(), g.title.clone())).collect::<Vec<_>>();
+        assert_eq!(rows(&out), rows(&found), "the same rows with or without a config");
     }
 
     #[test]
@@ -282,6 +305,17 @@ usercommands: {}
         let look = by_key(&out, "look");
         assert!(look.available);
         assert_eq!(look.preview, "dark theme, Example Mono, line height 1.4");
+        assert_eq!(out.look, HiveLook { appearance: Some("dark".into()), font: Some("Example Mono".into()), terminal_line_height: Some(1.4) });
         assert!(out.not_imported.contains(&"menu_bar".to_owned()), "{:?}", out.not_imported);
+    }
+
+    #[test]
+    fn a_system_or_unknown_hive_theme_leaves_the_appearance_to_the_system() {
+        for theme in ["system", "solarized"] {
+            let settings: Value = serde_yaml::from_str(&format!("appearance:\n  theme: {theme}\n")).unwrap();
+            let (group, look) = look(Some(&settings));
+            assert!(group.available, "{theme}: the preview still names it");
+            assert_eq!(look, HiveLook::default(), "{theme}");
+        }
     }
 }
