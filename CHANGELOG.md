@@ -1,5 +1,24 @@
 # ktrlr changelog
 
+## [0.1.83] - 2026-12-06
+
+### Features
+
+- Inbox items keep a history of what happened to them: state changes, label changes, merges and closes. A merged or closed item archives itself, and a reopened one comes back. Items archived over 90 days ago are removed. You can archive an item by hand, and it stays archived through new activity until its state changes.
+- The Send comments dialog in the Drive reader takes an optional note, sent first as general feedback.
+
+### Fixes
+
+- The Drive reader's Comment button keeps your text selection, so the comment lands on the text you selected and not on the whole document.
+- Deleting a Drive comment works.
+- After you send a diff review, the window shows the agent's terminal, also for a session on another machine.
+
+### Improvements
+
+- Your own diff comments and replies render Markdown, and commentable diff rows tint under the pointer.
+- Drive comment cards look like Hive's review cards, with a numbered badge and the comment's lines.
+- Saved views in the + menu line up with the page names, and their query moves to the tooltip.
+
 ## [0.1.82] - 2026-12-06
 
 ### Features
