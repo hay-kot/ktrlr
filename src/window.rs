@@ -10708,48 +10708,6 @@ mod tests {
         assert!(!at_bottom.contains(&0) && at_bottom.len() < rows.len() / 3, "and the first is not: {at_bottom:?}");
     }
 
-    /// Frame times while scrolling the sessions tree at 20, 50 and 100 sessions,
-    /// for t-ktxrnz9k's before/after numbers: run it by hand with
-    /// `KTRLR_TEST_MEASURE=<file> just cargo test -p ktrlr --bin ktrlr sidebar_scroll_frames_measure -- --ignored`
-    /// (`KTRLR_TEST_VIEW` picks another view). The guard is `sidebar_rows_window`.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn sidebar_scroll_frames_measure() {
-        for n in ["20", "50", "100"] {
-            in_own_process_with("sidebar_scroll_frames", &[("KTRLR_TEST_SESSIONS", n)]);
-        }
-    }
-
-    #[gpui::test]
-    fn sidebar_scroll_frames(cx: &mut gpui::TestAppContext) {
-        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
-        use serde_json::json;
-        if !running_alone("sidebar_scroll_frames") { return; }
-        let n: usize = std::env::var("KTRLR_TEST_SESSIONS").unwrap().parse().unwrap();
-        let tree_view = std::env::var("KTRLR_TEST_VIEW").unwrap_or_else(|_| "sessions".into());
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":tree_view}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        crate::daemon::set_sessions_for_test((0..n).map(|i| json!({"id": format!("s-{i}"), "name": format!("session {i}"), "state": "active", "path": format!("/r/app{i}"),
-            "repo": format!("org/repo{}", i % 5), "machine": "local", "terminals": [{"name": "agent", "role": "agent", "address": format!("t{i}a")}, {"name": "shell", "role": "shell", "address": format!("t{i}b")}]})).collect());
-        let draw = |cx: &mut gpui::VisualTestContext| { cx.run_until_parked(); let t = std::time::Instant::now(); cx.update(|window, cx| window.draw(cx).clear(cx)); t.elapsed() };
-        draw(cx); draw(cx);
-        let laid_out = (0..n).filter(|i| cx.debug_bounds(Box::leak(format!("sessions-row-s\0s-{i}").into_boxed_str())).is_some()).count();
-        let at = cx.debug_bounds("sessions-row-s\0s-0").map(|b| b.center()).unwrap_or(point(px(150.), px(200.)));
-        let mut frames = vec![];
-        for _ in 0..60 {
-            cx.simulate_event(ScrollWheelEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(-12.))), ..Default::default() });
-            frames.push(draw(cx).as_micros());
-        }
-        frames.sort();
-        let renders = view.update(cx, |_, _| crate::bench::WINDOW.load(std::sync::atomic::Ordering::Relaxed));
-        let render_us = crate::bench::WINDOW_US.load(std::sync::atomic::Ordering::Relaxed) / renders.max(1);
-        let line = format!("MEASURE sessions={n} rows_laid_out={laid_out} frame_us median={} p90={} max={} window_renders={renders} render_us_each={render_us}\n", frames[30], frames[54], frames[59]);
-        if let Some(out) = std::env::var_os("KTRLR_TEST_MEASURE") {
-            use std::io::Write;
-            std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap().write_all(line.as_bytes()).unwrap();
-        }
-    }
-
     #[test]
     fn tree_rows_rename_in_place_and_close_like_their_tabs() {
         in_own_process("tree_rename_close");
