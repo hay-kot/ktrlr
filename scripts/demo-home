@@ -11,6 +11,8 @@ demo=${1:?usage: scripts/demo-home <dir>}
 real_home=$HOME
 mkdir -p "$demo/.local/bin" "$demo/.local/share/ktrlr" "$demo/.config" "$demo/code"
 demo=$(cd "$demo" && pwd -P)
+# scripts/capture checks for this file before it captures an app run on this HOME.
+touch "$demo/.ktrlr-demo-home"
 
 # The daemon finds agents with `command -v` in a login shell; zsh reads only
 # this HOME's .zprofile, so its PATH is the stubs and the system.

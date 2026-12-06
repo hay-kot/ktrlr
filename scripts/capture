@@ -7,6 +7,7 @@
 #   scripts/capture record <secs> [file.mp4] [fps]     a video plus a poster .png (needs ffmpeg)
 #   scripts/capture up                                 start the scratch app and keep it; prints its home
 #   scripts/capture down                               stop the scratch app, its daemon and its core
+#   scripts/capture check [pid]                        check that the app (or pid) runs on a demo home
 #
 # It asks the window on $KTRLR_APP_HOME. Without it, it uses this checkout's
 # scratch home under /var/tmp/ktrlr-<id> and starts this build there
@@ -14,6 +15,11 @@
 # shot and record stop a scratch app they started when they end, also on
 # Ctrl-C or failure; one started with up runs until down.
 # KTRLR_APP_BIN runs another ktrlr instead of target/debug/ktrlr.
+#
+# Captures are public, so shot, record and up refuse an app that does not run
+# on a demo home (scripts/demo-home) or that carries a session's credentials,
+# whoever started it. Use the scratch app; never point KTRLR_APP_HOME at your
+# own app.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -46,6 +52,55 @@ ours() {
   [[ -n $(app_pid) ]]
 }
 
+# The environment of process $1, one VAR=value a line. macOS prints it after
+# the command line (ps -E); values with spaces would split, and none we read
+# has any.
+proc_env() {
+  if [[ -r /proc/$1/environ ]]; then
+    tr '\0' '\n' <"/proc/$1/environ"
+  else
+    ps -E -ww -p "$1" -o command= 2>/dev/null | tr ' ' '\n' | grep -E '^[A-Za-z_][A-Za-z0-9_]*='
+  fi
+}
+
+# A terminal session's variables: with them the app reaches the real daemon
+# and core, so its terminals show real paths and sessions.
+leaky_vars='KTRLR_TOKEN KTRLR_SESSION HC_TERMINAL_SOCKET HC_TERMINAL_ID HC_SCOPE'
+
+# Fails loudly unless process $1 runs with HOME on a demo home (the marker
+# scripts/demo-home writes), its config home inside it, and none of the
+# session variables. Run before anything is captured.
+check_demo() {
+  local pid=$1 env home config var bad=()
+  env=$(proc_env "$pid") || true
+  [[ -n $env ]] || { echo "capture: cannot read the environment of pid $pid, so it cannot prove the app runs on a demo home" >&2; return 1; }
+  home=$(sed -n 's/^HOME=//p' <<<"$env" | tail -1)
+  config=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<<"$env" | tail -1)
+  if [[ -z $home || ! -f $home/.ktrlr-demo-home ]]; then
+    bad+=("HOME is ${home:-unset}, not a demo home from scripts/demo-home")
+  elif [[ -n $config && $config != "$home"/* ]]; then
+    bad+=("XDG_CONFIG_HOME is $config, outside the demo home")
+  fi
+  for var in $leaky_vars; do
+    grep -q "^$var=" <<<"$env" && bad+=("it has $var from a terminal session")
+  done
+  (( ${#bad[@]} == 0 )) && return 0
+  {
+    echo "capture: refusing: the app (pid $pid) could show real paths, sessions or config, and captures are public:"
+    printf '  - %s\n' "${bad[@]}"
+    echo "Stop it and let scripts/capture start the scratch app (scripts/capture down, then up)."
+  } >&2
+  return 1
+}
+
+# The app that answers on KTRLR_APP_HOME, checked.
+check_app() {
+  local pid
+  pid=$(lsof -t "$KTRLR_APP_HOME/ktrlr.sock" 2>/dev/null | head -1) || true
+  [[ -n $pid ]] || { echo "capture: no app holds $KTRLR_APP_HOME/ktrlr.sock, so it cannot be checked" >&2; return 1; }
+  check_demo "$pid"
+}
+
 start_scratch() {
   mkdir -p "$KTRLR_APP_HOME"
   # ktrl too: the app starts the daemon with the ktrl beside it.
@@ -57,9 +112,17 @@ start_scratch() {
   # made-up HOME from scripts/demo-home and a made-up computer name, never this
   # machine's user, host, paths or repos.
   demo=$("$here/demo-home" "$root/demo")
-  HOME=$demo XDG_CONFIG_HOME=$demo/.config KTRLR_HOST_NAME=${KTRLR_HOST_NAME:-demo-mac} \
-    KTRLR_HC_SESSION=$session HC_SESSION=$session XDG_STATE_HOME=$root/state KTRLR_APP_NO_SOUND=1 \
-    nohup "$bin" >"$root/app.log" 2>&1 </dev/null &
+  # A clean environment, not this shell's: an agent's terminal carries its
+  # session token, its core socket and real paths. Only display, locale and
+  # the variables the capture means to pass go through.
+  local keep=() var
+  for var in LANG LC_ALL TERM TMPDIR DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS KTRLR_CONTROL_AS_PERSON RUST_LOG; do
+    [[ -n ${!var:-} ]] && keep+=("$var=${!var}")
+  done
+  (cd "$demo" && exec env -i ${keep[@]+"${keep[@]}"} PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
+    HOME="$demo" USER=demo LOGNAME=demo XDG_CONFIG_HOME="$demo/.config" KTRLR_HOST_NAME="${KTRLR_HOST_NAME:-demo-mac}" \
+    KTRLR_APP_HOME="$KTRLR_APP_HOME" KTRLR_HC_SESSION="$session" HC_SESSION="$session" XDG_STATE_HOME="$root/state" KTRLR_APP_NO_SOUND=1 \
+    nohup "$bin") >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
   echo "no Ktrlr answered on $KTRLR_APP_HOME: started this build there (pid $!, log $root/app.log)" >&2
   for _ in $(seq 150); do
@@ -89,7 +152,7 @@ down() {
 }
 
 ensure() {
-  running && return 0
+  if running; then check_app; return; fi
   if [[ -z ${scratch:-} ]]; then
     echo "no Ktrlr answers on KTRLR_APP_HOME=$KTRLR_APP_HOME" >&2
     return 1
@@ -97,6 +160,7 @@ ensure() {
   mkdir -p "$root"
   [[ ${1:-} == keep ]] || trap down EXIT
   start_scratch
+  check_app
 }
 
 case ${1:-} in
@@ -114,5 +178,9 @@ case ${1:-} in
     echo "KTRLR_APP_HOME=$KTRLR_APP_HOME"
     ;;
   down) down ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  check)
+    if [[ -n ${2:-} ]]; then check_demo "$2"; else check_app; fi
+    echo "ok: runs on a demo home" >&2
+    ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
