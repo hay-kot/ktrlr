@@ -865,9 +865,10 @@ The main ones:
   `task.edit {id}` (Edit for a task: its title and tags in one `task.update`; the task
   menu's Edit... opens it),
   `session.notify {id?, mode}` and `agent.notify {terminal, mode}` (how one session or
-  agent notifies: `default` follows the `notifications` setting, `always` also sends a
-  desktop notification while Ktrlr is in front, `mute` delivers nothing; the history keeps
-  the rows. An agent's own mode wins over its session's. A daemon session keeps the mode
+  agent notifies: `default` follows the `notifications` setting, `always` alerts for every
+  row whatever its `events`, `kinds` and `mute_tags` leave out (toast, sound, and a desktop
+  notification even while Ktrlr is in front; do not disturb, quiet hours and `desktop:
+  "never"` still apply), `mute` delivers nothing; the history keeps the rows. An agent's own mode wins over its session's. A daemon session keeps the mode
   in its props as `ktrlr.notify`; `spaces()[i].notify` and `agents()[i].notify` give it, and
   "Notify me" in the right-click menu sets it),
   `session.open {id?, terminal?}` (start one terminal in a daemon session: `agent`, the default, `shell`, or a name it was created with; a stopped session becomes active),
@@ -1250,7 +1251,9 @@ What's about the user, never a look:
   all that is delivered. `quiet_hours`: `null` (the default) or `{"from": "22:00",
   "to": "08:00"}` on this computer's clock (it may cross midnight): the same as do not
   disturb inside it. `mute_tags`: `[]`; an item with any of these tags (any case)
-  notifies nobody. A session or agent set to `mute` delivers nothing whatever these say.
+  notifies nobody. A session or agent set to `mute` delivers nothing whatever these say,
+  and one set to `always` alerts whatever `events`, `kinds` and `mute_tags` say
+  (`do_not_disturb`, `quiet_hours` and `desktop` still apply).
   One notification per agent: a repeat replaces it, and it goes away once the agent is
   seen. Toasts wait while Ktrlr is in the back and get their full time when it comes to
   the front. Linux needs `notify-send` (its notifications are not replaced or taken

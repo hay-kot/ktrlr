@@ -229,10 +229,17 @@ impl Delivery {
 }
 
 pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
-    let wanted = row.mode != Mode::Mute
-        && (row.event == Event::Raised || n.events.contains(&row.event))
-        && row.kind.is_none_or(|k| n.kinds.contains(&k))
-        && !row.tags.iter().any(|t| n.mute_tags.iter().any(|m| m.eq_ignore_ascii_case(t)));
+    // An item's own mode beats the global filters both ways (t-x272ej8t): Mute silences it whatever they allow, and
+    // Always opts it back in whatever they leave out. Quiet hours, do not disturb and the desktop setting still apply.
+    let wanted = match row.mode {
+        Mode::Mute => false,
+        Mode::Always => true,
+        Mode::Default => {
+            (row.event == Event::Raised || n.events.contains(&row.event))
+                && row.kind.is_none_or(|k| n.kinds.contains(&k))
+                && !row.tags.iter().any(|t| n.mute_tags.iter().any(|m| m.eq_ignore_ascii_case(t)))
+        }
+    };
     if !wanted {
         return Delivery::default();
     }
@@ -374,6 +381,22 @@ mod tests {
         let n = Notifications { dock_bounce: false, ..Notifications::default() };
         let d = delivery(&n, &row(Event::NeedsYou), &away());
         assert!(!d.bounce && d.desktop && d.sound);
+    }
+
+    #[test]
+    fn an_item_set_to_always_alerts_with_every_global_filter_off_and_a_default_one_stays_silent() {
+        let off = Notifications { events: vec![], kinds: vec![], mute_tags: vec!["quiet".into()], ..Notifications::default() };
+        let tags = ["quiet".to_owned()];
+        for event in [Event::NeedsYou, Event::Finished, Event::Stopped] {
+            let always = Row { mode: Mode::Always, kind: Some(Kind::Chat), tags: &tags, ..row(event) };
+            let d = delivery(&off, &always, &front());
+            assert!(d.toast && d.sound && d.desktop, "{event:?}: toast, sound and desktop, the app in front too: {d:?}");
+            let default = Row { mode: Mode::Default, ..always };
+            assert!(delivery(&off, &default, &away()).is_silent(), "{event:?}: a default item follows the settings");
+        }
+        let quiet = Notifications { do_not_disturb: true, ..off };
+        let always = Row { mode: Mode::Always, kind: Some(Kind::Chat), ..row(Event::NeedsYou) };
+        assert_eq!(delivery(&quiet, &always, &away()), Delivery { toast: true, ..Delivery::default() }, "quiet still means a toast only");
     }
 
     #[test]

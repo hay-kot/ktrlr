@@ -52,8 +52,12 @@ export function formatShortcut(keys, mac) {
 }
 
 // The color row: "No color" first, then the palette.
-// How an item notifies: the Notifications settings, or its own say.
-const NOTIFY_MODES = [["default", "Default"], ["always", "Always"], ["mute", "Mute"]];
+// How an item notifies: the Notifications settings, or its own say. Always and Mute both beat the settings' filters.
+const NOTIFY_MODES = [
+  ["default", "Default", "Follow the Notifications settings"],
+  ["always", "Always", "Alert for everything this does, whatever the Notifications filters say (quiet hours still apply)"],
+  ["mute", "Mute", "Never alert, whatever the Notifications settings say (the history keeps it)"],
+];
 
 const swatches = () => [[null, "No color"], ...PALETTE];
 
@@ -172,8 +176,9 @@ export class SidebarMenu {
   agentItems() {
     const { terminal } = this.options;
     const mode = agents().find(a => a.address === terminal)?.notify ?? "default";
-    return NOTIFY_MODES.map(([value, label]) => ({
+    return NOTIFY_MODES.map(([value, _label, tip]) => ({
       label: value === "default" ? "Notify by default" : value === "always" ? "Always notify" : "Mute",
+      tip,
       icon: value === "mute" ? "ban" : "bell",
       checked: mode === value,
       action: () => {
@@ -235,6 +240,7 @@ export class SidebarMenu {
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
+          .when(!item.disabled && Boolean(item.tip), el => el.tooltip(item.tip))
           .on_click((_e, cx) => {
             this.at = i;
             if (!item.disabled) item.action();
@@ -249,8 +255,8 @@ export class SidebarMenu {
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
         if (notify && this.notifyOpen) {
           const mode = this.options.notify ?? spaces().find(s => s.id === this.options.space)?.notify ?? "default";
-          return [row, h_flex().h(33).px(6).gap(3).items_center().children(NOTIFY_MODES.map(([value, label]) =>
-            h_flex().id(`notify-${value}`).h(28).px(10).items_center().rounded(5).text_color(mode === value ? t.foreground : t.muted)
+          return [row, h_flex().h(33).px(6).gap(3).items_center().children(NOTIFY_MODES.map(([value, label, tip]) =>
+            h_flex().id(`notify-${value}`).tooltip(tip).h(28).px(10).items_center().rounded(5).text_color(mode === value ? t.foreground : t.muted)
               .cursor_pointer().hover(s => s.bg(t.hover)).when(mode === value, el => el.bg(t.selected))
               .on_click(() => { run("session.notify", { id: this.options.space, mode: value }); closeOverlay(props().overlay); })
               .child(label)))];

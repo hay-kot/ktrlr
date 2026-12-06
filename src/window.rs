@@ -13134,6 +13134,16 @@ mod tests {
             this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "default" }), false, window, cx);
             assert_eq!(this.agent_own_notify("t1"), "default");
             assert!(!this.delivery_for(&needs, Some("t1"), false).is_silent());
+        });
+        // Every global filter off: an item set to Always still alerts, one left on Default does not (t-x272ej8t).
+        write(r#"{"notifications":{"events":[],"kinds":[]}}"#);
+        assert!(delivery(&view, cx, &needs).is_silent(), "default follows the settings");
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "always" }), false, window, cx);
+            let d = this.delivery_for(&needs, Some("t1"), false);
+            assert!(d.toast && d.desktop, "always opts the agent back in: {d:?}");
+            this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "default" }), false, window, cx);
+            assert!(this.delivery_for(&needs, Some("t1"), false).is_silent());
             for args in [json!({ "id": "s-1" }), json!({ "id": "s-1", "mode": "on" }), json!({ "id": "s-1", "on": true })] {
                 assert!(this.run_as("session.notify", args, false, window, cx)["error"].is_string(), "session.notify needs a known mode");
             }
