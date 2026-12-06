@@ -1,5 +1,12 @@
 # ktrlr changelog
 
+## [0.1.51] - 2026-12-06
+
+### Fixes
+- Settings uses the active theme's own colours for its page, section list and cards, and its selection keeps one colour in light and dark.
+- Info toasts have a blue dot, so they no longer look like blocked toasts in light themes.
+- Empty-section hints in the sidebar sit where the section's first row would be.
+
 ## [0.1.50] - 2026-12-05
 
 ### Features
