@@ -2467,6 +2467,28 @@ fn a_chat_create_that_cannot_work_saves_nothing() {
 }
 
 #[test]
+fn a_new_workspace_chat_starts_with_its_folder_trusted_for_claude() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let config = h.paths.data_home.join("claude/.claude.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
+    let folder = std::fs::canonicalize(chat_folder(&h)).unwrap();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home", "prompt": "go"})).unwrap();
+    let trusted = |config: &std::path::Path| -> Value { serde_json::from_str::<Value>(&std::fs::read_to_string(config).unwrap()).unwrap()["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"].clone() };
+    assert_eq!(trusted(&config), true, "claude must not stop on its folder-trust question before the prompt");
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(kept["numStartups"], 3, "the rest of the person's config stays");
+
+    // A start after a stop trusts it again, for a person who reset claude's trust in between.
+    let id = created["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    std::fs::write(&config, "{}").unwrap();
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    assert_eq!(trusted(&config), true);
+}
+
+#[test]
 fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     let h = chat_harness();
     let mut conn = h.conn();

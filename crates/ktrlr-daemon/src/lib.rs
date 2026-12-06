@@ -8,6 +8,7 @@ mod agent_wiring;
 mod agents;
 mod agent_workspaces;
 mod chats;
+mod claude_trust;
 pub mod config;
 mod drive;
 mod events;

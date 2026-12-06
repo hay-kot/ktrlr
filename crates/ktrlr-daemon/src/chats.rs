@@ -83,6 +83,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
             return Err(e);
         }
     };
+    trust_folder(inner, &command, &dir);
     let terminal = run_spec(&inner.machines.machine_id, &session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
     if let Err(e) = inner.terminals.run(&terminal) {
         let _ = inner.state().sessions.delete(&session.id);
@@ -138,6 +139,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             return Err(e);
         }
     };
+    trust_folder(inner, &command, &dir);
     let terminal = run_spec(&inner.machines.machine_id, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
     if let Err(e) = inner.terminals.run(&terminal) {
         agent_sessions::mark(inner, &active.session, SessionState::Stopped);
@@ -164,6 +166,18 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
         agent_workspaces::chats_changed(inner, key);
     }
     Ok(())
+}
+
+/// claude asks whether to trust a folder it has not seen, and the chat's prompt waits behind that question. A failed
+/// write only brings the question back, so it is logged and the chat starts anyway.
+fn trust_folder(inner: &Inner, command: &str, dir: &Path) {
+    if agent_of(command) != "claude" {
+        return;
+    }
+    let Some(file) = crate::claude_trust::config_file(inner.options.claude_config_dir.as_deref()) else { return };
+    if let Err(error) = crate::claude_trust::trust(&file, dir) {
+        tracing::warn!(file = %file.display(), folder = %dir.display(), %error, "could not mark the chat folder trusted for claude");
+    }
 }
 
 /// The agent a command runs: the lowercased file name of its first word, as Hive derives it.

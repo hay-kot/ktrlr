@@ -119,6 +119,8 @@ impl Scratch {
             .env("KTRLR_SOCKET", root.join("s.sock"))
             .env("KTRLR_HC", root.join("hc"))
             .env("KTRLR_HC_SESSION", "ktrl-test")
+            // The daemon marks a claude chat's folder trusted in Claude Code's config; keep that off the real ~/.claude.json.
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
             // A test run that is killed skips Drop; the daemon then stops on its own.
             .env("KTRLR_DAEMON_EXIT_WITH", std::process::id().to_string())
             .env_remove("XDG_RUNTIME_DIR")
@@ -167,6 +169,7 @@ impl Scratch {
             var("KTRLR_APP_HOME", &root.join("config")),
             var("KTRLR_SOCKET", &root.join("s.sock")),
             var("KTRLR_HC", &root.join("hc")),
+            var("CLAUDE_CONFIG_DIR", &root.join("claude")),
             "KTRLR_HC_SESSION=ktrl-test".into(),
             format!("KTRLR_DAEMON_EXIT_WITH={}", std::process::id()),
             KTRL.into(),
