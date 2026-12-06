@@ -61,6 +61,11 @@ export function daemonMachines(): {
  *  computer. A workspace with problems, or on a machine whose link is down, is not listed. */
 export function workspaces(): { id: string; machine: string; name: string }[];
 
+/** The daemon's notification history as the bell shows it: `unread` rows in all, and `changed`, a
+ *  counter that moves whenever a row is added or read, so a mod that lists the rows
+ *  (`daemonCall("notification.list")`) reloads when it moves. The rows themselves are not here. */
+export function notifications(): { unread: number; changed: number };
+
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
@@ -252,8 +257,8 @@ export interface SpaceInfo {
   tabs: TabInfo[];
   /** The session's mark color (`session.color`): a theme token such as "ansi6", or "#rrggbb". */
   color: string | null;
-  /** OS notifications are on for the session (`session.notify`). */
-  notify: boolean;
+  /** How the session notifies: "default", "always" or "mute" (`session.notify`). */
+  notify: "default" | "always" | "mute";
   /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
   pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
@@ -262,6 +267,14 @@ export interface SpaceInfo {
    *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
    *  daemon refuse them; menus leave them out. Empty for a plain space. */
   refuses: string[];
+  /** A ktrl daemon session's checkout: changed, staged and untracked entries, and commits
+   *  ahead of and behind its upstream (null without one). Null for a chat, a folder outside
+   *  git or a plain space. Its session's daemon reads it every few seconds. */
+  git: { dirty: number; ahead: number | null; behind: number | null } | null;
+  /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
+   *  `checks` null when it has none. Null when the branch has no pull request or the forge
+   *  can't be read. */
+  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null } | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
@@ -332,8 +345,8 @@ export interface AgentInfo {
   seq: number;
   /** Pinned with `pin.add {terminal}`. The daemon keeps pins, by machine, for every client of it. */
   pinned: boolean;
-  /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
-  notify: boolean;
+  /** How this agent notifies by its own flag: "default" (its session's mode), "always" or "mute" (`agent.notify`). */
+  notify: "default" | "always" | "mute";
   focused: boolean;
 }
 
@@ -505,6 +518,9 @@ export interface PageKind {
   icon: string;
   /** The feature that adds it; absent for a layout that makes itself a page. */
   feature?: string;
+  /** The group page lists show it under: Work, Docs or Activity for the built-in
+   *  kinds, the group its mod declares (mod.json `pages`), else Mods. */
+  group: string;
   /** At most one tab (Code, Chats, Inbox): opening it again shows that tab.
    *  Other kinds open a new tab each time. Every tab closes. */
   single: boolean;
@@ -545,9 +561,11 @@ export interface SavedView {
 /** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
 export function views(): { code: SavedView[]; tasks: SavedView[] };
 
-/** The kinds of page there are now: each enabled feature's in registry order,
- *  then the layouts whose root has `"page": { title, icon, single? }` (Chats,
- *  Inbox and the person's own), by name. */
+/** The kinds of page there are now, grouped (each names its `group`): Work
+ *  (Code, Tasks), Docs (Drive), Activity (Inbox, Runs), then the groups mods
+ *  declare, then Mods; each enabled feature's and each layout's whose root has
+ *  `"page": { title, icon, single? }`. Every page list (the + menu, the palette)
+ *  shows them in this order. */
 export function pageKinds(): PageKind[];
 
 /** The open page tabs, in the person's order (a new window has only Code;
