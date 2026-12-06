@@ -479,7 +479,7 @@ that quote (without `quote`: on the reader's selection, else on the whole docume
 a person's call with no `text` opens the composer. Read them with `ktrl drive comments <project> <path>`.
 The Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS) opens a dialog of the running agents on every machine and types
 the draft into the one picked as a Document Feedback message that carries each quote:
-`ktrlr do drive.send_comments '{"session":"box/s-1a2b"}'` sends at once and answers `{project, path, session, sent}`; a person's call
+`ktrlr do drive.send_comments '{"session":"box/s-1a2b","note":"Start with the intro"}'` sends at once (`note` is optional: a comment on the whole document, typed first, not kept in the draft; the dialog has a Note field too, sent with Cmd+Enter) and answers `{project, path, session, sent}`; a person's call
 with no `session` opens the dialog. A send that could not type the text raises a toast that copies it.
 
 `ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that

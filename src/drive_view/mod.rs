@@ -884,7 +884,11 @@ impl DriveView {
         let Some(open) = &self.dialog else { return };
         if let DialogOp::SendComments { path } = &open.op {
             let (project, path) = (open.project.clone(), path.clone());
-            return self.send_comments_to(project, path, value.clone(), window, cx, |this, result, window, cx| {
+            let note = match &open.entity {
+                DialogEntity::Send(dialog) => dialog.read(cx).note(cx),
+                _ => None,
+            };
+            return self.send_comments_to(project, path, value.clone(), note, window, cx, |this, result, window, cx| {
                 this.close_dialog(window, cx);
                 this.send_comments_toast(result, cx);
             });
@@ -1533,7 +1537,7 @@ impl DriveView {
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
         let column = (self.file.is_none() && doc.kind == Kind::Markdown && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
-        let reading = div().flex().size_full().child(div().flex_1().min_w_0().h_full().child(body)).children(column);
+        let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body)).children(column);
         div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), controls, more)).child(div().flex_1().min_h_0().child(reading)).into_any_element()
     }
 }
@@ -2592,8 +2596,8 @@ mod tests {
             Ok(all.clone())
         }
 
-        fn send_comments(&self, project: &str, path: &str, session: &str) -> Result<super::data::SentComments, super::data::SendCommentsError> {
-            self.comment_calls.lock().unwrap().push(format!("send_comments {project} {path} {session}"));
+        fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<super::data::SentComments, super::data::SendCommentsError> {
+            self.comment_calls.lock().unwrap().push(format!("send_comments {project} {path} {session} note={note:?}"));
             if let Some(e) = self.send_error.lock().unwrap().clone() {
                 return Err(e);
             }
@@ -2627,7 +2631,7 @@ mod tests {
     impl gpui::Render for DialogHost {
         fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             use gpui::{ParentElement as _, Styled as _};
-            gpui::div().size_full().child(self.drive.clone()).children(self.drive.read(cx).open_dialog())
+            gpui::div().size_full().child(gpui_base::TextSelectionLayer).child(self.drive.clone()).children(self.drive.read(cx).open_dialog())
         }
     }
 
@@ -3753,7 +3757,7 @@ mod tests {
         cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: 2, first_mouse: false });
         cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: 2 });
         cx.run_until_parked();
-        assert_eq!(shelf.comment_calls.lock().unwrap().as_slice(), [format!("send_comments {LOCAL} plans/a.md box/s-3")]);
+        assert_eq!(shelf.comment_calls.lock().unwrap().as_slice(), [format!("send_comments {LOCAL} plans/a.md box/s-3 note=None")]);
         view.read_with(cx, |v, _| assert!(v.dialog.is_none() && v.comments.data.draft.is_empty() && v.comments.data.sent.len() == 1, "the column reads the sent draft again"));
         assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Sent 1 comment to far")));
     }
@@ -3784,7 +3788,7 @@ mod tests {
         let call = |cx: &mut gpui::VisualTestContext, session: Option<&str>, person: bool| {
             let log = answers.clone();
             let session = session.map(str::to_owned);
-            view.update_in(cx, |v, window, cx| v.send_comments_command(LOCAL.to_owned(), None, session, person, Box::new(move |r| log.borrow_mut().push(r)), false, window, cx));
+            view.update_in(cx, |v, window, cx| v.send_comments_command(LOCAL.to_owned(), None, session, None, person, Box::new(move |r| log.borrow_mut().push(r)), false, window, cx));
             cx.run_until_parked();
             answers.borrow().last().cloned().expect("an answer")
         };
@@ -3794,7 +3798,83 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.close_dialog(window, cx));
         assert_eq!(call(cx, Some("box/s-3"), false), Ok(json!({ "project": LOCAL, "path": "plans/a.md", "session": "box/s-3", "sent": 1 })));
         view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
-        assert_eq!(shelf.comment_calls.lock().unwrap().as_slice(), [format!("send_comments {LOCAL} plans/a.md box/s-3")]);
+        assert_eq!(shelf.comment_calls.lock().unwrap().as_slice(), [format!("send_comments {LOCAL} plans/a.md box/s-3 note=None")]);
         assert_eq!(call(cx, Some("box/s-3"), false), Err("drive.send_comments needs comments: the draft has none".to_owned()));
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_comment_button_keeps_the_readers_selection(cx: &mut gpui::TestAppContext) {
+        let body = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega\n";
+        let (shelf, view, cx) = commented(cx, body, vec![], vec![]);
+        // A real drag over the text: a press anywhere else in the window clears the selection it made, unless the
+        // pressed element keeps it.
+        let reader = cx.debug_bounds("drive-reader").expect("the reader is drawn");
+        let (from, to) = (reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(300.0), gpui::px(100.0)), reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(100.0), gpui::px(120.0)));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        let selected = view.read_with(cx, |v, cx| v.selection(cx)).expect("the drag selects some of the body");
+        assert!(selected.quote.starts_with("Alpha beta") && selected.quote.len() < body.len() - 1, "a drag over part of the text: {selected:?}");
+        let at = center_of(cx, "drive-comment-button");
+        cx.simulate_click(at, none);
+        draw(cx);
+        view.read_with(cx, |v, _| {
+            let composer = v.comments.composer.as_ref().expect("the click opens the composer");
+            assert_eq!((composer.quote_for_test(), composer.lines_for_test()), (selected.quote.as_str(), Some(selected.lines)), "on the selection, not the whole document");
+        });
+        type_comment(&view, "Why", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        assert!(shelf.comment_calls.lock().unwrap()[0].contains(&format!("lines=Some({:?})", selected.lines)));
+    }
+
+    #[gpui::test]
+    fn the_comments_dialog_has_a_note_field_that_reaches_the_backend_and_a_blank_one_is_none(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = sendable(cx, true);
+        for (typed, expected) in [("  Start with the intro \n", "Some(\"Start with the intro\")"), ("   ", "None")] {
+            view.update_in(cx, |v, window, cx| v.open_send_comments(window, cx));
+            let dialog = send_dialog(&view, cx);
+            dialog.read_with(cx, |d, _| assert!(d.has_note_field()));
+            dialog.update_in(cx, |d, window, cx| d.type_note_for_test(typed, window, cx));
+            draw(cx);
+            let at = center_of(cx, "drive-send-row-s-1");
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.simulate_keystrokes("secondary-enter");
+            cx.run_until_parked();
+            assert_eq!(shelf.comment_calls.lock().unwrap().last().cloned(), Some(format!("send_comments {LOCAL} plans/a.md s-1 note={expected}")));
+            view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
+            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-9", "alpha one", false)], sent: vec![] };
+            view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn the_plain_send_to_agent_dialog_has_no_note_field(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        running(&view, vec![agent("s-1", "build", "local", "", "idle")], false, cx);
+        open_send(&view, cx);
+        send_dialog(&view, cx).read_with(cx, |d, cx| assert!(!d.has_note_field() && d.note(cx).is_none()));
+    }
+
+    #[gpui::test]
+    fn the_send_comments_command_passes_its_note_and_drops_a_blank_one(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = sendable(cx, true);
+        for note in [Some("First"), Some("  ")] {
+            let note = note.map(str::to_owned);
+            view.update_in(cx, |v, window, cx| v.send_comments_command(LOCAL.to_owned(), None, Some("s-1".into()), note, false, Box::new(|_| {}), false, window, cx));
+            cx.run_until_parked();
+            *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("local/rc-9", "alpha one", false)], sent: vec![] };
+            view.update_in(cx, |v, window, cx| v.fetch_comments(window, cx));
+            cx.run_until_parked();
+        }
+        let calls = shelf.comment_calls.lock().unwrap().clone();
+        let sends: Vec<&String> = calls.iter().filter(|c| c.starts_with("send_comments")).collect();
+        assert_eq!(sends, [&format!("send_comments {LOCAL} plans/a.md s-1 note=Some(\"First\")"), &format!("send_comments {LOCAL} plans/a.md s-1 note=None")]);
     }
 }

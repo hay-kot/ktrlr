@@ -1116,8 +1116,10 @@ The main ones:
   The top bar's Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS;
   faded with no draft) opens Send comments, a list of the running agents of
   every machine (the text carries its quotes, so no machine is faded; an agent
-  waiting on a prompt is). `drive.send_comments {path?, session?}` types the
-  draft into that session's agent (`box/s-1a2b` on another machine) and answers
+  waiting on a prompt is). `drive.send_comments {path?, session?, note?}` types the
+  draft into that session's agent (`box/s-1a2b` on another machine), after `note`
+  (a comment on the whole document, not kept in the draft; the dialog's Note
+  field sends the same with Cmd+Enter), and answers
   `{project, path, session, sent}`; a person's call with no `session` opens the
   dialog, an agent's call without it fails, and so does an empty draft. When the
   text cannot be typed a toast offers Copy comments and the draft stays.

@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::ElementExt as _;
 use gpui_base::input::{InputEvent, TextareaState};
 use gpui_base::{RangeHighlight, RenderedText};
 use serde_json::{Value, json};
@@ -95,6 +96,18 @@ pub(super) struct Composer {
     pub(super) error: Option<String>,
     pub(super) saving: bool,
     _submit: Subscription,
+}
+
+impl Composer {
+    #[cfg(test)]
+    pub(super) fn quote_for_test(&self) -> &str {
+        &self.quote
+    }
+
+    #[cfg(test)]
+    pub(super) fn lines_for_test(&self) -> Option<(u32, u32)> {
+        self.lines
+    }
 }
 
 /// What the view keeps of a document's comments.
@@ -235,7 +248,7 @@ impl DriveView {
     }
 
     /// What the reader has selected in the body, if anything.
-    fn selection(&self, cx: &App) -> Option<Quoted> {
+    pub(super) fn selection(&self, cx: &App) -> Option<Quoted> {
         let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return None };
         let state = state.read(cx);
         let prefix = reader::with_header(&header(doc), "").len();
@@ -483,10 +496,10 @@ impl DriveView {
     }
 
     /// Types the draft into `session`'s agent. The comments are read again on success: the draft is sent now.
-    pub(super) fn send_comments_to(&mut self, project: String, path: String, session: String, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<(SentComments, String), SendCommentsError>, &mut Window, &mut Context<Self>) + 'static) {
+    pub(super) fn send_comments_to(&mut self, project: String, path: String, session: String, note: Option<String>, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<(SentComments, String), SendCommentsError>, &mut Window, &mut Context<Self>) + 'static) {
         let (items, _) = self.agent_items();
         let label = items.get(&session).and_then(|i| i["name"].as_str()).filter(|n| !n.is_empty()).unwrap_or(&session).to_owned();
-        self.load(window, cx, move |b| b.send_comments(&project, &path, &session).map(|sent| (sent, label)), move |this, result, window, cx| {
+        self.load(window, cx, move |b| b.send_comments(&project, &path, &session, note.as_deref()).map(|sent| (sent, label)), move |this, result, window, cx| {
             if result.is_ok() {
                 this.fetch_comments(window, cx);
             }
@@ -507,7 +520,7 @@ impl DriveView {
     }
 
     /// `drive.send_comments`: with a session an agent's call sends at once; a person's call without one gets the dialog.
-    pub fn send_comments_command(&mut self, project: String, path: Option<String>, session: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send_comments_command(&mut self, project: String, path: Option<String>, session: Option<String>, note: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (project, path) = match self.commentable("drive.send_comments", &project, path.as_deref()) {
             Ok(shown) => shown,
             Err(e) => return done(Err(e)),
@@ -523,7 +536,7 @@ impl DriveView {
             return done(Ok(json!({ "asked": "session" })));
         };
         let reply = json!({ "project": project, "path": path, "session": session });
-        self.send_comments_to(project, path, session, window, cx, move |this, result, _, cx| match result {
+        self.send_comments_to(project, path, session, note.filter(|n| !n.trim().is_empty()), window, cx, move |this, result, _, cx| match result {
             Ok((sent, label)) => {
                 let mut reply = reply;
                 reply["sent"] = json!(sent.sent);
@@ -586,6 +599,8 @@ impl DriveView {
             .text_color(c("foreground"))
             .child(ui::icon(Icon::Chat, 13.0, c("muted")))
             .child("Comment")
+            // A press anywhere else in the window clears the reader's selection, which this button comments on.
+            .keep_text_selection("drive-comment-keeps-selection")
             .when(markdown, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, window, cx| this.open_composer_here(window, cx))))
             .when(!markdown, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
             .tooltip(tip(button_tip));

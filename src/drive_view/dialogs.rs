@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState, TextareaState};
 
 use crate::settings::{color as c, z};
 use super::actions::{self, AgentChoice, FolderChoice};
@@ -328,6 +328,8 @@ pub struct SendToAgentDialog {
     title: SharedString,
     /// The grey line over the list: what the pick sends.
     about: SharedString,
+    /// A comment on the whole document, sent first. Only the comments dialog has one.
+    note: Option<Entity<TextareaState>>,
     choices: Rc<Vec<AgentChoice>>,
     /// Never a faded row.
     highlighted: Option<usize>,
@@ -346,27 +348,37 @@ const AGENT_ROWS_SHOWN: f32 = 9.0;
 impl SendToAgentDialog {
     /// Sends the path of the document called `name`.
     pub fn new(name: &str, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build("Send to agent".into(), format!("Sends the path of {name}").into(), choices, window, cx)
+        Self::build("Send to agent".into(), format!("Sends the path of {name}").into(), false, choices, window, cx)
     }
 
     /// Sends the draft comments on the document called `name`, which carry their quotes.
     pub fn for_comments(name: &str, count: usize, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let about = format!("Sends {count} {} with their quotes", if count == 1 { "comment" } else { "comments" });
-        Self::build(format!("Send comments on {name}").into(), about.into(), choices, window, cx)
+        Self::build(format!("Send comments on {name}").into(), about.into(), true, choices, window, cx)
     }
 
-    fn build(title: SharedString, about: SharedString, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn build(title: SharedString, about: SharedString, with_note: bool, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let weak = cx.entity().downgrade();
         let highlighted = choices.iter().position(|c| c.disabled.is_none());
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let k = &event.keystroke;
-            if k.modifiers.modified() {
+            let send = k.key == "enter" && (if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control });
+            if k.modifiers.modified() && !send {
                 return;
             }
             let handled = weak
                 .update(cx, |this, cx| {
                     if !this.focus.contains_focused(window, cx) {
                         return false;
+                    }
+                    // Typing a note: Enter, the arrows and the rest are the text area's. Cmd+Enter reaches it as an
+                    // event of its own, which sends.
+                    if this.note.as_ref().is_some_and(|n| n.read(cx).focus_handle(cx).is_focused(window)) && k.key != "escape" {
+                        return false;
+                    }
+                    if send {
+                        this.submit(cx);
+                        return true;
                     }
                     match k.key.as_str() {
                         "enter" => this.submit(cx),
@@ -384,7 +396,16 @@ impl SendToAgentDialog {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        SendToAgentDialog { title, about, choices: Rc::new(choices), highlighted, error: None, busy: false, scroll: ScrollHandle::new(), focus, _subscriptions: vec![keys] }
+        let note = with_note.then(|| cx.new(|cx| TextareaState::new(window, cx).placeholder("Added first, as a comment on the whole document").auto_grow(2, 6)));
+        let mut subscriptions = vec![keys];
+        if let Some(note) = &note {
+            subscriptions.push(cx.subscribe(note, |this, _, event: &InputEvent, cx| {
+                if let InputEvent::PressEnter { secondary: true, .. } = event {
+                    this.submit(cx);
+                }
+            }));
+        }
+        SendToAgentDialog { title, about, note, choices: Rc::new(choices), highlighted, error: None, busy: false, scroll: ScrollHandle::new(), focus, _subscriptions: subscriptions }
     }
 
     /// The highlight moves over the rows that can be picked and stops at the ends.
@@ -425,6 +446,25 @@ impl SendToAgentDialog {
         self.error = None;
         cx.emit(DialogEvent::Submit(choice.id.clone()));
         cx.notify();
+    }
+
+    /// The note typed so far, without the newline Cmd+Enter typed on its way to sending; None when blank.
+    pub fn note(&self, cx: &App) -> Option<String> {
+        let field = self.note.as_ref()?.read(cx);
+        let text = crate::tasks_view::without_newline_before(&field.value(), field.cursor());
+        Some(text.trim().to_owned()).filter(|t| !t.is_empty())
+    }
+
+    #[cfg(test)]
+    pub fn has_note_field(&self) -> bool {
+        self.note.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn type_note_for_test(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(note) = &self.note {
+            note.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+        }
     }
 
     /// The daemon refused: its text shows in the band and the dialog stays for another pick.
@@ -530,6 +570,11 @@ impl Render for SendToAgentDialog {
                         .gap(z(8.0))
                         .child(div().text_size(z(11.5)).text_color(c("dim")).truncate().child(self.about.clone()))
                         .child(div().p(z(4.0)).rounded(z(8.0)).border_1().border_color(c("border")).child(list))
+                        .when_some(self.note.clone(), |d, note| {
+                            note.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+                            let hint = format!("{} to send", if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" });
+                            d.child(ui::section_label("Note (optional)")).child(ui::text_area(&note, hint))
+                        })
                         // A fixed row, faded in and out, so the dialog never changes height.
                         .child(div().h(z(16.0)).text_size(z(11.5)).text_color(c("dim")).opacity(if working { 1.0 } else { 0.0 }).child(actions::WORKING_NOTE)),
                 )

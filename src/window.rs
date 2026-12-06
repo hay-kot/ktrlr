@@ -2195,7 +2195,7 @@ impl AppWindow {
                 if person && Self::owned(args, "session").is_none() && !shows {
                     return done(Err("the pane shows another project: leave project out to be asked for a session".to_owned()));
                 }
-                view.update(cx, |view, cx| view.send_comments_command(project, path, Self::owned(args, "session"), person, done, toast, window, cx));
+                view.update(cx, |view, cx| view.send_comments_command(project, path, Self::owned(args, "session"), Self::owned(args, "note"), person, done, toast, window, cx));
             }
             "drive.delete" => {
                 let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.delete needs path: no document is open".to_owned())) };

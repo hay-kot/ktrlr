@@ -366,9 +366,10 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, path, id);
         Err(no_daemon())
     }
-    /// Types the document's draft comments into the agent of `session`, on any machine (`drive.send_comments`).
-    fn send_comments(&self, project: &str, path: &str, session: &str) -> Result<SentComments, SendCommentsError> {
-        let _ = (project, path, session);
+    /// Types the document's draft comments into the agent of `session`, on any machine (`drive.send_comments`), after
+    /// `note`, a comment on the whole document that is not kept in the draft.
+    fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {
+        let _ = (project, path, session, note);
         Err(SendCommentsError { message: no_daemon().message, text: None })
     }
     /// The file at the absolute `path` of `machine`, outside Drive (`file.read`). Its `project` is the
@@ -481,8 +482,12 @@ impl Backend for DaemonBackend {
         write("drive.uncomment", json!({ "project": project, "path": path, "id": id })).map(|v| DocComments::from_json(&v))
     }
 
-    fn send_comments(&self, project: &str, path: &str, session: &str) -> Result<SentComments, SendCommentsError> {
-        let reply = crate::daemon::call("drive.send_comments", json!({ "project": project, "path": path, "session": session }))
+    fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {
+        let mut params = json!({ "project": project, "path": path, "session": session });
+        if let Some(note) = note {
+            params["note"] = json!(note);
+        }
+        let reply = crate::daemon::call("drive.send_comments", params)
             .map_err(|e| SendCommentsError { text: e.data.detail.as_ref().and_then(|d| d["text"].as_str()).map(str::to_owned), message: e.message })?;
         Ok(SentComments { sent: reply["sent"].as_u64().unwrap_or_default() as u32, session: reply["session"].as_str().unwrap_or(session).to_owned() })
     }
