@@ -62,6 +62,10 @@ impl Scratch {
     /// costs 0.2 s to 0.4 s per copy and made the suite three times slower. A copy keeps the exec mode on Unix.
     pub fn install_tool(&self, relative: &str) -> std::path::PathBuf {
         let target = self.path(&format!("{relative}{}", std::env::consts::EXE_SUFFIX));
+        // A second install must not copy over the first: that would copy the hard-linked FAKE onto itself and empty it.
+        if target.exists() {
+            return target;
+        }
         if std::fs::hard_link(FAKE, &target).is_err() {
             std::fs::copy(FAKE, &target).unwrap();
         }
@@ -282,6 +286,46 @@ impl Scratch {
 /// Short and under /tmp on Unix: the socket path must fit sun_path.
 fn scratch_base() -> std::path::PathBuf {
     if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() }
+}
+
+/// A folder of its own for one test, removed when it drops.
+pub fn folder(prefix: &str) -> TempDir {
+    tempfile::Builder::new().prefix(prefix).tempdir_in(scratch_base()).unwrap()
+}
+
+/// An absolute folder that exists, for a record that only needs a path.
+pub fn any_folder() -> String {
+    scratch_base().to_string_lossy().into_owned()
+}
+
+/// A child process that runs for a minute unless killed, on any OS.
+pub fn long_child() -> std::process::Child {
+    let mut command = if cfg!(windows) {
+        let mut ping = Command::new("ping");
+        ping.args(["-n", "60", "127.0.0.1"]);
+        ping
+    } else {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("60");
+        sleep
+    };
+    command.stdout(Stdio::null()).spawn().unwrap()
+}
+
+impl Scratch {
+    /// The argv of a daemon that answers `hello` and `events.subscribe` and nothing else (`fake-daemon` in testing/fake.rs).
+    /// It prints `banner` first and claims `generation`. Its machine id is `id` until a test writes another into `fake-remote.id`.
+    pub fn fake_daemon(&self, id: &str, banner: &str, generation: u32) -> Vec<String> {
+        self.write_file("fake-remote.id", id);
+        self.write_file("fake-remote.banner", banner);
+        let tool = self.install_tool("fake-daemon");
+        [tool, self.path("fake-remote.id"), self.path("fake-remote.banner")].iter().map(|p| p.display().to_string()).chain([generation.to_string()]).collect()
+    }
+
+    /// A machine argv that exits at once with a failure.
+    pub fn failing_argv(&self) -> Vec<String> {
+        vec![self.install_tool("false").display().to_string()]
+    }
 }
 
 pub fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {

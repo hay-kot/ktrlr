@@ -1,5 +1,5 @@
-//! The stand-ins the integration tests put in a scratch folder in place of `hc`, `ssh`, `gh`, `env`
-//! and a hostile relay. The harness (`tests/common`) copies this one binary into the folder under
+//! The stand-ins the integration tests put in a scratch folder in place of `hc`, `ssh`, `gh`, `env`,
+//! `false`, a hostile relay, a scripted remote daemon and a `--via` command. The harness (`tests/common`) copies this one binary into the folder under
 //! each name; the file stem of this executable's own path picks the behavior. The tests need no shell, Python or `env`,
 //! so they can run where those do not exist.
 //!
@@ -27,6 +27,9 @@ fn main() {
         "gh" => gh(&dir, &args),
         "run-env" => run_env(&args),
         "hostile-relay" => hostile_relay(&args),
+        "fake-daemon" => fake_daemon(&args),
+        "fake-via" => fake_via(&dir, &args),
+        "false" => exit(1),
         other => {
             eprintln!("ktrl-test-fake: no behavior for the name {other:?}");
             exit(2);
@@ -374,4 +377,48 @@ fn down(control: &Path, child_out: impl BufRead, out: &mut io::Stdout, frozen: &
             return;
         }
     }
+}
+
+// fake-daemon
+
+/// A daemon that answers `hello` and `events.subscribe` (always as ids 1 and 2) and nothing else, and sends no
+/// heartbeat. Arguments: the file holding its machine id, read at each start; a file printed before anything else,
+/// as a noisy login shell does; the protocol generation it claims.
+fn fake_daemon(args: &[String]) {
+    let [id_file, banner_file, generation] = args else { panic!("fake-daemon <id file> <banner file> <generation>") };
+    let id = std::fs::read_to_string(id_file).expect("the machine id file");
+    let id = id.trim_end_matches('\n');
+    let generation: u64 = generation.parse().expect("a generation");
+    let mut out = io::stdout().lock();
+    if let Ok(banner) = std::fs::read(banner_file) {
+        out.write_all(&banner).unwrap();
+        out.flush().unwrap();
+    }
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let reply = if line.contains("\"hello\"") {
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"generation": generation, "version": "9.9.9", "machine_id": id, "methods": [], "features": []}})
+        } else if line.contains("events.subscribe") {
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"seq": 0, "snapshot": {"machine": "local"}}})
+        } else {
+            continue;
+        };
+        if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
+            break;
+        }
+    }
+}
+
+// fake-via
+
+/// A `hc machine add --via` command: it logs its first and last argument as `first|last` to `via.log` beside it,
+/// then runs the argv in `via.json` beside it in its place, as the remote end.
+fn fake_via(dir: &Path, args: &[String]) {
+    let first = args.first().map_or("", String::as_str);
+    let last = args.last().map_or("", String::as_str);
+    append(&dir.join("via.log"), &format!("{first}|{last}\n"));
+    let argv: Vec<String> = serde_json::from_str(&std::fs::read_to_string(dir.join("via.json")).expect("via.json")).expect("via.json holds an argv");
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    run_in_place(&mut command);
 }

@@ -1,4 +1,3 @@
-#![cfg(unix)]
 //! Multi-machine tests on two daemons (`common::Machines`). The second daemon
 //! stands in for a remote machine: it is reached through `ktrl daemon stdio`,
 //! the relay a real machine runs over ssh, so these run in CI with no ssh.
@@ -188,7 +187,7 @@ impl Fixture {
     /// The local machine's session is in `here`, the remote's in `there`, and the hub is linked.
     fn new(here: State, there: State) -> Fixture {
         let machines = Machines::new();
-        let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+        let folder = common::folder("ktrl-folder-");
         let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
         machines.local.seed_session(SAME_ID, SAME_NAME, &path, here);
         machines.remote.seed_session(SAME_ID, SAME_NAME, &path, there);
@@ -393,7 +392,7 @@ fn branch_checkout() -> (tempfile::TempDir, String) {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     };
-    let root = tempfile::Builder::new().prefix("ktrl-review-").tempdir_in("/tmp").unwrap();
+    let root = common::folder("ktrl-review-");
     let base = root.path().canonicalize().unwrap();
     let seed = base.join("seed");
     std::fs::create_dir(&seed).unwrap();
@@ -678,7 +677,7 @@ fn a_remote_session_delete_drops_its_pin_on_the_hub() {
 fn two_machines_session_create() {
     let machines = Machines::new();
     machines.link(json!({}));
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
 
     let there = machines.local.json(&["session", "create", SAME_NAME, "--path", &path, "--no-agent", "--machine", REMOTE]);
@@ -710,7 +709,7 @@ fn a_batch_that_names_two_machines_is_invalid_and_creates_nothing() {
     machines.link(json!({}));
     let mut local = Relay::spawn(&machines.local.stdio_argv());
     local.call("hello", json!({"generation": 1}));
-    let entries = json!([{"name": "a", "path": "/tmp", "no_agent": true}, {"name": "b", "path": "/tmp", "no_agent": true, "machine": REMOTE}]);
+    let entries = json!([{"name": "a", "path": common::any_folder(), "no_agent": true}, {"name": "b", "path": common::any_folder(), "no_agent": true, "machine": REMOTE}]);
     let reply = local.call("session.create", json!({ "sessions": entries }));
     assert_eq!(reply["error"]["data"]["kind"], "invalid", "{reply}");
     assert!(reply["error"]["message"].as_str().unwrap().contains("one machine"), "{reply}");
@@ -752,8 +751,8 @@ fn a_local_id_from_a_reply_works_as_input_like_a_bare_one() {
     let machines = Machines::new();
     let local = &machines.local;
     local.seed_tasks("Here", Status::Open);
-    local.seed_run("r-same0001", "Here run", "/tmp", runs::Status::Succeeded, 1);
-    local.seed_session(SAME_ID, SAME_NAME, "/tmp", State::Stopped);
+    local.seed_run("r-same0001", "Here run", &common::any_folder(), runs::Status::Succeeded, 1);
+    local.seed_session(SAME_ID, SAME_NAME, &common::any_folder(), State::Stopped);
 
     let task = local.json(&["task", "show", "local/t-same0001"]);
     assert_eq!(task["task"]["parent_id"].as_str().map(|p| p.trim_start_matches("local/")), Some("t-epic0001"), "{task}");
@@ -797,7 +796,7 @@ impl RunFixture {
     /// The local machine's run has status `here`, the remote's `there`, and the hub is linked.
     fn new(here: runs::Status, there: runs::Status) -> RunFixture {
         let machines = Machines::new();
-        let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+        let folder = common::folder("ktrl-folder-");
         let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
         machines.local.seed_run(SAME_RUN, SAME_TITLE, &path, here, OLDER);
         machines.remote.seed_run(SAME_RUN, SAME_TITLE, &path, there, NEWER);
@@ -855,11 +854,13 @@ fn two_machines_run_logs() {
     assert_eq!(after["lines"].as_array().unwrap().len(), 0, "{after}");
 }
 
+// `run exec` runs sh; Windows process control for runs is t-f46si8hg.
+#[cfg(unix)]
 #[test]
 fn two_machines_run_exec() {
     let machines = Machines::new();
     machines.link(json!({}));
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
 
     let there = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "--cwd", &path, "--machine", REMOTE, "sh", "-c", "pwd"]);
@@ -883,6 +884,8 @@ fn two_machines_run_exec() {
     assert_eq!(nowhere.status.code(), Some(5), "{}", String::from_utf8_lossy(&nowhere.stderr));
 }
 
+// `run exec` runs sh; Windows process control for runs is t-f46si8hg.
+#[cfg(unix)]
 #[test]
 fn two_machines_run_cancel() {
     let machines = Machines::new();
@@ -977,17 +980,22 @@ fn two_machines_machine_which() {
     machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
     machines.local.wait_for_link(REMOTE, "connected");
 
-    let here = machines.local.json(&["machine", "which", "sh"]);
-    assert!(here["machine"] == "local" && here["found"].as_str().is_some_and(|f| f.ends_with("/sh")), "{here}");
+    // git, because every OS that runs these tests has it; sh is not on Windows.
+    let here = machines.local.json(&["machine", "which", "git"]);
+    assert!(here["machine"] == "local" && here["found"].as_str().is_some_and(|f| is_git(f)), "{here}");
     let missing = machines.local.json(&["machine", "which", "ktrlr-no-such-program"]);
     assert!(missing["found"].is_null(), "{missing}");
-    let there = machines.local.json(&["machine", "which", "sh", "--machine", REMOTE]);
+    let there = machines.local.json(&["machine", "which", "git", "--machine", REMOTE]);
     assert!(there["machine"] == REMOTE && there["found"].as_str().is_some(), "the hub names the machine that answered: {there}");
 
-    let nowhere = machines.local.run(&["machine", "which", "sh", "--machine", "nowhere"]);
+    let nowhere = machines.local.run(&["machine", "which", "git", "--machine", "nowhere"]);
     assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
     let refused = machines.local.run(&["machine", "which", "two words"]);
     assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+fn is_git(found: &str) -> bool {
+    std::path::Path::new(found).file_stem().is_some_and(|stem| stem == "git")
 }
 
 #[test]
@@ -997,11 +1005,11 @@ fn two_machines_agent_detect() {
     machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
     machines.local.wait_for_link(REMOTE, "connected");
 
-    let here = machines.local.json(&["agent", "detect", "sh", "ktrlr-no-such-agent"]);
+    let here = machines.local.json(&["agent", "detect", "git", "ktrlr-no-such-agent"]);
     assert_eq!(here["machine"], "local", "{here}");
-    assert!(here["agents"][0]["command"] == "sh" && here["agents"][0]["found"].as_str().is_some_and(|f| f.ends_with("/sh")), "{here}");
+    assert!(here["agents"][0]["command"] == "git" && here["agents"][0]["found"].as_str().is_some_and(|f| is_git(f)), "{here}");
     assert!(here["agents"][1]["found"].is_null(), "{here}");
-    let there = machines.local.json(&["agent", "detect", "sh", "--machine", REMOTE]);
+    let there = machines.local.json(&["agent", "detect", "git", "--machine", REMOTE]);
     assert!(there["machine"] == REMOTE && there["agents"][0]["found"].as_str().is_some(), "the hub names the machine that answered: {there}");
 
     let claude = machines.local.json(&["agent", "detect", "claude", "pi"]);
@@ -1021,7 +1029,7 @@ fn two_machines_agent_detect() {
     let local_after = machines.local.json(&["agent", "detect", "claude"]);
     assert!(local_after["agents"][0]["profile"].is_null(), "the profile is on that machine only: {local_after}");
 
-    let nowhere = machines.local.run(&["agent", "detect", "sh", "--machine", "nowhere"]);
+    let nowhere = machines.local.run(&["agent", "detect", "git", "--machine", "nowhere"]);
     assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
     let refused = machines.local.run(&["agent", "detect", "two words"]);
     assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
@@ -1252,7 +1260,7 @@ fn two_machines_repo_info() {
 
 /// A git repository with one untracked file, in a folder both machines can read.
 fn scratch_repo() -> (tempfile::TempDir, String) {
-    let folder = tempfile::Builder::new().prefix("ktrl-repo-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-repo-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
     for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@example.com"], &["config", "commit.gpgsign", "false"]] {
         assert!(std::process::Command::new("git").arg("-C").arg(&path).args(args).status().unwrap().success(), "git {args:?}");
@@ -1340,7 +1348,7 @@ fn a_commit_to_an_offline_machine_fails_at_once_and_changes_nothing() {
 #[test]
 fn two_machines_repo_list() {
     let machines = Machines::new();
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
     let repos = json!([{"remote": "https://example.com/acme/same.git", "path": path}]);
     machines.remote.write_daemon_json(&json!({"repos": repos}));
@@ -1384,6 +1392,8 @@ fn a_remote_session_whose_create_failed_opens_its_run_by_the_qualified_run_id() 
     assert_eq!(listed["runs"].as_array().unwrap().len(), 1, "{listed}");
 }
 
+// `run exec` runs sh; Windows process control for runs is t-f46si8hg.
+#[cfg(unix)]
 #[test]
 fn following_the_logs_of_a_remote_run_streams_its_live_lines() {
     let machines = Machines::new();
@@ -1474,7 +1484,7 @@ fn a_subscriber_that_starts_later_still_gets_the_snapshot() {
 #[test]
 fn a_reconnect_sends_one_snapshot_that_holds_what_changed_while_unlinked_and_no_duplicate_events() {
     let machines = Machines::new();
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
     machines.remote.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
     // A long backoff keeps the hub unlinked until `machine connect` asks.
@@ -1544,7 +1554,7 @@ fn the_cache_survives_a_restart_of_the_hub() {
     assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
     f.machines.local.wait_for_link(REMOTE, "offline");
     // The transport can no longer start the remote's daemon again.
-    f.machines.local.link_to(REMOTE, &["false".to_owned()], json!({"backoff_ms": [600000]}));
+    f.machines.local.link_to(REMOTE, &f.machines.local.failing_argv(), json!({"backoff_ms": [600000]}));
     f.machines.local.run(&["daemon", "stop"]);
 
     let listed = f.machines.local.json(&["session", "list"]);
@@ -1564,18 +1574,9 @@ fn removing_a_machine_drops_its_cache() {
     assert_eq!(listed["machines"].as_array().unwrap().len(), 1, "{listed}");
 }
 
-/// A script that plays a daemon that answers hello and events.subscribe and nothing else.
+/// A daemon that answers hello and events.subscribe and nothing else.
 fn silent_remote(scratch: &Scratch) -> Vec<String> {
-    let script = r#"#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *'"hello"'*) printf '{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"9.9.9","machine_id":"m-silent","methods":[],"features":[]}}\n' ;;
-    *events.subscribe*) printf '{"jsonrpc":"2.0","id":2,"result":{"seq":0,"snapshot":{"machine":"local"}}}\n' ;;
-  esac
-done
-"#;
-    scratch.write_executable("silent-remote.sh", script);
-    vec!["sh".into(), scratch.path("silent-remote.sh").display().to_string()]
+    scratch.fake_daemon("m-silent", "", 1)
 }
 
 #[test]
@@ -1605,7 +1606,7 @@ fn a_machine_that_stops_answering_costs_a_list_no_more_than_the_deadline_and_edi
 #[test]
 fn a_hub_sees_the_machines_it_links_and_not_the_machines_they_link() {
     let (a, b, c) = (Scratch::new(), Scratch::new(), Scratch::new());
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
     b.seed_session("s-onlyb001", "OnlyB", &path, State::Active);
     c.seed_session("s-onlyc001", "OnlyC", &path, State::Active);
@@ -2224,7 +2225,7 @@ fn two_machines_drive_comments_sent() {
 
 #[test]
 fn two_machines_drive_send_comments() {
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
     let machines = drive_machines_with(|m| m.local.seed_session(SAME_ID, SAME_NAME, &path, State::Stopped));
     let local = &machines.local;
@@ -2333,7 +2334,7 @@ fn a_drive_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
 #[test]
 fn two_machines_drive_show() {
     let machines = drive_machines();
-    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let folder = common::folder("ktrl-folder-");
     let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
     machines.remote.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
     machines.local.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
@@ -2865,7 +2866,7 @@ fn a_wait_on_a_machine_that_is_already_offline_answers_at_once_with_the_other_se
 fn a_link_replaces_an_older_daemon_on_the_machine() {
     let m = Machines::new();
     let socket = m.remote.dir.path().join("s.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let listener = ktrlr_daemon::Listener::bind(&socket).unwrap();
     let old = std::thread::spawn(move || {
         for stream in listener.incoming() {
             let stream = stream.unwrap();
@@ -2980,6 +2981,8 @@ fn a_forward_whose_ssh_cannot_log_in_says_why_and_leaves_nothing() {
 }
 
 /// The forward's ssh is the daemon's child: a stopped daemon must not leave it behind, listening, with ppid 1.
+// Ending the forward ssh on Windows (TerminateProcess) is t-f46si8hg; the check below uses kill(0).
+#[cfg(unix)]
 #[test]
 fn a_stopped_daemon_leaves_no_forward_ssh() {
     let m = Machines::new();

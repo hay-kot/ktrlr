@@ -1,9 +1,8 @@
-#![cfg(unix)]
 //! The hub's links to other machines and the `machine.*` ops. The local daemon
 //! reads its machine list from a fake `hc` (`common::FAKE`) and reaches the
 //! machine `box` through `machines.box.argv` in `daemon.json`: a second daemon
-//! behind `ktrl daemon stdio` (the relay ssh runs), or a shell script that
-//! plays a misbehaving daemon.
+//! behind `ktrl daemon stdio` (the relay ssh runs), or `Scratch::fake_daemon`,
+//! which plays a misbehaving one.
 
 mod common;
 
@@ -46,27 +45,6 @@ fn wait_for_link(local: &Scratch, name: &str, link: &str) -> Value {
     last
 }
 
-/// A script that plays a daemon: it answers `hello` and `events.subscribe`, sends no heartbeat,
-/// and prints `banner` first. It reads its machine id from `fake-remote.id` at each start.
-fn fake_remote(local: &Scratch, id: &str, banner: &str, generation: u32) -> Vec<String> {
-    local.write_file("fake-remote.id", id);
-    let script = format!(
-        r#"#!/bin/sh
-{banner}
-id=$(cat "{id_file}")
-while IFS= read -r line; do
-  case "$line" in
-    *'"hello"'*) printf '{{"jsonrpc":"2.0","id":1,"result":{{"generation":{generation},"version":"9.9.9","machine_id":"%s","methods":[],"features":[]}}}}\n' "$id" ;;
-    *events.subscribe*) printf '{{"jsonrpc":"2.0","id":2,"result":{{"seq":0,"snapshot":{{"machine":"local"}}}}}}\n' ;;
-  esac
-done
-"#,
-        id_file = local.path("fake-remote.id").display()
-    );
-    local.write_executable("fake-remote.sh", &script);
-    vec!["sh".into(), local.path("fake-remote.sh").display().to_string()]
-}
-
 #[test]
 fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
     let machines = Machines::new();
@@ -92,10 +70,8 @@ fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
 #[test]
 fn a_via_machine_links_through_cores_command_with_the_remote_ktrl_line_last() {
     let machines = Machines::new();
-    let remote: Vec<String> = machines.remote.stdio_argv().iter().map(|a| format!("'{a}'")).collect();
-    let script = format!("#!/bin/sh\nfor last; do :; done\nprintf '%s|%s\\n' \"$1\" \"$last\" >> \"{log}\"\nexec {remote}\n", log = machines.local.path("via.log").display(), remote = remote.join(" "));
-    machines.local.write_executable("fake-via.sh", &script);
-    let command = format!("sh {} --app box", machines.local.path("fake-via.sh").display());
+    machines.local.write_file("via.json", &json!(machines.remote.stdio_argv()).to_string());
+    let command = format!("{} --app box", machines.local.install_tool("fake-via").display());
     machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
 
     let linked = wait_for_link(&machines.local, REMOTE, "connected");
@@ -126,7 +102,7 @@ fn a_remote_that_stops_goes_offline_and_machine_connect_brings_it_back() {
 fn a_remote_that_goes_quiet_is_offline_after_the_silence_limit() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-quiet", "", 1);
+    let argv = machines.local.fake_daemon("m-quiet", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({"silence_ms": 600, "backoff_ms": [600000]})));
 
     let offline = wait_for_link(&machines.local, REMOTE, "offline");
@@ -137,7 +113,7 @@ fn a_remote_that_goes_quiet_is_offline_after_the_silence_limit() {
 fn editing_the_silence_limit_in_daemon_json_applies_to_a_running_link() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-live", "", 1);
+    let argv = machines.local.fake_daemon("m-live", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({"backoff_ms": [600000]})));
     wait_for_link(&machines.local, REMOTE, "connected");
 
@@ -150,7 +126,7 @@ fn editing_the_silence_limit_in_daemon_json_applies_to_a_running_link() {
 fn a_noisy_login_shell_before_hello_still_connects_with_a_warning() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-noisy", "echo 'Welcome to box, last login yesterday'; echo '{\"not\": \"jsonrpc\"}'", 1);
+    let argv = machines.local.fake_daemon("m-noisy", "Welcome to box, last login yesterday\n{\"not\": \"jsonrpc\"}\n", 1);
     machines.local.write_daemon_json(&config(&argv, json!({})));
 
     let linked = wait_for_link(&machines.local, REMOTE, "connected");
@@ -162,7 +138,7 @@ fn a_noisy_login_shell_before_hello_still_connects_with_a_warning() {
 fn more_than_64_kib_of_noise_before_hello_is_a_failed_link() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-loud", "yes 'noise noise noise noise noise noise noise noise' | head -c 200000", 1);
+    let argv = machines.local.fake_daemon("m-loud", &"noise noise noise noise noise noise noise noise\n".repeat(5000)[..200_000], 1);
     machines.local.write_daemon_json(&config(&argv, json!({"backoff_ms": [600000]})));
 
     let failed = wait_for_link(&machines.local, REMOTE, "offline");
@@ -173,7 +149,7 @@ fn more_than_64_kib_of_noise_before_hello_is_a_failed_link() {
 fn another_protocol_generation_is_incompatible() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-old", "", 2);
+    let argv = machines.local.fake_daemon("m-old", "", 2);
     machines.local.write_daemon_json(&config(&argv, json!({})));
 
     let linked = wait_for_link(&machines.local, REMOTE, "incompatible");
@@ -184,7 +160,7 @@ fn another_protocol_generation_is_incompatible() {
 fn a_changed_machine_id_is_identity_changed_until_connect_accepts_it() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-first", "", 1);
+    let argv = machines.local.fake_daemon("m-first", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({})));
     wait_for_link(&machines.local, REMOTE, "connected");
 
@@ -205,7 +181,7 @@ fn a_changed_machine_id_is_identity_changed_until_connect_accepts_it() {
 fn editing_the_argv_in_daemon_json_reconnects_a_running_daemon() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    machines.local.write_daemon_json(&config(&["false".to_owned()], json!({"backoff_ms": [600000]})));
+    machines.local.write_daemon_json(&config(&machines.local.failing_argv(), json!({"backoff_ms": [600000]})));
     wait_for_link(&machines.local, REMOTE, "offline");
 
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({"backoff_ms": [600000]})));
@@ -221,7 +197,7 @@ fn editing_the_argv_in_daemon_json_reconnects_a_running_daemon() {
 fn state_changes_are_announced_as_machine_updated_events() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-events", "", 1);
+    let argv = machines.local.fake_daemon("m-events", "", 1);
     machines.local.write_daemon_json(&config(&argv, json!({})));
     wait_for_link(&machines.local, REMOTE, "connected");
 
@@ -347,7 +323,7 @@ fn machine_remove_closes_the_link_and_asks_core_to_forget_it() {
 fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-rename", "", 1);
+    let argv = machines.local.fake_daemon("m-rename", "", 1);
     machines.local.write_daemon_json(&json!({"log": "info", "machines": {REMOTE: {"argv": argv}}}));
     wait_for_link(&machines.local, REMOTE, "connected");
     machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
@@ -361,15 +337,19 @@ fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
 
 #[test]
 fn machine_rename_fails_with_nothing_changed_when_daemon_json_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
     let machines = Machines::new();
     box_listed(&machines.local);
-    let argv = fake_remote(&machines.local, "m-readonly", "", 1);
+    let argv = machines.local.fake_daemon("m-readonly", "", 1);
     machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": argv}}}));
     wait_for_link(&machines.local, REMOTE, "connected");
     let file = machines.local.path("config/daemon.json");
     let before = std::fs::read_to_string(&file).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let read_only = |on: bool| {
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(on);
+        std::fs::set_permissions(&file, permissions).unwrap();
+    };
+    read_only(true);
     machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
 
     let renamed = machines.local.run(&["machine", "rename", REMOTE, "crate"]);
@@ -379,6 +359,8 @@ fn machine_rename_fails_with_nothing_changed_when_daemon_json_cannot_be_written(
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     assert_eq!(machine(&machines.local, REMOTE)["link"], "connected");
     assert_eq!(machine(&machines.local, "crate"), Value::Null);
+    // Windows does not remove a read-only file with its folder.
+    read_only(false);
 }
 
 #[test]

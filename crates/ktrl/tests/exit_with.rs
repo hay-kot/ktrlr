@@ -1,8 +1,6 @@
-#![cfg(unix)]
-
 mod common;
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::Scratch;
@@ -10,7 +8,7 @@ use common::Scratch;
 #[test]
 fn a_daemon_stops_once_the_process_it_exits_with_is_gone() {
     let s = Scratch::new();
-    let mut parent = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut parent = common::long_child();
     let mut daemon = s
         .command(&["daemon", "run"])
         .env("KTRLR_DAEMON_EXIT_WITH", parent.id().to_string())
@@ -50,7 +48,7 @@ fn a_daemon_in_the_middle_of_a_call_to_a_frozen_machine_still_stops_with_its_pro
     let hostile = common::Hostile::new(&machines.local, &machines.remote.stdio_argv());
     // A change deadline far past the test: only the exit-with watch can end the daemon.
     machines.local.link_to(common::REMOTE, &hostile.argv, serde_json::json!({"connect_ms": 10000, "change_ms": 600000, "backoff_ms": [600000]}));
-    let mut parent = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut parent = common::long_child();
     let mut daemon = machines
         .local
         .command(&["daemon", "run"])

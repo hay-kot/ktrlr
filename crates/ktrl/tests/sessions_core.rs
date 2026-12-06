@@ -3,6 +3,7 @@
 //! way Claude Code and Codex do. Without the pinned core the test prints why
 //! and passes; `KTRLR_REQUIRE_CORE=1` makes that a failure.
 
+// The agent is an sh script that writes OSC 7501. The Windows run with the real core is the smoke step of the Windows CI job.
 #![cfg(unix)]
 
 mod common;

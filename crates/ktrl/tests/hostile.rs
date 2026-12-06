@@ -1,4 +1,3 @@
-#![cfg(unix)]
 //! A hub against a hostile machine (remote-machines design, test plan: the hostile-machine harness).
 //! `common::Hostile` is a relay in front of a real remote daemon that misbehaves on command.
 //! Every case asserts the link state and that a read and a write report within their deadlines.

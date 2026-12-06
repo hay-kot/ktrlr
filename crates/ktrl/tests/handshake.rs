@@ -1,16 +1,14 @@
-#![cfg(unix)]
-
 //! How a client that may start daemons (the app, `ktrl`) treats the daemon it
 //! finds: an older one is replaced, a newer one is kept.
 
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::thread::JoinHandle;
 
 use common::{KTRL, Scratch};
+use ktrlr_daemon::Listener as UnixListener;
 use ktrlr_client::{Launcher, Notice};
 use ktrlr_proto::{Paths, Topic};
 use serde_json::{Value, json};
@@ -139,13 +137,11 @@ fn a_subscriber_sees_the_snapshot_then_events_from_ktrl() {
 /// again as another pid. `ktrl daemon stop` waits for the daemon it stopped.
 #[test]
 fn daemon_stop_answers_when_a_new_daemon_takes_over_the_socket_at_once() {
-    use std::os::fd::AsRawFd;
     let s = Scratch::new();
     let paths = paths(&s);
     std::fs::create_dir_all(&paths.run_dir).unwrap();
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.run_dir.join("daemon.lock")).unwrap();
-    // SAFETY: flock on an fd this test owns.
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    lock.try_lock().unwrap();
     let socket = paths.socket.clone();
     let listener = UnixListener::bind(&socket).unwrap();
     std::thread::spawn(move || {

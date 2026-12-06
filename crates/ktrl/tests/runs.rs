@@ -1,3 +1,4 @@
+// `run exec` runs sh; Windows process control for runs is t-f46si8hg.
 #![cfg(unix)]
 
 mod common;
