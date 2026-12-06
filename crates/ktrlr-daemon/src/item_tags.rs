@@ -2,13 +2,14 @@
 //! sent an op on another machine's item there (`machines::route`), so every id here is local.
 //!
 //! A session's tags change with a `session.updated` event, as any change to its record does. A
-//! terminal has no record of its own, so its tags go out on the `tags` topic as `tag.changed`.
+//! terminal has no record of its own, so its tags go out on the `tags` topic as `tag.changed`. So do an inbox's and a folder's:
+//! they live here, in `sessions.db`, and `inbox.list` reads them back.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ktrlr_ops::agent::tags::{TagEdit, TagKind, TagList, TagListOut, TagRow, TagSet, TagsOut};
-use ktrlr_proto::{RpcError, Topic};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE, TagChanges};
 
@@ -51,6 +52,17 @@ fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Re
             publish_changes(&mut state.hub, changes);
             Ok(TagsOut { kind, id: item.id, tags: item.tags })
         }
+        TagKind::Inbox | TagKind::Folder => {
+            let (item_kind, wanted) = if kind == TagKind::Inbox { (ItemKind::Inbox, "inbox") } else { (ItemKind::Folder, "folder") };
+            let mut state = inner.state();
+            let exists = if kind == TagKind::Inbox { state.inbox.has_inbox(id) } else { state.inbox.has_folder(id) };
+            if !exists {
+                return Err(RpcError::new(ErrorKind::NotFound, format!("no {wanted} {id:?} in the sheets of this machine")).hint("inbox.list shows the inboxes and folders"));
+            }
+            let tags = write(&mut state, (LOCAL_MACHINE, item_kind, id), change)?;
+            state.hub.publish(Topic::Tags, "tag.changed", row(wanted, id, &tags));
+            Ok(TagsOut { kind, id: id.to_owned(), tags })
+        }
         TagKind::Terminal => {
             // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
             // still holds its address and can restart, so it can carry tags, as it keeps its pin.
@@ -63,18 +75,29 @@ fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Re
     }
 }
 
+fn row(kind: &str, id: &str, tags: &[String]) -> Value {
+    json!({ "kind": kind, "id": id, "tags": tags })
+}
+
 fn terminal_row(address: &str, tags: &[String]) -> Value {
-    json!({ "kind": "terminal", "id": address, "tags": tags })
+    row("terminal", address, tags)
 }
 
 fn publish_terminal(state: &mut State, address: &str, tags: &[String]) {
     state.hub.publish(Topic::Tags, "tag.changed", terminal_row(address, tags));
 }
 
-/// The tagged terminals of this machine, as the `tags` topic's snapshot.
+/// The tagged terminals, inboxes and folders of this machine, as the `tags` topic's snapshot. A tag on an inbox or folder that no
+/// sheet has now stays in the table but is not shown.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(session_error)?;
-    Ok(tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, address, tags)| terminal_row(&address, &tags)).collect())
+    let mut rows: Vec<Value> = tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, address, tags)| terminal_row(&address, &tags)).collect();
+    for (kind, name) in [(ItemKind::Inbox, "inbox"), (ItemKind::Folder, "folder")] {
+        let tagged = state.sessions.tagged(kind).map_err(session_error)?;
+        let present = |id: &str| if kind == ItemKind::Inbox { state.inbox.has_inbox(id) } else { state.inbox.has_folder(id) };
+        rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && present(id)).map(|(_, id, tags)| row(name, &id, &tags)));
+    }
+    Ok(rows)
 }
 
 /// Drops the tags of local terminals that are not live, telling subscribers each one is now untagged.
@@ -106,7 +129,7 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0 }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders }).collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {

@@ -15,12 +15,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::inbox::sheet::{self, Github, Node, NodeKind, Sheet};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
-use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
+use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
+use sessions::{ItemKind, LOCAL_MACHINE};
+
+use crate::agent_sessions::session_error;
 use crate::machines::capture_command_capped;
 use crate::{Ctx, Inner, Router, State, lock};
 
@@ -83,8 +86,13 @@ impl InboxState {
         })
     }
 
-    fn has_inbox(&self, address: &str) -> bool {
+    pub(crate) fn has_inbox(&self, address: &str) -> bool {
         self.inbox_nodes().any(|(sheet, node, _)| sheet.address(&node.id) == address)
+    }
+
+    /// Whether a sheet has an inbox node in the folder `<sheet>/<folder>`.
+    pub(crate) fn has_folder(&self, address: &str) -> bool {
+        self.inbox_nodes().any(|(sheet, _, inbox)| inbox.folder.as_deref().is_some_and(|folder| format!("{}/{folder}", sheet.id) == address))
     }
 }
 
@@ -161,6 +169,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
     sheets.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut inboxes = Vec::new();
+    let mut folders: Vec<FolderRow> = Vec::new();
     let mut sources = Vec::new();
     for sheet in state.inbox.sheets.values() {
         for node in &sheet.nodes {
@@ -168,7 +177,19 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             match &node.kind {
                 NodeKind::Inbox(inbox) => {
                     let counts = state.inbox.store.counts(&address).map_err(store_error)?;
-                    inboxes.push(InboxRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), title: inbox.title.clone(), folder: inbox.folder.clone(), unread: counts.unread, open: counts.open });
+                    let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, &address)).map_err(session_error)?;
+                    let folder_tags = match &inbox.folder {
+                        Some(folder) => {
+                            let id = format!("{}/{folder}", sheet.id);
+                            let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &id)).map_err(session_error)?;
+                            if !folders.iter().any(|row| row.sheet == sheet.id && row.name == *folder) {
+                                folders.push(FolderRow { id, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), name: folder.clone(), tags: tags.clone() });
+                            }
+                            tags
+                        }
+                        None => Vec::new(),
+                    };
+                    inboxes.push(InboxRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), title: inbox.title.clone(), folder: inbox.folder.clone(), unread: counts.unread, open: counts.open, tags, folder_tags });
                 }
                 NodeKind::Github(_) => {
                     let status = state.inbox.sources.get(&address);
@@ -177,7 +198,8 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             }
         }
     }
-    Ok(InboxListOut { sheets, inboxes, sources, machines: Vec::new() })
+    folders.sort_by(|a, b| (&a.sheet, &a.name).cmp(&(&b.sheet, &b.name)));
+    Ok(InboxListOut { sheets, inboxes, folders, sources, machines: Vec::new() })
 }
 
 fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemListOut, RpcError> {

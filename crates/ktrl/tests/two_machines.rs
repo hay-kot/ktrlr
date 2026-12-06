@@ -3047,8 +3047,8 @@ fn two_machines_inbox_list() {
     assert_eq!(
         all["inboxes"],
         json!([
-            {"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": null, "unread": 1, "open": 1},
-            {"id": "box/work/mine", "machine": REMOTE, "sheet": "work", "node": "mine", "title": "My PRs", "folder": null, "unread": 1, "open": 1}
+            {"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": null, "unread": 1, "open": 1, "tags": [], "folder_tags": []},
+            {"id": "box/work/mine", "machine": REMOTE, "sheet": "work", "node": "mine", "title": "My PRs", "folder": null, "unread": 1, "open": 1, "tags": [], "folder_tags": []}
         ])
     );
     let sources: Vec<(&str, &str)> = all["sources"].as_array().unwrap().iter().map(|row| (row["id"].as_str().unwrap(), row["machine"].as_str().unwrap())).collect();
@@ -3203,5 +3203,36 @@ fn two_machines_inbox_item_archive() {
     let clash = machines.local.run(&["inbox", "item", "archive", "box/i-same0001", "--machine", "local"]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
     let missing = machines.local.run(&["inbox", "item", "archive", "box/i-nothere0"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
+fn two_machines_tag_an_inbox_and_a_folder_on_the_machine_that_runs_the_sheet() {
+    let machines = inbox_machines();
+    let with_folder = INBOX_SHEET.replace("title: My PRs", "title: My PRs, folder: Pull requests");
+    for scratch in [&machines.local, &machines.remote] {
+        scratch.write_file("config/inbox/work.yaml", &with_folder);
+    }
+    wait_for("both sheets to name the folder", || machines.local.json(&["inbox", "list"])["folders"].as_array().is_some_and(|rows| rows.len() == 2));
+
+    let edited = machines.local.json(&["tag", "edit", "inbox", "box/work/mine", "--add", "urgent"]);
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some("box/work/mine"), json!(["urgent"])), "{edited}");
+    let set = machines.local.json(&["tag", "set", "folder", "box/work/Pull requests", "--tag", "team"]);
+    assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some("box/work/Pull requests"), json!(["team"])), "{set}");
+    let local = machines.local.json(&["tag", "edit", "inbox", "work/mine", "--add", "mine"]);
+    assert_eq!((local["id"].as_str(), local["tags"].clone()), (Some("local/work/mine"), json!(["mine"])), "a bare id is local: {local}");
+
+    let all = machines.local.json(&["inbox", "list"]);
+    let rows: Vec<(&str, Value, Value)> = all["inboxes"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["tags"].clone(), r["folder_tags"].clone())).collect();
+    assert_eq!(rows, [("local", json!(["mine"]), json!([])), (REMOTE, json!(["urgent"]), json!(["team"]))], "{all}");
+    let folders: Vec<(&str, &str)> = all["folders"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap())).collect();
+    assert_eq!(folders, [("local/work/Pull requests", "local"), ("box/work/Pull requests", REMOTE)], "{all}");
+    let own = machines.remote.json(&["inbox", "list"]);
+    assert_eq!(own["inboxes"][0]["tags"], json!(["urgent"]), "box holds its own tags");
+
+    let counted = machines.local.json(&["tag", "list"]);
+    let urgent = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "urgent").unwrap();
+    assert_eq!((urgent["machine"].as_str(), urgent["inboxes"].as_u64()), (Some(REMOTE), Some(1)), "{counted}");
+    let missing = machines.local.run(&["tag", "edit", "inbox", "box/work/nowhere", "--add", "x"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }

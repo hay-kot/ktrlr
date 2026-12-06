@@ -76,6 +76,21 @@ pub struct InboxRow {
     pub unread: u64,
     /// Items that are not archived.
     pub open: u64,
+    /// The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.
+    pub tags: Vec<String>,
+    /// The tags of the inbox's folder, empty when it has none.
+    pub folder_tags: Vec<String>,
+}
+
+/// A folder some inbox nodes of a sheet name with `folder:`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderRow {
+    /// `<machine>/<sheet>/<folder>`: `local/work/Pull requests`. It is the id `tag.edit folder` takes.
+    pub id: String,
+    pub machine: String,
+    pub sheet: String,
+    pub name: String,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -97,6 +112,8 @@ pub struct SourceRow {
 pub struct InboxListOut {
     pub sheets: Vec<SheetRow>,
     pub inboxes: Vec<InboxRow>,
+    /// The folders of the sheets' inboxes, by sheet and name.
+    pub folders: Vec<FolderRow>,
     pub sources: Vec<SourceRow>,
     /// Every machine asked, with whether it answered. A machine that is offline has a row here and none above.
     pub machines: Vec<MachineStatus>,

@@ -2567,13 +2567,17 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   agents use it), `ktrl tag set <kind> <id> --tag a --tag b` replaces the list
   (for an editor), and `ktrl tag list [--machine box]` lists the tags in use on
   every machine with how many sessions, terminals and tasks carry each
-  (`{tags: [{machine, tag, sessions, terminals, tasks}]}`). Kind is `session`
-  (a chat is a session), `terminal` (a plain terminal by address, `t7`) or
-  `task` (`t-1a2b`, the same tags `task update --add-tag` edits); the id may name
+  (`{tags: [{machine, tag, sessions, terminals, tasks}]}`, plus `inboxes` and
+  `folders` when an inbox or folder carries it). Kind is `session`
+  (a chat is a session), `terminal` (a plain terminal by address, `t7`),
+  `task` (`t-1a2b`, the same tags `task update --add-tag` edits), `inbox`
+  (`work/mine`) or `folder` (`work/Pull requests`, the `folder:` an inbox node
+  gives); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic
-  as `tag.changed {kind, id, tags}`. A Code page filtered on `tag:x` shows what carries `x` from every
+  as `tag.changed {kind, id, tags}`, and so do an inbox's and a folder's
+  (their `id` is `<machine>/<sheet>/<node>` or `<machine>/<sheet>/<folder>`). A Code page filtered on `tag:x` shows what carries `x` from every
   machine, so tag what you create for a project (`project/hackathon`) to put
   it on that page. Nothing inherits tags: tag each item you make.
 - `session create` answers at once with the session in state `creating`
@@ -3060,6 +3064,13 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
   or with `--archived false` brings it back and clears any archive.
+- `ktrl tag edit inbox <machine>/<sheet>/<node> --add x` (and `tag set`) tags
+  an inbox, and `ktrl tag edit folder <machine>/<sheet>/<folder> --add x` tags
+  a folder, which every inbox in it shows as `folder_tags`. The sheet must have
+  the inbox or folder now (`not_found` otherwise), and the tags stay when the
+  sheet or node goes, so a file that comes back finds them. `inbox list` shows
+  each inbox's `tags` and `folder_tags` and a `folders` list. A folder name
+  has no `/`: a sheet with one is refused.
 - `ktrl inbox seen <machine>/<sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
   time (default now).
 - `ktrl inbox refresh [--sheet <machine>/<sheet> | --inbox <machine>/<sheet>/<node>]`

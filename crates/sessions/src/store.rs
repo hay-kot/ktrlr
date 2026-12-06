@@ -121,6 +121,17 @@ CREATE TABLE notifications (
   title TEXT NOT NULL, body TEXT, source TEXT,
   target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER);
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
+",
+// Tags on inboxes and the folders of their sheets. SQLite cannot change a CHECK, so the table is rebuilt.
+// The inbox itself lives in `inbox.db`: a tag stays here when its sheet or node goes, so a file that comes back finds its tags.
+"
+CREATE TABLE item_tags_next (
+  machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder')), target TEXT NOT NULL,
+  tag TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (machine, kind, target, tag));
+INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
+DROP TABLE item_tags;
+ALTER TABLE item_tags_next RENAME TO item_tags;
 "];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -1067,6 +1078,36 @@ mod tests {
         let live: std::collections::BTreeSet<String> = ["t1".to_string()].into();
         assert_eq!(store.retain_terminal_tags("local", &live).unwrap(), ["t7"]);
         assert!(store.tagged(ItemKind::Terminal).unwrap().is_empty(), "an ended terminal's tags go");
+    }
+
+    #[test]
+    fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'terminal', 't7', 'docker', 0), ('local', 'terminal', 't7', 'ci', 1), ('box', 'session', 's-a', 'ui', 0);").unwrap();
+            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'x', 0)", []).is_err(), "the old table refuses the new kinds");
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.item_tags(("local", ItemKind::Terminal, "t7")).unwrap(), ["docker", "ci"], "old rows keep their order");
+        assert_eq!(store.item_tags(("box", ItemKind::Session, "s-a")).unwrap(), ["ui"]);
+        let inbox = ("local", ItemKind::Inbox, "work/mine");
+        let folder = ("local", ItemKind::Folder, "work/Pull requests");
+        store.edit_item_tags(inbox, &TagChanges { add: vec!["Work".into(), "ui".into()], remove: vec![] }).unwrap();
+        store.set_item_tags(folder, &["work".into()]).unwrap();
+        assert_eq!(store.item_tags(inbox).unwrap(), ["Work", "ui"]);
+        assert_eq!(store.tagged(ItemKind::Folder).unwrap(), [("local".to_string(), "work/Pull requests".to_string(), vec!["work".to_string()])]);
+        let counts = store.tag_counts().unwrap();
+        let work = counts.iter().find(|c| c.tag.eq_ignore_ascii_case("work")).unwrap();
+        assert_eq!((work.inboxes, work.folders, work.sessions, work.terminals), (1, 1, 0, 0));
+        let ui = counts.iter().find(|c| c.tag == "ui").unwrap();
+        assert_eq!((ui.sessions, ui.inboxes), (1, 1));
     }
 
     #[test]

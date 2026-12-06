@@ -214,7 +214,11 @@ fn inbox(rest: Value) -> Result<InboxNode, String> {
     if raw.title.trim().is_empty() {
         return Err("title is empty".into());
     }
-    Ok(InboxNode { title: raw.title.trim().to_owned(), folder: raw.folder.map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()) })
+    let folder = raw.folder.map(|f| f.trim().to_owned()).filter(|f| !f.is_empty());
+    if folder.as_deref().is_some_and(|f| f.contains('/')) {
+        return Err("folder has a '/': a folder is addressed as <machine>/<sheet>/<folder>".into());
+    }
+    Ok(InboxNode { title: raw.title.trim().to_owned(), folder })
 }
 
 /// `90s`, `1m`, `2h` or `1d`.

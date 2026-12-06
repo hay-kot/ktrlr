@@ -4770,7 +4770,7 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     let listed = conn.call("inbox.list", json!({})).unwrap();
     assert_eq!(listed["machines"][0]["name"], "local");
     assert_eq!(listed["sheets"], json!([{"id": "work", "machine": "local", "name": "Work", "error": null}]));
-    assert_eq!(listed["inboxes"], json!([{"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": "Pull requests", "unread": 2, "open": 2}]));
+    assert_eq!(listed["inboxes"], json!([{"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": "Pull requests", "unread": 2, "open": 2, "tags": [], "folder_tags": []}]));
     let source = &listed["sources"][0];
     assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/work/prs"), Some("github"), Value::Null), "{listed}");
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
@@ -5038,4 +5038,57 @@ fn archived_items_expire_after_ninety_days_on_the_daemons_clock() {
 
 fn kind_of(result: Result<Value, Value>) -> Option<String> {
     result.err().map(|e| kind(&e).to_owned())
+}
+
+#[test]
+fn an_inbox_and_a_folder_take_tags_through_the_tag_ops_and_inbox_list_shows_them() {
+    let h = Harness::start();
+    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("the inbox", || conn.call("inbox.list", json!({})).unwrap()["inboxes"].as_array().is_some_and(|rows| rows.len() == 1));
+
+    let edited = conn.call("tag.edit", json!({"kind": "inbox", "id": "work/mine", "add": ["Work", "ui"]})).unwrap();
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some("local/work/mine"), json!(["Work", "ui"])), "{edited}");
+    let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "inbox");
+    assert_eq!((event["id"].as_str(), event["tags"].clone()), (Some("local/work/mine"), json!(["Work", "ui"])), "{event}");
+    let set = conn.call("tag.set", json!({"kind": "folder", "id": "local/work/Pull requests", "tags": ["team"]})).unwrap();
+    assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some("local/work/Pull requests"), json!(["team"])), "{set}");
+    let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "folder");
+    assert_eq!(event["id"], "local/work/Pull requests");
+
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    assert_eq!((listed["inboxes"][0]["tags"].clone(), listed["inboxes"][0]["folder_tags"].clone()), (json!(["Work", "ui"]), json!(["team"])), "{listed}");
+    assert_eq!(listed["folders"], json!([{"id": "local/work/Pull requests", "machine": "local", "sheet": "work", "name": "Pull requests", "tags": ["team"]}]));
+    let counted = conn.call("tag.list", json!({})).unwrap();
+    let row = |tag: &str| counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == tag).cloned().unwrap();
+    assert_eq!((row("Work")["inboxes"].clone(), row("team")["folders"].clone(), row("ui")["sessions"].clone()), (json!(1), json!(1), json!(0)), "{counted}");
+
+    for (item_kind, id) in [("inbox", "work/nowhere"), ("inbox", "nowork/mine"), ("folder", "work/Other"), ("folder", "work/mine")] {
+        assert_eq!(kind(&conn.call("tag.edit", json!({"kind": item_kind, "id": id, "add": ["x"]})).unwrap_err()), "not_found", "{item_kind} {id}");
+    }
+
+    let late = h.conn().call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
+    let mut rows: Vec<(String, String)> = late["snapshot"]["tags"].as_array().unwrap().iter().map(|r| (r["kind"].as_str().unwrap().to_owned(), r["id"].as_str().unwrap().to_owned())).collect();
+    rows.sort();
+    assert_eq!(rows, [("folder".to_owned(), "local/work/Pull requests".to_owned()), ("inbox".to_owned(), "local/work/mine".to_owned())]);
+
+    // The tags outlive the sheet: a file that comes back finds them.
+    std::fs::remove_file(h.paths.config_home.join("inbox/work.yaml")).unwrap();
+    wait_until("the sheet to leave", || conn.call("inbox.list", json!({})).unwrap()["inboxes"] == json!([]));
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "inbox", "id": "work/mine", "add": ["x"]})).unwrap_err()), "not_found");
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("the inbox to come back", || conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["tags"] == json!(["Work", "ui"]));
+}
+
+#[test]
+fn a_folder_name_with_a_slash_is_refused_in_a_sheet() {
+    let h = Harness::start();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
+    write_sheet(&h, "work", &INBOX_SHEET.replace("Pull requests", "a/b"));
+    let refused = sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "work" && data["error"].is_string());
+    assert!(refused["error"].as_str().unwrap().contains("folder"), "{refused}");
 }

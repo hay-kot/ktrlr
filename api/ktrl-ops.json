@@ -4687,6 +4687,38 @@
       "name": "inbox.list",
       "output_schema": {
         "$defs": {
+          "FolderRow": {
+            "description": "A folder some inbox nodes of a sheet name with `folder:`.",
+            "properties": {
+              "id": {
+                "description": "`<machine>/<sheet>/<folder>`: `local/work/Pull requests`. It is the id `tag.edit folder` takes.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "sheet": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "sheet",
+              "name",
+              "tags"
+            ],
+            "type": "object"
+          },
           "InboxRow": {
             "properties": {
               "folder": {
@@ -4695,6 +4727,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "folder_tags": {
+                "description": "The tags of the inbox's folder, empty when it has none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "id": {
                 "description": "`<machine>/<sheet>/<node>`: `local/work/mine`, `box/work/mine`.",
@@ -4715,6 +4754,13 @@
               "sheet": {
                 "type": "string"
               },
+              "tags": {
+                "description": "The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "title": {
                 "type": "string"
               },
@@ -4732,7 +4778,9 @@
               "node",
               "title",
               "unread",
-              "open"
+              "open",
+              "tags",
+              "folder_tags"
             ],
             "type": "object"
           },
@@ -4898,6 +4946,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "folders": {
+            "description": "The folders of the sheets' inboxes, by sheet and name.",
+            "items": {
+              "$ref": "#/$defs/FolderRow"
+            },
+            "type": "array"
+          },
           "inboxes": {
             "items": {
               "$ref": "#/$defs/InboxRow"
@@ -4927,6 +4982,7 @@
         "required": [
           "sheets",
           "inboxes",
+          "folders",
           "sources",
           "machines"
         ],
@@ -22785,7 +22841,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
+      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. An inbox or folder must be in a sheet of its machine now; its tags stay when the sheet or node goes, so a file that comes back finds them. A folder is the name an inbox node gives with `folder:`, and tagging one tags it for every inbox in it. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
       "input_schema": {
         "$defs": {
           "TagKind": {
@@ -22805,6 +22861,16 @@
                 "const": "task",
                 "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
                 "type": "string"
+              },
+              {
+                "const": "inbox",
+                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "type": "string"
+              },
+              {
+                "const": "folder",
+                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "type": "string"
               }
             ]
           }
@@ -22819,7 +22885,7 @@
             "type": "array"
           },
           "id": {
-            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`) or with its machine (`box/s-1a2b`, `local/t7`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`).",
             "type": "string"
           },
           "kind": {
@@ -22862,6 +22928,16 @@
                 "const": "task",
                 "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
                 "type": "string"
+              },
+              {
+                "const": "inbox",
+                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "type": "string"
+              },
+              {
+                "const": "folder",
+                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "type": "string"
               }
             ]
           }
@@ -22892,7 +22968,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Add or remove tags on a session, chat, terminal or task",
+      "summary": "Add or remove tags on a session, chat, terminal, task, inbox or inbox folder",
       "toolset": "sessions"
     },
     {
@@ -23003,6 +23079,18 @@
           "TagRow": {
             "description": "One tag in use on one machine.",
             "properties": {
+              "folders": {
+                "description": "Inbox folders that carry it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "inboxes": {
+                "description": "Inboxes that carry it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "machine": {
                 "description": "The machine whose items carry it: `local` for this one.",
                 "type": "string"
@@ -23092,6 +23180,16 @@
                 "const": "task",
                 "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
                 "type": "string"
+              },
+              {
+                "const": "inbox",
+                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "type": "string"
+              },
+              {
+                "const": "folder",
+                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "type": "string"
               }
             ]
           }
@@ -23099,7 +23197,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`) or with its machine (`box/s-1a2b`, `local/t7`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`).",
             "type": "string"
           },
           "kind": {
@@ -23143,6 +23241,16 @@
                 "const": "task",
                 "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
                 "type": "string"
+              },
+              {
+                "const": "inbox",
+                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "type": "string"
+              },
+              {
+                "const": "folder",
+                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "type": "string"
               }
             ]
           }
@@ -23173,7 +23281,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Replace the tags of a session, chat, terminal or task",
+      "summary": "Replace the tags of a session, chat, terminal, task, inbox or inbox folder",
       "toolset": "sessions"
     },
     {

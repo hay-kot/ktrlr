@@ -90,7 +90,10 @@ fn qualify_address(machine: &str, address: &mut String) {
 /// A session as `session.show` has it.
 /// A tagged item of `machine`, as a `tag.changed` event and the `tags` snapshot carry it: its id or address gets the machine.
 pub(crate) fn tag_item(machine: &str, row: &mut Value) {
-    if machine != LOCAL {
+    if matches!(row["kind"].as_str(), Some("inbox" | "folder")) {
+        // `<sheet>/<node>` has a slash already, so it needs its own rule; this one also names the hub's own machine.
+        qualify_inbox_field(machine, row, "id");
+    } else if machine != LOCAL {
         qualify_field(machine, row, "id");
     }
 }
@@ -403,6 +406,7 @@ pub(crate) fn own_snapshot(snapshot: &mut ktrlr_proto::Snapshot) {
     snapshot.runs.iter_mut().flatten().for_each(|row| run_detail(LOCAL, row));
     snapshot.workspaces.iter_mut().flatten().for_each(|row| workspace_row(LOCAL, row));
     snapshot.reviews.iter_mut().flatten().for_each(|row| review_summary(LOCAL, row));
+    snapshot.tags.iter_mut().flatten().for_each(|row| tag_item(LOCAL, row));
     snapshot.inbox.iter_mut().flatten().for_each(|row| inbox_summary(LOCAL, row));
 }
 
@@ -456,7 +460,11 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     } else if method.starts_with("drive.") {
         drive_reply(machine, method, reply);
     } else if matches!(method, "tag.edit" | "tag.set") {
-        qualify_field(machine, reply, "id");
+        if matches!(reply["kind"].as_str(), Some("inbox" | "folder")) {
+            qualify_inbox_field(machine, reply, "id");
+        } else {
+            qualify_field(machine, reply, "id");
+        }
     } else if method.starts_with("notification.") {
         // A row's id is a number of the hub's history, and its target ids are bare on the row's own `machine`.
     } else {
@@ -471,7 +479,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
     }
     match method {
         "inbox.list" => {
-            for key in ["sheets", "inboxes", "sources"] {
+            for key in ["sheets", "inboxes", "folders", "sources"] {
                 for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                     set_machine(&mut row["machine"], machine);
                     if key != "sheets" {

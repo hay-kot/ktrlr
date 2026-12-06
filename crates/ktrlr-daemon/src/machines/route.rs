@@ -400,9 +400,9 @@ fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> R
         let own = with_local.then(|| crate::call_here(inner, caller, "inbox.list", own_params.clone()));
         (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
     });
-    let mut out = json!({ "sheets": [], "inboxes": [], "sources": [], "machines": [] });
+    let mut out = json!({ "sheets": [], "inboxes": [], "folders": [], "sources": [], "machines": [] });
     let mut take = |mut reply: Value, status: MachineStatus| {
-        for key in ["sheets", "inboxes", "sources"] {
+        for key in ["sheets", "inboxes", "folders", "sources"] {
             if let (Some(Value::Array(rows)), Some(Value::Array(into))) = (reply.get_mut(key).map(Value::take), out.get_mut(key)) {
                 into.extend(rows);
             }

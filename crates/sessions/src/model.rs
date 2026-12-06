@@ -31,8 +31,46 @@ impl PinKind {
     }
 }
 
-/// What a tag sits on: the same two kinds a pin points at (a chat is a session).
-pub type ItemKind = PinKind;
+/// What a tag sits on: the two kinds a pin points at (a chat is a session), and an inbox or a folder of one, which the inbox
+/// keeps by `<sheet>/<node>` and `<sheet>/<folder>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Terminal,
+    Session,
+    Inbox,
+    Folder,
+}
+
+impl ItemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemKind::Terminal => "terminal",
+            ItemKind::Session => "session",
+            ItemKind::Inbox => "inbox",
+            ItemKind::Folder => "folder",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ItemKind> {
+        match text {
+            "terminal" => Some(ItemKind::Terminal),
+            "session" => Some(ItemKind::Session),
+            "inbox" => Some(ItemKind::Inbox),
+            "folder" => Some(ItemKind::Folder),
+            _ => None,
+        }
+    }
+}
+
+impl From<PinKind> for ItemKind {
+    fn from(kind: PinKind) -> ItemKind {
+        match kind {
+            PinKind::Terminal => ItemKind::Terminal,
+            PinKind::Session => ItemKind::Session,
+        }
+    }
+}
 
 /// One tag in use on this daemon, with how many items of each kind carry it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -43,6 +81,10 @@ pub struct TagCount {
     pub sessions: u32,
     /// Plain terminals that carry it.
     pub terminals: u32,
+    /// Inboxes that carry it.
+    pub inboxes: u32,
+    /// Inbox folders that carry it.
+    pub folders: u32,
 }
 
 impl TagCount {
@@ -50,6 +92,8 @@ impl TagCount {
         match kind {
             ItemKind::Session => self.sessions += 1,
             ItemKind::Terminal => self.terminals += 1,
+            ItemKind::Inbox => self.inboxes += 1,
+            ItemKind::Folder => self.folders += 1,
         }
     }
 }
