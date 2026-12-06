@@ -2295,6 +2295,31 @@ fn two_machines_drive_search() {
 }
 
 #[test]
+fn two_machines_drive_resolve() {
+    let machines = Machines::new();
+    // The same project and names on both machines, with a target only on the box, so only the machine tells them apart.
+    drive_doc(&machines.local, "shared/plans/a.md", "# A\n");
+    drive_doc(&machines.remote, "shared/plans/a.md", "# A\nsee [[ui-audit]] and [b](b.md)\n");
+    drive_doc(&machines.remote, "shared/research/ui-audit.md", "# UI audit\n");
+    drive_doc(&machines.remote, "shared/plans/b.md", "# B\n");
+    machines.link(json!({}));
+    let local = &machines.local;
+
+    let there = local.json(&["drive", "resolve", "--project", "box/drive/shared", "--from", "plans/a.md", "--name", "ui-audit", "--path", "b.md"]);
+    assert_eq!((there["names"][0]["project"].as_str(), there["names"][0]["path"].as_str()), (Some("box/drive/shared"), Some("research/ui-audit.md")), "the hub qualifies the box's answer: {there}");
+    assert_eq!((there["paths"][0]["project"].as_str(), there["paths"][0]["path"].as_str()), (Some("box/drive/shared"), Some("plans/b.md")), "{there}");
+
+    let here = local.json(&["drive", "resolve", "--project", "local/drive/shared", "--from", "plans/a.md", "--name", "ui-audit", "--path", "b.md"]);
+    assert_eq!((here["names"][0]["project"].clone(), here["paths"][0]["project"].clone()), (Value::Null, Value::Null), "this machine has neither target: {here}");
+
+    let own = machines.remote.json(&["drive", "resolve", "--project", "local/drive/shared", "--name", "ui-audit"]);
+    assert_eq!(own["names"][0]["project"], "local/drive/shared", "the remote names itself local: {own}");
+
+    let unknown = local.run(&["drive", "resolve", "--project", "nowhere/drive/shared", "--name", "x"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
 fn a_drive_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
     let machines = drive_machines();
     assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
