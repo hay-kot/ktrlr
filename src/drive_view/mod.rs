@@ -3940,6 +3940,51 @@ mod tests {
         assert!(shelf.comment_calls.lock().unwrap()[0].contains(&format!("lines=Some({:?})", selected.lines)));
     }
 
+    fn drag_in_reader(cx: &mut gpui::VisualTestContext, from_y: f32, to_y: f32) -> gpui::Point<gpui::Pixels> {
+        let reader = cx.debug_bounds("drive-reader").expect("the reader is drawn");
+        let at = |x: f32, y: f32| reader.origin + gpui::point(reader.size.width * 0.5 + gpui::px(x), gpui::px(y));
+        let (from, to) = (at(-300.0, from_y), at(-100.0, to_y));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        draw(cx);
+        to
+    }
+
+    /// t-bycpqdbd: the Comment button sat on the text it comments on. It goes below the line a downward drag ends on
+    /// and above the line an upward drag ends on, so it covers no selected text; the composer opens on the same side.
+    #[gpui::test]
+    fn the_comment_button_and_composer_sit_off_the_selection_on_the_side_it_does_not_cover(cx: &mut gpui::TestAppContext) {
+        let line = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon";
+        let body = format!("{line}\n\n").repeat(10);
+        let (_, view, cx) = commented(cx, &body, vec![], vec![]);
+        let end = drag_in_reader(cx, 100.0, 170.0);
+        assert!(view.read_with(cx, |v, cx| v.selection(cx)).is_some(), "the drag selects");
+        let button = cx.debug_bounds("drive-comment-pick").expect("the Comment button shows");
+        assert!(button.top() > end.y + gpui::px(10.0), "below the line a downward drag ends on: {button:?}, release {end:?}");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        draw(cx);
+        let composer = cx.debug_bounds("drive-composer").expect("the composer opens");
+        assert!(composer.top() > end.y + gpui::px(10.0), "the composer opens below too: {composer:?}");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+
+        // Low enough in the reader for the composer to fit above the release.
+        let end = drag_in_reader(cx, 340.0, 270.0);
+        assert!(view.read_with(cx, |v, cx| v.selection(cx)).is_some(), "the drag selects");
+        let button = cx.debug_bounds("drive-comment-pick").expect("the Comment button shows");
+        assert!(button.bottom() < end.y - gpui::px(10.0), "above the line an upward drag ends on: {button:?}, release {end:?}");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        draw(cx);
+        let composer = cx.debug_bounds("drive-composer").expect("the composer opens");
+        assert!(composer.bottom() < end.y - gpui::px(10.0), "the composer opens above too: {composer:?}");
+    }
+
     /// t-vkxsx46v: a drag released past the reader, over the comments column, showed no Comment button: the button
     /// was hidden when the release point was outside the reader. It now stays in the reader, nearest the release.
     #[gpui::test]

@@ -474,7 +474,7 @@ fails and nothing runs. Read the result with
 `ktrl drive list <project>`.
 
 A Markdown document takes comments: a person selects text in the reader and clicks the Comment button that
-shows at the selection's end (or presses `c`), writes in the composer that floats by the selection (its header
+shows beside the selection's end, below it or above it after an upward drag (or presses `c`), writes in the composer that floats by the selection (its header
 drags it) and saves with Cmd+Enter (Ctrl+Enter off macOS) or Add comment. The comments column at the reader's right
 edge lists them in document order, each with its lines and one line of its quote; a click on a card scrolls the reader
 to its text, and Edit on a card edits its text in place. Feedback on the whole document goes in the Send dialog's note. `ktrlr do drive.comment '{"text":"Say why","quote":"the old way"}'` comments on

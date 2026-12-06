@@ -106,11 +106,16 @@ pub(super) struct Composer {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Float {
     at: Point<Pixels>,
+    /// Opens above `at`, as the Comment button does after an upward drag.
+    above: bool,
     offset: Point<Pixels>,
     /// The pointer minus `offset` while the header is held.
     held: Option<Point<Pixels>>,
 }
 
+/// From the point a selection ends to the Comment button's near edge: past the rest of that line in reader text and
+/// headings.
+const PICK_GAP: f32 = 18.0;
 const FLOAT_WIDTH: f32 = 360.0;
 
 impl Composer {
@@ -190,6 +195,8 @@ pub(super) struct Pick {
     /// Where the selection ended, in window coordinates, when the reader was scrolled to `scroll`.
     pub(super) at: Point<Pixels>,
     scroll: Point<Pixels>,
+    /// The person dragged upward, so the selection lies below `at` and the button goes above it.
+    above: bool,
 }
 
 enum Call {
@@ -307,7 +314,8 @@ impl DriveView {
             // in the reader, at the nearest point to the release.
             let at = selection.position.unwrap_or_else(|| bounds.center());
             let at = point(at.x.clamp(bounds.left() + z(8.0), (bounds.right() - z(120.0)).max(bounds.left() + z(8.0))), at.y.clamp(bounds.top() + z(8.0), (bounds.bottom() - z(40.0)).max(bounds.top() + z(8.0))));
-            Some(Pick { quoted, at, scroll: state.list_state().scroll_px_offset_for_scrollbar() })
+            let above = selection.anchor.zip(selection.position).is_some_and(|(anchor, end)| end.y < anchor.y - z(4.0));
+            Some(Pick { quoted, at, scroll: state.list_state().scroll_px_offset_for_scrollbar(), above })
         });
         if pick.is_some() || self.comments.pick.is_some() {
             self.comments.pick = pick.filter(|_| self.can_comment());
@@ -386,23 +394,24 @@ impl DriveView {
     /// goes in Send's note.
     pub(super) fn open_composer_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection(cx) else { return };
+        let above = self.comments.pick.as_ref().is_some_and(|pick| pick.above);
         let at = self.pick_point(cx).or_else(|| Some(self.markdown.as_ref()?.read(cx).bounds().top_center() + point(px(-FLOAT_WIDTH / 2.0), z(60.0))));
         self.open_composer(selection.quote, Some(selection.lines), None, window, cx);
-        self.float_composer(at);
+        self.float_composer(at, above);
     }
 
     /// The floating Comment button: on the selection it floats at, with the composer beside it.
     fn comment_on_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.pick_point(cx);
-        if let Some(Pick { quoted, .. }) = self.comments.pick.take() {
+        if let Some(Pick { quoted, above, .. }) = self.comments.pick.take() {
             self.open_composer(quoted.quote, Some(quoted.lines), None, window, cx);
-            self.float_composer(at);
+            self.float_composer(at, above);
         }
     }
 
-    fn float_composer(&mut self, at: Option<Point<Pixels>>) {
+    fn float_composer(&mut self, at: Option<Point<Pixels>>, above: bool) {
         if let (Some(composer), Some(at)) = (&mut self.comments.composer, at) {
-            composer.float = Some(Float { at, offset: Point::default(), held: None });
+            composer.float = Some(Float { at, above, offset: Point::default(), held: None });
         }
     }
 
@@ -693,6 +702,7 @@ impl DriveView {
             return None;
         }
         let at = self.pick_point(cx)?;
+        let above = self.comments.pick.as_ref().is_some_and(|pick| pick.above);
         let button = div()
             .id("drive-comment-pick")
             .debug_selector(|| "drive-comment-pick".into())
@@ -709,7 +719,7 @@ impl DriveView {
             .text_size(z(12.0))
             .text_color(c("foreground"))
             .cursor_pointer()
-            .hover(|s| s.bg(c("hover")))
+            .hover(|s| s.bg(c("popover_hover")))
             .child(ui::icon(Icon::Chat, 13.0, c("muted")))
             .child("Comment")
             // The press would clear the selection this comments on, and with it this button.
@@ -717,7 +727,10 @@ impl DriveView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.comment_on_pick(window, cx)))
             .tooltip(|_, cx| cx.new(|_| ui::Tip("Comment on the selected text (c)".into())).into());
-        Some(deferred(anchored().position(at + point(z(6.0), z(8.0))).snap_to_window().child(button)).with_priority(1).into_any_element())
+        // Clear of the line the selection ends on, on the side away from the selection, so the button never covers
+        // the text it comments on.
+        let placed = if above { anchored().anchor(Anchor::BottomLeft).position(at - point(z(0.0), z(PICK_GAP))) } else { anchored().position(at + point(z(0.0), z(PICK_GAP))) };
+        Some(deferred(placed.snap_to_window().child(button)).with_priority(1).into_any_element())
     }
 
     /// A new comment's composer, floating by the selection as Hive's does: the line and the quote in a header that
@@ -766,7 +779,9 @@ impl DriveView {
             .child(header)
             .child(self.render_editor(composer, "Add comment", cx))
             .when(float.held.is_some(), |d| d.child(Self::float_drag_listener(cx)));
-        Some(deferred(anchored().position(float.at + float.offset + point(px(0.0), z(30.0))).snap_to_window().child(panel)).with_priority(2).into_any_element())
+        let gap = point(px(0.0), z(PICK_GAP));
+        let placed = if float.above { anchored().anchor(Anchor::BottomLeft).position(float.at + float.offset - gap) } else { anchored().position(float.at + float.offset + gap) };
+        Some(deferred(placed.snap_to_window().child(panel)).with_priority(2).into_any_element())
     }
 
     /// Follows the pointer from the window's capture phase while the composer's header is held, so the pointer can

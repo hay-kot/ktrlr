@@ -393,6 +393,17 @@ fn hex(c: u32) -> String {
     format!("#{c:06x}")
 }
 
+/// `#rrggbb` or `#rrggbbaa` as the colour and its alpha from 0 to 1.
+fn rgba(value: &str) -> Option<(u32, f32)> {
+    let digits = value.trim_start_matches('#');
+    let rgb = u32::from_str_radix(digits.get(..6)?, 16).ok()?;
+    let alpha = match digits.get(6..8) {
+        Some(a) => u8::from_str_radix(a, 16).ok()? as f32 / 255.0,
+        None => 1.0,
+    };
+    Some((rgb, alpha))
+}
+
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     [16, 8, 0].iter().fold(0, |acc, s| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
@@ -514,6 +525,12 @@ fn add_component_tokens(t: &mut Theme) {
         .collect();
     for (token, value) in tints {
         t.insert(token.to_owned(), hex(value));
+    }
+    // A floating control under the pointer: `hover` laid on the popover. `hover` is translucent in the dark themes,
+    // so as a control's only fill it shows the text beneath the control (the Drive reader's Comment button).
+    let popover_hover = t.get("popover").and_then(|p| rgba(p)).zip(t.get("hover").and_then(|h| rgba(h))).map(|((popover, _), (hover, alpha))| hex(mix(popover, hover, alpha)));
+    if let Some(value) = popover_hover.filter(|_| !t.contains_key("popover_hover")) {
+        t.insert("popover_hover".into(), value);
     }
     if !t.contains_key("badge_foreground")
         && let Some(badge) = t.get("badge").and_then(|b| u32::from_str_radix(b.trim_start_matches('#').get(..6)?, 16).ok())
@@ -1787,5 +1804,19 @@ mod tests {
         let choices = super::parse_connection_choices(settings).unwrap();
         assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
         assert_eq!(choices.core.as_deref(), Some("/opt/ktrlr/hc"));
+    }
+}
+
+/// t-bycpqdbd: a floating control's hover fill is opaque in every theme, so the text under the control never shows
+/// through it.
+#[test]
+fn every_theme_hovers_a_floating_control_with_an_opaque_fill() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let (_, alpha) = rgba(&t["popover_hover"]).unwrap();
+        assert_eq!(alpha, 1.0, "{name}: popover_hover {} is translucent", t["popover_hover"]);
+        assert_ne!(t["popover_hover"], t["popover"], "{name}: popover_hover shows no hover");
     }
 }

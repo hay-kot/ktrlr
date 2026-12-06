@@ -1099,13 +1099,15 @@ The main ones:
   cleared when it is deleted.
   A Markdown document takes comments, kept by the daemon on the document's
   machine (`ktrl drive comments`): select text in the reader and press `c` or
-  the top bar's Comment button (nothing selected: the whole document), write in
-  the composer at the top of the column and save with Cmd+Enter (Ctrl+Enter off
-  macOS; Esc cancels). The comments column at the reader's right edge lists a
-  card per comment in document order (Edit and Delete on the draft's, a Sent
-  chip on those already sent, outdated ones last), and the commented text is
-  marked with the `comment_mark` theme token. The count chip beside the button
-  folds the column. HTML and code documents fade the control with the reason.
+  the Comment button that shows beside the selection (below its end, or above
+  it after an upward drag). The composer floats by the selection and drags by
+  its header; save with Cmd+Enter (Ctrl+Enter off macOS; Esc cancels). The
+  comments column at the reader's right edge lists a compact card per comment
+  in document order (its lines and one line of its quote; a click scrolls the
+  reader to the text; Edit and Delete on the draft's, a Sent chip on those
+  already sent, outdated ones last), and the commented text is marked with the
+  `comment_mark` theme token. HTML and code documents fade the control with
+  the reason.
   `drive.comment {path?, text?, quote?}` comments on `quote` (text in the
   document's Markdown), else on the reader's selection, else on the whole
   document, and answers `{project, path, comments: [{id, text, quote}]}`; a
@@ -2073,7 +2075,9 @@ Rules:
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
   for the bar on the row the keys act on and what is selected, `info` for a
   plain notice, `label` for a section heading, `tab_selected`/`tab_hover`
-  for a tab, `panel_border` for the rim of a panel that floats over the page.
+  for a tab, `panel_border` for the rim of a panel that floats over the page,
+  `popover_hover` for a floating control under the pointer (`hover` is
+  translucent in dark themes and lets the page show through).
 - A bar or a tab a mod draws takes its size from `shell()`: `bar` is the
   height of the page bar and of every bar right under it, `tab` the height
   and radius of a page or pane tab, so a mod's bar lines up with the app's.

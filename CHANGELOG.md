@@ -6,6 +6,10 @@
 
 - The inbox flow view edits a sheet: drag nodes to move them, drag from an output port to an input port to add a wire, select a wire and press Delete to remove it, then Save. If the file changes while you have unsaved edits, the view keeps your edits and tells you, and Save writes them.
 
+### Fixes
+
+- The Drive reader's Comment button stays solid under the pointer instead of turning see-through. It and the comment composer now open beside your selection, below where it ends or above it after an upward drag, so they no longer cover the text you selected.
+
 ## [0.1.89] - 2026-12-06
 
 ### Features
