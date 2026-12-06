@@ -1,6 +1,6 @@
 # Builds the website (site/) with Zensical and deploys it to GitHub Pages at
 # ktrlr.app. Hayden's rule for Actions is release builds only, so this runs on
-# a published release, like release-ktrl-linux.yml, and by hand with
+# a published release, like release-platforms.yml, and by hand with
 # workflow_dispatch to redeploy without a release.
 #
 # The site copies the repo's docs at build time (site/sync.mts), so a deploy

@@ -12,13 +12,13 @@ Keep work in sessions, see which agents need you, and leave terminals running wh
 
 ## Install
 
-On an Apple Silicon Mac:
+On an Apple Silicon Mac or on Linux (x86_64 or aarch64, glibc 2.35 or newer, as on Ubuntu 22.04):
 
 ```sh
 curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh
 ```
 
-It downloads the latest [release](https://github.com/hay-kot/ktrlr/releases), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. The app installs its pinned herdr-core on first start and then updates itself. Other platforms: build from source (see below).
+It downloads the latest [release](https://github.com/hay-kot/ktrlr/releases), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. On Linux it puts the app in `~/.local/share/ktrlr/app`, links `ktrlr` and `ktrl` in `~/.local/bin` and adds a desktop entry. The Linux builds reach a release some 30 to 60 minutes after the Mac build. The app installs its pinned herdr-core on first start and then updates itself. Other platforms: build from source (see below).
 
 ## Bring any agent
 
@@ -161,7 +161,7 @@ Quit and reopen Ktrlr to use the new build.
 
 ## Release
 
-`KTRLR_RELEASE_NOTES=<file> just release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. The file holds the release notes for people: `### Features`, `### Fixes` and `### Improvements` sections (only those that apply) of plain sentences, with no commit prefixes and no internal chores. The release stops on notes that read like commit subjects. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md` and `install.sh` to a GitHub release. It never prompts, so another session can run it. Rerun it with the same version after a failed upload. The version commit goes on `main`'s head with no rebase, and the tag is that commit, so a tag always matches `main`. `just release <version> <sha>` releases only when `<sha>` is still `main`'s head, as the gate uses it: when `main` moved, or another push lands first, it exits 3 with nothing tagged, and the gate tests the new head before it releases.
+`KTRLR_RELEASE_NOTES=<file> just release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. The file holds the release notes for people: `### Features`, `### Fixes` and `### Improvements` sections (only those that apply) of plain sentences, with no commit prefixes and no internal chores. The release stops on notes that read like commit subjects. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md` and `install.sh` to a GitHub release. Publishing the release starts `.github/workflows/release-platforms.yml`, which builds the Linux app and static Linux `ktrl` for x86_64 and aarch64, uploads them and adds them to `latest.json`. Run that workflow by hand to build any ref without publishing. It never prompts, so another session can run it. Rerun it with the same version after a failed upload. The version commit goes on `main`'s head with no rebase, and the tag is that commit, so a tag always matches `main`. `just release <version> <sha>` releases only when `<sha>` is still `main`'s head, as the gate uses it: when `main` moved, or another push lands first, it exits 3 with nothing tagged, and the gate tests the new head before it releases.
 
 Installed apps read `releases/latest/download/latest.json` and download the tarball it names. Set `KTRLR_RELEASES_URL` to a folder with the same layout (`latest/download/latest.json`, `download/v<version>/<file>`) to test against another server.
 

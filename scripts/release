@@ -19,9 +19,10 @@
 #    manifest), changelog.md (the version's CHANGELOG.md entry) and install.sh.
 # 5. Creates the GitHub release with those files, or uploads them again with
 #    --clobber when the release exists but is incomplete.
-# 6. Publishing starts .github/workflows/release-ktrl-linux.yml on GitHub,
-#    which adds static Linux ktrl (ktrl-linux-x86_64, ktrl-linux-aarch64) and
-#    merges them into latest.json under "ktrl". The rerun path in step 5 only
+# 6. Publishing starts .github/workflows/release-platforms.yml on GitHub,
+#    which adds the Linux app (ktrlr-linux-<arch>.tar.gz, under "targets")
+#    and static Linux ktrl (ktrl-linux-<arch>, under "ktrl") to the release
+#    and its latest.json, for x86_64 and aarch64. The rerun path in step 5 only
 #    touches a release that is not complete, so it runs before that workflow.
 #
 # The tag is always the version commit on main, and its parent is the commit
@@ -47,8 +48,9 @@
 # when dist/release/v<version>/ holds its build. It stops on a dirty tree, a version not newer than the last tag, a
 # tag without its build here, and a release that is already complete.
 #
-# Only macOS (Apple Silicon) is built: the app updates from latest.json, so a
-# release cut elsewhere would leave Macs without a target.
+# This script builds only macOS (Apple Silicon), and step 6 adds Linux. The
+# app updates from latest.json, so a release cut elsewhere would leave Macs
+# without a target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

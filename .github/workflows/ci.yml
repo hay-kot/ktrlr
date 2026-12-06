@@ -1,5 +1,5 @@
 # Build and test every supported platform. Disabled on GitHub for now (AGENTS.md,
-# "Delivery"); release-ktrl-linux.yml is the only workflow that runs.
+# "Delivery"); release-platforms.yml and site.yml are the only workflows that run.
 #
 # Rust caches use one pinned toolchain and only main pushes save, so PR
 # caches can't evict the ones everybody restores. setup-zig caches separately.
