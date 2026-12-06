@@ -776,6 +776,31 @@ fn two_machines_repo_folder_set() {
 }
 
 #[test]
+fn two_machines_setup_check() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("app/.git")).unwrap();
+    machines.remote.json(&["repo", "folder", "set", root.path().to_str().unwrap()]);
+    let state = |out: &Value, key: &str| out["checks"].as_array().unwrap().iter().find(|c| c["key"] == key).map(|c| c["state"].clone()).unwrap_or_else(|| panic!("no {key} check: {out}"));
+
+    let here = machines.local.json(&["setup", "check"]);
+    assert!(here["machine"] == "local" && state(&here, "daemon") == "ok" && state(&here, "config") == "ok", "{here}");
+    assert_eq!(state(&here, "repos"), "warn", "this machine has no repo folders: {here}");
+    let there = machines.local.json(&["setup", "check", "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "the hub names the machine that answered: {there}");
+    assert_eq!(state(&there, "repos"), "ok", "the remote checked its own daemon.json: {there}");
+
+    let nowhere = machines.local.run(&["setup", "check", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["setup", "check", "--machine", " "]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_info() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);

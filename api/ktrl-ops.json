@@ -10065,6 +10065,121 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Runs each check on that machine with its own deadline and answers every result: ok, warn (works, or could not be checked in time), fail, or skip (not set up). A check that a known op can fix names it in fix. Changes nothing. `ktrl doctor` prints the same for every machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine to check. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "SetupCheckIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "setup.check",
+      "output_schema": {
+        "$defs": {
+          "Check": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "fix": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CheckFix"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "key": {
+                "description": "Stable: `daemon`, `config`, `core`, `agent:<name>`, `wiring:<agent>`, `ktrl`, `repos`, `drive`.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/CheckState"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "state",
+              "detail"
+            ],
+            "type": "object"
+          },
+          "CheckFix": {
+            "description": "An op that fixes a check, with its input.",
+            "properties": {
+              "input": true,
+              "label": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "op",
+              "input"
+            ],
+            "type": "object"
+          },
+          "CheckState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "ok",
+                  "fail"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "warn",
+                "description": "Works, but something is off or could not be checked in time.",
+                "type": "string"
+              },
+              {
+                "const": "skip",
+                "description": "Not set up, and nothing needs it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/$defs/Check"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "checks"
+        ],
+        "title": "SetupCheckOut",
+        "type": "object"
+      },
+      "summary": "Check that a machine's daemon, core, agents, wiring and repo folders work together",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
       "input_schema": {

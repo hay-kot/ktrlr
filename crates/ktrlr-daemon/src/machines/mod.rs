@@ -174,6 +174,10 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
+    pub(crate) fn catalog(&self) -> Option<Arc<dyn MachineCatalog>> {
+        self.catalog.clone()
+    }
+
     pub(crate) fn open(data_home: &Path, catalog: Option<Arc<dyn MachineCatalog>>, installer: Option<Arc<dyn Installer>>) -> std::io::Result<Hub> {
         let installer = installer.or_else(|| catalog.clone().map(|c| Arc::new(CoreInstaller::new(c, Arc::new(GithubReleases))) as Arc<dyn Installer>));
         Ok(Hub {

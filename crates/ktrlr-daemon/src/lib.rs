@@ -31,6 +31,7 @@ mod scheduler;
 mod session_runs;
 mod session_setup;
 mod session_token;
+mod setup_check;
 mod skills;
 #[cfg(unix)]
 mod server;
@@ -78,6 +79,7 @@ pub fn all_handlers(router: &mut Router) {
     drive_handlers(router);
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
+    setup_check::setup_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.

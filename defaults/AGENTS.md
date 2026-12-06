@@ -2189,6 +2189,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `~/src`, `~/Projects`, ...) and any path given, each with its repo count or
   why it can't be one. `ktrl repo folder set ~/code ~/work [--machine box]`
   replaces `workspaces` in that machine's `daemon.json`.
+- `ktrl setup check [--machine box]` checks that machine's daemon,
+  `daemon.json`, herdr-core, each agent profile's program, the wiring of agents
+  in use (it starts `ktrl mcp` and counts its tools), `ktrl` on PATH, the repo
+  folders and the Drive folder. Each check answers `ok`, `warn`, `fail` or
+  `skip` with a detail, and one an op can fix names it in `fix` (`agent.wire`
+  for an agent in use without wiring). It changes nothing.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`

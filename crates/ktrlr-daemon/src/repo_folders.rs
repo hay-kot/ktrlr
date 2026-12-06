@@ -1,6 +1,4 @@
-//! `repo.suggest_folders` and `repo.set_folders`: the folders of repositories in this machine's daemon.json.
-
-use std::path::Path;
+//! `repo_folder.suggest` and `repo_folder.set`: the folders of repositories in this machine's daemon.json.
 
 use ktrlr_ops::agent::repos::{RepoFolder, RepoSetFolders, RepoSetFoldersIn, RepoSetFoldersOut, RepoSuggestFolders, RepoSuggestFoldersIn, RepoSuggestFoldersOut};
 use ktrlr_ops::core::machines::LOCAL;
@@ -89,6 +87,8 @@ pub fn repo_folder_handlers(router: &mut Router) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn repo(root: &Path, name: &str) {
