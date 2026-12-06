@@ -244,6 +244,57 @@ impl Op for FileRead {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct FileBytesIn {
+    /// The file's absolute path on that machine.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The machine that holds the file: local, or a machine's name from machine.list. Default: local.
+    #[serde(default = "local_machine")]
+    #[arg(long, default_value = crate::core::machines::LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for FileBytesIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        FileReadIn { path: self.path.clone(), machine: self.machine.clone() }.validate()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileBytesOut {
+    /// The machine that holds the file.
+    pub machine: String,
+    pub path: String,
+    /// From the file extension, for example `image/png`; `application/octet-stream` when unknown.
+    pub mime: String,
+    /// Bytes.
+    pub size: u64,
+    /// RFC 3339, UTC.
+    pub modified: String,
+    /// The file's bytes, base64 (standard alphabet, padded).
+    pub data: String,
+}
+
+pub struct FileBytes;
+
+impl Op for FileBytes {
+    const SPEC: Spec = Spec {
+        name: "file.bytes",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read one file of a machine by its absolute path as bytes",
+        guidance: "Answer with the file's bytes as base64 and a MIME type from its extension, as drive.file answers. \
+                   The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. \
+                   A folder, a relative path and a file over 8 MiB are invalid; a missing file is not_found. \
+                   file.read is the call for a text file; this one is for images and other files a page beside it uses. \
+                   machine picks the machine (default local); the hub reads the file there.",
+    };
+    type In = FileBytesIn;
+    type Out = FileBytesOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveFileIn {
     /// The project's id from drive.projects: `<machine>/drive/<project>`.
     #[arg(index = 1)]

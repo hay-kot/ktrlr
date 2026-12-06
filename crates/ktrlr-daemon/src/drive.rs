@@ -16,7 +16,7 @@ use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
-use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveSearch, DriveSearchOut, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveSearch, DriveSearchOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -496,6 +496,11 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<FileRead>(|_, _, input| {
         let doc = ktrlr_drive::read_file(Path::new(&input.path)).map_err(file_error)?;
         Ok(FileReadOut { machine: LOCAL.to_owned(), path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
+    });
+
+    router.bind_free::<FileBytes>(|_, _, input| {
+        let file = ktrlr_drive::file_bytes(Path::new(&input.path)).map_err(file_error)?;
+        Ok(FileBytesOut { machine: LOCAL.to_owned(), path: input.path, mime: file.mime.to_owned(), size: file.bytes.len() as u64, modified: file.modified, data: BASE64.encode(&file.bytes) })
     });
 
     router.bind_free::<DriveFile>(|inner, _, input| {

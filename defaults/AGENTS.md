@@ -2857,12 +2857,15 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - `ktrl file read <path> [--machine box]` prints any text file of a machine by
   its absolute path, outside Drive too, with the fields of `drive read` and its
   `machine`; symlinks are followed. A relative path, a folder, a file over 2 MiB
-  or one that is not UTF-8 is refused.
+  or one that is not UTF-8 is refused. `ktrl file bytes <path> [--machine box]`
+  prints any file, images too, as `drive file` does: `mime`, `size` and its
+  bytes as base64 in `data`, up to 8 MiB.
 - A file link, `ktrlr://file/<machine>/<absolute path>` (each segment
   %-encoded, `local` for the computer that opens it, e.g.
   `ktrlr://file/box/home/me/notes/plan.md`), opens that file in a Drive reader
   tab of the active session: Markdown and HTML as in Drive, other text
-  read-only. The app reads it through that machine's daemon (`file read`). A
+  read-only. The app reads it through that machine's daemon (`file read`, and
+  `file bytes` for the images and files beside it that a page uses). A
   click on one in a terminal opens it, macOS opens the app for one clicked in a
   browser or another app, and `ktrlr do link.open --url <link>` opens one. A
   tab that shows the file already comes forward instead.

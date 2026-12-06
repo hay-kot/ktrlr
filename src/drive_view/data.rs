@@ -281,7 +281,7 @@ pub trait Backend: Send + Sync + 'static {
 const FILE_FOLDER: &str = "file::";
 
 /// A folder of a machine outside Drive, standing in for a project so the reader and its web view
-/// read a linked file and the files beside it through `file.read`.
+/// read a linked file and the files beside it through `file.read` and `file.bytes`.
 pub fn file_folder(machine: &str, dir: &str) -> String {
     format!("{FILE_FOLDER}{machine}::{dir}")
 }
@@ -289,19 +289,6 @@ pub fn file_folder(machine: &str, dir: &str) -> String {
 /// The machine and folder of a `file_folder` id; None for a Drive project.
 pub fn parse_file_folder(project: &str) -> Option<(&str, &str)> {
     project.strip_prefix(FILE_FOLDER)?.split_once("::")
-}
-
-/// `file.read` answers text only, so a page beside a linked file gets its scripts and styles but not its images.
-fn text_mime(path: &str) -> &'static str {
-    match path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
-        Some("html" | "htm") => "text/html; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("json") => "application/json",
-        Some("svg") => "image/svg+xml",
-        Some("md" | "markdown") => "text/markdown; charset=utf-8",
-        _ => "text/plain; charset=utf-8",
-    }
 }
 
 fn read_error(e: ktrlr_proto::RpcError) -> ReadError {
@@ -381,31 +368,30 @@ impl Backend for DaemonBackend {
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
-        use ktrlr_proto::ErrorKind;
         if let Some((machine, dir)) = parse_file_folder(project) {
             let full = format!("{}/{path}", dir.trim_end_matches('/'));
-            let reply = crate::daemon::call("file.read", json!({ "machine": machine, "path": full })).map_err(|e| match e.data.kind {
-                ErrorKind::NotFound => FileError::NotFound(e.message),
-                ErrorKind::Invalid | ErrorKind::InvalidParams => FileError::Invalid(e.message),
-                _ => FileError::Unavailable(e.message),
-            })?;
-            let body = reply["body"].as_str().unwrap_or_default().as_bytes().to_vec();
-            return Ok(FileBytes { bytes: body, mime: text_mime(path).to_owned(), modified: reply["modified"].as_str().unwrap_or_default().to_owned() });
+            return file_bytes("file.bytes", json!({ "machine": machine, "path": full }));
         }
-        let reply = crate::daemon::call("drive.file", json!({ "project": project, "path": path })).map_err(|e| match e.data.kind {
-            ErrorKind::NotFound => FileError::NotFound(e.message),
-            ErrorKind::Invalid | ErrorKind::InvalidParams => FileError::Invalid(e.message),
-            _ => FileError::Unavailable(e.message),
-        })?;
-        FileBytes::from_json(&reply).map_err(FileError::Unavailable)
+        file_bytes("drive.file", json!({ "project": project, "path": path }))
     }
+}
+
+/// `drive.file` for a Drive project, `file.bytes` for a linked file's folder: both answer bytes as base64.
+fn file_bytes(method: &str, params: Value) -> Result<FileBytes, FileError> {
+    use ktrlr_proto::ErrorKind;
+    let reply = crate::daemon::call(method, params).map_err(|e| match e.data.kind {
+        ErrorKind::NotFound => FileError::NotFound(e.message),
+        ErrorKind::Invalid | ErrorKind::InvalidParams => FileError::Invalid(e.message),
+        _ => FileError::Unavailable(e.message),
+    })?;
+    FileBytes::from_json(&reply).map_err(FileError::Unavailable)
 }
 
 impl FileBytes {
     fn from_json(v: &Value) -> Result<FileBytes, String> {
         use base64::Engine as _;
-        let data = v["data"].as_str().ok_or("drive.file gave no data")?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| format!("drive.file data is not base64: {e}"))?;
+        let data = v["data"].as_str().ok_or("the daemon gave no data")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| format!("the daemon's data is not base64: {e}"))?;
         Ok(FileBytes { bytes, mime: v["mime"].as_str().unwrap_or("application/octet-stream").to_owned(), modified: v["modified"].as_str().unwrap_or_default().to_owned() })
     }
 }

@@ -2129,6 +2129,73 @@
     },
     {
       "effect": "read",
+      "guidance": "Answer with the file's bytes as base64 and a MIME type from its extension, as drive.file answers. The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. A folder, a relative path and a file over 8 MiB are invalid; a missing file is not_found. file.read is the call for a text file; this one is for images and other files a page beside it uses. machine picks the machine (default local); the hub reads the file there.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the file: local, or a machine's name from machine.list. Default: local.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file's absolute path on that machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileBytesIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "file.bytes",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "The file's bytes, base64 (standard alphabet, padded).",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the file.",
+            "type": "string"
+          },
+          "mime": {
+            "description": "From the file extension, for example `image/png`; `application/octet-stream` when unknown.",
+            "type": "string"
+          },
+          "modified": {
+            "description": "RFC 3339, UTC.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "mime",
+          "size",
+          "modified",
+          "data"
+        ],
+        "title": "FileBytesOut",
+        "type": "object"
+      },
+      "summary": "Read one file of a machine by its absolute path as bytes",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer with the file's text, as drive.read answers a document: a Markdown file's front matter comes apart from its body, and an HTML file's title is its <title>. The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. A folder, a relative path, a file over 2 MiB and a file that is not UTF-8 text are invalid; a missing file is not_found. machine picks the machine (default local); the hub reads the file there. A ktrlr://file/<machine>/<path> link opens the same file in the app.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

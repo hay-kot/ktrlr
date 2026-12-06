@@ -310,3 +310,14 @@ fn read_file_refuses_a_relative_path_a_folder_a_missing_file_and_binary() {
     assert!(matches!(read_file(&dir.path().join("gone.md")), Err(DriveError::NotFound(_))));
     assert!(matches!(read_file(&dir.path().join("blob.bin")), Err(DriveError::Invalid(_))));
 }
+
+#[test]
+fn file_bytes_reads_any_absolute_path_as_bytes_with_its_mime() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("logo.png"), [0x89, b'P', b'N', b'G', 0x00, 0xff]).unwrap();
+    let file = file_bytes(&dir.path().join("logo.png")).unwrap();
+    assert_eq!((file.bytes.as_slice(), file.mime), (&[0x89, b'P', b'N', b'G', 0x00, 0xff][..], "image/png"));
+    assert!(matches!(file_bytes(Path::new("logo.png")), Err(DriveError::Invalid(_))));
+    assert!(matches!(file_bytes(dir.path()), Err(DriveError::Invalid(_))));
+    assert!(matches!(file_bytes(&dir.path().join("gone.png")), Err(DriveError::NotFound(_))));
+}

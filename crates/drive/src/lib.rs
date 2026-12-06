@@ -279,6 +279,23 @@ pub fn read_file(full: &Path) -> Result<Document, DriveError> {
     document(full, &full.display().to_string(), &meta)
 }
 
+/// The bytes of the file at `full`, an absolute path on this machine outside Drive, under the limit of `Root::file`.
+/// Symlinks are followed, as in `read_file`.
+pub fn file_bytes(full: &Path) -> Result<File, DriveError> {
+    if !full.is_absolute() {
+        return Err(DriveError::Invalid(format!("{} is not an absolute path", full.display())));
+    }
+    let meta = fs::metadata(full).map_err(|e| io_error(full, e))?;
+    if meta.is_dir() {
+        return Err(DriveError::Invalid(format!("{} is a folder", full.display())));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(DriveError::TooLarge { path: full.display().to_string(), size: meta.len(), limit: MAX_FILE_BYTES });
+    }
+    let bytes = fs::read(full).map_err(|e| io_error(full, e))?;
+    Ok(File { bytes, mime: mime_of(full), modified: modified_of(&meta) })
+}
+
 /// `shown` names the file in errors: the path as the caller gave it.
 fn document(full: &Path, shown: &str, meta: &fs::Metadata) -> Result<Document, DriveError> {
     if meta.len() > MAX_READ_BYTES {

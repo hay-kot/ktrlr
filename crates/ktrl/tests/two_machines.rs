@@ -2543,7 +2543,18 @@ fn a_machine_going_offline_keeps_its_pins() {
     assert_eq!(hub_pins(&f), pins, "a reconnect snapshot drops no pin either");
 }
 
-/// Both machines hold `orc/lane` with different values; the hub is linked.
+#[test]
+fn two_machines_file_bytes() {
+    let machines = Machines::new();
+    machines.remote.write_file("logo.png", "\u{1}PNG");
+    let path = machines.remote.path("logo.png").to_string_lossy().into_owned();
+    machines.link(json!({}));
+    let file = machines.local.json(&["file", "bytes", &path, "--machine", REMOTE]);
+    assert_eq!((file["machine"].as_str(), file["mime"].as_str(), file["size"].as_u64(), file["data"].as_str()), (Some(REMOTE), Some("image/png"), Some(4), Some("AVBORw==")), "{file}");
+    let missing = machines.local.run(&["file", "bytes", "/no/such/logo.png", "--machine", REMOTE]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
 #[test]
 fn two_machines_file_read() {
     let machines = Machines::new();
@@ -2559,6 +2570,7 @@ fn two_machines_file_read() {
     assert_ne!(unknown.status.code(), Some(0), "an unknown machine must not read here");
 }
 
+/// Both machines hold `orc/lane` with different values; the hub is linked.
 fn kv_machines() -> Machines {
     let machines = Machines::new();
     machines.local.json(&["kv", "set", "orc", "lane", r#""here""#]);
