@@ -31,6 +31,16 @@ for profile_dir in target/*/; do
     if [[ -d $profile_dir/build/$member ]]; then rm -r "$profile_dir/build/$member"; fi
   done
   if [[ -d $profile_dir/incremental ]]; then rm -r "$profile_dir/incremental"; fi
+  # Cargo 1.100 builds each unit in build/<package>/<hash>/ with its own
+  # fingerprint/. From then on the profile's deps/ and .fingerprint/ are the
+  # older layout's output, which no build reads again (49G in one checkout).
+  # An older cargo still builds into deps/, so keep it when no unit has the
+  # new layout.
+  if compgen -G "$profile_dir/build/*/*/fingerprint" >/dev/null; then
+    for old in deps .fingerprint; do
+      if [[ -d $profile_dir/$old ]]; then rm -r "$profile_dir/$old"; fi
+    done
+  fi
 done
 if [[ ${KTRLR_TRIM_KEEP_RELEASE:-} != 1 && -d target/release ]]; then rm -r target/release; fi
 
