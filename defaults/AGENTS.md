@@ -3030,6 +3030,19 @@ wires:
   - { from: my-prs, to: mine }
 ```
 
+The github nodes of a machine share one GitHub client. Nodes with the same
+`query` (spacing aside), `limit` and `account` share one search, in any sheet,
+so a second node with the same search costs nothing: a poll takes an answer
+another node got within half its own `interval`, and `ktrl inbox refresh`
+always asks again. A search returns the newest updated items first unless its
+query has a `sort:` term. When a search stops returning an item, one batched
+lookup per host asks GitHub whether it merged or closed. A result GitHub hides
+from the login (an organization that enforces SAML SSO) is left out, and the
+rest still counts. When GitHub rate-limits the `gh` login, or less than a
+twentieth of its hourly budget is left, the machine sends GitHub nothing until
+the time GitHub gives: the sources keep their items, and their error reads
+`GitHub rate limit: paused until <time> (<reason>)`.
+
 An `exec` node is a source that runs a shell command and reads its stdout.
 The command runs on the machine that owns the sheet (`sh -c <command>`, or
 `cmd /C` on Windows), with that daemon's environment plus `env`, so a sheet on
@@ -3122,8 +3135,8 @@ wires:
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in its inboxes. An item the search no
-longer returns is looked up at GitHub (one `gh` call per poll, at most 50
-items): one that was merged or closed is archived and stays in the inbox's
+longer returns is looked up at GitHub (with the other sources' in one batched
+lookup): one that was merged or closed is archived and stays in the inbox's
 archived list, one that is still open leaves the inbox, and a failed lookup
 changes nothing until a later poll. An `exec` source needs no lookup: an item
 its answer leaves out is resolved. A failed poll shows its error on the
@@ -3177,8 +3190,8 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
 - `ktrl inbox preview [<machine>/]<sheet> [--text <yaml>] [--input <json>]`
   runs the sheet, or the unsaved `--text`, and commits nothing: no items, no
   memberships and no `kv` writes (those stay in memory for the run, and `state`
-  starts empty). Each source node's input is its last poll, or one `gh` call
-  (or one command run) when it has none; `--input '{"<source node>": [msg, ...]}'` replaces a
+  starts empty). Each source node's input is its last poll, or the shared
+  GitHub client's answer (or one command run) when it has none; `--input '{"<source node>": [msg, ...]}'` replaces a
   source's messages. The answer lists `nodes` in run order, each with
   `received`, `emitted` (per port: `count` and up to 20 `sample` messages),
   `dropped`, `logs`, `error` and, for an inbox node, the `items` ids that would
