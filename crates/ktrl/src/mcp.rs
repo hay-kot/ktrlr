@@ -208,7 +208,7 @@ mod tests {
             ],
         );
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
             assert!(tool["outputSchema"].is_object(), "{tool}");
@@ -223,7 +223,7 @@ mod tests {
             ],
         );
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
             assert!(tool.get("outputSchema").is_none(), "{tool}");
