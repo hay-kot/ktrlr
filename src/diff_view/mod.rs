@@ -1296,25 +1296,30 @@ impl DiffView {
         };
         composer.error = None;
         composer.busy = true;
+        let saved = composer.input.entity_id();
         let (source, session) = (self.source.clone(), self.session.clone());
         let task = cx.background_executor().spawn(async move { source.comment(&session, &target, write) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
-                // Another box opened meanwhile is not the one that was saved.
-                if !this.composer.as_ref().is_some_and(|c| c.busy) {
-                    return;
-                }
+                // A selection may have opened another box while this one saved: only the box that was
+                // saved closes, and its draft shows either way.
+                let still_open = this.composer.as_ref().is_some_and(|c| c.input.entity_id() == saved);
                 match result {
                     Ok(state) => {
-                        this.close_composer(window, cx);
+                        if still_open {
+                            this.close_composer(window, cx);
+                        }
                         this.review_error = None;
                         this.apply_state(state, cx);
                     }
                     Err(e) => {
-                        if let Some(composer) = this.composer.as_mut() {
-                            composer.busy = false;
-                            composer.error = Some(e);
+                        match this.composer.as_mut().filter(|_| still_open) {
+                            Some(composer) => {
+                                composer.busy = false;
+                                composer.error = Some(e);
+                            }
+                            None => this.review_error = Some(format!("Couldn't save your comment: {e}")),
                         }
                         cx.notify();
                     }
@@ -1465,10 +1470,11 @@ impl DiffView {
         Ok(())
     }
 
-    /// The button went down on a line number: a selection starts there.
-    fn drag_start(&mut self, path: &str, coord: (Side, u32), cx: &mut Context<Self>) {
-        if self.composer.as_ref().is_some_and(|c| !c.input.read(cx).value().trim().is_empty()) {
-            return;
+    /// The button went down on a line number: a selection starts there, always. An open box with
+    /// text is saved as a draft first, so its words are kept and the press is never ignored.
+    fn drag_start(&mut self, path: &str, coord: (Side, u32), window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.as_ref().is_some_and(|c| !c.busy && !c.input.read(cx).value().trim().is_empty()) {
+            self.save_composer(window, cx);
         }
         self.selection = Some(Selection { path: path.to_owned(), side: coord.0, anchor: coord.1, head: coord.1, dragging: true });
         cx.notify();
@@ -2044,11 +2050,11 @@ impl DiffView {
         let coord = row_coord(&rows[r]);
         let line = editor_line(rows, r);
         let view = cx.entity().downgrade();
-        let down: Rc<dyn Fn(&MouseDownEvent, &mut App)> = {
+        let down: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)> = {
             let (view, path) = (view.clone(), path.to_owned());
-            Rc::new(move |event, cx| {
+            Rc::new(move |event, window, cx| {
                 let edit = event.modifiers.secondary(cx);
-                view.update(cx, |this, cx| if edit { this.open_in_editor(&path, Some(line), cx) } else { this.drag_start(&path, coord, cx) }).ok();
+                view.update(cx, |this, cx| if edit { this.open_in_editor(&path, Some(line), cx) } else { this.drag_start(&path, coord, window, cx) }).ok();
             })
         };
         let over: Rc<dyn Fn(&mut App)> = {
@@ -2546,7 +2552,7 @@ fn row_coord(row: &Row) -> (Side, u32) {
 
 /// A row's pointer handlers and whether a selection covers it.
 struct RowHook {
-    down: Rc<dyn Fn(&MouseDownEvent, &mut App)>,
+    down: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>,
     over: Rc<dyn Fn(&mut App)>,
     selected: bool,
 }
@@ -2555,7 +2561,7 @@ impl RowHook {
     /// The line numbers start a selection when pressed, or open the editor with the platform modifier.
     fn gutter(&self, gutter: Div) -> Div {
         let down = self.down.clone();
-        gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |event, _, cx| down(event, cx))
+        gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |event, window, cx| down(event, window, cx))
     }
 
     /// The row extends a selection that is being dragged, and shows one it is part of: the quiet selection, a left bar and a faint step.
@@ -3344,8 +3350,8 @@ mod tests {
     #[gpui::test]
     fn a_drag_over_the_line_numbers_selects_one_side_and_opens_the_box_on_release(cx: &mut TestAppContext) {
         let (view, cx, spare) = open_reviewed(cx, false);
-        view.update(cx, |v, cx| {
-            v.drag_start("src/f0000.rs", (Side::Additions, 5), cx);
+        view.update_in(cx, |v, window, cx| {
+            v.drag_start("src/f0000.rs", (Side::Additions, 5), window, cx);
             v.drag_over("src/f0000.rs", (Side::Deletions, 7), cx);
             v.drag_over("src/f0000.rs", (Side::Additions, 9), cx);
         });
@@ -3362,6 +3368,25 @@ mod tests {
         type_into_composer(&view, cx, "spans two hunks");
         save_composer(&view, cx);
         assert_eq!(spare.comments.lock().unwrap().len(), 1);
+    }
+
+    /// A box with words in it never stops a new selection: its words are saved as a draft, and the
+    /// selection opens its own box.
+    #[gpui::test]
+    fn a_selection_while_a_box_has_text_saves_that_box_and_opens_its_own(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        act(&view, cx, "diff.comment", json!({ "kind": "review" }));
+        type_into_composer(&view, cx, "keep these words");
+        view.update_in(cx, |v, window, cx| v.drag_start("src/f0000.rs", (Side::Additions, 5), window, cx));
+        view.update_in(cx, |v, window, cx| v.drag_end(window, cx));
+        cx.run_until_parked();
+        assert_eq!(spare.comments.lock().unwrap()[0].1, CommentWrite::New { kind: CommentKind::Review, path: None, start: None, end: None, version: None, text: "keep these words".into() });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(&v.composer.as_ref().expect("the selection's box is open").purpose, super::Purpose::Lines { start: 5, end: 5, .. }));
+            assert_eq!(v.drafts.len(), 1, "the saved box shows as a draft");
+            assert!(v.review_error.is_none());
+        });
     }
 
     #[gpui::test]
