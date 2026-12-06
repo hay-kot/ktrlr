@@ -12132,6 +12132,38 @@ mod tests {
     }
 
     #[test]
+    fn the_sessions_filter_types_a_space() {
+        in_own_process("sessions_filter_space");
+    }
+
+    /// t-zcl4zef3: a space typed as a key, not inserted as text, reaches the field, so a second term can follow the
+    /// first. A binding or interceptor on space must not swallow it.
+    #[gpui::test]
+    fn sessions_filter_space(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("sessions_filter_space") { return; }
+        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            window.focus(&this.session_tree_focus, cx);
+        });
+        cx.simulate_keystrokes("/");
+        let typed = "kind:chat kind:inbox";
+        for ch in typed.chars() {
+            let key = if ch == ' ' { "space".to_owned() } else { ch.to_string() };
+            cx.simulate_keystrokes(&key);
+            cx.run_until_parked();
+        }
+        view.update(cx, |this, cx| assert_eq!(this.code_filter.read(cx).text(cx), typed));
+    }
+
+    #[test]
     fn each_page_tab_keeps_its_place_in_the_sidebar() {
         in_own_process("page_tab_places");
     }

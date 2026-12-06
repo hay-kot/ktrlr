@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.95] - 2026-12-06
+
+### Fixes
+
+- The Code sidebar filter takes a space again, so you can type a second term after the first (`kind:chat kind:inbox`). The saved filter is trimmed, and saving it no longer removes the space you just typed.
+
 ## [0.1.94] - 2026-12-06
 
 ### Improvements

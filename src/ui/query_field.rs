@@ -272,6 +272,9 @@ impl QueryField {
     }
 
     /// Replaces the text, caret at its end. `focus` gives the field the keyboard.
+    /// A text that differs only in its surrounding spaces keeps the field as
+    /// typed: owners save the query trimmed and write it back on each change,
+    /// which would eat the space before the next term (t-zcl4zef3).
     pub fn set_text(
         &mut self,
         text: String,
@@ -279,7 +282,7 @@ impl QueryField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.text(cx) != text {
+        if self.text(cx).trim() != text.trim() {
             let end = text.len();
             self.input.update(cx, |s, cx| {
                 s.set_value(text, window, cx);
