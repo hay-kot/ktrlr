@@ -1307,12 +1307,12 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
     }
 }
 
-/// The Diff button sits next to Changes in both tab rows; in a plain terminals space it stays, faded, with why.
+/// The Diff button sits in every tab row (next to Changes where there is one); in a plain terminals space it stays, faded, with why.
 #[gpui::test]
 fn tab_rows_fade_the_diff_button_where_there_is_no_session(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for module in ["mods/sheet-tabs", "mods/tabs"] {
+    for module in ["mods/sheet-tabs", "mods/tabs", "mods/session-tabs"] {
         for plain in [true, false] {
             let mut values = fixture(true, props(), updates("current", "current"));
             values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":plain,"branch":"main","active":true,"status":null,"tabs":[]}]));
