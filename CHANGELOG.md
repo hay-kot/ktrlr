@@ -1,5 +1,22 @@
 # ktrlr changelog
 
+## [0.1.72] - 2026-12-06
+
+### Features
+
+- The Diff pane marks files as viewed: check a file's header or press v, and it folds and the next unviewed file comes up. Hide viewed (Shift-V) takes viewed files out of the rail and the stream. Marks belong to the session, so other windows see them, and a mark stops counting when the file changes again.
+
+### Fixes
+
+- On Linux, the app installs to its own folder, so an update or a second install.sh no longer touches your databases or herdr-core.
+- In hive light, selected rows use a darker amber that is easy to read, and dialogs use one amber for buttons and focus rings.
+- Light themes dim the page less under dialogs and panels, show panel rims, unchecked boxes, dialog tiles and row hover, and use one surface for dialogs. The working green in hive light is dark enough to read on white.
+- The New session dialog says "New chat" in Chats mode and keeps the same height when you switch modes.
+- The Settings nav marks the open section like the other trees do.
+- "Needs you" toasts stand out from "finished" toasts with a bar on the left edge and a tint.
+- The tasks board shrinks beside the detail panel instead of being covered by it.
+- Welcome and What's New use the warm primary button, and their disabled text is readable.
+
 ## [0.1.71] - 2026-12-06
 
 ### Features
