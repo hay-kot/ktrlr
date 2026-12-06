@@ -1,0 +1,4 @@
+# Windows checkouts keep LF too: golden fixtures, the source scans in tests and
+# shell scripts read files as committed. Terminal captures keep their CRLF bytes.
+* text=auto eol=lf
+*.bin -text
