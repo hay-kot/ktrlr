@@ -1,7 +1,9 @@
 //! The Drive row menu as data: what each target offers, which items are faded and why, and the text
 //! Copy path gives. The view draws it and runs what a pick names; nothing here touches the window.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+use serde_json::Value;
 
 use super::data::{Entry, Kind, tree_rows};
 use crate::ui::MenuEntry;
@@ -53,6 +55,7 @@ pub enum Action {
     CopyPath,
     CopyMarkdown,
     SaveMarkdown,
+    Send,
     Delete,
 }
 
@@ -66,12 +69,13 @@ impl Action {
             Action::CopyPath => "copy-path",
             Action::CopyMarkdown => "copy-markdown",
             Action::SaveMarkdown => "save-markdown",
+            Action::Send => "send",
             Action::Delete => "delete",
         }
     }
 }
 
-const ALL: [Action; 8] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::Delete];
+const ALL: [Action; 9] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::Send, Action::Delete];
 
 pub fn parse(id: &str) -> Option<Action> {
     ALL.into_iter().find(|a| a.id() == id)
@@ -154,11 +158,95 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
             out.push(write(Action::Delete, "Delete folder", facts.has_children.then_some(NOT_EMPTY)));
         }
         Target::Document(_) => {
+            out.push(match facts.root {
+                Some(_) => MenuEntry::item(Action::Send.id(), "Send to agent\u{2026}", None, false),
+                None => MenuEntry::disabled("Send to agent\u{2026}", None, NO_ROOT),
+            });
             out.push(MenuEntry::Separator);
             out.push(write(Action::Delete, "Delete", None));
         }
     }
     out
+}
+
+/// What the Send to agent dialog says about a row it cannot offer.
+pub const WAITING: &str = "Waiting on a prompt";
+pub const WORKING_NOTE: &str = "This agent is working. It reads this when its turn ends or mid-turn.";
+pub const NO_AGENTS: &str = "No agents are running.";
+
+/// One row of Send to agent: a running coding session or chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentChoice {
+    /// The session's id as the hub qualifies it (`box/s-1a2b` on another machine), which `session.send` routes by.
+    pub id: String,
+    pub name: String,
+    /// A chat (it belongs to a workspace) and not a coding session.
+    pub chat: bool,
+    /// The machine's label, only when the app knows more than one.
+    pub machine: Option<String>,
+    /// The agent's status word: blocked, working, idle or done.
+    pub status: Option<&'static str>,
+    /// Why the row cannot be picked.
+    pub disabled: Option<String>,
+}
+
+impl AgentChoice {
+    pub fn working(&self) -> bool {
+        self.status == Some("working")
+    }
+}
+
+/// The machine a session id belongs to: `box/s-1a2b` is on `box`, a bare id on this computer.
+pub fn session_machine(items: &BTreeMap<String, Value>, id: &str) -> String {
+    match items.get(id) {
+        Some(item) => crate::daemon::machine_of(item).to_owned(),
+        None => id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine).to_owned(),
+    }
+}
+
+/// The agent terminal's status that matters most to a sender: a prompt it waits on, then work, then rest.
+fn agent_status(item: &Value) -> Option<&'static str> {
+    let rank = |s: &str| ["blocked", "working", "idle", "done"].iter().position(|w| *w == s);
+    item["terminals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["role"] == "agent")
+        .filter_map(|t| crate::sessions::static_status(t["status"].as_str()))
+        .min_by_key(|s| rank(s))
+}
+
+/// The rows of Send to agent: the active sessions and chats of every machine, sessions first. A path means
+/// something only on the document's machine, so the rows of any other machine stay listed, faded.
+pub fn agent_choices(items: &BTreeMap<String, Value>, many_machines: bool, document_machine: &str) -> Vec<AgentChoice> {
+    let mut rows: Vec<AgentChoice> = items
+        .iter()
+        .filter(|(_, item)| item["state"] == "active")
+        .map(|(id, item)| {
+            let machine = crate::daemon::machine_of(item);
+            let status = agent_status(item);
+            let disabled = if machine != document_machine {
+                Some(format!("The document is on {document_machine}"))
+            } else {
+                (status == Some("blocked")).then(|| WAITING.to_owned())
+            };
+            AgentChoice {
+                id: id.clone(),
+                name: item["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned(),
+                chat: item["kind"] == "chat" || item["workspace"].as_str().is_some_and(|w| !w.is_empty()),
+                machine: many_machines.then(|| crate::new_session::machine_label(machine).to_owned()),
+                status,
+                disabled,
+            }
+        })
+        .collect();
+    rows.sort_by_cached_key(|r| (r.chat, r.name.to_lowercase()));
+    rows
+}
+
+/// The line an agent receives: the document's path on its own machine, where the session runs too.
+pub fn send_text(root: &str, path: &str) -> String {
+    format!("Read {}", join(root, path))
 }
 
 /// One row of the Move to list.
@@ -239,14 +327,14 @@ mod tests {
         let folder = labels(&entries(&Target::Folder("plans".into()), &facts(), false));
         assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete folder"]);
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts(), false));
-        assert_eq!(document, ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete"]);
+        assert_eq!(document, ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "Send to agent\u{2026}", "-", "Delete"]);
     }
 
     #[test]
     fn only_a_markdown_document_in_the_top_bar_offers_copy_and_save_as_markdown_after_copy_path() {
         let md = Facts { markdown: true, ..facts() };
         let document = Target::Document("plans/a.md".into());
-        assert_eq!(labels(&entries(&document, &md, true)), ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "-", "Delete"]);
+        assert_eq!(labels(&entries(&document, &md, true)), ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]);
         assert!(!labels(&entries(&document, &md, false)).iter().any(|l| l.contains("as Markdown")), "the tree menu has neither");
         assert!(!labels(&entries(&document, &facts(), true)).iter().any(|l| l.contains("as Markdown")), "an HTML or other file has neither");
         for target in [Target::Root, Target::Folder("plans".into())] {
@@ -315,7 +403,61 @@ mod tests {
         let menu = labels(&entries(&Target::Document("a.md".into()), &old, false));
         assert!(menu.contains(&format!("{} (faded: {NO_ROOT})", reveal())), "{menu:?}");
         assert!(menu.contains(&format!("Copy path (faded: {NO_ROOT})")), "{menu:?}");
+        assert!(menu.contains(&format!("Send to agent\u{2026} (faded: {NO_ROOT})")), "{menu:?}");
         assert_eq!(copy_path_text(&old, "a.md"), None);
+    }
+
+    fn session(id: &str, name: &str, machine: &str, state: &str, workspace: &str, status: &str) -> (String, Value) {
+        let item = serde_json::json!({ "id": id, "name": name, "machine": machine, "state": state, "workspace": workspace, "terminals": [{ "role": "shell", "status": "blocked" }, { "role": "agent", "status": status }] });
+        (id.to_owned(), item)
+    }
+
+    fn rows(list: Vec<(String, Value)>, many: bool) -> Vec<AgentChoice> {
+        agent_choices(&list.into_iter().collect(), many, "local")
+    }
+
+    #[test]
+    fn agents_group_sessions_before_chats_by_name_and_skip_what_is_not_active() {
+        let list = vec![
+            session("s-2", "zeta", "local", "active", "", "idle"),
+            session("c-1", "notes", "local", "active", "local/workspace/w", "idle"),
+            session("s-1", "Alpha", "local", "active", "", "working"),
+            session("s-3", "gone", "local", "stopped", "", "idle"),
+            session("s-4", "new", "local", "creating", "", "idle"),
+        ];
+        let out = rows(list, false);
+        assert_eq!(out.iter().map(|r| (r.name.as_str(), r.chat)).collect::<Vec<_>>(), [("Alpha", false), ("zeta", false), ("notes", true)]);
+        assert!(out.iter().all(|r| r.machine.is_none()), "one machine shows no label");
+    }
+
+    #[test]
+    fn a_blocked_agent_is_faded_waiting_and_a_working_one_can_be_picked() {
+        let out = rows(vec![session("s-1", "a", "local", "active", "", "blocked"), session("s-2", "b", "local", "active", "", "working")], false);
+        assert_eq!((out[0].status, out[0].disabled.as_deref()), (Some("blocked"), Some("Waiting on a prompt")));
+        assert_eq!((out[1].status, out[1].disabled.as_deref()), (Some("working"), None));
+        assert!(out[1].working());
+    }
+
+    #[test]
+    fn a_session_on_another_machine_is_faded_with_the_documents_machine_and_labelled() {
+        let out = rows(vec![session("box/s-1", "far", "box", "active", "", "idle"), session("s-2", "near", "local", "active", "", "idle")], true);
+        let far = out.iter().find(|r| r.name == "far").unwrap();
+        assert_eq!((far.machine.as_deref(), far.disabled.as_deref()), (Some("box"), Some("The document is on local")));
+        let near = out.iter().find(|r| r.name == "near").unwrap();
+        assert_eq!((near.machine.as_deref(), near.disabled.as_deref()), (Some("This computer"), None));
+    }
+
+    #[test]
+    fn the_session_machine_comes_from_the_item_or_the_id_prefix() {
+        let items: BTreeMap<String, Value> = [session("box/s-1", "far", "box", "active", "", "idle")].into_iter().collect();
+        assert_eq!(session_machine(&items, "box/s-1"), "box");
+        assert_eq!(session_machine(&items, "lab/s-9"), "lab");
+        assert_eq!(session_machine(&items, "s-2"), "local");
+    }
+
+    #[test]
+    fn the_send_text_is_a_read_of_the_absolute_path() {
+        assert_eq!(send_text("/srv/drive/a", "plans/x.md"), "Read /srv/drive/a/plans/x.md");
     }
 
     #[test]

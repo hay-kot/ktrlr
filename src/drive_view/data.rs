@@ -184,6 +184,12 @@ pub trait Backend: Send + Sync + 'static {
     /// `rename` limits `to` to the item's own folder and one plain name.
     fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError>;
     fn delete(&self, project: &str, path: &str) -> Result<(), WriteError>;
+    /// Types `text` into the agent of `session` (an id as the hub qualifies it) and presses enter. Never forced:
+    /// an agent that waits on a prompt refuses.
+    fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
+        let _ = (session, text);
+        Err(no_daemon())
+    }
 }
 
 pub struct DaemonBackend;
@@ -239,6 +245,10 @@ impl Backend for DaemonBackend {
 
     fn delete(&self, project: &str, path: &str) -> Result<(), WriteError> {
         write("drive.delete", json!({ "project": project, "path": path })).map(drop)
+    }
+
+    fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
+        write("session.send", json!({ "session": session, "text": text })).map(drop)
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {

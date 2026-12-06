@@ -34,7 +34,7 @@ pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
 use actions::{Action, Facts, Target};
 use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};
-use dialogs::{DialogEvent, MoveDialog, NameDialog};
+use dialogs::{DialogEvent, MoveDialog, NameDialog, SendToAgentDialog};
 
 pub const VIEW: &str = "drive";
 
@@ -99,6 +99,9 @@ pub struct DriveView {
     /// Stands in for the native save dialog, which a test cannot answer.
     save_chooser: Option<Rc<dyn Fn(&std::path::Path, &str) -> Option<std::path::PathBuf>>>,
     dialog: Option<ActionDialog>,
+    /// Stands in for the daemon's sessions and chats, which are process-wide state a test cannot own.
+    #[cfg(test)]
+    agent_source: Option<Rc<dyn Fn() -> (std::collections::BTreeMap<String, Value>, bool)>>,
     /// Where the "..." buttons were drawn, so their menu hangs from them.
     anchors: ui::Anchors,
     /// F2 renames the open document only while this view has the keyboard.
@@ -139,12 +142,14 @@ enum DialogOp {
     NewFolder { dir: String },
     Rename { path: String },
     Move { path: String },
+    Send { path: String },
 }
 
 /// The dialog's entity. The view owns it and its events; the window draws it (`DriveView::open_dialog`).
 enum DialogEntity {
     Name(Entity<NameDialog>),
     Move(Entity<MoveDialog>),
+    Send(Entity<SendToAgentDialog>),
 }
 
 impl DialogEntity {
@@ -152,6 +157,7 @@ impl DialogEntity {
         match self {
             DialogEntity::Name(e) => e.clone().into(),
             DialogEntity::Move(e) => e.clone().into(),
+            DialogEntity::Send(e) => e.clone().into(),
         }
     }
 
@@ -159,6 +165,7 @@ impl DialogEntity {
         match self {
             DialogEntity::Name(e) => e.update(cx, |d, cx| d.fail(message, cx)),
             DialogEntity::Move(e) => e.update(cx, |d, cx| d.fail(message, cx)),
+            DialogEntity::Send(e) => e.update(cx, |d, cx| d.fail(message, cx)),
         }
     }
 }
@@ -262,6 +269,8 @@ impl DriveView {
             flash: None,
             _flash: None,
             save_chooser: None,
+            #[cfg(test)]
+            agent_source: None,
             dialog: None,
             anchors: ui::Anchors::default(),
             focus: cx.focus_handle(),
@@ -599,6 +608,7 @@ impl DriveView {
             Action::NewFolder => self.open_new_folder(Some(path), window, cx),
             Action::Rename => self.open_rename(path, window, cx),
             Action::Move => self.open_move(path, window, cx),
+            Action::Send => self.open_send(path, window, cx),
             Action::Reveal => {
                 if let Err(e) = self.reveal(&project, &path) {
                     self.notice("Could not reveal it", &e, true, cx);
@@ -753,6 +763,64 @@ impl DriveView {
         self.show_dialog(project, DialogOp::Move { path }, DialogEntity::Move(entity), events, cx);
     }
 
+    /// The sessions and chats Send to agent can offer, as the daemon lists them, and whether the app knows more
+    /// than one machine.
+    fn agent_items(&self) -> (std::collections::BTreeMap<String, Value>, bool) {
+        #[cfg(test)]
+        if let Some(source) = &self.agent_source {
+            return source();
+        }
+        let items = crate::daemon::with_sessions(|s| s.items.clone());
+        let linked = crate::daemon::with_machines(|m| m.list());
+        let many = crate::tasks_view::many_machines(&items, &linked);
+        (items, many)
+    }
+
+    /// Opens Send to agent for the document at `path`.
+    pub fn open_send(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
+        let (items, many) = self.agent_items();
+        let choices = actions::agent_choices(&items, many, &self.facts(&project, false).machine);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        let entity = cx.new(|cx| SendToAgentDialog::new(&name, choices, window, cx));
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
+        self.show_dialog(project, DialogOp::Send { path }, DialogEntity::Send(entity), events, cx);
+    }
+
+    /// Sends `session` the line that points at the document, with no `force`: an agent that is waiting on a
+    /// prompt refuses it and `after` gets the daemon's words. A session of another machine than the document's
+    /// is refused here, since the path means nothing there.
+    fn send_to_agent(&mut self, project: String, path: String, session: String, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<String, String>, &mut Window, &mut Context<Self>) + 'static) {
+        let (items, _) = self.agent_items();
+        let facts = self.facts(&project, false);
+        if actions::session_machine(&items, &session) != facts.machine {
+            return after(self, Err(format!("The document is on {}", facts.machine)), window, cx);
+        }
+        let Some(root) = facts.root else { return after(self, Err(actions::NO_ROOT.to_owned()), window, cx) };
+        let text = actions::send_text(&root, &path);
+        let label = items.get(&session).and_then(|i| i["name"].as_str()).filter(|n| !n.is_empty()).unwrap_or(&session).to_owned();
+        self.load(window, cx, move |b| b.send(&session, &text).map(|()| label), move |this, result, window, cx| after(this, result.map_err(|e| e.message), window, cx));
+    }
+
+    /// `drive.send` with a session: the document's path to that agent, the reply to `done`.
+    pub fn send(&mut self, project: String, path: String, session: String, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = json!({ "project": project, "path": path, "session": session });
+        self.send_to_agent(project, path, session, window, cx, move |this, result, _, cx| match result {
+            Ok(label) => {
+                if toast {
+                    this.notice(&format!("Sent to {label}"), "", false, cx);
+                }
+                done(Ok(reply));
+            }
+            Err(message) => {
+                if toast {
+                    this.notice("Couldn't do that", &message, true, cx);
+                }
+                done(Err(message));
+            }
+        });
+    }
+
     fn show_dialog(&mut self, project: String, op: DialogOp, entity: DialogEntity, events: Subscription, cx: &mut Context<Self>) {
         self.menu = None;
         self.dialog = Some(ActionDialog { project, op, entity, _events: events });
@@ -769,10 +837,25 @@ impl DriveView {
     fn dialog_answered(&mut self, event: &DialogEvent, window: &mut Window, cx: &mut Context<Self>) {
         let DialogEvent::Submit(value) = event else { return self.close_dialog(window, cx) };
         let Some(open) = &self.dialog else { return };
+        if let DialogOp::Send { path } = &open.op {
+            let (project, path, session) = (open.project.clone(), path.clone(), value.clone());
+            return self.send_to_agent(project, path, session, window, cx, |this, result, window, cx| match result {
+                Ok(label) => {
+                    this.close_dialog(window, cx);
+                    this.notice(&format!("Sent to {label}"), "", false, cx);
+                }
+                Err(message) => {
+                    if let Some(open) = &this.dialog {
+                        open.entity.fail(message, cx);
+                    }
+                }
+            });
+        }
         let (project, op) = match &open.op {
             DialogOp::NewFolder { dir } => (open.project.clone(), Write::Mkdir(child_path(dir, value))),
             DialogOp::Rename { path } => (open.project.clone(), Write::Move { path: path.clone(), to: sibling_path(path, value), rename: true }),
             DialogOp::Move { path } => (open.project.clone(), Write::Move { path: path.clone(), to: child_path(value, path.rsplit('/').next().unwrap_or(path)), rename: false }),
+            DialogOp::Send { .. } => return,
         };
         self.write(project, op, window, cx, |this, result, window, cx| match result {
             Ok(_) => this.close_dialog(window, cx),
@@ -2269,6 +2352,11 @@ mod tests {
             *self.read_error.lock().unwrap() = Some(ReadError::NotFound(format!("no {path}")));
             Ok(())
         }
+
+        fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
+            self.writes.lock().unwrap().push(format!("send {session} {text}"));
+            self.refusal()
+        }
     }
 
     const LOCAL: &str = "local/drive/hay-kot/ktrlr";
@@ -2515,14 +2603,14 @@ mod tests {
     fn name_dialog(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) -> gpui::Entity<super::NameDialog> {
         view.read_with(cx, |v, _| match &v.dialog.as_ref().expect("a dialog is open").entity {
             super::DialogEntity::Name(e) => e.clone(),
-            super::DialogEntity::Move(_) => panic!("Move to is open, not a name dialog"),
+            _ => panic!("Move to is open, not a name dialog"),
         })
     }
 
     fn move_dialog(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) -> gpui::Entity<super::MoveDialog> {
         view.read_with(cx, |v, _| match &v.dialog.as_ref().expect("a dialog is open").entity {
             super::DialogEntity::Move(e) => e.clone(),
-            super::DialogEntity::Name(_) => panic!("a name dialog is open, not Move to"),
+            _ => panic!("a name dialog is open, not Move to"),
         })
     }
 
@@ -2638,6 +2726,145 @@ mod tests {
             assert_eq!(v.path.as_deref(), Some("notes/a.md"), "the open document follows the reply");
         });
         assert_eq!(opened_path(&events), Some(Some("notes/a.md".to_owned())));
+    }
+
+    fn agent(id: &str, name: &str, machine: &str, workspace: &str, status: &str) -> (String, serde_json::Value) {
+        (id.to_owned(), json!({ "id": id, "name": name, "machine": machine, "state": "active", "workspace": workspace, "terminals": [{ "role": "agent", "status": status }] }))
+    }
+
+    fn running(view: &gpui::Entity<DriveView>, agents: Vec<(String, serde_json::Value)>, many: bool, cx: &mut gpui::VisualTestContext) {
+        let items: std::collections::BTreeMap<String, serde_json::Value> = agents.into_iter().collect();
+        view.update(cx, |v, _| v.agent_source = Some(Rc::new(move || (items.clone(), many))));
+    }
+
+    fn send_dialog(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) -> gpui::Entity<super::SendToAgentDialog> {
+        view.read_with(cx, |v, _| match &v.dialog.as_ref().expect("a dialog is open").entity {
+            super::DialogEntity::Send(e) => e.clone(),
+            _ => panic!("another dialog is open, not Send to agent"),
+        })
+    }
+
+    fn open_send(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.run_action(super::Action::Send, &super::Target::Document("plans/a.md".into()), window, cx));
+        draw(cx);
+    }
+
+    const READ_A: &str = "Read /srv/drive/hay-kot/ktrlr/plans/a.md";
+
+    #[gpui::test]
+    fn send_to_agent_lists_sessions_then_chats_fades_blocked_and_other_machine_rows_and_sends_the_path(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        running(&view, vec![agent("s-1", "build", "local", "", "working"), agent("s-2", "stuck", "local", "", "blocked"), agent("box/s-3", "far", "box", "", "idle"), agent("c-1", "notes", "local", "local/workspace/w", "idle")], true, cx);
+        open_send(&view, cx);
+        let dialog = send_dialog(&view, cx);
+        dialog.read_with(cx, |d, _| {
+            let rows: Vec<_> = d.choices_for_test().iter().map(|c| (c.id.as_str(), c.chat, c.machine.as_deref(), c.disabled.as_deref())).collect();
+            assert_eq!(
+                rows,
+                [
+                    ("s-1", false, Some("This computer"), None),
+                    ("box/s-3", false, Some("box"), Some("The document is on local")),
+                    ("s-2", false, Some("This computer"), Some("Waiting on a prompt")),
+                    ("c-1", true, Some("This computer"), None),
+                ]
+            );
+            assert_eq!(d.highlighted_id_for_test(), Some("s-1"), "the first row that can be picked");
+        });
+
+        for (id, count) in [("s-2", 2), ("box/s-3", 2)] {
+            let position = center_of(cx, Box::leak(format!("drive-send-row-{id}").into_boxed_str()));
+            let modifiers = gpui::Modifiers::none();
+            cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: count });
+            cx.run_until_parked();
+        }
+        assert!(shelf.writes.lock().unwrap().is_empty(), "a faded row takes neither a pick nor a double click");
+        dialog.read_with(cx, |d, _| assert_eq!(d.highlighted_id_for_test(), Some("s-1")));
+
+        let position = center_of(cx, "drive-send-row-c-1");
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: 2, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: 2 });
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), [format!("send c-1 {READ_A}")], "the absolute path, through session.send with nothing else");
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Sent to notes")));
+    }
+
+    #[gpui::test]
+    fn send_to_agent_arrows_skip_faded_rows_and_enter_sends_to_a_working_agent(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        running(&view, vec![agent("s-1", "a", "local", "", "idle"), agent("s-2", "b", "local", "", "blocked"), agent("s-3", "c", "local", "", "working")], false, cx);
+        open_send(&view, cx);
+        let dialog = send_dialog(&view, cx);
+        let highlighted = |cx: &mut gpui::VisualTestContext| dialog.read_with(cx, |d, _| d.highlighted_id_for_test().map(str::to_owned));
+        assert_eq!(highlighted(cx).as_deref(), Some("s-1"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(highlighted(cx).as_deref(), Some("s-3"), "the blocked row is skipped");
+        cx.simulate_keystrokes("down");
+        assert_eq!(highlighted(cx).as_deref(), Some("s-3"), "and the list stops at its end");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), [format!("send s-3 {READ_A}")]);
+    }
+
+    #[gpui::test]
+    fn send_to_agent_keeps_the_dialog_open_with_the_daemons_refusal_and_escape_cancels(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        running(&view, vec![agent("s-1", "a", "local", "", "idle")], false, cx);
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Conflict, message: "a is waiting on a prompt".into() });
+        open_send(&view, cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let dialog = send_dialog(&view, cx);
+        dialog.read_with(cx, |d, _| assert_eq!(d.error(), Some("a is waiting on a prompt")));
+        *shelf.write_error.lock().unwrap() = None;
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none(), "a second try went through"));
+        assert_eq!(shelf.writes.lock().unwrap().len(), 2);
+
+        open_send(&view, cx);
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| assert!(v.dialog.is_none()));
+        assert_eq!(shelf.writes.lock().unwrap().len(), 2, "Esc sends nothing");
+    }
+
+    #[gpui::test]
+    fn send_to_agent_with_nothing_running_says_so_and_sends_nothing(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        running(&view, vec![], false, cx);
+        open_send(&view, cx);
+        let dialog = send_dialog(&view, cx);
+        dialog.read_with(cx, |d, _| assert!(d.choices_for_test().is_empty() && d.highlighted_id_for_test().is_none()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(shelf.writes.lock().unwrap().is_empty());
+        view.read_with(cx, |v, _| assert!(v.dialog.is_some(), "the dialog stays for Esc"));
+    }
+
+    #[gpui::test]
+    fn the_send_command_refuses_another_machines_session_and_toasts_only_when_asked(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        running(&view, vec![agent("s-1", "build", "local", "", "idle"), agent("box/s-3", "far", "box", "", "idle")], true, cx);
+        let answers: Rc<std::cell::RefCell<Vec<Result<serde_json::Value, String>>>> = Rc::default();
+        let send = |session: &str, toast: bool, cx: &mut gpui::VisualTestContext| {
+            let log = answers.clone();
+            let session = session.to_owned();
+            view.update_in(cx, |v, window, cx| v.send(LOCAL.into(), "plans/a.md".into(), session, Box::new(move |r| log.borrow_mut().push(r)), toast, window, cx));
+            cx.run_until_parked();
+        };
+        let toasts = || events.borrow().iter().filter(|e| matches!(e, super::DriveEvent::Notice { .. })).count();
+
+        send("box/s-3", false, cx);
+        assert_eq!(answers.borrow().last().cloned(), Some(Err("The document is on local".to_owned())));
+        send("s-1", false, cx);
+        assert_eq!(answers.borrow().last().cloned(), Some(Ok(json!({ "project": LOCAL, "path": "plans/a.md", "session": "s-1" }))));
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), [format!("send s-1 {READ_A}")]);
+        assert_eq!(toasts(), 0, "ktrlr do reads the reply and gets no toast");
+        send("s-1", true, cx);
+        assert_eq!(toasts(), 1);
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { title, error: false, .. } if title == "Sent to build")));
     }
 
     #[gpui::test]

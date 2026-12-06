@@ -420,15 +420,16 @@ milliseconds: ask again before a `shot`.
 `shot` then shows it at 94% of the window); `ktrlr do overlay.close` closes it.
 
 A Drive row has a menu (right click, the "..." at its end, or More actions in the reader's top
-bar) with New folder here, Rename (F2), Move to (a folder list), Reveal, Copy path and Delete; More actions also has Copy as Markdown and Save as Markdown for a Markdown
+bar) with New folder here, Rename (F2), Move to (a folder list), Reveal, Copy path, Send to agent (a document) and Delete; More actions also has Copy as Markdown and Save as Markdown for a Markdown
 document (not commands: an agent reads the file with `ktrl drive file`). The commands do the same
 with no dialog, and each answers the daemon's reply, or `{ "error": ... }` with its text:
 `ktrlr do drive.mkdir '{"project":"local/drive/shared","path":"plans/new"}'`,
 `ktrlr do drive.rename '{"path":"plans/a.md","name":"b"}'` (the extension stays: `b.md`),
 `ktrlr do drive.move '{"path":"plans/a.md","to":"notes/a.md"}'` (`to` is the new path, name included),
 `ktrlr do drive.delete '{"path":"plans/b.md"}'` (permanent; a folder must be empty), then
-`drive.reveal` and `drive.copy_path`. `project` and `pane` default to the first Drive view on
-screen. With `KTRLR_CONTROL_AS_PERSON=1` and `"person": true`, a call without `name`, `to` or `path`
+`drive.reveal` and `drive.copy_path`, and `ktrlr do drive.send '{"path":"plans/a.md","session":"box/s-1a2b"}'`
+(types `Read <absolute path>` into that session's agent; a session on another machine than the document's fails). `project` and `pane` default to the first Drive view on
+screen. With `KTRLR_CONTROL_AS_PERSON=1` and `"person": true`, a call without `name`, `to`, `path` or `session`
 opens the dialog and a delete asks first; `shot` shows them. Read the result with
 `ktrl drive list <project>`.
 

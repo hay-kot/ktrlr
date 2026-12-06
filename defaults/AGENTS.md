@@ -986,7 +986,7 @@ The main ones:
   while a document is open. It offers New folder here (a folder or the
   project), Rename (F2, which the Drive view takes from `tab.rename` while it
   has the keyboard and a document is open), Move to (a folder list), Reveal in Finder (Show in folder
-  off macOS), Copy path and Delete (Delete folder), as they apply. For a Markdown
+  off macOS), Copy path, Send to agent (a document) and Delete (Delete folder), as they apply. For a Markdown
   document the top bar menu also has Copy as Markdown and Save as Markdown (the
   file's exact text, front matter kept; they are not commands, an agent uses
   `ktrl drive file`). An item that
@@ -1010,6 +1010,12 @@ The main ones:
   answers `{path}`, and fails with `On <machine>` for a project of another
   machine; `drive.copy_path {path?}` copies the absolute path (with
   `<machine>:` in front when it is not this computer) and answers `{text}`.
+  `drive.send {path?, session?}` types `Read <absolute path>` into that session's
+  agent (a session or chat id, `box/s-1a2b` on another machine; never forced) and
+  answers `{project, path, session}`. The path exists only on the document's own
+  machine, so a session on another machine fails with `The document is on
+  <machine>`, and an agent waiting on a prompt refuses. A person's call with no
+  `session` opens the Send to agent dialog; an agent's call without it fails.
   Without `path` they use the open document, else the project folder. The
   open document follows a rename or move in every pane, and is closed or
   cleared when it is deleted.

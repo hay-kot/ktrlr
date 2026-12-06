@@ -2026,6 +2026,21 @@ impl AppWindow {
                     None => done(Err("drive.move needs to: the new path, including the name".to_owned())),
                 }
             }
+            "drive.send" => {
+                let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.send needs path: no document is open".to_owned())) };
+                if view.read(cx).is_folder(&path) {
+                    return done(Err(format!("drive.send sends a document: {path} is a folder")));
+                }
+                match Self::owned(args, "session") {
+                    Some(session) => view.update(cx, |view, cx| view.send(project, path, session, done, toast, window, cx)),
+                    None if person && shows => {
+                        view.update(cx, |view, cx| view.open_send(path, window, cx));
+                        done(Ok(json!({ "asked": "session" })));
+                    }
+                    None if person => done(Err("the pane shows another project: leave project out to be asked for a session".to_owned())),
+                    None => done(Err("drive.send needs session: the agent to send to".to_owned())),
+                }
+            }
             "drive.delete" => {
                 let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.delete needs path: no document is open".to_owned())) };
                 if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
@@ -5893,7 +5908,7 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" => {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();
@@ -12028,6 +12043,20 @@ mod tests {
         view.read_with(cx, |this, cx| assert!(this.drive_views[&pane].0.read(cx).dialog_open()));
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+        command(cx, "drive.send", json!({ "pane": pane }), false);
+        assert_eq!(last(), Err("drive.send needs session: the agent to send to".to_owned()), "an agent cannot be asked for a session");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+        command(cx, "drive.send", json!({ "pane": pane, "session": "box/s-9" }), false);
+        assert_eq!(last(), Err("The document is on local".to_owned()), "the path is no use on another machine");
+        command(cx, "drive.send", json!({ "pane": pane, "session": "s-1" }), false);
+        assert_eq!(last(), Err("This machine's daemon is too old to give the path".to_owned()), "a session given: it is sent at once, with no dialog, and this window has no project list");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+        command(cx, "drive.send", json!({ "pane": pane }), true);
+        assert_eq!(last(), Ok(json!({ "asked": "session" })), "a person with no session gets the dialog");
+        view.read_with(cx, |this, cx| assert!(this.drive_views[&pane].0.read(cx).dialog_open()));
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+
         command(cx, "drive.rename", json!({ "pane": pane }), true);
 
         let drive = view.read_with(cx, |this, _| this.drive_views[&pane].0.clone());

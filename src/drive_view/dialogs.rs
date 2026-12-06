@@ -10,9 +10,9 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
 use crate::settings::{color as c, z};
-use super::actions::FolderChoice;
+use super::actions::{self, AgentChoice, FolderChoice};
 use crate::ui::form::{error_band, text_field};
-use crate::ui::{self, Button, ButtonKind, Dialog, Icon};
+use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Tone};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogEvent {
@@ -314,6 +314,211 @@ impl Render for MoveDialog {
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
                     Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                )
+                .on_dismiss(move |_, cx| {
+                    weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
+                }),
+        )
+    }
+}
+
+/// Send to agent: the running sessions and chats, where the document's path goes to the one picked. The answer
+/// is the session's id.
+pub struct SendToAgentDialog {
+    name: SharedString,
+    choices: Rc<Vec<AgentChoice>>,
+    /// Never a faded row.
+    highlighted: Option<usize>,
+    error: Option<SharedString>,
+    busy: bool,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DialogEvent> for SendToAgentDialog {}
+
+const AGENT_ROW_HEIGHT: f32 = 28.0;
+const AGENT_ROWS_SHOWN: f32 = 9.0;
+
+impl SendToAgentDialog {
+    pub fn new(name: &str, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let weak = cx.entity().downgrade();
+        let highlighted = choices.iter().position(|c| c.disabled.is_none());
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if k.modifiers.modified() {
+                return;
+            }
+            let handled = weak
+                .update(cx, |this, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        return false;
+                    }
+                    match k.key.as_str() {
+                        "enter" => this.submit(cx),
+                        "escape" => cx.emit(DialogEvent::Cancel),
+                        "up" => this.step(-1, cx),
+                        "down" => this.step(1, cx),
+                        _ => return false,
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        SendToAgentDialog { name: name.to_owned().into(), choices: Rc::new(choices), highlighted, error: None, busy: false, scroll: ScrollHandle::new(), focus, _subscriptions: vec![keys] }
+    }
+
+    /// The highlight moves over the rows that can be picked and stops at the ends.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let pickable: Vec<usize> = self.choices.iter().enumerate().filter(|(_, c)| c.disabled.is_none()).map(|(i, _)| i).collect();
+        let at = self.highlighted.and_then(|h| pickable.iter().position(|&i| i == h));
+        let next = match at {
+            Some(at) => at.saturating_add_signed(by).min(pickable.len().saturating_sub(1)),
+            None => 0,
+        };
+        if let Some(&row) = pickable.get(next) {
+            self.highlighted = Some(row);
+            self.scroll.scroll_to_item(self.child_index(row));
+            cx.notify();
+        }
+    }
+
+    /// The row's place among the list's children, which also holds a header before each group.
+    fn child_index(&self, row: usize) -> usize {
+        let headers = (0..=row).filter(|&i| i == 0 || self.choices[i].chat != self.choices[i - 1].chat).count();
+        row + headers
+    }
+
+    fn pick(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.choices.get(row).is_some_and(|c| c.disabled.is_none()) {
+            self.highlighted = Some(row);
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let Some(choice) = self.highlighted.and_then(|h| self.choices.get(h)) else { return };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.emit(DialogEvent::Submit(choice.id.clone()));
+        cx.notify();
+    }
+
+    /// The daemon refused: its text shows in the band and the dialog stays for another pick.
+    pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn choices_for_test(&self) -> &[AgentChoice] {
+        &self.choices
+    }
+
+    #[cfg(test)]
+    pub fn highlighted_id_for_test(&self) -> Option<&str> {
+        self.highlighted.and_then(|h| self.choices.get(h)).map(|c| c.id.as_str())
+    }
+}
+
+fn status_chip(status: &str) -> Div {
+    let (label, tone) = match status {
+        "blocked" => ("Blocked", Tone::Danger),
+        "working" => ("Working", Tone::Success),
+        "idle" => ("Idle", Tone::Neutral),
+        _ => ("Done", Tone::Neutral),
+    };
+    ui::chip(label, None, tone)
+}
+
+fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentChoice, highlighted: bool) -> Stateful<Div> {
+    let row = div()
+        .id(SharedString::from(format!("drive-send-row-{index}")))
+        .debug_selector(|| format!("drive-send-row-{}", choice.id))
+        .flex()
+        .items_center()
+        .w_full()
+        .gap(z(8.0))
+        .h(z(AGENT_ROW_HEIGHT))
+        .px(z(10.0))
+        .rounded(z(6.0))
+        .text_size(z(13.0))
+        .child(ui::icon(if choice.chat { Icon::Chat } else { Icon::Code }, 14.0, c(if choice.disabled.is_some() { "dim" } else { "muted" })))
+        .child(div().flex_1().min_w_0().truncate().child(choice.name.clone()))
+        .when_some(choice.machine.clone(), |d, machine| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(machine)))
+        .when_some(choice.status, |d, status| d.child(status_chip(status)));
+    if let Some(why) = choice.disabled.clone() {
+        return row.opacity(0.5).text_color(c("muted")).child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(why));
+    }
+    let dialog = dialog.clone();
+    let row = if highlighted { ui::quiet_selection(row) } else { row.text_color(c("foreground")).hover(|s| s.bg(c("row_step"))) };
+    row.cursor_pointer().on_click(move |event, _, cx| {
+        dialog.update(cx, |this, cx| {
+            this.pick(index, cx);
+            if event.click_count() >= 2 {
+                this.submit(cx);
+            }
+        });
+    })
+}
+
+fn group_header(label: &'static str) -> Div {
+    div().w_full().h(z(22.0)).px(z(10.0)).flex().items_center().text_size(z(11.0)).text_color(c("dim")).child(label)
+}
+
+impl Render for SendToAgentDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        let weak = cx.entity().downgrade();
+        let dialog = cx.entity();
+        let mut rows = Vec::new();
+        for (i, choice) in self.choices.iter().enumerate() {
+            if i == 0 || choice.chat != self.choices[i - 1].chat {
+                rows.push(group_header(if choice.chat { "Chats" } else { "Code" }).into_any_element());
+            }
+            rows.push(agent_row(&dialog, i, choice, self.highlighted == Some(i)).into_any_element());
+        }
+        let shown = (self.choices.len() as f32).min(AGENT_ROWS_SHOWN);
+        let list = if self.choices.is_empty() {
+            div().w_full().h(z(AGENT_ROW_HEIGHT)).px(z(10.0)).flex().items_center().text_size(z(13.0)).text_color(c("muted")).child(actions::NO_AGENTS).into_any_element()
+        } else {
+            div().id("drive-send-rows").flex().flex_col().w_full().max_h(z(AGENT_ROW_HEIGHT * shown + 44.0)).overflow_y_scroll().track_scroll(&self.scroll).children(rows).into_any_element()
+        };
+        let working = self.highlighted.and_then(|h| self.choices.get(h)).is_some_and(AgentChoice::working);
+        dialog_root(&self.focus).child(
+            Dialog::new("drive-send-dialog", "Send to agent", Icon::Chat)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(z(8.0))
+                        .child(div().text_size(z(11.5)).text_color(c("dim")).truncate().child(format!("Sends the path of {}", self.name)))
+                        .child(div().p(z(4.0)).rounded(z(8.0)).border_1().border_color(c("border")).child(list))
+                        // A fixed row, faded in and out, so the dialog never changes height.
+                        .child(div().h(z(16.0)).text_size(z(11.5)).text_color(c("dim")).opacity(if working { 1.0 } else { 0.0 }).child(actions::WORKING_NOTE)),
+                )
+                .error(self.error.clone().map(|e| error_band(e, None)))
+                .actions(
+                    Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
+                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();

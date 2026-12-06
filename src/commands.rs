@@ -69,6 +69,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("drive.delete", &[opt("pane"), opt("project"), opt("path"), opt("confirmed")], "Delete a document or an empty folder of a Drive project for good: there is no trash. path defaults to the open document. A folder that holds anything is refused, and so is the project folder itself. Answers { project, path, kind }. A person confirms first unless confirmed is true; an agent's call deletes at once. A pane that was opened for the document closes with it, and any other pane clears it."),
     cmd("drive.reveal", &[opt("pane"), opt("project"), opt("path")], "Show a Drive item in the system's file manager (selected in Finder on macOS, its folder elsewhere). path defaults to the open document, else the project folder. Answers { path } with the absolute path. Only the computer you sit at has the file: a project on another machine fails with \"On <machine>\"."),
     cmd("drive.copy_path", &[opt("pane"), opt("project"), opt("path")], "Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer."),
+    cmd("drive.send", &[opt("pane"), opt("project"), opt("path"), opt("session")], "Send an agent a line that points at a Drive document: \"Read <absolute path>\", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with \"The document is on <machine>\"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: \"session\" }; an agent's call without session fails."),
     cmd("runs.open", &[opt("id"), opt("session")], "Show the Runs page: every run the daemon has, newest first, with a status and a kind filter and the selected run's steps and log beside the list. id selects that run (the filters clear so it shows); session narrows the list to the runs of that session. Cancel and Retry in the page act on the selected run."),
     cmd("run.cancel", &[req("id")], "Cancel a run that has not ended: its process is stopped. A creating session whose run is cancelled becomes failed, and can be retried or deleted."),
     cmd("agent.notify", &[req("terminal"), req("mode")], "Set how one agent notifies you, by terminal address: default (its session's mode), always or mute. It wins over its session's mode."),
@@ -240,7 +241,7 @@ pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
 
 /// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's daemon call.
 pub fn replies_later(name: &str) -> bool {
-    matches!(name, "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete")
+    matches!(name, "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send")
 }
 
 /// The list as data, for `ktrlr commands` and mods.
