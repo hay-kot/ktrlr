@@ -40,7 +40,8 @@ use dialogs::{DialogEvent, MoveDialog, NameDialog, SendToAgentDialog};
 
 pub const VIEW: &str = "drive";
 
-const ROW_HEIGHT: f32 = 26.0;
+/// A tree row: the Code sidebar's (`session_row` in `window/session_tree.rs`, `rows.js` in sheet-side).
+const ROW_HEIGHT: f32 = 30.0;
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
