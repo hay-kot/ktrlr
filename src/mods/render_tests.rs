@@ -2167,7 +2167,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for page in 1..=4 {
+    for page in 1..=6 {
         let tree = describe(
             cx,
             &staged,
@@ -2178,7 +2178,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["A control plane for your coding agents", "Add your other machines", "Choose your panels", "Make it yours"][page - 1];
+        let expected = ["Which agents do you use?", "Add your other machines", "Choose your panels", "A control plane for your coding agents", "Bring your Hive setup", "Make it yours"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for query in ["settings", "no-such-command"] {

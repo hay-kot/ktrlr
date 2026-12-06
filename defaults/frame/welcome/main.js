@@ -2,11 +2,13 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "ktrlr";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, daemonCall, daemonMachines, knownAgents, updates } from "ktrlr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
-const PAGES = 4;
+const PAGES = 6;
+const PAGE_HIVE = 5;
+const LEVEL_LABELS = { ask: "Ask", auto: "Auto-edit", full: "Full access" };
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
 const DISCORD = "https://discord.gg/MbjyQj9fGa";
 const MIGRATE = "Run `ktrl hive inventory`, show me the groups it found in my Hive setup, and run `ktrl hive import --groups ...` with the ones I pick. Use --dry-run first and tell me what it would add.";
@@ -89,6 +91,11 @@ export default class Welcome extends View {
     this.machines = [];
     this.copied = null;
     this.appearance = null;
+    this.agentMachine = "local";
+    this.agentState = {};
+    this.catalog = null;
+    this.hiveFound = null;
+    this.started = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
     // It opens while the window is still starting, which takes the keyboard
@@ -101,6 +108,21 @@ export default class Welcome extends View {
       await this.loadMachines();
       cx.notify();
     });
+    // On a first launch the daemon is still starting: ask it nothing until it is
+    // connected, and stop watching once it has been asked.
+    const startWhenConnected = (cx) => {
+      if (this.started) return;
+      if (!this.daemonConnected()) return cx.notify();
+      this.started = true;
+      this.loadAgents("local", cx);
+      cx.spawn(async (cx) => {
+        const found = await daemonCall("hive.inventory", { machine: "local" });
+        this.hiveFound = Boolean(found.ok && found.result.found);
+        cx.notify();
+      });
+    };
+    startWhenConnected(cx);
+    cx.timer.every(500, startWhenConnected);
     // Machines added meanwhile (the Add a machine dialog) appear.
     cx.timer.every(3000, (cx) => {
       if (this.page !== 2) return;
@@ -118,6 +140,104 @@ export default class Welcome extends View {
     } catch {
       this.machines = [];
     }
+  }
+
+  // Agents (step 1) ----------------------------------------------------
+
+  daemonConnected() {
+    return updates().daemon?.state === "connected";
+  }
+
+  connectedMachines() {
+    return daemonMachines().filter((m) => m.link === "connected").map((m) => m.name);
+  }
+
+  // The agents the app knows from programs.json, each with the command a profile runs.
+  async agentCatalog() {
+    this.catalog ??= (await knownAgents()).map((p) => ({ key: p.key, name: p.name, icon: p.icon, tint: p.tint, command: p.run[0] }));
+    return this.catalog;
+  }
+
+  // The last answer stays (faded) while a new one loads, so rows never jump.
+  loadAgents(machine, cx) {
+    const state = (this.agentState[machine] ??= { rows: null, loading: true, token: 0, error: null });
+    const token = ++state.token;
+    state.loading = true;
+    state.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let rows = null;
+      let error = null;
+      try {
+        const catalog = await this.agentCatalog();
+        const answer = await daemonCall("agent.detect", { machine, commands: [...new Set(catalog.map((p) => p.command))] });
+        if (!answer.ok) throw new Error(answer.error?.message || "The check didn't run.");
+        const found = new Map(answer.result.agents.filter((a) => a.found).map((a) => [a.command, a]));
+        const old = new Map((state.rows ?? []).map((r) => [r.key, r]));
+        const anyProfile = catalog.some((p) => found.get(p.command)?.profile);
+        rows = catalog.filter((p) => found.has(p.command)).map((p) => {
+          const d = found.get(p.command);
+          const row = old.get(p.key) ?? { ...p, use: anyProfile ? Boolean(d.profile) : true, level: d.profile?.level ?? "ask", error: null };
+          return Object.assign(row, { path: d.found, levels: d.levels, profile: d.profile });
+        });
+        if (!rows.some((r) => r.key === state.default && r.use)) {
+          const used = rows.filter((r) => r.use);
+          state.default = (used.find((r) => r.profile?.default) ?? used.find((r) => r.key === "claude") ?? used[0])?.key ?? null;
+        }
+      } catch (e) {
+        error = String(e?.message ?? e).replace(/^`[^`]*`:\s*/, "");
+      }
+      if (state.token !== token) return;
+      if (rows) state.rows = rows;
+      state.error = error;
+      state.loading = false;
+      cx.notify();
+    });
+  }
+
+  pickAgentMachine(machine, cx) {
+    this.agentMachine = machine;
+    if (!this.agentState[machine]) this.loadAgents(machine, cx);
+    cx.notify();
+  }
+
+  // Writes one profile per checked agent, stopping at the first the daemon refuses.
+  async applyAgents(cx) {
+    const machine = this.agentMachine;
+    const state = this.agentState[machine];
+    const rows = (state?.rows ?? []).filter((r) => r.use);
+    if (!rows.length || state.applying) return !state?.applying;
+    state.applying = true;
+    rows.forEach((r) => (r.error = null));
+    cx.notify();
+    let ok = true;
+    for (const r of rows) {
+      const input = { machine, name: r.profile?.name ?? r.key, default: r.key === state.default };
+      if (!r.profile && r.command !== r.key) input.command = r.command;
+      if (r.levels.length) input.level = r.level;
+      const answer = await daemonCall("agent.set", input);
+      if (!answer.ok) {
+        r.error = answer.error?.message || "It didn't work.";
+        ok = false;
+        break;
+      }
+    }
+    state.applying = false;
+    cx.notify();
+    return ok;
+  }
+
+  next(cx) {
+    if (this.page !== 1) return this.go(this.page + 1, cx);
+    if (!this.daemonConnected() || this.agentState[this.agentMachine]?.applying) return;
+    cx.spawn(async (cx) => {
+      if (await this.applyAgents(cx)) this.go(2, cx);
+    });
+  }
+
+  go(page, cx) {
+    this.page = Math.max(1, Math.min(PAGES, page));
+    cx.notify();
   }
 
   done(outcome) {
@@ -336,8 +456,142 @@ export default class Welcome extends View {
       .child(this.feature(t, "layers", "Your other machines, in the same window", "Sessions on a server or a Mac mini keep going even while this laptop sleeps."))
       .child(div().h(1).bg(t.border))
       .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)));
+  }
+
+  pageHive(t) {
+    return v_flex()
+      .gap(18)
+      .child(this.title(t, "Bring your Hive setup", "If you used Hive before, your agents and session rules can come along."))
       .child(this.comingFromHive(t));
+  }
+
+  checkbox(t, id, on, enabled, onToggle) {
+    return div()
+      .id(id)
+      .flex_none()
+      .w(16)
+      .h(16)
+      .rounded(4)
+      .border_1()
+      .border_color(on ? t.accent : t.input)
+      .when(on, (el) => el.bg(t.accent))
+      .flex()
+      .items_center()
+      .justify_center()
+      .opacity(enabled ? 1 : 0.4)
+      .when(enabled, (el) => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => onToggle(cx)))
+      .when(on, (el) => el.child(svg(I("check")).size(11).text_color(t.accent_foreground)));
+  }
+
+  radio(t, id, on, enabled, onPick) {
+    return div()
+      .id(id)
+      .flex_none()
+      .w(16)
+      .h(16)
+      .rounded(8)
+      .border_1()
+      .border_color(on ? t.accent : t.input)
+      .flex()
+      .items_center()
+      .justify_center()
+      .opacity(enabled ? 1 : 0.4)
+      .tooltip(enabled ? "Default for new sessions" : "Pick this agent first")
+      .when(enabled, (el) => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => onPick(cx)))
+      .when(on, (el) => el.child(div().w(8).h(8).rounded(4).bg(t.accent)));
+  }
+
+  agentRow(t, machine, state, r) {
+    const levels = r.levels.length > 0;
+    const flags = r.levels.find((l) => l.level === r.level)?.flags ?? [];
+    const detail = r.error ?? (levels ? (flags.length ? flags.join(" ") : "No flags added: it asks before it edits or runs anything") : r.path);
+    const locked = state.applying;
+    const levelSegment = this.segment(t, r.levels.map((l) => [l.level, LEVEL_LABELS[l.level] ?? l.level]), r.level, (v, cx) => {
+      r.level = v;
+      r.error = null;
+      cx.notify();
+    }).when(!r.use || locked, (el) => el.opacity(0.4));
+    return h_flex()
+      .id(`w-agent-${r.key}`)
+      .gap(10)
+      .items_start()
+      .child(div().pt(2).child(this.radio(t, `w-agent-default-${r.key}`, state.default === r.key && r.use, r.use && !locked, (cx) => {
+        state.default = r.key;
+        cx.notify();
+      })))
+      .child(div().pt(2).child(this.checkbox(t, `w-agent-use-${r.key}`, r.use, !locked, (cx) => {
+        r.use = !r.use;
+        if (r.use && !state.default) state.default = r.key;
+        if (!r.use && state.default === r.key) state.default = state.rows.find((x) => x.use)?.key ?? null;
+        cx.notify();
+      })))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(3)
+          .child(div().h(20).text_size(13.5).font_semibold().text_color(t.foreground).opacity(r.use ? 1 : 0.6).child(r.name))
+          .child(div().min_h(17).text_size(12).line_height("17px").text_color(r.error ? t.blocked : t.dim).child(detail)),
+      )
+      .child(
+        div()
+          .flex_none()
+          .when(!levels, (el) => el.tooltip(`No permission levels for ${r.name}`))
+          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).opacity(0.4).text_size(12.5).text_color(t.muted).child("No levels")),
+      );
+  }
+
+  pageAgents(t) {
+    const machines = this.connectedMachines();
+    const machine = machines.includes(this.agentMachine) ? this.agentMachine : "local";
+    const state = this.agentState[machine];
+    const daemon = updates().daemon;
+    const waiting = !this.daemonConnected();
+    const loading = waiting || !state || state.loading || state.applying;
+    const rows = state?.rows;
+    return v_flex()
+      .gap(16)
+      .child(
+        h_flex()
+          .gap(12)
+          .items_start()
+          .child(div().flex_1().min_w(0).child(this.title(t, "Which agents do you use?", "Ktrlr starts these in your sessions. Pick the ones you use and how much each may do without asking.")))
+          .when(machines.length > 0, (el) =>
+            el.child(this.segment(t, [["local", "This computer"], ...machines.map((m) => [m, m])], machine, (v, cx) => this.pickAgentMachine(v, cx)).flex_none()),
+          ),
+      )
+      .child(
+        h_flex()
+          .gap(12)
+          .items_center()
+          .h(56)
+          .px(12)
+          .rounded(10)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.raised)
+          .opacity(this.hiveFound && !waiting ? 1 : 0.5)
+          .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(this.hiveFound === null || waiting ? "Looking for a Hive setup..." : this.hiveFound ? "Found a Hive setup -- import it first?" : "No Hive setup on this machine"))
+          .child(this.button(t, "w-hive-banner", "Import", false, (_e, cx) => this.hiveFound && this.go(PAGE_HIVE, cx)).opacity(this.hiveFound ? 1 : 0.4)),
+      )
+      .child(
+        v_flex()
+          .gap(14)
+          .opacity(loading ? 0.5 : 1)
+          .when(waiting, (el) =>
+            el.child(
+              h_flex().h(40).gap(8).items_center()
+                .when(daemon?.state !== "failed", (row) => row.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
+                .child(div().text_size(13).text_color(t.muted).child(daemon?.state === "failed" ? `The ktrl daemon did not start${daemon.error ? `: ${daemon.error}` : "."}` : "Waiting for the ktrl daemon...")),
+            ),
+          )
+          .when(!waiting && !rows, (el) => el.child(div().h(40).text_size(13).text_color(t.muted).child("Looking for agents...")))
+          .when(!waiting && Boolean(rows) && rows.length === 0, (el) => el.child(div().text_size(13).text_color(t.muted).child(`No supported agents found on ${machine === "local" ? "this computer" : machine}.`)))
+          .children(waiting ? [] : (rows ?? []).map((r) => this.agentRow(t, machine, state, r))),
+      )
+      .when(!waiting && Boolean(state?.error), (el) => el.child(div().text_size(12.5).line_height("17px").text_color(t.blocked).child(state.error)))
+      .child(div().text_size(12).text_color(t.dim).child("The filled circle is the default for new sessions. Only agents found on the machine show."));
   }
 
   machineRow(t, icon, name, note, ok) {
@@ -516,10 +770,6 @@ export default class Welcome extends View {
 
   render() {
     const t = theme();
-    const go = (page, cx) => {
-      this.page = Math.max(1, Math.min(PAGES, page));
-      cx.notify();
-    };
     const dots = h_flex()
       .gap(5)
       .children([...Array(PAGES)].map((_, i) => i + 1).map((p) => div().w(p === this.page ? 16 : 6).h(6).rounded(3).bg(p === this.page ? t.foreground : t.input)));
@@ -535,8 +785,8 @@ export default class Welcome extends View {
         if (m.control || m.alt || m.platform) return;
         if (k === "enter" || k === "right") {
           if (this.page === PAGES) return k === "enter" ? this.start() : undefined;
-          go(this.page + 1, cx);
-        } else if (k === "left") go(this.page - 1, cx);
+          this.next(cx);
+        } else if (k === "left") this.go(this.page - 1, cx);
         else return;
         cx.stop_propagation();
       })
@@ -588,7 +838,7 @@ export default class Welcome extends View {
               .overflow_y_scroll()
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageOne, this.pageTwo, this.pageThree, this.pageFour][this.page - 1].call(this, t))),
+              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageTwo, this.pageThree, this.pageOne, this.pageHive, this.pageFour][this.page - 1].call(this, t))),
           )
           .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
       )
@@ -604,10 +854,10 @@ export default class Welcome extends View {
           .border_color(t.border)
           .child(div().pl(6).child(dots))
           .child(div().flex_1())
-          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => go(this.page - 1, cx))))
+          .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => this.go(this.page - 1, cx))))
           .child(
             this.page < PAGES
-              ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
+              ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => this.next(cx), "arrow-right").opacity(this.page === 1 && !this.daemonConnected() ? 0.4 : 1)
               : this.button(t, "w-start", spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
           ),
       );
