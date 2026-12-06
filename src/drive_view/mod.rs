@@ -27,7 +27,8 @@ use serde_json::Value;
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
-use data::{Document, Entry, Kind, Projects};
+use crate::daemon::Move;
+use data::{Document, Entry, Kind, Projects, ReadError};
 
 pub const VIEW: &str = "drive";
 
@@ -43,6 +44,9 @@ const RECENT: usize = 8;
 #[derive(Clone, Debug, PartialEq)]
 pub enum DriveEvent {
     Opened { project: String, path: Option<String>, title: Option<String> },
+    /// The open document no longer exists: it was deleted, or renamed by something that left no move to follow.
+    /// The view has cleared it. The window closes a pane that was made for the document.
+    Gone { project: String, path: String },
     /// The page took the keyboard (a click in it). AppKit delivers that click to the web view, so
     /// the pane's own mouse listener never sees it.
     Focused,
@@ -73,6 +77,8 @@ pub struct DriveView {
     picker: Entity<Select>,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
+    /// How far into the daemon's log of moves this view has read, so each move reaches it once.
+    moves_cursor: u64,
     /// `daemon::connects()` when this view last read everything: a reconnect reads it all again.
     connects: u64,
     /// The reader pane's width on the last frame, which centers the text column.
@@ -158,6 +164,7 @@ impl DriveView {
             code: None,
             picker,
             seen: (0, 0),
+            moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
             pane_width: Rc::new(Cell::new(px(0.0))),
             column_width: mermaid::card::ColumnWidth::default(),
@@ -275,11 +282,19 @@ impl DriveView {
         }
         self.path = Some(path.clone());
         let (asked_project, asked_path) = (project.clone(), path.clone());
-        self.load(window, cx, move |b| b.read(&project, &path), move |this, result, window, cx| {
+        self.load(window, cx, move |b| {
+            // The list runs in the same job, so a document counts as gone only when a read said "not found" and a
+            // list that loaded does not have it: an offline machine fails both and is not read as a delete.
+            match b.read(&project, &path) {
+                Err(ReadError::NotFound(_)) if matches!(b.list(&project), Ok(entries) if entries.iter().all(|e| e.path != path)) => Err(None),
+                other => other.map_err(Some),
+            }
+        }, move |this, result, window, cx| {
             if this.project.as_deref() != Some(&asked_project) || this.path.as_deref() != Some(&asked_path) {
                 return;
             }
             match result {
+                Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
                 Ok(doc) if doc.kind == Kind::Html => {
                     this.show_html(&doc, window, cx);
                     this.document = Some(Load::Ready(doc));
@@ -302,11 +317,43 @@ impl DriveView {
                     this.ask_for_diagrams(&doc.body, cx);
                     this.document = Some(Load::Ready(doc));
                 }
-                Err(e) => this.document = Some(Load::Failed(e)),
+                Err(Some(e)) => this.document = Some(Load::Failed(e.message().to_owned())),
             }
             cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
             cx.notify();
         });
+        cx.notify();
+    }
+
+    fn document_gone(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = None;
+        self.document = None;
+        self.markdown = None;
+        self.code = None;
+        self.web = None;
+        self.load_entries(window, cx);
+        cx.emit(DriveEvent::Gone { project: project.clone(), path });
+        cx.emit(DriveEvent::Opened { project, path: None, title: None });
+        cx.notify();
+    }
+
+    /// Follows documents and folders that moved: the open document, and the folders the tree has folded, keep
+    /// pointing at the same things under their new paths. A folder that moved takes what is under it along.
+    pub fn follow(&mut self, moves: &[Move], window: &mut Window, cx: &mut Context<Self>) {
+        let mut followed = false;
+        for mv in moves {
+            if let Some(open) = self.path.as_mut()
+                && let Some(to) = rewritten(open, mv)
+            {
+                *open = to;
+                followed = true;
+            }
+            self.folded = self.folded.drain().map(|dir| rewritten(&dir, mv).unwrap_or(dir)).collect();
+        }
+        if followed && let Some(path) = self.path.clone() {
+            self.load_entries(window, cx);
+            self.read(path, window, cx);
+        }
         cx.notify();
     }
 
@@ -479,6 +526,12 @@ impl DriveView {
 
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (cursor, moves) = crate::daemon::drive_moves_since(self.moves_cursor);
+        self.moves_cursor = cursor;
+        let mine: Vec<Move> = moves.into_iter().filter(|(project, _)| self.project.as_ref() == Some(project)).map(|(_, mv)| mv).collect();
+        if !mine.is_empty() {
+            self.follow(&mine, window, cx);
+        }
         // A call made while the daemon restarted was lost or failed, and no `drive.changed` repeats it.
         if crate::daemon::connects() != self.connects {
             self.reload(window, cx);
@@ -766,6 +819,15 @@ fn starts_with_heading(body: &str, title: &str) -> bool {
     body.lines().find(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("# ")).is_some_and(|h| h.trim() == title.trim())
 }
 
+/// `path` under `mv`: the move's `to` when `path` is the moved item, and `to` plus the rest when it is inside it.
+fn rewritten(path: &str, mv: &Move) -> Option<String> {
+    if path == mv.from {
+        return Some(mv.to.clone());
+    }
+    let rest = path.strip_prefix(mv.from.as_str())?;
+    rest.starts_with('/').then(|| format!("{}{rest}", mv.to))
+}
+
 /// What the tree says before a project shows: an empty Drive says so instead of loading forever.
 fn no_project(projects: &Load<Projects>) -> &'static str {
     match projects {
@@ -851,7 +913,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::data::{Document, FileBytes, FileError, Project};
+    use super::data::{Document, FileBytes, FileError, Moved, Project, ReadError, WriteError};
     use super::web::testing;
     use super::web::{WebEvents, WebSurface};
     use super::{Arc, Backend, DriveView, Entry, Kind, Projects};
@@ -864,7 +926,7 @@ mod tests {
 
     impl Backend for Fake {
         fn projects(&self) -> Result<Projects, String> {
-            let project = |id: &str, machine: &str| Project { id: id.into(), machine: machine.into(), name: id.rsplit("/drive/").next().unwrap().into(), documents: 2 };
+            let project = |id: &str, machine: &str| Project { id: id.into(), machine: machine.into(), name: id.rsplit("/drive/").next().unwrap().into(), documents: 2, root: None };
             Ok(Projects { projects: vec![project("box/drive/shared", "box"), project("local/drive/hay-kot/ktrlr", "local")], unreachable: vec![] })
         }
 
@@ -875,7 +937,7 @@ mod tests {
             Ok(self.entries.lock().unwrap().clone())
         }
 
-        fn read(&self, project: &str, path: &str) -> Result<Document, String> {
+        fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
             let kind = if path.ends_with(".md") {
                 Kind::Markdown
             } else if path.ends_with(".html") {
@@ -888,6 +950,18 @@ mod tests {
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
             Err(FileError::NotFound(path.into()))
+        }
+
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!("no test writes through Fake")
+        }
+
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!("no test writes through Fake")
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!("no test writes through Fake")
         }
     }
 
@@ -963,7 +1037,7 @@ mod tests {
 
     impl Backend for Flaky {
         fn projects(&self) -> Result<Projects, String> {
-            Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1 }], unreachable: vec![] })
+            Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
         }
 
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
@@ -973,15 +1047,27 @@ mod tests {
             Ok(self.entries.lock().unwrap().clone())
         }
 
-        fn read(&self, project: &str, path: &str) -> Result<Document, String> {
+        fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("the daemon is starting".into());
+                return Err(ReadError::Other("the daemon is starting".into()));
             }
             Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Plan".into()), front_matter: None, body: "# Plan\n".into(), modified: "2026-12-05T12:00:00Z".into() })
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
             Err(FileError::NotFound(path.into()))
+        }
+
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!("no test writes through Flaky")
+        }
+
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!("no test writes through Flaky")
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!("no test writes through Flaky")
         }
     }
 
@@ -1435,5 +1521,162 @@ mod tests {
         let Some(super::DriveEvent::ShowDiagram { index, source }) = events.last() else { panic!("no ShowDiagram in {events:?}") };
         let wanted = super::fences::mermaid_fences(DIAGRAMS);
         assert_eq!(*source, wanted[*index].source, "the index and the text are the same fence's");
+    }
+
+    /// A project whose document can be made to vanish, and whose reads and lists can be made to fail.
+    struct Shelf {
+        entries: Mutex<Vec<Entry>>,
+        read_error: Mutex<Option<ReadError>>,
+        list_fails: std::sync::atomic::AtomicBool,
+    }
+
+    impl Backend for Shelf {
+        fn projects(&self) -> Result<Projects, String> {
+            Ok(Projects { projects: vec![Project { id: LOCAL.into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
+        }
+
+        fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+            if self.list_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("box is offline".into());
+            }
+            Ok(self.entries.lock().unwrap().clone())
+        }
+
+        fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+            if let Some(e) = self.read_error.lock().unwrap().clone() {
+                return Err(e);
+            }
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: "# Plan\n".into(), modified: String::new() })
+        }
+
+        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+            Err(FileError::NotFound(path.into()))
+        }
+
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!("no test writes through Shelf")
+        }
+
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!("no test writes through Shelf")
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!("no test writes through Shelf")
+        }
+    }
+
+    const LOCAL: &str = "local/drive/hay-kot/ktrlr";
+
+    type Events = Rc<std::cell::RefCell<Vec<super::DriveEvent>>>;
+
+    /// A view on `path` of a `Shelf` that lists `entries`, and what it emitted since.
+    fn shelved<'a>(cx: &'a mut gpui::TestAppContext, path: &str, entries: &[&str]) -> (Arc<Shelf>, gpui::Entity<DriveView>, Events, &'a mut gpui::VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let shelf = Arc::new(Shelf { entries: Mutex::new(entries.iter().map(|p| entry(p, Kind::Markdown)).collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false) });
+        let backend: Arc<dyn Backend> = shelf.clone();
+        let props = json!({ "project": LOCAL, "path": path });
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        let events: Events = Rc::default();
+        let log = events.clone();
+        cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::DriveEvent, _| log.borrow_mut().push(event.clone())).detach());
+        (shelf, view, events, cx)
+    }
+
+    fn opened_path(events: &Events) -> Option<Option<String>> {
+        events.borrow().iter().rev().find_map(|e| match e {
+            super::DriveEvent::Opened { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+    }
+
+    fn the_move(from: &str, to: &str) -> crate::daemon::Move {
+        crate::daemon::Move { from: from.into(), to: to.into() }
+    }
+
+    #[gpui::test]
+    fn a_move_of_the_open_document_or_of_a_folder_above_it_rewrites_the_path_and_the_pane(cx: &mut gpui::TestAppContext) {
+        let (_, view, events, cx) = shelved(cx, "plans/old/a.md", &["plans/old/a.md"]);
+        view.update(cx, |v, _| v.folded = ["plans/old".to_owned(), "plans/older".to_owned(), "plans".to_owned()].into());
+
+        view.update_in(cx, |v, window, cx| v.follow(&[the_move("plans/old", "plans/new")], window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.path.as_deref(), Some("plans/new/a.md"), "a parent folder moved");
+            let mut folded: Vec<_> = v.folded.iter().cloned().collect();
+            folded.sort();
+            assert_eq!(folded, ["plans", "plans/new", "plans/older"], "a folded folder follows, and a sibling that only shares the name's start does not");
+            assert!(matches!(v.document, Some(super::Load::Ready(ref d)) if d.path == "plans/new/a.md"), "it is read again under the new path");
+        });
+        assert_eq!(opened_path(&events), Some(Some("plans/new/a.md".to_owned())), "the pane's props and tab follow through Opened");
+
+        view.update_in(cx, |v, window, cx| v.follow(&[the_move("plans/new/a.md", "plans/new/b.md")], window, cx));
+        cx.run_until_parked();
+        assert_eq!(opened_path(&events), Some(Some("plans/new/b.md".to_owned())), "the document itself moved");
+
+        events.borrow_mut().clear();
+        view.update_in(cx, |v, window, cx| v.follow(&[the_move("plans/new/b.mdx", "x"), the_move("other", "x")], window, cx));
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty(), "a move that is not the document's neither reads nor announces");
+    }
+
+    #[gpui::test]
+    fn a_drive_changed_with_moves_reaches_the_view_through_the_daemon_log(cx: &mut gpui::TestAppContext) {
+        let (_, view, events, cx) = shelved(cx, "log-test/old/a.md", &["log-test/old/a.md"]);
+        crate::daemon::count_drive_moves_for_test("local/drive/someone/else", &[("log-test", "elsewhere")]);
+        crate::daemon::count_drive_moves_for_test(LOCAL, &[("log-test/old", "log-test/new")]);
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.path.as_deref(), Some("log-test/new/a.md"), "only this project's move applies"));
+        assert_eq!(opened_path(&events), Some(Some("log-test/new/a.md".to_owned())));
+
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.path.as_deref(), Some("log-test/new/a.md"), "a move is applied once"));
+    }
+
+    fn gone(events: &Events) -> Vec<(String, String)> {
+        events.borrow().iter().filter_map(|e| match e {
+            super::DriveEvent::Gone { project, path } => Some((project.clone(), path.clone())),
+            _ => None,
+        }).collect()
+    }
+
+    #[gpui::test]
+    fn a_document_that_reads_not_found_and_is_not_listed_is_gone(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md", "plans/b.md"]);
+        shelf.entries.lock().unwrap().retain(|e| e.path != "plans/a.md");
+        *shelf.read_error.lock().unwrap() = Some(ReadError::NotFound("no plans/a.md".into()));
+        crate::daemon::count_drive_change_for_test(Some(LOCAL));
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        assert_eq!(gone(&events), [(LOCAL.to_owned(), "plans/a.md".to_owned())], "an outside delete has no move and still closes the document");
+        assert_eq!(opened_path(&events), Some(None), "the pane drops its path");
+        view.update(cx, |v, _| assert!(v.path.is_none() && v.document.is_none() && v.markdown.is_none(), "the reader is cleared"));
+    }
+
+    #[gpui::test]
+    fn a_machine_that_cannot_answer_is_never_read_as_a_delete(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        shelf.list_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        *shelf.read_error.lock().unwrap() = Some(ReadError::NotFound("box is offline".into()));
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        cx.run_until_parked();
+        assert!(gone(&events).is_empty(), "read and list both failed");
+        view.update(cx, |v, _| assert!(matches!(v.document, Some(super::Load::Failed(_))) && v.path.as_deref() == Some("plans/a.md")));
+
+        shelf.list_fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        *shelf.read_error.lock().unwrap() = Some(ReadError::Other("box is offline".into()));
+        shelf.entries.lock().unwrap().clear();
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        cx.run_until_parked();
+        assert!(gone(&events).is_empty(), "a read that failed for another reason is not a missing document");
+
+        *shelf.read_error.lock().unwrap() = Some(ReadError::NotFound("no plans/a.md".into()));
+        shelf.entries.lock().unwrap().push(entry("plans/a.md", Kind::Markdown));
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        cx.run_until_parked();
+        assert!(gone(&events).is_empty(), "a list that still has the path says the document is there");
     }
 }

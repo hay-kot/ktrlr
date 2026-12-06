@@ -13,6 +13,9 @@ pub struct Project {
     pub machine: String,
     pub name: String,
     pub documents: u64,
+    /// The project folder's absolute path on its own machine, as that machine's OS writes it. An older
+    /// daemon sends none.
+    pub root: Option<String>,
 }
 
 impl Project {
@@ -22,6 +25,7 @@ impl Project {
             machine: v["machine"].as_str().filter(|s| !s.is_empty())?.to_owned(),
             name: v["name"].as_str().unwrap_or_default().to_owned(),
             documents: v["documents"].as_u64().unwrap_or_default(),
+            root: v["root"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
         })
     }
 }
@@ -127,17 +131,59 @@ pub enum FileError {
     Unavailable(String),
 }
 
+/// Why `drive.read` gave no document. A document that is gone is told from a machine that is offline.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReadError {
+    NotFound(String),
+    Other(String),
+}
+
+impl ReadError {
+    pub fn message(&self) -> &str {
+        match self {
+            ReadError::NotFound(m) | ReadError::Other(m) => m,
+        }
+    }
+}
+
+/// Why a write op was refused. `message` is the op's own text, which a dialog shows as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WriteError {
+    pub kind: ktrlr_proto::ErrorKind,
+    pub message: String,
+}
+
+/// What `drive.move` answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    pub from: String,
+    /// The final path: a document's extension may have been added.
+    pub to: String,
+    pub kind: Kind,
+    /// False for a move onto the item's own path, which writes nothing and sends no event.
+    pub moved: bool,
+}
+
 pub trait Backend: Send + Sync + 'static {
     fn projects(&self) -> Result<Projects, String>;
     fn list(&self, project: &str) -> Result<Vec<Entry>, String>;
-    fn read(&self, project: &str, path: &str) -> Result<Document, String>;
+    fn read(&self, project: &str, path: &str) -> Result<Document, ReadError>;
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError>;
+    /// Makes the folder and every missing one above it; answers each folder made.
+    fn mkdir(&self, project: &str, path: &str) -> Result<Vec<String>, WriteError>;
+    /// `rename` limits `to` to the item's own folder and one plain name.
+    fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError>;
+    fn delete(&self, project: &str, path: &str) -> Result<(), WriteError>;
 }
 
 pub struct DaemonBackend;
 
 fn call(method: &str, params: Value) -> Result<Value, String> {
     crate::daemon::call(method, params).map_err(|e| e.message)
+}
+
+fn write(method: &str, params: Value) -> Result<Value, WriteError> {
+    crate::daemon::call(method, params).map_err(|e| WriteError { kind: e.data.kind, message: e.message })
 }
 
 impl Backend for DaemonBackend {
@@ -158,8 +204,31 @@ impl Backend for DaemonBackend {
         Ok(reply["entries"].as_array().into_iter().flatten().filter_map(Entry::from_json).collect())
     }
 
-    fn read(&self, project: &str, path: &str) -> Result<Document, String> {
-        call("drive.read", json!({ "project": project, "path": path })).map(|v| Document::from_json(&v))
+    fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+        use ktrlr_proto::ErrorKind;
+        crate::daemon::call("drive.read", json!({ "project": project, "path": path })).map(|v| Document::from_json(&v)).map_err(|e| match e.data.kind {
+            ErrorKind::NotFound => ReadError::NotFound(e.message),
+            _ => ReadError::Other(e.message),
+        })
+    }
+
+    fn mkdir(&self, project: &str, path: &str) -> Result<Vec<String>, WriteError> {
+        let reply = write("drive.mkdir", json!({ "project": project, "path": path }))?;
+        Ok(reply["created"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect())
+    }
+
+    fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError> {
+        let mut params = json!({ "project": project, "path": path, "to": to });
+        if rename {
+            params["rename"] = json!(true);
+        }
+        let reply = write("drive.move", params)?;
+        let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
+        Ok(Moved { from: text("from"), to: text("to"), kind: Kind::parse(reply["kind"].as_str().unwrap_or_default()), moved: reply["moved"].as_bool().unwrap_or(true) })
+    }
+
+    fn delete(&self, project: &str, path: &str) -> Result<(), WriteError> {
+        write("drive.delete", json!({ "project": project, "path": path })).map(drop)
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -185,6 +254,10 @@ impl FileBytes {
 /// For window tests, which have no daemon.
 pub struct NoDaemon;
 
+fn no_daemon() -> WriteError {
+    WriteError { kind: ktrlr_proto::ErrorKind::Unavailable, message: "no daemon".to_owned() }
+}
+
 impl Backend for NoDaemon {
     fn projects(&self) -> Result<Projects, String> {
         Ok(Projects::default())
@@ -194,12 +267,24 @@ impl Backend for NoDaemon {
         Ok(Vec::new())
     }
 
-    fn read(&self, project: &str, path: &str) -> Result<Document, String> {
-        Err(format!("no {path} in {project}"))
+    fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+        Err(ReadError::Other(format!("no daemon to read {path} in {project}")))
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
         Err(FileError::NotFound(format!("no {path} in {project}")))
+    }
+
+    fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+        Err(no_daemon())
+    }
+
+    fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+        Err(no_daemon())
+    }
+
+    fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+        Err(no_daemon())
     }
 }
 
@@ -284,8 +369,9 @@ mod tests {
 
     #[test]
     fn replies_parse_into_records_with_their_machine() {
-        let p = Project::from_json(&json!({"id": "box/drive/shared", "machine": "box", "name": "shared", "documents": 3})).unwrap();
-        assert_eq!(p, Project { id: "box/drive/shared".into(), machine: "box".into(), name: "shared".into(), documents: 3 });
+        let p = Project::from_json(&json!({"id": "box/drive/shared", "machine": "box", "name": "shared", "documents": 3, "root": "/srv/drive/shared"})).unwrap();
+        assert_eq!(p, Project { id: "box/drive/shared".into(), machine: "box".into(), name: "shared".into(), documents: 3, root: Some("/srv/drive/shared".into()) });
+        assert_eq!(Project::from_json(&json!({"id": "box/drive/old", "machine": "box"})).unwrap().root, None, "an older machine sends no root");
         assert_eq!(Project::from_json(&json!({"id": "shared", "name": "shared"})), None, "a project without its machine is not guessed as local");
         let d = Document::from_json(&json!({"project": "local/drive/shared", "path": "a.md", "kind": "markdown", "title": "A", "front_matter": null, "body": "# A"}));
         assert_eq!((d.kind, d.front_matter, d.body.as_str()), (Kind::Markdown, None, "# A"));

@@ -10,7 +10,7 @@
 //! The daemon outlives the app. Quitting never stops it: `ktrl`, MCP servers
 //! and other clients share it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
@@ -597,6 +597,10 @@ struct Shared {
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
     /// project list: a Drive view reads again when the count it last saw moves.
     drive_changes: HashMap<Option<String>, u64>,
+    /// The moves `drive.changed` events carried, newest last, each with its number and its project's id.
+    drive_moves: VecDeque<(u64, String, Move)>,
+    /// The number of the newest entry of `drive_moves`; it keeps counting when old entries drop.
+    drive_move_count: u64,
     /// `drive.show` events until `take_drive_shows` hands them out.
     drive_shows: Vec<DriveShow>,
     /// Notification rows the daemon appended, oldest first, until `take_notifications` hands them out.
@@ -612,7 +616,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -641,6 +645,23 @@ impl Shared {
         }
     }
 
+    fn note_drive_moves(&mut self, data: &Value) {
+        let Some(project) = data["project"].as_str() else { return };
+        for entry in data["moves"].as_array().into_iter().flatten() {
+            let (Some(from), Some(to)) = (entry["from"].as_str(), entry["to"].as_str()) else { continue };
+            self.drive_move_count += 1;
+            self.drive_moves.push_back((self.drive_move_count, project.to_owned(), Move { from: from.to_owned(), to: to.to_owned() }));
+            if self.drive_moves.len() > DRIVE_MOVES_KEPT {
+                self.drive_moves.pop_front();
+            }
+        }
+    }
+
+    fn moves_since(&self, cursor: u64) -> (u64, Vec<(String, Move)>) {
+        let moves = self.drive_moves.iter().filter(|(n, ..)| *n > cursor).map(|(_, project, m)| (project.clone(), m.clone())).collect();
+        (self.drive_move_count, moves)
+    }
+
     /// Applies one event to its machine's records. Answers true when a machine's link left `connected`.
     fn apply_event(&mut self, event: Event) -> bool {
         let Event { seq, machine, kind, mut data } = event;
@@ -659,6 +680,7 @@ impl Shared {
             self.terminal_tags.apply(&machine, seq, &data);
         } else if kind == "drive.changed" {
             *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
+            self.note_drive_moves(&data);
         } else if kind == "drive.show" {
             if let (Some(session), Some(project), Some(path)) = (data["session"].as_str(), data["project"].as_str(), data["path"].as_str()) {
                 let title = data["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
@@ -873,6 +895,35 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
 pub fn drive_changes(project: Option<&str>) -> u64 {
     shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
+}
+
+/// A document or folder a `drive.changed` event says moved, as project-relative paths.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    pub from: String,
+    pub to: String,
+}
+
+/// How many moves the log keeps. A view reads it on each change, so only a view that sleeps through this
+/// many moves misses one, and it then reads its document again and finds it gone.
+const DRIVE_MOVES_KEPT: usize = 64;
+
+/// The cursor a new Drive view starts from: it never replays moves from before it existed.
+pub fn drive_moves_now() -> u64 {
+    shared().drive_move_count
+}
+
+/// The moves (with their project's id) after `cursor`, oldest first, and the cursor to ask from next time.
+/// Each view keeps its own cursor, so every pane and window sees each move once.
+pub fn drive_moves_since(cursor: u64) -> (u64, Vec<(String, Move)>) {
+    shared().moves_since(cursor)
+}
+
+/// Counts a `drive.changed` with moves, like `apply_event`, without waking the watchers.
+#[cfg(test)]
+pub fn count_drive_moves_for_test(project: &str, moves: &[(&str, &str)]) {
+    let moves: Vec<Value> = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
+    shared().note_drive_moves(&json!({ "project": project, "moves": moves }));
 }
 
 /// Counts a `drive.changed` without waking the watchers, which belong to views in other tests on other threads.
@@ -1382,6 +1433,31 @@ mod tests {
             DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
             DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
         ]);
+    }
+
+    #[test]
+    fn the_drive_move_log_hands_each_reader_a_move_once_and_keeps_the_last_64() {
+        let mut shared = Shared::new();
+        let moved = |seq, project: &str, from: &str, to: &str| Event { seq, machine: "box".into(), kind: "drive.changed".into(), data: json!({ "project": project, "paths": [from, to], "moves": [{ "from": from, "to": to }] }) };
+        let since = |shared: &Shared, cursor: u64| shared.moves_since(cursor);
+        shared.apply_event(Event { seq: 1, machine: "box".into(), kind: "drive.changed".into(), data: json!({ "project": "box/drive/p", "paths": ["a.md"] }) });
+        assert_eq!(since(&shared, 0), (0, vec![]), "a change with no moves logs nothing");
+
+        shared.apply_event(moved(2, "box/drive/p", "a.md", "b.md"));
+        shared.apply_event(moved(3, "box/drive/q", "x", "y"));
+        let (cursor, first) = since(&shared, 0);
+        assert_eq!((cursor, first.len()), (2, 2));
+        assert_eq!(first[0], ("box/drive/p".to_owned(), Move { from: "a.md".into(), to: "b.md".into() }));
+        assert_eq!(since(&shared, cursor), (2, vec![]), "a reader that is up to date sees nothing");
+        shared.apply_event(moved(4, "box/drive/p", "b.md", "c.md"));
+        assert_eq!(since(&shared, cursor).1.len(), 1, "a reader sees only what came after its cursor");
+
+        for n in 0..100 {
+            shared.apply_event(moved(10 + n, "box/drive/p", &format!("f{n}"), &format!("g{n}")));
+        }
+        assert_eq!(shared.drive_moves.len(), 64);
+        let (cursor, all) = since(&shared, 0);
+        assert_eq!((cursor, all.len(), all[0].1.from.as_str()), (103, 64, "f36"), "the oldest entries drop and the count keeps going");
     }
 
     #[test]

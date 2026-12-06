@@ -144,7 +144,7 @@ fn decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive_view::data::{Document, Entry, FileBytes, Projects};
+    use crate::drive_view::data::{Document, Entry, FileBytes, Moved, Projects, ReadError, WriteError};
 
     struct Files(Result<FileBytes, FileError>);
 
@@ -155,11 +155,20 @@ mod tests {
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
             Ok(Vec::new())
         }
-        fn read(&self, _: &str, _: &str) -> Result<Document, String> {
-            Err("not used".into())
+        fn read(&self, _: &str, _: &str) -> Result<Document, ReadError> {
+            Err(ReadError::Other("not used".into()))
         }
         fn file(&self, _: &str, _: &str) -> Result<FileBytes, FileError> {
             self.0.clone()
+        }
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!("the page server never writes")
+        }
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!("the page server never writes")
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!("the page server never writes")
         }
     }
 

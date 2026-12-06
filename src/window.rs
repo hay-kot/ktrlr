@@ -1851,6 +1851,7 @@ impl AppWindow {
                 let Some(pane) = this.drive_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
                 match event {
                     crate::drive_view::DriveEvent::Opened { project, path, title } => this.drive_pane_opened(&pane, project, path.as_deref(), title.as_deref(), window, cx),
+                    crate::drive_view::DriveEvent::Gone { .. } => this.drive_document_gone(&pane, window, cx),
                     crate::drive_view::DriveEvent::Focused => this.take_pane_focus(&pane, cx),
                     crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(&pane, view, *index, Some(source.clone()), window, cx),
                 }
@@ -1961,9 +1962,12 @@ impl AppWindow {
     fn drive_pane_opened(&mut self, pane: &str, project: &str, path: Option<&str>, title: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
         let Some(tab) = self.model.tab_mut(&tab) else { return };
-        let want = json!({ "project": project, "path": path });
         let Some(props) = tab.root.find_mut(pane).and_then(Node::view_props_mut) else { return };
         let name = title.unwrap_or("Drive");
+        // Props the view does not own, like `document`, stay: only the project and path follow the view.
+        let mut want = if props.is_object() { props.clone() } else { json!({}) };
+        want["project"] = json!(project);
+        want["path"] = json!(path);
         if *props == want && tab.name == name {
             return;
         }
@@ -1972,6 +1976,15 @@ impl AppWindow {
         self.flush_documents(false, window, cx);
         self.publish_model(cx);
         cx.notify();
+    }
+
+    /// A Drive pane's document no longer exists. A pane that `drive.show` made for the document closes with it; a
+    /// pane the person browses in stays on its tree, which the view has already cleared.
+    fn drive_document_gone(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let made_for_document = self.model.tab_of(pane).and_then(|t| t.root.find(pane)).and_then(Node::content).is_some_and(|c| matches!(c, Content::View { props, .. } if props["document"] == true));
+        if made_for_document {
+            self.run("pane.close", json!({ "pane": pane }), window, cx);
+        }
     }
 
     /// A workspace pane made or renamed its workspace: the pane now names it, so a restart reopens the editor on it, and its tab carries its name.
@@ -2154,7 +2167,7 @@ impl AppWindow {
             let tab = match open.map(|t| t.id.clone()) {
                 Some(tab) => tab,
                 None => {
-                    let props = json!({ "project": show.project, "path": show.path });
+                    let props = json!({ "project": show.project, "path": show.path, "document": true });
                     match self.new_view_tab(Some(show.session.clone()), show.title.as_deref().unwrap_or("Drive"), crate::drive_view::VIEW, props, false) {
                         Ok(added) => match added["tab"].as_str() {
                             Some(tab) => tab.to_owned(),
@@ -11651,6 +11664,52 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let moved = cx.update(|window, cx| !page.is_focused(window) && window.focused(cx).is_some());
         assert!(moved, "a page that leaves the screen hands the keyboard on instead of keeping it");
+    }
+
+    #[test]
+    fn a_gone_document_closes_the_tab_made_for_it_and_only_clears_a_browsing_pane() {
+        in_own_process("drive_gone_panes");
+    }
+
+    #[gpui::test]
+    fn drive_gone_panes(cx: &mut gpui::TestAppContext) {
+        use crate::drive_view::DriveEvent;
+        use serde_json::json;
+        if !running_alone("drive_gone_panes") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let project = "local/drive/a/app";
+        let (document, browsing) = view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            let document = this.new_view_tab(Some("s-1".into()), "Doc", crate::drive_view::VIEW, json!({ "project": project, "path": "plans/x.md", "document": true }), false).unwrap();
+            let browsing = this.new_view_tab(Some("s-1".into()), "Browse", crate::drive_view::VIEW, json!({ "project": project, "path": "plans/y.md" }), false).unwrap();
+            this.sync(window, cx);
+            (document, browsing)
+        });
+        let pane = |added: &serde_json::Value| added["pane"].as_str().unwrap().to_owned();
+        let tab = |added: &serde_json::Value| added["tab"].as_str().unwrap().to_owned();
+        let (document_pane, browsing_pane) = (pane(&document), pane(&browsing));
+        let drive = |cx: &mut gpui::VisualTestContext, pane: &str| view.read_with(cx, |this, _| this.drive_views[pane].0.clone());
+        let props = |cx: &mut gpui::VisualTestContext, pane: &str| view.read_with(cx, |this, _| this.model.tab_of(pane).and_then(|t| t.root.find(pane)).and_then(|n| n.content().cloned()));
+
+        drive(cx, &document_pane).update(cx, |_, cx| cx.emit(DriveEvent::Opened { project: project.into(), path: Some("plans/z.md".into()), title: Some("Z".into()) }));
+        let Some(crate::layout::Content::View { props: kept, .. }) = props(cx, &document_pane) else { panic!("the pane is gone") };
+        assert_eq!((kept["path"].as_str(), kept["document"].as_bool()), (Some("plans/z.md"), Some(true)), "Opened follows the path and keeps the document prop");
+
+        drive(cx, &browsing_pane).update(cx, |_, cx| cx.emit(DriveEvent::Gone { project: project.into(), path: "plans/y.md".into() }));
+        view.read_with(cx, |this, _| assert!(this.model.tab(&tab(&browsing)).is_some(), "a pane the person browses in stays"));
+
+        drive(cx, &document_pane).update(cx, |_, cx| cx.emit(DriveEvent::Gone { project: project.into(), path: "plans/z.md".into() }));
+        view.read_with(cx, |this, _| {
+            assert!(this.model.tab(&tab(&document)).is_none(), "the tab made for the document closes with it");
+            assert!(this.model.tab(&tab(&browsing)).is_some());
+        });
     }
 
     #[test]
