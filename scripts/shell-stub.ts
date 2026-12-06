@@ -16,7 +16,7 @@ export function shellStub(extra: Record<string, unknown> = {}) {
   return {
     bar: 40,
     tab: { height: 28, radius: 8 },
-    text: { micro: 10, caption: 11, detail: 12, label: 12.5, body: 13, field: 13, title: 15, heading: 17 },
+    text: { caption: 11, detail: 12.5, body: 13, field: 13, title: 14, heading: 16 },
     radius: { sm: 4, md: 6, lg: 8, xl: 12 },
     fade: { disabled: 0.45, inactive: 0.55, held: 0.6 },
     tint: { wash: 0.08, fill: 0.16, edge: 0.32 },

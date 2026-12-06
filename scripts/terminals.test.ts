@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { shellStub } from "./shell-stub";
 
 // Renders the sidebar's Terminals rows without a window and drives their handlers.
 class Element {
@@ -69,7 +70,7 @@ async function list() {
   const element = () => new Element();
   const Rename = new Function("div", "InputState", "Input", await source("rename.js", "Rename"))(element, FakeInput, { new: element });
   const shape = new Function("div", `${await source("rows.js", "")}\nreturn { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection };`)(element);
-  const icons = new Function(`${await source("icons.js", "")}\nreturn { ROW_BUTTON, ROW_ICON };`)();
+  const icons = new Function("shell", `${await source("icons.js", "")}\nreturn { ROW_BUTTON, ROW_ICON };`)(() => shellStub());
   const values: Record<string, unknown> = {
     ...shape,
     ...icons,
