@@ -98,7 +98,53 @@ pub struct Item {
     pub state: String,
     pub last_event_at: i64,
     pub unread: bool,
+    /// When it was archived, in milliseconds; None while it is open.
+    pub archived_at: Option<i64>,
+    /// `merged`, `closed` or `manual`.
+    pub archived_reason: Option<String>,
     pub payload: Value,
+}
+
+/// The quiet badge an archived row wears: why it left the open list.
+pub fn archived_badge(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("merged") => "Merged",
+        Some("closed") => "Closed",
+        _ => "Archived",
+    }
+}
+
+/// One line of the Activity timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Activity {
+    pub summary: String,
+    pub when: String,
+    /// What the event did to the item's life: it finished or it came back.
+    pub marker: Option<&'static str>,
+    /// An `activity` event reads stronger than a `trivial` one.
+    pub strong: bool,
+}
+
+/// The timeline of `inbox_item.show` events, newest first, as rows.
+pub fn timeline(events: &[Value], now_secs: i64) -> Vec<Activity> {
+    let mut sorted: Vec<&Value> = events.iter().collect();
+    sorted.sort_by_key(|e| std::cmp::Reverse(e["created_at"].as_i64().unwrap_or(0)));
+    sorted
+        .into_iter()
+        .map(|e| {
+            let at = e["created_at"].as_i64().unwrap_or(0).div_euclid(1000);
+            Activity {
+                summary: text(e, "summary").to_owned(),
+                when: time::ago_at(at, now_secs),
+                marker: match text(e, "transition") {
+                    "entered-terminal" => Some("Finished"),
+                    "left-terminal" => Some("Reopened"),
+                    _ => None,
+                },
+                strong: text(e, "attention") == "activity",
+            }
+        })
+        .collect()
 }
 
 impl Item {
@@ -110,9 +156,16 @@ impl Item {
             kind: text(row, "kind").to_owned(),
             state: text(row, "state").to_owned(),
             last_event_at: row["last_event_at"].as_i64().unwrap_or(0),
-            unread: row["unread"].as_bool().unwrap_or(false),
+            // Archived items are never unread, whatever a row says.
+            archived_at: row["archived_at"].as_i64(),
+            unread: row["unread"].as_bool().unwrap_or(false) && row["archived_at"].is_null(),
+            archived_reason: row["archived_reason"].as_str().map(str::to_owned),
             payload: row["payload"].clone(),
         })
+    }
+
+    pub fn archived(&self) -> bool {
+        self.archived_at.is_some()
     }
 
     fn reference(&self) -> String {
@@ -162,6 +215,8 @@ fn ci_chip(ci: &str) -> Option<(&'static str, Tone)> {
 /// What the view asks the window to do: the window owns the command path and its error toasts.
 pub enum InboxViewEvent {
     Refresh,
+    /// The detail's Archive or Unarchive.
+    Archive { item: String, archived: bool },
 }
 
 impl EventEmitter<InboxViewEvent> for InboxView {}
@@ -178,6 +233,13 @@ pub struct InboxView {
     loaded: bool,
     error: Option<String>,
     selected: Option<String>,
+    /// The archived items, read when the Archived group first opens, and again on each change after that.
+    archived: Vec<Item>,
+    archived_open: bool,
+    archived_loaded: bool,
+    /// The events `inbox_item.show` gave for the item the detail shows.
+    events: Option<(String, Vec<Value>)>,
+    focus: FocusHandle,
     /// Items that were unread when a read brought them. They keep their mark while the tab is open, although the dwell
     /// marks the inbox seen and the next read says they are read.
     fresh: HashSet<String>,
@@ -214,6 +276,11 @@ impl InboxView {
             loaded: false,
             error: None,
             selected: None,
+            archived: Vec::new(),
+            archived_open: false,
+            archived_loaded: false,
+            events: None,
+            focus: cx.focus_handle(),
             fresh: HashSet::new(),
             events_seen: daemon::inbox_changes(),
             scroll: ScrollHandle::new(),
@@ -237,6 +304,15 @@ impl InboxView {
         self.items.iter().map(|i| i.id.as_str()).collect()
     }
 
+    pub fn selected_item(&self) -> Option<&Item> {
+        let id = self.selected.as_deref()?;
+        self.items.iter().chain(&self.archived).find(|i| i.id == id)
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     /// Takes the reply of a read. A failed read keeps the items it had, faded under the error.
     fn apply(&mut self, result: Result<Loaded, String>, cx: &mut Context<Self>) {
         self.loaded = true;
@@ -248,13 +324,34 @@ impl InboxView {
                 }
                 self.fresh.extend(loaded.items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = loaded.items;
-                if self.selected.as_ref().is_some_and(|id| !self.items.iter().any(|i| &i.id == id)) {
-                    self.selected = None;
-                }
             }
             Err(e) => self.error = Some(e),
         }
         cx.notify();
+    }
+
+    fn apply_archived(&mut self, result: Result<Vec<Item>, String>, cx: &mut Context<Self>) {
+        if let Ok(items) = result {
+            // An item that was archived is not unread any more, even if it showed a mark in the open list.
+            self.fresh.retain(|id| !items.iter().any(|i| &i.id == id));
+            self.archived = items;
+            self.archived_loaded = true;
+        }
+        cx.notify();
+    }
+
+    fn apply_events(&mut self, item: String, result: Result<Vec<Value>, String>, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(item.as_str())
+            && let Ok(events) = result
+        {
+            self.events = Some((item, events));
+            cx.notify();
+        }
+    }
+
+    /// The archived list is needed while its group is open, and while the selected item is not in the open list (it was just archived).
+    fn needs_archived(&self) -> bool {
+        self.archived_open || self.selected.as_ref().is_some_and(|id| !self.items.iter().any(|i| &i.id == id))
     }
 
     fn load(&self, cx: &mut Context<Self>) {
@@ -265,9 +362,45 @@ impl InboxView {
         let inbox = self.inbox.clone();
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { fetch(&inbox) }).await;
-            let _ = this.update(cx, |this, cx| this.apply(result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.apply(result, cx);
+                if this.needs_archived() {
+                    this.load_archived(cx);
+                }
+            });
         })
         .detach();
+        self.load_events(cx);
+    }
+
+    fn load_archived(&self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let inbox = self.inbox.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { fetch_items(&inbox, true) }).await;
+            let _ = this.update(cx, |this, cx| this.apply_archived(result, cx));
+        })
+        .detach();
+    }
+
+    fn load_events(&self, cx: &mut Context<Self>) {
+        let Some(item) = self.selected.clone().filter(|_| !cfg!(test)) else { return };
+        cx.spawn(async move |this, cx| {
+            let id = item.clone();
+            let result = cx.background_executor().spawn(async move { fetch_events(&id) }).await;
+            let _ = this.update(cx, |this, cx| this.apply_events(item, result, cx));
+        })
+        .detach();
+    }
+
+    fn toggle_archived(&mut self, cx: &mut Context<Self>) {
+        self.archived_open = !self.archived_open;
+        if self.archived_open && !self.archived_loaded {
+            self.load_archived(cx);
+        }
+        cx.notify();
     }
 
     fn start_dwell(&mut self, cx: &mut Context<Self>) {
@@ -286,12 +419,14 @@ impl InboxView {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
+        self.events = None;
+        self.load_events(cx);
         cx.notify();
     }
 
     fn row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
-        let unread = item.unread || self.fresh.contains(&item.id);
+        let unread = !item.archived() && (item.unread || self.fresh.contains(&item.id));
         let selector = format!("inbox-row-{}", item.id);
         let meta = [item.reference(), text(&item.payload, "author").to_owned()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let row = div()
@@ -321,7 +456,10 @@ impl InboxView {
                     .child(div().truncate().text_size(z(13.0)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
                     .child(div().truncate().text_size(z(11.5)).text_color(c("dim")).child(meta)),
             )
-            .child(ui::chip(item.state.clone(), None, state_tone(&item.state)))
+            .child(match item.archived() {
+                true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
+                false => ui::chip(item.state.clone(), None, state_tone(&item.state)),
+            })
             .child(div().flex_none().w(z(28.0)).text_size(z(11.5)).text_color(c("dim")).child(time::ago(text(&item.payload, "updatedAt"))))
             .into_any_element()
     }
@@ -338,6 +476,30 @@ impl InboxView {
             }
         }
         let empty = (self.loaded && self.items.is_empty() && self.error.is_none()).then_some("Nothing in this inbox yet.");
+        let count = self.archived_loaded.then(|| self.archived.len().to_string());
+        rows.push(
+            div()
+                .id("inbox-archived-group")
+                .debug_selector(|| "inbox-archived-group".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(z(6.0))
+                .h(z(32.0))
+                .px(z(14.0))
+                .border_b_1()
+                .border_color(c("border"))
+                .cursor_pointer()
+                .hover(|s| s.bg(c("hover")))
+                .child(ui::icon(if self.archived_open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, c("dim")))
+                .child(div().text_size(z(12.0)).text_color(c("muted")).child("Archived"))
+                .child(div().text_size(z(11.5)).text_color(c("dim")).children(count))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_archived(cx)))
+                .into_any_element(),
+        );
+        if self.archived_open {
+            rows.extend(self.archived.iter().map(|i| self.row(i, cx)));
+        }
         div()
             .id("inbox-list")
             .flex_1()
@@ -372,8 +534,25 @@ impl InboxView {
             )
     }
 
-    fn detail(&self) -> AnyElement {
-        let Some(item) = self.selected.as_deref().and_then(|id| self.items.iter().find(|i| i.id == id)) else {
+    /// The item's events, newest first. The heading stays while they load, so the pane does not jump.
+    fn activity(&self, item: &str) -> Div {
+        let events = self.events.as_ref().filter(|(id, _)| id == item).map(|(_, e)| e.as_slice()).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let rows = timeline(events, now).into_iter().map(|a| {
+            div()
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .text_size(z(12.5))
+                .child(div().flex_1().min_w_0().when(a.strong, |d| d.text_color(c("foreground")).font_weight(FontWeight::MEDIUM)).when(!a.strong, |d| d.text_color(c("dim"))).child(a.summary))
+                .children(a.marker.map(|m| ui::chip(m, None, Tone::Outline)))
+                .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(a.when))
+        });
+        div().debug_selector(|| "inbox-activity".into()).flex().flex_col().gap(z(6.0)).child(ui::section_label("Activity")).children(rows)
+    }
+
+    fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.selected_item() else {
             return div()
                 .size_full()
                 .flex()
@@ -440,7 +619,19 @@ impl InboxView {
             )
             .when(!labels.is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(labels.into_iter().map(|l| ui::chip(l, None, Tone::Outline)))))
             .child(
-                div().flex().child(
+                div()
+                    .flex()
+                    .gap(z(8.0))
+                    .child(
+                        ui::control("inbox-archive", false)
+                            .debug_selector(|| "inbox-archive".into())
+                            .child(archive_label(item.archived()))
+                            .on_click({
+                                let (id, archived) = (item.id.clone(), !item.archived());
+                                cx.listener(move |_, _, _, cx| cx.emit(InboxViewEvent::Archive { item: id.clone(), archived }))
+                            }),
+                    )
+                    .child(
                     ui::control("inbox-open-url", false)
                         .debug_selector(|| "inbox-open-url".into())
                         .when(!can_open, |d| d.opacity(0.45).cursor_default())
@@ -450,16 +641,32 @@ impl InboxView {
                                 cx.open_url(&url);
                             }
                         }),
-                ),
+                    ),
             )
+            .child(self.activity(&item.id))
             .into_any_element()
     }
 }
 
-fn fetch(inbox: &str) -> Result<Loaded, String> {
-    let reply = daemon::call("inbox_item.list", json!({ "inbox": inbox, "limit": ITEM_LIMIT })).map_err(|e| e.message)?;
+fn archive_label(archived: bool) -> &'static str {
+    if archived { "Unarchive" } else { "Archive" }
+}
+
+/// Items newest first: by their last event while open, by when they were archived once archived.
+fn fetch_items(inbox: &str, archived: bool) -> Result<Vec<Item>, String> {
+    let reply = daemon::call("inbox_item.list", json!({ "inbox": inbox, "limit": ITEM_LIMIT, "archived": archived })).map_err(|e| e.message)?;
     let mut items: Vec<Item> = reply["items"].as_array().into_iter().flatten().filter_map(Item::from_row).collect();
-    items.sort_by_key(|i| std::cmp::Reverse(i.last_event_at));
+    items.sort_by_key(|i| std::cmp::Reverse(if archived { i.archived_at.unwrap_or(0) } else { i.last_event_at }));
+    Ok(items)
+}
+
+fn fetch_events(item: &str) -> Result<Vec<Value>, String> {
+    let reply = daemon::call("inbox_item.show", json!({ "item": item })).map_err(|e| e.message)?;
+    Ok(reply["events"].as_array().cloned().unwrap_or_default())
+}
+
+fn fetch(inbox: &str) -> Result<Loaded, String> {
+    let items = fetch_items(inbox, false)?;
     let title = daemon::call("inbox.list", json!({})).ok().and_then(|listing| {
         listing["inboxes"].as_array()?.iter().find(|row| row["id"] == inbox).and_then(|row| row["title"].as_str().map(str::to_owned))
     });
@@ -471,22 +678,29 @@ impl Render for InboxView {
         let error = self.error.clone().map(|e| {
             div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(format!("Inbox is not reachable: {e}"))
         });
+        // `e` archives the selected item: the keys apply only while an item is selected. Nothing here takes text.
+        let mut keys = KeyContext::default();
+        keys.add("View");
+        keys.set("view", VIEW);
         div()
             .id("inbox-view")
+            .track_focus(&self.focus)
+            .when(self.selected.is_some(), |d| d.key_context(keys))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             .size_full()
             .flex()
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .child(div().flex().flex_col().flex_shrink(1.0).min_w_0().w(z(ui::shell::SIDEBAR)).h_full().border_r_1().border_color(c("border")).child(self.header(cx)).children(error).child(self.list(cx)))
-            .child(div().flex_1().min_w_0().h_full().child(self.detail()))
+            .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{Bucket, InboxView, Item, Loaded, bucket, check_inbox, ci_chip, group_by_day, review_chip, unread_label};
+    use super::{Bucket, InboxView, Item, Loaded, archive_label, archived_badge, bucket, check_inbox, ci_chip, group_by_day, review_chip, timeline, unread_label};
     use serde_json::json;
 
     const DAY: i64 = 86_400_000;
@@ -539,11 +753,62 @@ mod tests {
         assert!(check_inbox("work/mine").is_err() && check_inbox("a/b/c/d").is_err() && check_inbox("local//mine").is_err());
     }
 
+    #[test]
+    fn an_archived_row_wears_why_it_left_and_is_never_unread() {
+        assert_eq!((archived_badge(Some("merged")), archived_badge(Some("closed")), archived_badge(Some("manual")), archived_badge(None)), ("Merged", "Closed", "Archived", "Archived"));
+        let row = json!({"id": "local/i-1", "unread": true, "archived_at": 5, "archived_reason": "merged", "payload": {}});
+        let item = Item::from_row(&row).unwrap();
+        assert!(item.archived() && !item.unread, "an archived item never counts as unread");
+        assert_eq!(item.archived_reason.as_deref(), Some("merged"));
+        let open = Item::from_row(&json!({"id": "local/i-2", "unread": true, "archived_at": null, "payload": {}})).unwrap();
+        assert!(!open.archived() && open.unread);
+    }
+
+    #[test]
+    fn the_archive_control_flips_its_label_with_the_item() {
+        assert_eq!((archive_label(false), archive_label(true)), ("Archive", "Unarchive"));
+    }
+
+    #[test]
+    fn the_timeline_lists_events_newest_first_marks_transitions_and_reads_activity_stronger() {
+        let now = 1_000_000;
+        let event = |summary: &str, transition: &str, attention: &str, secs_ago: i64| json!({"kind": "x", "summary": summary, "transition": transition, "attention": attention, "created_at": (now - secs_ago) * 1000});
+        let rows = timeline(&[event("Labels changed", "none", "trivial", 7200), event("Merged", "entered-terminal", "activity", 30), event("Reopened", "left-terminal", "activity", 86_400 * 2)], now);
+        let summaries: Vec<&str> = rows.iter().map(|r| r.summary.as_str()).collect();
+        assert_eq!(summaries, ["Merged", "Labels changed", "Reopened"]);
+        assert_eq!(rows.iter().map(|r| r.when.as_str()).collect::<Vec<_>>(), ["now", "2h", "2d"]);
+        assert_eq!(rows.iter().map(|r| r.marker).collect::<Vec<_>>(), [Some("Finished"), None, Some("Reopened")]);
+        assert_eq!(rows.iter().map(|r| r.strong).collect::<Vec<_>>(), [true, false, true]);
+        assert!(timeline(&[], now).is_empty());
+    }
+
+    #[gpui::test]
+    fn the_archived_group_starts_collapsed_and_an_archived_item_offers_unarchive(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), cx));
+        let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) } };
+        view.update(visual, |v, cx| {
+            v.apply(Ok(Loaded { title: None, items: vec![] }), cx);
+            v.apply_archived(Ok(vec![old]), cx);
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("inbox-archived-group").is_some(), "the group is always there");
+        assert!(visual.debug_bounds("inbox-row-z").is_none(), "collapsed: its rows are not drawn");
+        view.update(visual, |v, cx| {
+            v.toggle_archived(cx);
+            v.select("z".into(), cx);
+            assert_eq!(v.selected_item().map(Item::archived), Some(true), "the detail finds an archived item");
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("inbox-row-z").is_some());
+        assert!(visual.debug_bounds("inbox-archive").is_some() && visual.debug_bounds("inbox-activity").is_some());
+    }
+
     #[gpui::test]
     fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|_, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), cx));
-        let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, payload: json!({}) };
+        let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)] }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-row-a").is_some() && visual.debug_bounds("inbox-row-b").is_some());

@@ -101,5 +101,8 @@
     "escape": "diff.stop_walk",
     "/": "diff.search",
     "cmd-f": "diff.search"
+  },
+  "view:inbox": {
+    "e": "inbox.archive"
   }
 }

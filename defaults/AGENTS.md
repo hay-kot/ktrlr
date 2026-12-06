@@ -3074,9 +3074,13 @@ their unread counts. A button in the sidebar's top bar swaps the sidebar between
 sessions' sections and the Inbox section alone, and puts the sections back
 (each Code tab keeps its own). Clicking an inbox opens it as a tab: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
-each new item, and the selected item's title, repository and number, state,
-review and CI, author, branch, changed lines, labels and an Open in browser
-button. An inbox counts as read after its tab has been open for about two
+each new item, an Archived group below the list (closed by default, read when
+it opens; its rows say Merged, Closed or Archived, and an archived item is never
+unread), and the selected item's title, repository and number, state,
+review and CI, author, branch, changed lines, labels, an Archive or Unarchive button, an Open in browser button, and an
+Activity timeline of the item's events (newest first, with how long ago; events
+that finished or reopened the item are marked, and activity reads stronger than
+trivial changes). An inbox counts as read after its tab has been open for about two
 seconds. When a machine does not answer, its group says "Inbox on
 <machine> is not reachable" with the reason and the other machines stay as they are; a
 sheet the daemon refused shows its error under its heading, not as a toast
@@ -3088,6 +3092,11 @@ sheet the daemon refused shows its error under its heading, not as a toast
 - `inbox.refresh {inbox?, sheet?}` polls sources now and answers at once;
   `sheet` is `<machine>/<sheet>`, and without a target it polls every sheet
   the section lists, on every machine.
+- `inbox.archive {item?, archived?}` archives an item or brings it back
+  (`inbox_item.archive` of the daemon). `item` is `<machine>/i-xxxx`;
+  without it, the selected item of the focused inbox tab. `archived` false
+  unarchives; without it the item's state flips. In an inbox tab with an item
+  selected, `e` does the same (`view:inbox` in keys.json).
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
 

@@ -1917,12 +1917,22 @@ impl AppWindow {
                 continue;
             }
             let view = cx.new(|cx| InboxView::from_props(&props, cx));
-            let subscription = cx.subscribe_in(&view, window, |this, view, _: &InboxViewEvent, window, cx| {
-                let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
-                this.run("inbox.refresh", json!({ "inbox": inbox }), window, cx);
+            let subscription = cx.subscribe_in(&view, window, |this, view, event: &InboxViewEvent, window, cx| match event {
+                InboxViewEvent::Refresh => {
+                    let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
+                    this.run("inbox.refresh", json!({ "inbox": inbox }), window, cx);
+                }
+                InboxViewEvent::Archive { item, archived } => this.run("inbox.archive", json!({ "item": item, "archived": archived }), window, cx),
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
+    }
+
+    /// The selected item of the inbox view that has focus (else the one in the focused pane), and whether it is archived now.
+    fn focused_inbox_item(&self, window: &Window, cx: &App) -> Option<(String, bool)> {
+        let in_pane = self.focused_pane.as_ref().and_then(|pane| self.inbox_views.get(pane));
+        let view = self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).or(in_pane)?;
+        view.0.read(cx).selected_item().map(|i| (i.id.clone(), i.archived()))
     }
 
     /// The inbox's tab: the one that shows it already, else a new tab in the shown space. It goes around `view_content`, as the
@@ -6282,6 +6292,23 @@ impl AppWindow {
                 let Some(inbox) = Self::owned(a, "inbox").or(default_inbox) else { return self.fail("no inbox to open: `ktrl inbox list` shows them") };
                 let r = self.open_inbox(&inbox, window, cx);
                 self.answer(r);
+            }
+            "inbox.archive" => {
+                let archived = a.get("archived").and_then(Value::as_bool);
+                let chosen = match Self::owned(a, "item") {
+                    Some(item) => Some((item, archived.unwrap_or(true))),
+                    None => self.focused_inbox_item(window, cx).map(|(item, now)| (item, archived.unwrap_or(!now))),
+                };
+                let Some((item, archived)) = chosen else { return self.fail("no item to archive: name one with item, or select one in a focused inbox tab") };
+                cx.spawn_in(window, async move |this, cx| {
+                    let id = item.clone();
+                    let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox_item.archive", json!({ "item": id, "archived": archived })) }).await;
+                    if let Err(e) = result {
+                        let _ = this.update_in(cx, |this, window, cx| this.command_error("inbox.archive", &e.message, window, cx));
+                    }
+                })
+                .detach();
+                self.answer(Ok(json!({ "archived": archived })));
             }
             "inbox.panel" => {
                 let want = match Self::arg(a, "show") {
@@ -14454,6 +14481,7 @@ mod tests {
             assert_ne!(other["tab"], json!(tab));
             assert!(this.run_as("inbox.open", json!({ "inbox": "work/mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
+            assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
         });
     }
 

@@ -51,7 +51,7 @@
       "adds": {
         "nodes": ["inbox"],
         "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"] }],
-        "commands": ["inbox.open", "inbox.refresh", "inbox.panel"]
+        "commands": ["inbox.open", "inbox.refresh", "inbox.archive", "inbox.panel"]
       }
     }
   ]

@@ -140,6 +140,23 @@ fn short(stamp: &str, at: i64) -> String {
     }
 }
 
+/// `now`, `13m`, `2h`, `3d` for a time in milliseconds since the Unix epoch.
+pub fn ago_ms(at_ms: i64) -> String {
+    short_secs(at_ms.div_euclid(1000), now())
+}
+
+/// `now`, `13m`, `2h`, `3d` between two times in seconds.
+pub fn ago_at(then: i64, at: i64) -> String {
+    short_secs(then, at)
+}
+
+fn short_secs(then: i64, at: i64) -> String {
+    match span(at - then) {
+        Some((n, unit)) => format!("{n}{unit}"),
+        None => "now".into(),
+    }
+}
+
 /// `just now`, `13m ago`: for sentences like "Created 13m ago".
 pub fn ago_long(stamp: &str) -> String {
     long(stamp, now())
@@ -200,5 +217,7 @@ mod tests {
         assert_eq!(long("2026-12-05T02:47:00Z", at), "13m ago");
         assert_eq!(long("2026-12-05T03:00:30Z", at), "just now");
         assert_eq!(short("bad", at), "");
+        assert_eq!(short_secs(at - 7200, at), "2h");
+        assert_eq!(short_secs(at + 5, at), "now");
     }
 }

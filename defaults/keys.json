@@ -99,5 +99,8 @@
     "p": "diff.prev_comment",
     "escape": "diff.stop_walk",
     "/": "diff.search"
+  },
+  "view:inbox": {
+    "e": "inbox.archive"
   }
 }

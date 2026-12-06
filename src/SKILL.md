@@ -174,12 +174,14 @@ ktrlr do run.open --id r-k3j9x0ab
 ktrlr do run.retry --id r-k3j9x0ab
 ```
 
-With the experimental `inbox` feature on (`ktrlr do feature.set --id inbox --enabled true`), Code's sidebar
-has an Inbox section: every machine runs its own inbox, and the panel shows them all, grouped by machine, then sheet, folder and inbox, with unread counts.
-`inbox.panel {show?}` swaps the sidebar between the sessions' sections and that section alone, `inbox.open
-{inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab with its items under Today, Yesterday, This week
-and Older plus the selected item's details, and `inbox.refresh {inbox?, sheet?}` polls the sources now (every machine's, without a target).
-An inbox counts as read after its tab has been open for about two seconds.
+With the experimental `inbox` feature on (`ktrlr do feature.set --id inbox --enabled true`), Code's sidebar has an
+Inbox section that groups every machine's inboxes (each machine runs its own) by machine, sheet and folder, with unread
+counts. `inbox.panel {show?}` swaps the sidebar between the sessions' sections and that section alone. `inbox.open
+{inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab: items under Today, Yesterday, This week and Older, a
+collapsed Archived group (archived items are never unread), and the selected item's details, Activity timeline and
+Archive button. `inbox.archive {item?, archived?}` archives or restores an item (`e` in the tab), and
+`inbox.refresh {inbox?, sheet?}` polls the sources now. An inbox counts as read after its tab has been open for about
+two seconds.
 
 ```sh
 ktrlr do inbox.panel --show inbox
