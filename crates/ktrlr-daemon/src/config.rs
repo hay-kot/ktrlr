@@ -45,6 +45,32 @@ pub struct Config {
     pub max_idle_clones: usize,
     /// Which forge hosts a git host, for the pull request each session shows: `{"github.example.com": "github"}`. `github.com` is github without an entry; a host with no entry gets no lookup.
     pub forges: BTreeMap<String, String>,
+    /// What this machine does with its own tasks.
+    pub tasks: TasksConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TasksConfig {
+    /// How long a finished epic, with everything under it finished, stays in the lists before the daemon archives it:
+    /// `90s`, `30m`, `12h` or `7d`, or `never`.
+    pub archive_after: String,
+}
+
+impl Default for TasksConfig {
+    fn default() -> Self {
+        TasksConfig { archive_after: "7d".into() }
+    }
+}
+
+impl TasksConfig {
+    /// None for `never`.
+    pub fn archive_after(&self) -> Result<Option<Duration>, String> {
+        if self.archive_after == "never" {
+            return Ok(None);
+        }
+        ktrlr_ops::core::tasks::parse_age(&self.archive_after).map(|secs| Some(Duration::from_secs(secs))).map_err(|_| format!("tasks.archive_after {:?} is a number and a unit (90s, 30m, 12h, 7d) or never", self.archive_after))
+    }
 }
 
 /// Hive's `max_recycled` default: enough to start a few sessions of a repo without a fresh clone.
@@ -188,7 +214,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default() }
     }
 }
 
@@ -453,6 +479,7 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         }
         crate::forge::Forge::parse(forge).map_err(|reason| format!("{}: forges.{host}: {reason}", path.display()))?;
     }
+    config.tasks.archive_after().map_err(|reason| format!("{}: {reason}", path.display()))?;
     Ok(config)
 }
 

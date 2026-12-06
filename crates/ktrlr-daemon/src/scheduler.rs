@@ -235,6 +235,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
             }
             let now = (strong.options.clock)();
             tick(&strong, &now);
+            crate::tasks::archive_finished(&strong);
             let wait = Duration::from_secs(u64::try_from(60 - now.timestamp().as_second().rem_euclid(60)).unwrap_or(60).max(1));
             drop(strong);
             if !wait_for_wake(&rx, wait) {

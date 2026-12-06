@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, Params, named_params, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, params};
 use serde_json::{Map, Value};
 
 use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError, Timestamp};
@@ -16,7 +16,7 @@ const ITEM_PREFIX: &str = "t-";
 const COMMENT_PREFIX: &str = "tc-";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, MACHINE_V2];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, MACHINE_V2, ARCHIVED_V3];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE task_items (
@@ -46,9 +46,17 @@ CREATE INDEX task_blockers_blocked ON task_blockers(blocked_id);
 // Every record names its machine (the multi-machine rule). Items from before are this daemon's own.
 const MACHINE_V2: &str = "ALTER TABLE task_items ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';";
 
-const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props, machine";
+// 0 means not archived.
+const ARCHIVED_V3: &str = "ALTER TABLE task_items ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0;";
 
-const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props, i.machine";
+const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props, machine, archived_at";
+
+const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props, i.machine, i.archived_at";
+
+/// The ids of `?1` and every item under it.
+const SELF_AND_DESCENDANTS: &str = "WITH RECURSIVE under(id) AS (SELECT ?1 UNION SELECT t.id FROM task_items t JOIN under u ON t.parent_id = u.id) SELECT id FROM under";
+/// The ids of `?1` and every item above it.
+const ANCESTORS_AND_SELF: &str = "WITH RECURSIVE above(id) AS (SELECT ?1 UNION SELECT t.parent_id FROM task_items t JOIN above a ON t.id = a.id WHERE t.parent_id != '') SELECT id FROM above";
 
 const NO_OPEN_CHILD: &str = "NOT EXISTS (SELECT 1 FROM task_items c WHERE c.parent_id = i.id AND c.status IN ('open', 'in_progress'))";
 const NO_OPEN_BLOCKER: &str = "NOT EXISTS (SELECT 1 FROM task_blockers b JOIN task_items k ON k.id = b.blocker_id WHERE b.blocked_id = i.id AND k.status IN ('open', 'in_progress'))";
@@ -124,6 +132,9 @@ impl TaskStore {
             tx.execute("INSERT OR IGNORE INTO task_blockers (blocker_id, blocked_id) VALUES (?, ?)", params![blocker, blocked])?;
         }
 
+        // New work under an archived item brings that item back into view.
+        tx.execute(&format!("UPDATE task_items SET archived_at = 0 WHERE archived_at != 0 AND id IN ({ANCESTORS_AND_SELF})"), [&created[0]])?;
+
         let mut changes = Vec::with_capacity(created.len());
         for id in &created {
             changes.push(Change::Created(get_item(&tx, id)?));
@@ -156,10 +167,11 @@ impl TaskStore {
             "SELECT {ITEM_COLUMNS} FROM task_items
              WHERE (:epic = '' OR epic_id = :epic) AND (:session = '' OR session_id = :session)
                AND (:repo = '' OR repo = :repo) AND (:status = '' OR status = :status)
+               AND (:archived OR archived_at = 0)
              ORDER BY {order}"
         );
         let status = filter.status.map(Status::as_str).unwrap_or("");
-        let items = query_items(&self.conn, &sql, named_params! { ":epic": epic, ":session": session, ":repo": repo, ":status": status })?;
+        let items = query_items(&self.conn, &sql, named_params! { ":epic": epic, ":session": session, ":repo": repo, ":status": status, ":archived": filter.archived })?;
         Ok(items.into_iter().filter(|item| tags::contains_all(&item.tags, &filter.tags)).collect())
     }
 
@@ -200,6 +212,10 @@ impl TaskStore {
             params![status.as_str(), session_id, title, desc, encode_tags(&item_tags), encode_props(&props), now.0, id],
         )?;
 
+        if !status.is_terminal() && old.archived_at.is_some() {
+            tx.execute(&format!("UPDATE task_items SET archived_at = 0 WHERE id IN ({ANCESTORS_AND_SELF})"), [id])?;
+        }
+
         if old.kind == ItemType::Epic && status.is_terminal() && status != old.status {
             tx.execute("UPDATE task_items SET status = ?, updated_at = ? WHERE epic_id = ? AND status NOT IN ('done', 'cancelled')", params![status.as_str(), now.0, id])?;
         }
@@ -219,6 +235,58 @@ impl TaskStore {
         let changes = collect_changes(&tx, Some((Change::Updated(updated.clone()), id)), &before)?;
         tx.commit()?;
         Ok((updated, changes))
+    }
+
+    /// Archives the item and every item under it. All of them must be done or cancelled.
+    /// `updated_at` stays, so archiving never makes an item look recently worked on.
+    pub fn archive(&mut self, id: &str) -> Result<(Item, Vec<Change>), TaskError> {
+        let now = (self.clock)();
+        let tx = self.conn.transaction()?;
+        let before = index_by_id(snapshot(&tx)?);
+        get_item(&tx, id)?;
+        let unfinished: Option<String> = tx
+            .query_row(&format!("SELECT id FROM task_items WHERE id IN ({SELF_AND_DESCENDANTS}) AND status NOT IN ('done', 'cancelled') LIMIT 1"), [id], |row| row.get(0))
+            .optional()?;
+        if let Some(open) = unfinished {
+            let what = if open == id { "it is not done or cancelled".to_owned() } else { format!("{open} under it is not done or cancelled") };
+            return Err(TaskError::Invalid(format!("task {id:?} cannot be archived: {what}")));
+        }
+        tx.execute(&format!("UPDATE task_items SET archived_at = ?2 WHERE archived_at = 0 AND id IN ({SELF_AND_DESCENDANTS})"), params![id, now.0])?;
+        let archived = get_item(&tx, id)?;
+        let changes = collect_changes(&tx, None, &before)?;
+        tx.commit()?;
+        Ok((archived, changes))
+    }
+
+    /// Brings the item, every item under it and every archived item above it back into the default lists, so it shows in its place.
+    pub fn restore(&mut self, id: &str) -> Result<(Item, Vec<Change>), TaskError> {
+        let tx = self.conn.transaction()?;
+        let before = index_by_id(snapshot(&tx)?);
+        get_item(&tx, id)?;
+        tx.execute(&format!("UPDATE task_items SET archived_at = 0 WHERE id IN ({SELF_AND_DESCENDANTS}) OR id IN ({ANCESTORS_AND_SELF})"), [id])?;
+        let restored = get_item(&tx, id)?;
+        let changes = collect_changes(&tx, None, &before)?;
+        tx.commit()?;
+        Ok((restored, changes))
+    }
+
+    /// Archives each root item (an epic, or a task with no parent) that is finished, with everything under it finished,
+    /// and was not updated since `cutoff`, whole tree and all. A finished task under an unfinished parent stays in view.
+    pub fn archive_finished(&mut self, cutoff: Timestamp) -> Result<Vec<Change>, TaskError> {
+        let roots: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT r.id FROM task_items r WHERE r.parent_id = '' AND r.archived_at = 0
+                 AND NOT EXISTS (SELECT 1 FROM task_items c WHERE (c.id = r.id OR c.epic_id = r.id)
+                                 AND (c.status NOT IN ('done', 'cancelled') OR c.updated_at >= ?1))
+                 ORDER BY r.created_at, r.id",
+            )?;
+            stmt.query_map([cutoff.0], |row| row.get(0))?.collect::<Result<_, _>>()?
+        };
+        let mut changes = Vec::new();
+        for root in roots {
+            changes.extend(self.archive(&root)?.1);
+        }
+        Ok(changes)
     }
 
     /// Comments and blocker links go with the item through their `ON DELETE CASCADE`.
@@ -483,6 +551,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         props: decode_props(13, &raw_props)?,
         created_at: Timestamp(row.get(11)?),
         updated_at: Timestamp(row.get(12)?),
+        archived_at: Some(Timestamp(row.get(15)?)).filter(|at| at.0 != 0),
     })
 }
 

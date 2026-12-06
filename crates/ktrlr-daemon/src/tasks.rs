@@ -1,4 +1,4 @@
-use ktrlr_ops::core::tasks::{DEFAULT_PRUNE_AGE, PruneStatus, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
+use ktrlr_ops::core::tasks::{TaskArchive, TaskRestore, DEFAULT_PRUNE_AGE, PruneStatus, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use std::collections::BTreeMap;
 
@@ -87,6 +87,7 @@ pub fn task_handlers(router: &mut Router) {
             session_id: input.session_id,
             repo: input.repo,
             tags: input.tags,
+            archived: input.archived,
         };
         Ok(TaskListOut { tasks: ctx.state.tasks.list(&filter).map_err(task_error)?, machines: Vec::new() })
     });
@@ -144,6 +145,18 @@ pub fn task_handlers(router: &mut Router) {
         Ok(TaskPruneOut { deleted, dry_run: input.dry_run })
     });
 
+    router.bind::<TaskArchive>(|ctx, input| {
+        let (item, changes) = ctx.state.tasks.archive(&input.id).map_err(task_error)?;
+        publish_changes(&mut ctx.state.hub, changes);
+        Ok(item)
+    });
+
+    router.bind::<TaskRestore>(|ctx, input| {
+        let (item, changes) = ctx.state.tasks.restore(&input.id).map_err(task_error)?;
+        publish_changes(&mut ctx.state.hub, changes);
+        Ok(item)
+    });
+
     router.bind::<TaskComment>(|ctx, input| {
         let (comment, changes) = ctx.state.tasks.comment(&input.id, &input.message, input.props.unwrap_or_default()).map_err(task_error)?;
         publish_changes(&mut ctx.state.hub, changes);
@@ -193,4 +206,19 @@ fn prunable(items: &[Item], qualifies: impl Fn(&Item) -> bool) -> Vec<String> {
     let mut going: Vec<(usize, &str)> = items.iter().filter_map(|item| height(item, &children, &qualifies, &mut memo).map(|h| (h, item.id.as_str()))).collect();
     going.sort();
     going.into_iter().map(|(_, id)| id.to_owned()).collect()
+}
+
+/// Archives the finished trees older than `tasks.archive_after`. The scheduler runs it every minute and on a config change.
+pub(crate) fn archive_finished(inner: &crate::Inner) {
+    let after = match crate::lock(&inner.config).tasks.archive_after() {
+        Ok(Some(after)) => after,
+        Ok(None) | Err(_) => return,
+    };
+    let age = i64::try_from(after.as_nanos()).unwrap_or(i64::MAX);
+    let cutoff = Timestamp(Timestamp::now().0.saturating_sub(age));
+    let mut state = inner.state();
+    match state.tasks.archive_finished(cutoff) {
+        Ok(changes) => publish_changes(&mut state.hub, changes),
+        Err(e) => tracing::warn!(error = %e, "cannot archive finished tasks"),
+    }
 }

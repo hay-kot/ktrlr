@@ -350,8 +350,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.projects", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
-    "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
-    "task.show", "task.update", "workspace.add", "workspace.create", "workspace.delete", "workspace.library", "workspace.list", "workspace.show",
+    "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.archive", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
+    "task.restore", "task.show", "task.update", "workspace.add", "workspace.create", "workspace.delete", "workspace.library", "workspace.list", "workspace.show",
     "workspace.update",
 ];
 
@@ -408,7 +408,7 @@ fn task_reply(machine: &str, method: &str, reply: &mut Value) {
                 }
             }
         }
-        "task.update" | "task.next" => task_item(machine, reply),
+        "task.update" | "task.next" | "task.archive" | "task.restore" => task_item(machine, reply),
         "task.delete" => qualify_id_field(machine, reply, "id"),
         "task.prune" => qualify_ids(machine, reply, "deleted"),
         "task.comment" => task_comment(machine, reply),

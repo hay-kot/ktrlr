@@ -266,6 +266,7 @@ impl Daemon {
             machines::config_changed(&inner);
             agent_workspaces::reload(&inner);
             drive::rewatch(&inner);
+            scheduler::wake(&inner);
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);

@@ -12732,6 +12732,149 @@
     },
     {
       "effect": "write",
+      "guidance": "Set archived_at on the item and on every item under it, and answer with the item. Every one of them must be done or cancelled; otherwise the call is invalid and nothing changes. Archived items stay in the store with their comments: task list leaves them out unless archived is true, and task.restore brings them back. Reopening an archived item, or creating a task under it, restores it. The daemon also archives finished trees by itself after tasks.archive_after in daemon.json. The id of an item on another machine starts with its name (box/t-1a2b), and the hub archives it there.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TaskArchiveIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.archive",
+      "output_schema": {
+        "$defs": {
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "depth": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desc": {
+            "type": "string"
+          },
+          "epic_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/Status"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/$defs/ItemType"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "type",
+          "status",
+          "title",
+          "desc",
+          "epic_id",
+          "parent_id",
+          "session_id",
+          "repo",
+          "tags",
+          "blocked",
+          "blocker_ids",
+          "depth",
+          "props",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "summary": "Archive a finished task or epic with everything under it",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
       "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment. The id of an item on another machine starts with its name (box/t-1a2b), and the comment lands there.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -12978,6 +13121,17 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+          },
           "blocked": {
             "type": "boolean"
           },
@@ -13111,7 +13265,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List items, open ones by default. repo, session_id, epic_id, status and tag narrow the list together. An empty list means nothing matched. The list merges every linked machine: each item names its machine, and its id starts with the machine's name (local/t-1a2b here, box/t-1a2b on another machine); give that id to the other task ops, where a bare id also means this machine. machines says how each machine answered. A machine that is offline answers from the hub's last copy of its tasks with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
+      "guidance": "List items, open ones by default. repo, session_id, epic_id, status and tag narrow the list together. Archived items (archived_at set) are left out unless archived is true. An empty list means nothing matched. The list merges every linked machine: each item names its machine, and its id starts with the machine's name (local/t-1a2b here, box/t-1a2b on another machine); give that id to the other task ops, where a bare id also means this machine. machines says how each machine answered. A machine that is offline answers from the hub's last copy of its tasks with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
       "input_schema": {
         "$defs": {
           "StatusFilter": {
@@ -13127,6 +13281,10 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "archived": {
+            "description": "List archived items too. The list leaves them out by default.",
+            "type": "boolean"
+          },
           "epic_id": {
             "description": "Only the items of this epic. An epic of another machine is named with its machine (`box/t-1a2b`) and narrows the list to that machine.",
             "type": [
@@ -13183,6 +13341,17 @@
         "$defs": {
           "Item": {
             "properties": {
+              "archived_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+              },
               "blocked": {
                 "type": "boolean"
               },
@@ -13461,6 +13630,17 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+          },
           "blocked": {
             "type": "boolean"
           },
@@ -13619,6 +13799,149 @@
       "toolset": "tasks"
     },
     {
+      "effect": "write",
+      "guidance": "Clear archived_at on the item, on every item under it and on every item above it, so it shows in its place, and answer with the item. Its status stays as it is. The id of an item on another machine starts with its name (box/t-1a2b), and the hub restores it there.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TaskArchiveIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.restore",
+      "output_schema": {
+        "$defs": {
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "depth": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desc": {
+            "type": "string"
+          },
+          "epic_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/Status"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/$defs/ItemType"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "type",
+          "status",
+          "title",
+          "desc",
+          "epic_id",
+          "parent_id",
+          "session_id",
+          "repo",
+          "tags",
+          "blocked",
+          "blocker_ids",
+          "depth",
+          "props",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "summary": "Bring an archived task back into the lists",
+      "toolset": "tasks"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the item and its comments, oldest first. The id of an item on another machine starts with its name (box/t-1a2b); the hub reads it there.",
       "input_schema": {
@@ -13670,6 +13993,17 @@
           },
           "Item": {
             "properties": {
+              "archived_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+              },
               "blocked": {
                 "type": "boolean"
               },
@@ -13933,6 +14267,17 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the item was archived: finished and out of the default lists. Absent while it is not."
+          },
           "blocked": {
             "type": "boolean"
           },

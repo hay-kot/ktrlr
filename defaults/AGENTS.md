@@ -2220,6 +2220,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   finished). `ktrl task <verb> --help` for the rest.
 - A task created from a session's terminal takes that session's repo
   (`owner/repo`), wherever ktrl runs; `--repo` picks another, `--repo ""` none.
+- Finished work is archived, never deleted by itself: `ktrl task archive <id>`
+  archives an item with everything under it (all done or cancelled), `ktrl task
+  restore <id>` brings it back with the items above it, and reopening an
+  archived task or adding a task under it restores it too. `ktrl task list`
+  leaves archived items out; `--archived` lists them too.
 - A whole tree in one call, all of it or none: `ktrl task create --input
   tree.json` (or `-` for stdin), where the JSON is task.create's input plus
   `children`, each a `title` with an optional `ref`, `blockers` naming other
@@ -2663,7 +2668,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:
   what `ktrl agent wire` sets; applies at each session start),
   `max_idle_clones` (default 5: the recycled clones of one repository this
-  machine keeps for reuse; a recycle deletes the oldest above it), `forges`
+  machine keeps for reuse; a recycle deletes the oldest above it), `tasks`
+  (`{ "archive_after": "7d" }`: a finished epic or root task, with everything
+  under it finished and untouched for that long, is archived by the daemon;
+  `90s`, `30m`, `12h`, `7d` or `never`, default `7d`), `forges`
   (`{ "github.example.com": "github" }`: which forge a git host is, for the
   pull request of each session; `github.com` is github without an entry, a
   host with no entry gets no lookup, and the values are `github` and `gitea`, which

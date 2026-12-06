@@ -27,7 +27,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "task.list" => list(inner, caller, params),
         "task.create" => forward_single(inner, method, "parent_id", with_caller_repo(inner, caller, params)),
         "task.next" => forward_single(inner, method, "epic_id", params),
-        "task.show" | "task.update" | "task.delete" | "task.comment" => by_id(inner, method, params),
+        "task.show" | "task.update" | "task.delete" | "task.comment" | "task.archive" | "task.restore" => by_id(inner, method, params),
         _ => Routed::Here(params),
     }
 }
@@ -172,5 +172,5 @@ fn wanted(input: &TaskListIn, row: &Value) -> bool {
     let Ok(item) = serde_json::from_value::<Item>(row.clone()) else { return true };
     let status: Option<Status> = input.status.unwrap_or(StatusFilter::Open).status();
     let matches = |filter: &Option<String>, value: &str| filter.as_deref().is_none_or(|filter| filter.is_empty() || filter == value);
-    status.is_none_or(|status| status == item.status) && matches(&input.epic_id, &item.epic_id) && matches(&input.session_id, &item.session_id) && matches(&input.repo, &item.repo) && tags::contains_all(&item.tags, &input.tags)
+    (input.archived || item.archived_at.is_none()) && status.is_none_or(|status| status == item.status) && matches(&input.epic_id, &item.epic_id) && matches(&input.session_id, &item.session_id) && matches(&input.repo, &item.repo) && tags::contains_all(&item.tags, &input.tags)
 }

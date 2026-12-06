@@ -165,6 +165,9 @@ pub struct Item {
     pub props: Map<String, Value>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// When the item was archived: finished and out of the default lists. Absent while it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -237,6 +240,8 @@ pub struct ListFilter {
     pub session_id: Option<String>,
     pub repo: Option<String>,
     pub tags: Vec<String>,
+    /// List archived items too. They are left out by default.
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -538,7 +538,7 @@ fn reopening_a_file_keeps_data_and_refuses_a_newer_version() {
 
     rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
     match TaskStore::open(&path) {
-        Err(TaskError::TooNew { found: 99, known: 2 }) => {}
+        Err(TaskError::TooNew { found: 99, known: 3 }) => {}
         other => panic!("expected TooNew, got {:?}", other.map(|_| ())),
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -722,4 +722,76 @@ fn a_tree_under_an_existing_task_reports_the_parent_it_blocked() {
     root.item.parent_id = Some(e.id.clone());
     let (_, _, changes) = s.create_tree(root).unwrap();
     assert_eq!(updated_ids(&changes), [e.id.clone()]);
+}
+
+#[test]
+fn archive_takes_a_finished_tree_out_of_the_default_list_and_restore_brings_it_back() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &a);
+    let c = task(&mut s, "c", &e);
+    s.update(&c.id, status(Status::Done)).unwrap();
+    let listed = |s: &TaskStore, archived: bool| s.list(&ListFilter { archived, ..Default::default() }).unwrap().into_iter().map(|i| i.id).collect::<Vec<_>>();
+
+    assert!(matches!(s.archive(&e.id), Err(TaskError::Invalid(_))), "an open tree cannot be archived");
+    s.update(&e.id, status(Status::Done)).unwrap();
+    let updated_before = s.get(&b.id).unwrap().updated_at;
+    let (archived, changes) = s.archive(&e.id).unwrap();
+    assert!(archived.archived_at.is_some());
+    let mut moved = updated_ids(&changes);
+    moved.sort();
+    assert_eq!(moved, [e.id.clone(), a.id.clone(), b.id.clone(), c.id.clone()], "one event per archived item");
+    assert_eq!(s.get(&b.id).unwrap().updated_at, updated_before, "archiving is not an update of the work");
+    assert!(listed(&s, false).is_empty());
+    assert_eq!(listed(&s, true).len(), 4);
+
+    let (restored, _) = s.restore(&b.id).unwrap();
+    assert!(restored.archived_at.is_none());
+    let mut shown = listed(&s, false);
+    shown.sort();
+    assert_eq!(shown, [e.id.clone(), a.id.clone(), b.id.clone()], "b with the items above it; its sibling c stays archived");
+
+    s.archive(&e.id).unwrap();
+    s.update(&b.id, status(Status::Open)).unwrap();
+    let shown = listed(&s, false);
+    assert!(shown.contains(&b.id) && shown.contains(&a.id) && shown.contains(&e.id), "a reopened task shows with its parents");
+}
+
+#[test]
+fn new_work_under_an_archived_epic_brings_it_back() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    s.update(&e.id, status(Status::Done)).unwrap();
+    s.archive(&e.id).unwrap();
+    task(&mut s, "more", &e);
+    assert!(s.get(&e.id).unwrap().archived_at.is_none());
+}
+
+#[test]
+fn archive_finished_takes_only_whole_old_finished_trees() {
+    let counter = Arc::new(AtomicI64::new(0));
+    let clock = counter.clone();
+    let mut next_id = 0u32;
+    let mut s = TaskStore::open_in_memory().unwrap().with_clock(move || Timestamp(clock.load(Ordering::SeqCst))).with_ids(move |prefix| {
+        next_id += 1;
+        format!("{prefix}{next_id:03}")
+    });
+    counter.store(100, Ordering::SeqCst);
+    let old = epic(&mut s, "old");
+    task(&mut s, "done", &old);
+    s.update(&old.id, status(Status::Done)).unwrap();
+    let mixed = epic(&mut s, "mixed");
+    let finished = task(&mut s, "finished", &mixed);
+    s.update(&finished.id, status(Status::Cancelled)).unwrap();
+    counter.store(200, Ordering::SeqCst);
+    let recent = epic(&mut s, "recent");
+    s.update(&recent.id, status(Status::Done)).unwrap();
+
+    let changes = s.archive_finished(Timestamp(150)).unwrap();
+    assert_eq!(updated_ids(&changes).len(), 2, "the old epic and its task");
+    assert!(s.get(&old.id).unwrap().archived_at.is_some());
+    assert!(s.get(&finished.id).unwrap().archived_at.is_none(), "a finished task under an open epic stays in view");
+    assert!(s.get(&recent.id).unwrap().archived_at.is_none());
+    assert!(s.archive_finished(Timestamp(150)).unwrap().is_empty(), "nothing twice");
 }

@@ -1342,6 +1342,37 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 }
 
 #[test]
+fn finished_tasks_archive_by_hand_and_after_tasks_archive_after_which_reloads_live() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config", "tasks"]})).unwrap();
+    let ids = |conn: &mut Conn, params: Value| conn.call("task.list", params).unwrap()["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    let open = conn.call("task.create", json!({"title": "open", "type": "epic"})).unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(kind(&conn.call("task.archive", json!({"id": open})).unwrap_err()), "invalid", "only finished work archives");
+    conn.call("task.update", json!({"id": open, "status": "done"})).unwrap();
+    let archived = conn.call("task.archive", json!({"id": open})).unwrap();
+    assert!(archived["archived_at"].is_string(), "{archived}");
+    sub.event_until(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
+    assert!(!ids(&mut conn, json!({"status": "all"})).contains(&open), "archived items leave the default list");
+    assert!(ids(&mut conn, json!({"status": "all", "archived": true})).contains(&open));
+    let restored = conn.call("task.restore", json!({"id": open})).unwrap();
+    assert!(restored.get("archived_at").is_none(), "{restored}");
+
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, json!({"tasks": {"archive_after": "soon"}}).to_string()).unwrap();
+    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("archive_after"), "{invalid}");
+
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(&file, json!({"tasks": {"archive_after": "1s"}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_until(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
+}
+
+#[test]
 fn agent_wiring_edits_apply_to_the_next_session_start() {
     let h = Harness::start();
     let mut conn = h.conn();

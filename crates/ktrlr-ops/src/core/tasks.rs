@@ -196,6 +196,10 @@ pub struct TaskListIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "tag")]
     pub tags: Vec<String>,
+    /// List archived items too. The list leaves them out by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub archived: bool,
 }
 
 impl Validate for TaskListIn {}
@@ -220,6 +224,7 @@ impl Op for TaskList {
         summary: "List tasks and epics",
         guidance: "List items, open ones by default. \
                    repo, session_id, epic_id, status and tag narrow the list together. \
+                   Archived items (archived_at set) are left out unless archived is true. \
                    An empty list means nothing matched. \
                    The list merges every linked machine: each item names its machine, and its id starts with the machine's name (local/t-1a2b here, box/t-1a2b on another machine); give that id to the other task ops, where a bare id also means this machine. \
                    machines says how each machine answered. A machine that is offline answers from the hub's last copy of its tasks with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
@@ -400,6 +405,52 @@ impl Op for TaskDelete {
     };
     type In = TaskDeleteIn;
     type Out = TaskDeleteOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TaskArchiveIn {
+    /// The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).
+    #[arg(index = 1)]
+    pub id: String,
+}
+
+impl Validate for TaskArchiveIn {}
+
+pub struct TaskArchive;
+
+impl Op for TaskArchive {
+    const SPEC: Spec = Spec {
+        name: "task.archive",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Archive a finished task or epic with everything under it",
+        guidance: "Set archived_at on the item and on every item under it, and answer with the item. \
+                   Every one of them must be done or cancelled; otherwise the call is invalid and nothing changes. \
+                   Archived items stay in the store with their comments: task list leaves them out unless archived is true, and task.restore brings them back. \
+                   Reopening an archived item, or creating a task under it, restores it. \
+                   The daemon also archives finished trees by itself after tasks.archive_after in daemon.json. \
+                   The id of an item on another machine starts with its name (box/t-1a2b), and the hub archives it there.",
+    };
+    type In = TaskArchiveIn;
+    type Out = Item;
+}
+
+pub struct TaskRestore;
+
+impl Op for TaskRestore {
+    const SPEC: Spec = Spec {
+        name: "task.restore",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Bring an archived task back into the lists",
+        guidance: "Clear archived_at on the item, on every item under it and on every item above it, so it shows in its place, and answer with the item. \
+                   Its status stays as it is. \
+                   The id of an item on another machine starts with its name (box/t-1a2b), and the hub restores it there.",
+    };
+    type In = TaskArchiveIn;
+    type Out = Item;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

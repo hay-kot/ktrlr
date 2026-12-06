@@ -98,6 +98,8 @@ Items form a tree: an epic holds tasks, and a task can hold tasks. `repo` and `s
 | Method | What it does |
 | --- | --- |
 | `task.create` | Create an epic, or a task under a parent. `children` creates a tree under it in the same transaction: each child has a `title`, an optional `ref` and `blockers` naming refs of the call, and its own `children`; the answer adds `refs`, each ref with its task's id |
+| `task.archive` | Archive a finished item with everything under it (all done or cancelled, else `invalid`). Archived items keep their comments, drop out of `task.list` unless `archived: true`, and come back with `task.restore`, a reopen, or a new task under them. The daemon archives finished root trees untouched for `tasks.archive_after` in daemon.json (default `7d`, or `never`) |
+| `task.restore` | Bring an archived item back, with everything under it and every archived item above it |
 | `task.list` | List items. The default status filter is `open`, and `status: "all"` lists everything |
 | `task.show` | One item with its comments, oldest first |
 | `task.update` | Status, title, description, assignment, tags, blockers, props: all in one transaction |
