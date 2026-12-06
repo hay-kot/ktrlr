@@ -1457,16 +1457,20 @@ when the feature is on again; only closing a tab removes it.
   `page.duplicate {"id"?: ...}` copies one with its name and filter). Each
   tab keeps a filter for its sidebar, in the tasks search grammar:
   `page.filter {"id"?: ..., "filter": "machine:box repo:hay-kot/hive tag:watched status:active kind:session"}`
-  (`machine:local` is this computer, `-` negates, other words match a
-  session's name, "" shows everything). On a Tasks tab `page.filter` sets its
+  (`machine:local` is this computer, `-` negates, other words match an
+  item's name, "" shows everything). The filter lists sessions, chats
+  (`kind:chat`), plain terminals and Pinned alike, and a qualifier narrows
+  only the kinds that have its field: `repo:` passes chats and terminals,
+  `status:` passes terminals, `tag:` narrows every kind. A project page is a
+  Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The field at the top of the sessions
   tree edits the shown tab's filter the way the tasks search box does: its
   Filter button (with a count) ticks machines, repositories, tags, statuses
   and kinds into the text, keys and values complete as you type, and the X
   clears it. A filtered tab shows a filter mark, and
-  its right-click menu offers Filter… and Duplicate. Plain terminals answer
-  only to `machine:` and `kind:`; `spaces()[].listed` says whether the
-  Terminals section lists a space under the shown tab's filter.
+  its right-click menu offers Filter… and Duplicate. `panes()[].listed` says
+  whether the Terminals section lists a terminal under the shown tab's filter
+  (`spaces()[].listed` whether it can list the space's terminals at all).
   The machine picker at the foot of the sidebar is the same filter: All
   machines (the default) or one machine, written as the tab's `machine:` term
   by `page.scope {"id"?: ..., "machine"?: "box"}` (no machine: every machine;

@@ -6,14 +6,14 @@ import { Rename } from "./rename.js";
 import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
-// and that the shown page tab's filter lists (`listed`), in tab order so a drag's
-// drop position matches the tab bar.
+// that the shown page tab's filter lists (`listed` on the space and the pane), in tab
+// order so a drag's drop position matches the tab bar.
 export function plainTerminals() {
   const all = panes().filter(p => p.terminal);
   return spaces().filter(s => !s.session && s.listed !== false).flatMap(s => s.tabs.flatMap(tab => {
     const inTab = all.filter(p => p.tab === tab.id);
     const alone = inTab.length === 1;
-    return inTab.map(p => ({ ...p, machine: s.machine, space: s.id, alone }));
+    return inTab.filter(p => p.listed !== false).map(p => ({ ...p, machine: s.machine, space: s.id, alone }));
   }));
 }
 

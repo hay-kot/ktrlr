@@ -203,9 +203,10 @@ impl AppWindow {
         self.sessions(cx).into_iter().filter(|s| s.in_sessions_tree() && filter.matches(s)).collect()
     }
 
-    /// The Chats library's chats and its rows: every machine's workspaces that hold a chat.
+    /// The Chats library's chats the shown page tab's filter lets through, and its rows: every machine's workspaces that hold one.
     pub(super) fn chats_tree_rows(&self, cx: &App) -> (Vec<Session>, Vec<Row>) {
-        let chats: Vec<Session> = self.sessions(cx).into_iter().filter(|s| s.chat).collect();
+        let filter = self.code_filter();
+        let chats: Vec<Session> = self.sessions(cx).into_iter().filter(|s| s.chat && filter.matches(s)).collect();
         let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
@@ -221,15 +222,18 @@ impl AppWindow {
         if self.shows_view("sessions") || !self.shows_view("chats") { &self.session_tree_focus } else { &self.chats_focus }
     }
 
-    /// How many plain terminals there are, filtered or not: the Filter dropdown's `kind:terminal` count.
-    pub(super) fn plain_terminal_count(&self) -> usize {
+    /// The tags of every plain terminal, filtered or not: the Filter dropdown counts them.
+    pub(super) fn plain_terminal_tags(&self) -> Vec<Vec<String>> {
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
-        self.model
-            .spaces
-            .iter()
-            .filter(|p| !p.is_page_space() && !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
-            .map(|p| p.tabs.iter().map(|t| t.root.panes().len()).sum::<usize>())
-            .sum()
+        crate::daemon::with_terminal_tags(|tags| {
+            self.model
+                .spaces
+                .iter()
+                .filter(|p| !p.is_page_space() && !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
+                .flat_map(|p| p.tabs.iter().flat_map(|t| t.root.terminals()))
+                .map(|pane| pane.terminal().map(|addr| tags.of(addr).to_vec()).unwrap_or_default())
+                .collect()
+        })
     }
 
     fn render_session_tree(&self, block: &str, chats: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -237,8 +241,9 @@ impl AppWindow {
             let (sessions, rows) = self.chats_tree_rows(cx);
             (sessions, rows, &self.chats_tree)
         } else {
-            let code: Vec<Session> = self.sessions(cx).into_iter().filter(Session::in_sessions_tree).collect();
-            let fields = crate::sessions::filter::fields(&code, self.plain_terminal_count(), &self.code_filter.read(cx).text(cx));
+            let terminals = self.plain_terminal_tags();
+            let terminals: Vec<&[String]> = terminals.iter().map(Vec::as_slice).collect();
+            let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &self.code_filter.read(cx).text(cx));
             self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
             let sessions = self.tree_sessions(cx);
             let rows = self.session_tree.rows(&sessions);
@@ -312,11 +317,16 @@ impl AppWindow {
         if !crate::daemon::with_sessions(|d| d.loaded) {
             return None;
         }
-        // The tab's machine scope narrows Pinned; its other terms are for the Sessions tree.
         let filter = self.code_filter();
         pins.retain(|p| filter.shows_machine(Some(p.machine.as_str())));
         let sessions = self.sessions(cx);
         let loose = self.loose_terminals(&pins, &sessions);
+        // A pin whose item is gone or still loading stays, so its row can say so; a terminal of a session answers to its session's pin.
+        let tags = crate::daemon::with_terminal_tags(|t| t.clone());
+        pins.retain(|p| match p.kind {
+            PinKind::Session => sessions.iter().find(|s| s.id == p.app_id()).is_none_or(|s| filter.matches(s)),
+            PinKind::Terminal => loose.iter().find(|l| l.terminal.address == p.app_id()).is_none_or(|l| filter.matches_terminal(Some(p.machine.as_str()), tags.of(&l.terminal.address), &l.terminal.label)),
+        });
         let rows = self.pinned_tree.pinned_rows(&pins, &sessions, &loose);
         Some((pins, sessions, rows))
     }

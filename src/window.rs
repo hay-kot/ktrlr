@@ -3204,6 +3204,7 @@ impl AppWindow {
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         let pins = crate::daemon::with_pins(|p| p.clone());
         let filter = self.code_filter();
+        let terminal_tags = crate::daemon::with_terminal_tags(|t| t.clone());
         let spaces: Vec<Value> = m
             .spaces
             .iter()
@@ -3230,8 +3231,8 @@ impl AppWindow {
                 json["repo"] = session.and_then(|s| s.repo.as_ref()).map_or(Value::Null, |r| json!(r.name));
                 let is_session = !p.is_page_space() && crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref());
                 json["session"] = json!(is_session);
-                // Whether the shown page tab's filter lists its terminals under Terminals.
-                json["listed"] = json!(is_session || !p.is_page_space() && filter.shows_terminal_on(p.machine.as_deref()));
+                // Whether the shown page tab's filter can list its terminals under Terminals; each pane's `listed` says which it does.
+                json["listed"] = json!(is_session || !p.is_page_space() && filter.shows(crate::sessions::filter::Kind::Terminal) && filter.shows_machine(p.machine.as_deref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
                 json["pinned"] = json!(pins.is_pinned(crate::daemon::PinKind::Session, &p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
@@ -3275,8 +3276,12 @@ impl AppWindow {
                     });
                     let program = self.program(addr);
                     let display = self.terminal_display(&p, ctx, addr, &program, &home);
+                    let tags = terminal_tags.of(addr);
+                    let plain = !pr.is_page_space() && !crate::sessions::is_session(&pr.id, pr.holds_plain_terminals(), daemon_sessions.as_ref());
+                    let listed = !plain || filter.matches_terminal(pr.machine.as_deref(), tags, &display);
                     panes.push(json!({
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title, "display": display,
+                        "tags": tags, "listed": listed,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": program,
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
@@ -10118,7 +10123,7 @@ mod tests {
         view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(notes.as_str()), "Notes shows its form again"));
 
         view.update(cx, |this, cx| {
-            assert_eq!(this.plain_terminal_count(), 0, "a page space is not a terminal");
+            assert!(this.plain_terminal_tags().is_empty(), "a page space is not a terminal");
             let ids: Vec<_> = this.session_tree.rows(&this.sessions(cx)).into_iter().map(|r| r.id).chain(this.chats_tree_rows(cx).1.into_iter().map(|r| r.id)).collect();
             assert!(ids.iter().all(|id| !matches!(id, NodeId::Session(s) if crate::model::is_page_space(s))), "{ids:?}");
         });

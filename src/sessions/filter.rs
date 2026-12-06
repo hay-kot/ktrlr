@@ -1,9 +1,14 @@
-//! A Code tab's filter: which sessions and terminals its sidebar lists, in
-//! the tasks search box's grammar (`tasks_view::query`):
+//! A Code tab's filter: which sessions, chats and terminals its sidebar lists,
+//! in the tasks search box's grammar (`tasks_view::query`):
 //! `machine:box repo:hay-kot/hive tag:watched status:active kind:session api`.
 //! A qualifier takes a comma list (any of them), a leading `-` negates it,
-//! and the other words match a session's name. Everything must match.
+//! and the other words match an item's name. Everything must match.
 //! `machine:local` is this computer.
+//!
+//! A qualifier narrows only the kinds that have its field and passes the
+//! others through (Hayden, t-cchqy7p5): `repo:` leaves chats and terminals
+//! alone, `status:` leaves terminals alone. Showing or hiding a whole kind is
+//! `kind:` or the sidebar's section choice, never a side effect of another key.
 
 use std::collections::BTreeMap;
 
@@ -32,11 +37,33 @@ enum Key {
     Kind,
 }
 
-/// What the Terminals section and the sessions tree each show under a filter.
+/// The kinds of item a Code sidebar lists, as `kind:` names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Session,
+    Chat,
     Terminal,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Session => "session",
+            Kind::Chat => "chat",
+            Kind::Terminal => "terminal",
+        }
+    }
+}
+
+/// One sidebar item as the filter sees it. A field that is None is one the
+/// item's kind does not have, so its qualifier passes the item.
+struct Item<'a> {
+    kind: Kind,
+    machine: Option<&'a str>,
+    repo: Option<Option<&'a str>>,
+    status: Option<&'a str>,
+    tags: &'a [String],
+    name: &'a str,
 }
 
 impl Filter {
@@ -70,17 +97,12 @@ impl Filter {
 
     /// Whether the filter lets this kind of row through at all (`kind:`).
     pub fn shows(&self, kind: Kind) -> bool {
-        let name = match kind {
-            Kind::Session => "session",
-            Kind::Terminal => "terminal",
-        };
-        self.rules.iter().filter(|(_, k, _)| *k == Key::Kind).all(|(neg, _, v)| v.iter().any(|v| v == name) != *neg)
+        self.rules.iter().filter(|(_, k, _)| *k == Key::Kind).all(|(neg, _, v)| v.iter().any(|v| v == kind.name()) != *neg)
     }
 
-    /// Whether a terminal on `machine` (None: this computer) passes: only
-    /// `machine:` and the kind speak to plain terminals.
-    pub fn shows_terminal_on(&self, machine: Option<&str>) -> bool {
-        self.shows(Kind::Terminal) && self.shows_machine(machine)
+    /// Whether a plain terminal on `machine` (None: this computer) with these tags and this name passes.
+    pub fn matches_terminal(&self, machine: Option<&str>, tags: &[String], name: &str) -> bool {
+        self.passes(&Item { kind: Kind::Terminal, machine, repo: None, status: None, tags, name })
     }
 
     /// Whether something on `machine` (None: this computer) passes the `machine:` terms.
@@ -89,23 +111,33 @@ impl Filter {
         self.rules.iter().filter(|(_, k, _)| *k == Key::Machine).all(|(neg, _, v)| v.contains(&here) != *neg)
     }
 
+    /// Whether a session or a chat passes. A chat has no repository, so `repo:` passes it.
     pub fn matches(&self, s: &Session) -> bool {
-        if !self.shows(Kind::Session) || !self.shows_machine(s.machine.as_deref()) {
+        let kind = if s.chat { Kind::Chat } else { Kind::Session };
+        let repo = (!s.chat).then(|| s.repo.as_ref().map(|r| r.name.as_str()));
+        self.passes(&Item { kind, machine: s.machine.as_deref(), repo, status: Some(status(s)), tags: &s.tags, name: &s.name })
+    }
+
+    fn passes(&self, item: &Item) -> bool {
+        if !self.shows(item.kind) || !self.shows_machine(item.machine) {
             return false;
         }
-        let status = status(s);
-        let repo = s.repo.as_ref().map(|r| r.name.to_lowercase());
-        let tags: Vec<String> = s.tags.iter().map(|t| t.to_lowercase()).collect();
         let rules = self.rules.iter().all(|(neg, key, values)| {
             let hit = match key {
-                Key::Repo => repo.as_ref().is_some_and(|r| values.iter().any(|v| r == v || r.ends_with(&format!("/{v}")))),
-                Key::Tag => values.iter().any(|v| tags.contains(v)),
-                Key::Status => values.iter().any(|v| v == status),
+                Key::Repo => match item.repo {
+                    None => return true,
+                    Some(repo) => repo.map(str::to_lowercase).is_some_and(|r| values.iter().any(|v| r == *v || r.ends_with(&format!("/{v}")))),
+                },
+                Key::Tag => item.tags.iter().any(|t| values.contains(&t.to_lowercase())),
+                Key::Status => match item.status {
+                    None => return true,
+                    Some(status) => values.iter().any(|v| v == status),
+                },
                 Key::Machine | Key::Kind => return true,
             };
             hit != *neg
         });
-        let name = s.name.to_lowercase();
+        let name = item.name.to_lowercase();
         rules && self.words.iter().all(|w| name.contains(w.as_str()))
     }
 }
@@ -149,10 +181,10 @@ pub fn toggle(text: &str, key: &str, value: &str) -> String {
     tokens.join(" ")
 }
 
-/// The Filter dropdown's fields over `sessions` and the count of plain
-/// `terminals`: how many have each value, and which values `text` checks.
-/// This computer is always a machine.
-pub fn fields(sessions: &[Session], terminals: usize, text: &str) -> Vec<FilterField> {
+/// The Filter dropdown's fields over `sessions` (chats among them) and the
+/// tags of each plain terminal: how many have each value, and which values
+/// `text` checks. This computer is always a machine.
+pub fn fields(sessions: &[Session], terminals: &[&[String]], text: &str) -> Vec<FilterField> {
     let checked = |key: &str, value: &str| typed_values(text, key).iter().any(|v| v.eq_ignore_ascii_case(value));
     let field = |key: &str, label: &str, icon: Icon, counts: BTreeMap<String, usize>| {
         let mut counts = counts;
@@ -179,11 +211,21 @@ pub fn fields(sessions: &[Session], terminals: usize, text: &str) -> Vec<FilterF
     for s in STATUSES {
         statuses.entry(s.into()).or_insert(0);
     }
-    let kinds = BTreeMap::from([("session".to_owned(), sessions.len()), ("terminal".to_owned(), terminals)]);
+    let chats = sessions.iter().filter(|s| s.chat).count();
+    let kinds = BTreeMap::from([("session".to_owned(), sessions.len() - chats), ("chat".to_owned(), chats), ("terminal".to_owned(), terminals.len())]);
+    let mut tags: BTreeMap<String, usize> = BTreeMap::new();
+    for tag in sessions.iter().flat_map(|s| s.tags.iter()).chain(terminals.iter().flat_map(|t| t.iter())) {
+        match tags.keys().find(|k| k.eq_ignore_ascii_case(tag)).cloned() {
+            Some(known) => *tags.entry(known).or_insert(0) += 1,
+            None => {
+                tags.insert(tag.clone(), 1);
+            }
+        }
+    }
     vec![
         field("machine", "Machine", Icon::Layers, machines),
         field("repo", "Repository", Icon::GitBranch, tally(&|s| s.repo.iter().map(|r| r.name.clone()).collect())),
-        field("tag", "Tag", Icon::Tag, tally(&|s| s.tags.clone())),
+        field("tag", "Tag", Icon::Tag, tags),
         field("status", "Status", Icon::StatusInProgress, statuses),
         field("kind", "Kind", Icon::Terminal, kinds),
     ]
@@ -275,11 +317,25 @@ mod tests {
     }
 
     #[test]
-    fn plain_terminals_answer_only_to_machine_and_kind() {
-        assert!(Filter::parse("repo:hive tag:x").shows_terminal_on(None));
-        assert!(!Filter::parse("kind:session").shows_terminal_on(None));
-        assert!(Filter::parse("kind:terminal machine:box").shows_terminal_on(Some("box")));
-        assert!(!Filter::parse("machine:box").shows_terminal_on(None));
+    fn a_qualifier_narrows_only_the_kinds_that_have_its_field() {
+        let tagged = vec!["Hack".to_owned()];
+        let terminal = |q: &str, machine: Option<&str>, tags: &[String]| Filter::parse(q).matches_terminal(machine, tags, "docker logs");
+        assert!(terminal("repo:hive status:stopped", None, &[]), "a terminal has no repository or status");
+        assert!(terminal("tag:hack", None, &tagged) && !terminal("tag:hack", None, &[]) && !terminal("-tag:hack", None, &tagged));
+        assert!(terminal("docker", None, &[]) && !terminal("api", None, &[]), "words match a terminal's name");
+        assert!(!terminal("kind:session", None, &[]) && terminal("kind:terminal machine:box", Some("box"), &[]));
+        assert!(!terminal("machine:box", None, &[]));
+
+        let mut chat = session("ask", None, "", &["hack"]);
+        chat.chat = true;
+        chat.repo = None;
+        let code = session("api", None, "hay-kot/hive", &["hack"]);
+        let outside = Session { repo: None, ..session("scratch", None, "", &[]) };
+        let shown = |q: &str| [&chat, &code, &outside].iter().filter(|s| Filter::parse(q).matches(s)).map(|s| s.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(shown("repo:ktrlr"), ["ask"], "repo: passes a chat and still narrows a session outside git");
+        assert_eq!(shown("tag:hack"), ["ask", "api"]);
+        assert_eq!(shown("kind:chat"), ["ask"]);
+        assert_eq!(shown("-kind:chat"), ["api", "scratch"]);
         assert!(Filter::parse("").is_empty() && !Filter::parse("x").is_empty());
     }
 
@@ -297,15 +353,18 @@ mod tests {
     fn fields_count_sessions_and_check_what_the_text_names() {
         let a = session("api", None, "hay-kot/hive", &["watched"]);
         let b = session("ui", Some("box"), "hay-kot/ktrlr", &[]);
-        let built = fields(&[a, b], 3, "machine:box,ghost tag:watched");
+        let mut chat = session("ask", None, "", &["Watched"]);
+        chat.chat = true;
+        let built = fields(&[a, b, chat], &[&["watched".to_owned()], &[], &["docker".to_owned()]], "machine:box,ghost tag:watched");
         let by = |key: &str| built.iter().find(|f| f.key == key).unwrap();
         let machine = |v: &str| by("machine").values.iter().find(|x| x.value == v).map(|x| (x.count, x.checked));
-        assert_eq!(machine("local"), Some((1, false)));
+        assert_eq!(machine("local"), Some((2, false)));
         assert_eq!(machine("box"), Some((1, true)));
         assert_eq!(machine("ghost"), Some((0, true)), "a typed machine nobody has still shows");
         assert_eq!(by("status").values.len(), 4);
-        assert_eq!(by("kind").values.iter().map(|v| v.count).collect::<Vec<_>>(), [2, 3]);
-        assert!(by("tag").values.iter().any(|v| v.value == "watched" && v.checked));
+        assert_eq!(by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(), [("chat".into(), 1), ("session".into(), 2), ("terminal".into(), 3)]);
+        let tags: Vec<_> = by("tag").values.iter().map(|v| (v.value.to_string(), v.count, v.checked)).collect();
+        assert_eq!(tags, [("docker".into(), 1, false), ("watched".into(), 3, true)], "one tag spelled two ways, from sessions, chats and terminals");
         assert_eq!(GRAMMAR.parts("machine:box nope:x").len(), 3);
         assert_eq!((GRAMMAR.count)("machine:box api"), 1);
         assert_eq!(new_session_defaults("-machine:local repo:Hay-Kot/Hive,x api"), (None, Some("Hay-Kot/Hive".into())));

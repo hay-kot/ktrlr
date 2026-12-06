@@ -239,8 +239,9 @@ export interface SpaceInfo {
    *  tree lists it. The sidebar lists the terminals of every other space,
    *  plain or not, under Terminals. */
   session: boolean;
-  /** The shown page tab's filter (`page.filter`) lists its terminals:
-   *  always true for a session's space, whose rows the sessions tree filters. */
+  /** The shown page tab's filter (`page.filter`) can list its terminals (its machine and
+   *  `kind:`); each pane's `listed` says which it does. Always true for a session's space,
+   *  whose rows the sessions tree filters. */
   listed: boolean;
   /** The git branch of the terminal it shows first, else the session's, if any. */
   branch: string | null;
@@ -372,6 +373,11 @@ export interface PaneInfo {
   display?: string;
   /** A quiet second label when another terminal's `display` reads the same: its parent folder or machine. */
   detail?: string | null;
+  /** A terminal's tags (`tag.edit terminal <address>`), in order. */
+  tags?: string[];
+  /** The shown page tab's filter lists this terminal: always true in a session's space,
+   *  whose rows the sessions tree filters. */
+  listed?: boolean;
   /** Its live folder, and the git branch there. */
   cwd: string | null;
   branch: string | null;
