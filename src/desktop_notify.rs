@@ -92,7 +92,9 @@ mod imp {
 mod imp {
     use std::process::{Command, Stdio};
 
-    pub fn send(title: &str, body: &str) {
+    // notify-send can replace or close a notification only by the id it printed, so a repeat
+    // for the same key stacks and `clear` takes nothing back.
+    pub fn send(_key: &str, title: &str, body: &str) {
         // The child is reaped on a thread so a slow notification daemon can't stall the UI.
         match Command::new("notify-send").arg("--app-name=ktrlr").arg("--").arg(title).arg(body)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
@@ -103,6 +105,10 @@ mod imp {
             Err(e) => tracing::debug!("desktop notification skipped: notify-send: {e}"),
         }
     }
+
+    pub fn clear(_keys: &[String]) {}
+
+    pub fn attention() {}
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
