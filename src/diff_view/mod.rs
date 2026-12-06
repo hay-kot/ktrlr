@@ -42,6 +42,8 @@ pub enum DiffEvent {
     Toast(Value),
     /// A window command to run with these args, such as `file.edit`; the window adds the pane.
     Run(&'static str, Value),
+    /// Show the terminal a review was sent to (its address, with its machine), as Hive does after a send.
+    Reveal(String),
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -856,6 +858,7 @@ impl DiffView {
             wanted.push((format!("rv:{}", review.id), review.summary.clone()));
         }
         wanted.extend(self.cards.iter().map(|card| (card.comment.id.clone(), card.comment.text.clone())));
+        wanted.extend(self.drafts.iter().map(|draft| (draft_key(draft), draft.text.clone())));
         self.markdown.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
         for (key, text) in wanted {
             self.markdown.entry(key).or_insert_with(|| crate::drive_view::reader::state(&text, cx));
@@ -1557,6 +1560,9 @@ impl DiffView {
                         this.review_error = None;
                         this.read_reviews(cx);
                         cx.emit(DiffEvent::Toast(sent_toast(&sent, &destination)));
+                        if !sent.address.is_empty() {
+                            cx.emit(DiffEvent::Reveal(sent.address.clone()));
+                        }
                     }
                     Err(e) => cx.emit(DiffEvent::Toast(send_failed_toast(&e))),
                 }
@@ -1774,8 +1780,12 @@ impl DiffView {
     }
 
     fn markdown(&self, key: &str) -> AnyElement {
+        self.markdown_sized(key, 13.0)
+    }
+
+    fn markdown_sized(&self, key: &str, size: f32) -> AnyElement {
         match self.markdown.get(key) {
-            Some(state) => TextView::new(state).text_size(z(13.0)).into_any_element(),
+            Some(state) => TextView::new(state).text_size(z(size)).into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -1967,7 +1977,7 @@ impl DiffView {
         };
         let outdated = comment.kind == CommentKind::Lines && self.place(self.files().iter().position(|f| Some(&f.path) == comment.path.as_ref()).unwrap_or(usize::MAX), comment).is_some_and(|(_, outdated)| outdated);
         let head = CardHead { id: SharedString::from(format!("draft-{}", comment.id)), author: "You".into(), mark: Self::you_mark(14.0), severity: None, lines: where_.into(), outdated, focused: self.editing(&comment.id) };
-        let body = if self.editing(&comment.id) { self.composer_body(cx) } else { div().whitespace_normal().child(comment.text.clone()).into_any_element() };
+        let body = if self.editing(&comment.id) { self.composer_body(cx) } else { self.markdown(&draft_key(comment)) };
         let actions: Vec<AnyElement> = if self.editing(&comment.id) { Vec::new() } else { self.edit_buttons(&comment.id, cx).into() };
         div().w_full().child(card::card(head, body, actions))
     }
@@ -1988,7 +1998,7 @@ impl DiffView {
             .items_start()
             .gap(z(8.0))
             .child(div().pt(z(2.0)).child(Self::you_mark(14.0)))
-            .child(div().flex_1().min_w_0().pt(z(3.0)).text_size(z(12.5)).whitespace_normal().child(comment.text.clone()))
+            .child(div().flex_1().min_w_0().pt(z(3.0)).child(self.markdown_sized(&draft_key(comment), 12.5)))
             .children(self.edit_buttons(&comment.id, cx))
             .into_any_element()
     }
@@ -2622,6 +2632,17 @@ fn row_coord(row: &Row) -> (Side, u32) {
 }
 
 /// A row's pointer handlers and whether a selection covers it.
+const ROW_GROUP: &str = "diff-row";
+
+/// The Markdown key of a person's comment. A draft's text changes when the person edits it, so the key carries the text too and
+/// an edit draws a new view.
+fn draft_key(comment: &Comment) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    comment.text.hash(&mut hasher);
+    format!("draft:{}:{:x}", comment.id, hasher.finish())
+}
+
 struct RowHook {
     down: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>,
     over: Rc<dyn Fn(&mut App)>,
@@ -2635,10 +2656,17 @@ impl RowHook {
         gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |event, window, cx| down(event, window, cx))
     }
 
+    /// The quiet row tint under the pointer, so a person sees the line before pressing. It is a row's first child: the text,
+    /// the gutter's marks and the selection paint over it.
+    fn hover_tint() -> Div {
+        div().absolute().inset_0().group_hover(ROW_GROUP, |s| s.bg(c("row_step")))
+    }
+
     /// The row extends a selection that is being dragged, and shows one it is part of: the quiet selection, a left bar and a faint step.
     fn row(&self, row: Div) -> Div {
         let over = self.over.clone();
         row.relative()
+            .group(ROW_GROUP)
             .on_mouse_move(move |event, _, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
                     over(cx);
@@ -2657,6 +2685,7 @@ fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightSt
     let gutter = div().flex().flex_none().child(line_number(if new_side { row.new_line } else { row.old_line })).child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
     let half = half
         .when_some(bg, |d, bg| d.bg(bg))
+        .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))
         .child(match &hook {
             Some(hook) => hook.gutter(gutter).into_any_element(),
             None => gutter.into_any_element(),
@@ -2686,6 +2715,7 @@ fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)
         .text_size(z(12.0))
         .line_height(z(20.0))
         .when_some(bg, |d, bg| d.bg(bg))
+        .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))
         .child(match &hook {
             Some(hook) => hook.gutter(gutter).into_any_element(),
             None => gutter.into_any_element(),
@@ -3622,6 +3652,15 @@ mod tests {
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
         let (seen, _keep) = toasts(&view, cx);
+        let revealed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let _reveals = cx.update(|_, cx| {
+            let revealed = revealed.clone();
+            cx.subscribe(&view, move |_, event: &super::DiffEvent, _| {
+                if let super::DiffEvent::Reveal(address) = event {
+                    revealed.lock().unwrap().push(address.clone());
+                }
+            })
+        });
         cx.read(|cx| assert_eq!(view.read(cx).send_count(), 4, "one draft comment and three agent comments"));
         let started = act(&view, cx, "diff.send", json!({ "note": "mind the tests" }));
         assert_eq!(started["sending"], true);
@@ -3629,12 +3668,30 @@ mod tests {
         assert_eq!(*spare.sends.lock().unwrap(), [SendRequest { note: Some("mind the tests".into()), to: None, terminal: None }]);
         let toast = seen.lock().unwrap()[0].clone();
         assert_eq!((toast["title"].as_str(), toast["level"].as_str()), (Some("Sent 4 comments to the agent"), Some("info")));
+        assert_eq!(*revealed.lock().unwrap(), ["t4"], "the send takes the person to the terminal it went to");
         cx.read(|cx| {
             let v = view.read(cx);
             assert!(!v.sending && v.drafts.is_empty() && v.cards.is_empty(), "the reviews are read again after the send");
         });
         let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
         assert!(err.contains("nothing to send"), "{err}");
+    }
+
+    #[gpui::test]
+    fn a_persons_comment_reads_as_markdown_and_an_edit_draws_it_again(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(drafted(json!({ "base": "branch" })))), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        let key = cx.read(|cx| super::draft_key(&view.read(cx).drafts[0]));
+        cx.read(|cx| assert!(view.read(cx).markdown.contains_key(&key), "the draft has a Markdown view"));
+        spare.reviews.lock().unwrap().draft.as_mut().unwrap().comments[0].text = "use `allows` here".into();
+        view.update(cx, |v, cx| v.read_reviews(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let edited = super::draft_key(&v.drafts[0]);
+            assert!(edited != key && v.markdown.contains_key(&edited) && !v.markdown.contains_key(&key), "the edited text gets a new view and the old one goes");
+        });
     }
 
     #[gpui::test]

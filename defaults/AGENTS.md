@@ -965,7 +965,7 @@ The main ones:
   ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
   same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with
-  the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text.
+  the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). After a send the window shows the terminal the review went to (`pane.focus {terminal}`), on its machine. A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text. Comments and replies render Markdown; the comment box is plain text.
   The Overview's Summarize button (Refresh summary once there is one; `diff.summarize`, `ktrl review summarize <session>`)
   types a fixed prompt into the session's agent: summarize the branch against its base, change no file, and save it with
   `ktrl review put --author summary`. That put replaces the earlier summary, and the Overview shows it with the HEAD it read,

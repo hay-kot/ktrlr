@@ -1864,6 +1864,7 @@ impl AppWindow {
                         args["pane"] = json!(pane);
                         this.run(name, args, window, cx);
                     }
+                    crate::diff_view::DiffEvent::Reveal(address) => this.run("pane.focus", json!({ "terminal": address }), window, cx),
                 }
             });
             self.diff_views.insert(pane, (view, subscription));

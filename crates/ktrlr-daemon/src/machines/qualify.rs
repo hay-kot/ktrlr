@@ -511,6 +511,10 @@ fn review_reply(machine: &str, method: &str, reply: &mut Value) {
                 set_machine(slot, machine);
             }
             qualify_field(machine, reply, "session");
+            // review.send and review.summarize answer the terminal they typed into; the app reveals it after a send.
+            if let Some(Value::String(address)) = reply.get_mut("address") {
+                qualify_address(machine, address);
+            }
         }
     }
 }
@@ -785,6 +789,15 @@ mod tests {
         let mut relayed = json!({"method": "event", "params": {"seq": 1, "machine": "box", "type": "session.deleted", "data": {"id": "box/s-1"}}});
         own_event(&mut relayed);
         assert_eq!(relayed["params"]["data"]["id"], "box/s-1");
+    }
+
+    #[test]
+    fn a_review_send_names_the_terminal_it_typed_into_with_its_machine() {
+        for method in ["review.send", "review.summarize"] {
+            let mut answer = json!({"machine": "local", "session": "s-1", "address": "t4", "text": "x"});
+            reply("box", method, &mut answer);
+            assert_eq!(answer, json!({"machine": "box", "session": "box/s-1", "address": "box/t4", "text": "x"}), "{method}");
+        }
     }
 
     #[test]
