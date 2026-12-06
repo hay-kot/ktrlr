@@ -115,6 +115,34 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     assert_eq!(left["terminals"].as_array().unwrap().len(), 0);
 }
 
+/// t-yelit0h4: a machine update stops the machine's older daemon so the new
+/// ktrl takes over. Its sessions' terminals live in herdr-core, so they keep
+/// running, and the new daemon finds the session active with the same
+/// terminal, which still answers.
+#[test]
+fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
+    let Some(hc) = core_or_skip() else { return };
+    let scratch = Scratch::new();
+    let core = CoreSession { hc, name: format!("tkd{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    let agent = scratch.dir.path().join("agent.sh");
+    std::fs::write(&agent, AGENT).unwrap();
+    let created = run.json(&["session", "create", "kept", "--path", folder.to_str().unwrap(), "--agent", &format!("sh {}", agent.display()), "--wait"]);
+    run.wait_for("the agent's first report", || run.agent_status() == "idle");
+    let before = run.json(&["daemon", "status"])["pid"].clone();
+
+    assert_eq!(run.json(&["daemon", "stop"]), serde_json::json!({"stopped": true}));
+    let after = run.json(&["session", "show", "kept"]);
+    assert_ne!(run.json(&["daemon", "status"])["pid"], before, "a new daemon answers");
+    assert_eq!(after["state"], "active", "{after}");
+    assert_eq!(after["terminals"][0]["address"], created["terminals"][0]["address"], "the same agent terminal: {after}");
+    run.json(&["session", "send", "kept", "still here"]);
+    run.wait_for("the agent's reply", || run.json(&["session", "read", "kept"])["text"].as_str().unwrap().contains("got: still here"));
+}
+
 /// The fake core in the daemon tests cannot show what core reports when a kept terminal's program ends; this does.
 #[test]
 fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {

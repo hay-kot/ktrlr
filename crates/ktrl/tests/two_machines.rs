@@ -2053,3 +2053,39 @@ fn a_wait_on_a_machine_that_is_already_offline_answers_at_once_with_the_other_se
     let ids: Vec<&str> = waited["sessions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["local/s-same0001"], "the local session is still answered");
 }
+
+/// t-yelit0h4: the machine still runs a daemon an older ktrl started. The link
+/// (after machine.add, a reconnect or machine.update alike) runs this build's
+/// `ktrl daemon stdio` there, which stops the old daemon and starts its own, so
+/// the hub meets this version and not the old one.
+#[test]
+fn a_link_replaces_an_older_daemon_on_the_machine() {
+    let m = Machines::new();
+    let socket = m.remote.dir.path().join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut out = stream.try_clone().unwrap();
+            for line in BufReader::new(stream).lines() {
+                let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "hello" => json!({"generation": 1, "version": "0.0.1", "methods": [], "features": []}),
+                    "daemon.stop" => {
+                        writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": {}})).unwrap();
+                        std::fs::remove_file(&socket).unwrap();
+                        return true;
+                    }
+                    _ => json!({}),
+                };
+                writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result})).unwrap();
+            }
+        }
+        false
+    });
+    m.link(json!({}));
+    assert!(old.join().unwrap(), "the old daemon got daemon.stop");
+    let listed = m.local.json(&["machine", "list"]);
+    let remote = listed["machines"].as_array().unwrap().iter().find(|machine| machine["name"] == REMOTE).unwrap();
+    assert_eq!(remote["version"], ktrlr_client::VERSION, "{listed}");
+}
