@@ -419,7 +419,7 @@ pub(crate) fn own_event(line: &mut Value) {
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "inbox.list", "inbox.refresh", "inbox.seen", "inbox_item.list", "inbox_item.show",
-    "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
+    "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.seen", "review.send", "review.state", "review.summarize", "review.uncomment", "review.viewed",
     "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.comment", "drive.comments", "drive.comments_sent", "drive.projects", "drive.search", "drive.send_comments", "drive.show", "drive.uncomment", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",

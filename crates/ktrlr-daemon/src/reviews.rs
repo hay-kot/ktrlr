@@ -5,12 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gitdiff::{Base, FileState, GitError, Repo, Row, Side, Target, span_quote};
-use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewSummarize, ReviewSummarizeIn, ReviewSummarizeOut, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT, SUMMARY_AUTHOR};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewError, ReviewState, feedback, outgoing};
 use serde_json::{Value, json};
+use sessions::view::Role;
 use sessions::{Kind, Session};
 
 use crate::agent_sessions::{agent_name, resolve, target};
@@ -30,6 +31,8 @@ pub fn review_handlers(router: &mut Router) {
     router.bind::<ReviewUncomment>(|ctx: &mut Ctx, input| uncomment(ctx.state, &input));
     router.bind_free::<ReviewSend>(|inner, _, input| send(inner, &input));
     router.bind::<ReviewSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
+    // Free: git reads the branch, and the prompt is typed into a terminal.
+    router.bind_free::<ReviewSummarize>(|inner, _, input| summarize(inner, &input));
 }
 
 pub(crate) fn review_error(error: ReviewError) -> RpcError {
@@ -221,6 +224,43 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
     Ok(ReviewSendOut { machine: LOCAL.to_owned(), session, address, sent: out.comments.len() as u32, text })
 }
 
+/// Types the summarize prompt into the session's own agent. The agent writes the summary with `review.put`, so it lands in the
+/// review store like any review and records the HEAD it read.
+fn summarize(inner: &Arc<Inner>, input: &ReviewSummarizeIn) -> Result<ReviewSummarizeOut, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    let (_, name, address, role) = target(inner, &session.id, None)?;
+    if role != Role::Agent {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs no agent to summarize its change", session.name)));
+    }
+    let against = branch_base(&session)?;
+    if shown(&inner.terminals.get(&address)?).as_deref() == Some("blocked") {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed")));
+    }
+    let text = summary_prompt(&session.id, &against);
+    send_text(inner.terminals.as_ref(), &address, &text, &SendText::default())?;
+    Ok(ReviewSummarizeOut { machine: LOCAL.to_owned(), session: session.id, address, text })
+}
+
+/// What the session's branch is compared against, as `review.put` compares it, or why it has no branch to compare.
+fn branch_base(session: &Session) -> Result<String, RpcError> {
+    let (changes, _) = Repo::new(checkout(session)?).changes(&Target { base: Base::Branch, ..Target::default() }).map_err(git_error)?;
+    if changes.resolved.base != Base::Branch {
+        let why = changes.fallback.as_deref().unwrap_or("it is on the default branch, or git finds no merge base");
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} has no branch to compare against {}: {why}", session.name, or_default(&changes.default_branch, "the default branch"))));
+    }
+    Ok(or_default(&changes.default_branch, "the default branch").to_owned())
+}
+
+/// The prompt is fixed so every summary reads alike, and it forbids edits: the agent is mid-task in its own checkout.
+fn summary_prompt(session: &str, against: &str) -> String {
+    format!(
+        "Summarize the change on this branch for a reviewer. Read it with `git log --oneline {against}..HEAD` and `git diff {against}...HEAD`. \
+         Write Markdown, at most 8000 characters: what the change does and why in one or two sentences, then its main parts, \
+         then what a reviewer should look at first. Do not change any file and do not comment on lines. Save it with:\n\n\
+         ktrl review put --session {session} --author {SUMMARY_AUTHOR} --summary \"$(cat <<'EOF'\n<the summary>\nEOF\n)\""
+    )
+}
+
 fn seen(state: &mut State, input: &ReviewSeenIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
     let before = state.reviews.state(&session).map_err(review_error)?;
@@ -335,6 +375,9 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
     let author = input.author_text().map(str::to_owned).unwrap_or_else(|| if agent.is_empty() { "agent".to_owned() } else { agent.clone() });
     let new = NewReview { session: session.id.clone(), repo: session.repo.clone(), author, agent, author_session, head: changes.head.clone(), target: changes.resolved.clone(), summary: input.summary_text().to_owned(), comments: stored };
     let mut state = inner.state();
+    if new.author == SUMMARY_AUTHOR {
+        state.reviews.clear(&session.id, Some(SUMMARY_AUTHOR)).map_err(review_error)?;
+    }
     let review = state.reviews.insert_agent_review(new).map_err(review_error)?;
     publish(&mut state, &session.id, Some(&review.id));
     Ok(review)

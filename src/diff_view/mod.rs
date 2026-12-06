@@ -185,6 +185,8 @@ pub struct DiffView {
     composer: Option<Composer>,
     selection: Option<Selection>,
     sending: bool,
+    /// A `review.summarize` call is on its way to the agent.
+    summarizing: bool,
     /// How many comments the last send typed into the agent.
     last_sent: Option<u32>,
     send_menu: bool,
@@ -375,6 +377,7 @@ impl DiffView {
             composer: None,
             selection: None,
             sending: false,
+            summarizing: false,
             last_sent: None,
             send_menu: false,
             note: None,
@@ -725,8 +728,9 @@ impl DiffView {
         let (draft_places, unplaced) = self.arrange_drafts(&order);
         self.unplaced = unplaced;
         self.sync_markdown(cx);
-        // The Overview is where a draft that has no place in the stream is listed, and where a comment on the changes is written.
-        let wants_overview = !self.drafts.is_empty() || matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Review));
+        // The Overview is where a draft that has no place in the stream is listed, where a comment on the changes is written,
+        // and where Summarize asks for a summary: a diff with files always has one.
+        let wants_overview = !self.files().is_empty() || !self.drafts.is_empty() || matches!(self.composer.as_ref().map(|c| &c.purpose), Some(Purpose::Review));
         let overview = self.reviews.as_ref().map_or(0, |r| r.open.len()).max(usize::from(wants_overview));
         let extras = Extras { overview, cards: placed, drafts: draft_places, composer: self.composer_place() };
         let changes = self.changes.as_ref();
@@ -939,9 +943,10 @@ impl DiffView {
         self.items.get(self.list.logical_scroll_top().item_ix).filter(|item| !matches!(item, Item::Overview(_))).map(Item::file)
     }
 
-    /// The file the keys act on and the rail marks: where they last went, else the one at the top.
+    /// The file the keys act on: where they last went, else the one at the top, else (the Overview on top) the first one under it.
     fn key_file(&self) -> Option<usize> {
-        self.cursor.filter(|&f| f < self.files().len()).or_else(|| self.current_file())
+        let below = || self.items.iter().skip(self.list.logical_scroll_top().item_ix).find(|item| !matches!(item, Item::Overview(_))).map(Item::file);
+        self.cursor.filter(|&f| f < self.files().len()).or_else(|| self.current_file()).or_else(below)
     }
 
     pub fn toggle_fold(&mut self, file: usize, cx: &mut Context<Self>) {
@@ -1564,6 +1569,56 @@ impl DiffView {
         Ok(())
     }
 
+    /// The newest open summary review: `review.put` replaces the older ones, so there is one.
+    fn summary(&self) -> Option<&data::Review> {
+        self.reviews.as_ref()?.open.iter().filter(|r| r.is_summary()).max_by(|a, b| a.created_at.cmp(&b.created_at))
+    }
+
+    /// The branch has commits the summary did not read.
+    fn summary_outdated(&self, summary: &data::Review) -> bool {
+        self.changes.as_ref().is_some_and(|c| !c.head.is_empty() && !summary.head.is_empty() && c.head != summary.head)
+    }
+
+    /// Why Summarize cannot ask the agent now.
+    fn summarize_blocker(&self, targets: &data::SendTargets) -> Option<&'static str> {
+        if self.summarizing {
+            Some("Asking the agent\u{2026}")
+        } else if !targets.agent {
+            Some("No agent runs in this session to write a summary")
+        } else if targets.blocked {
+            Some("The agent waits on a prompt: answer it first, then summarize")
+        } else if !self.changes.as_ref().is_some_and(|c| c.branch_available) {
+            Some("A summary covers the branch against its base, and this session has no branch to compare")
+        } else {
+            None
+        }
+    }
+
+    /// Types the summarize prompt into the session's agent; the summary arrives as a review, and `review.changed` brings it in.
+    fn summarize(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(why) = self.summarize_blocker(&self.source.send_targets(&self.session)) {
+            return Err(why.to_owned());
+        }
+        self.summarizing = true;
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.summarize(&session) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, _, cx| {
+                this.summarizing = false;
+                cx.emit(DiffEvent::Toast(match result {
+                    Ok(()) => json!({ "title": "Asked the agent to summarize the change", "body": "The summary shows in the Overview when the agent saves it.", "level": "info" }),
+                    Err(e) => json!({ "title": "Couldn't ask for a summary", "body": e, "level": "error" }),
+                }));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+        Ok(())
+    }
+
     fn open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.comment_input("What to focus on, what to leave alone, when to stop", "", window, cx);
         let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -1664,6 +1719,7 @@ impl DiffView {
             "diff.note" => self.note_here(args, window, cx)?,
             "diff.send" => self.send_from(args, window, cx)?,
             "diff.walk" => self.start_walk(cx)?,
+            "diff.summarize" => self.summarize(window, cx)?,
             "diff.next_comment" => self.step_walk(1, cx),
             "diff.prev_comment" => self.step_walk(-1, cx),
             "diff.stop_walk" => self.stop_walk(cx),
@@ -1714,7 +1770,7 @@ impl DiffView {
             }
             other => return Err(format!("no diff command {other:?}")),
         }
-        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "send_menu": self.send_menu, "note_box": self.note.is_some(), "sent": self.last_sent }))
+        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "summarizing": self.summarizing, "summary": self.summary().map(|r| if self.summary_outdated(r) { "outdated" } else { "current" }), "send_menu": self.send_menu, "note_box": self.note.is_some(), "sent": self.last_sent }))
     }
 
     fn markdown(&self, key: &str) -> AnyElement {
@@ -1741,6 +1797,10 @@ impl DiffView {
             }
         }
         let review_id = review.id.clone();
+        let summary = review.is_summary();
+        let outdated = summary && self.summary_outdated(review);
+        let who = if summary { "Summary".to_owned() } else if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
+        let when = format!("{} {} \u{b7} {}", if summary { "written" } else { "reviewed" }, ui::ago_long(&review.created_at), short_id(&review.head));
         frame
             .child(
                 div()
@@ -1748,8 +1808,9 @@ impl DiffView {
                     .items_center()
                     .gap(z(8.0))
                     .child(card::agent_mark(&review.agent))
-                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(13.0)).child(if review.author.is_empty() { review.agent.clone() } else { review.author.clone() }))
-                    .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(format!("reviewed {} \u{b7} {}", ui::ago_long(&review.created_at), short_id(&review.head))))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(13.0)).child(who))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(when))
+                    .when(outdated, |d| d.child(div().id(("diff-summary-outdated", i)).debug_selector(|| "diff-summary-outdated".to_owned()).flex().flex_none().items_center().gap(z(5.0)).text_size(z(11.5)).text_color(c("dim")).child(div().size(z(6.0)).rounded_full().bg(c("blocked"))).child("outdated").tooltip(|_, cx| cx.new(|_| ui::Tip("The branch has new commits since this summary: Refresh summary asks for a new one".into())).into())))
                     .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| card::severity_pill(s, s.count_label(by_severity(s)))))
                     .child(card::dismiss_button(("diff-review-dismiss", i), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Review(review_id.clone()), cx)))),
             )
@@ -1795,6 +1856,7 @@ impl DiffView {
                             .text_color(c("dim"))
                             .child(format!("{} into {against} \u{b7} {} \u{b7} +{added} -{removed}", changes.map_or("", |c| c.branch.as_str()), if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) })),
                     )
+                    .child(self.summarize_button(cx))
                     .child(ui::Button::new("diff-comment-changes", "Comment on the changes", ui::ButtonKind::Secondary).disabled(reviewing).on_click(cx.listener(|this, _, window, cx| this.open_composer(Purpose::Review, "", window, cx))))
                     .child(
                         div()
@@ -1812,6 +1874,25 @@ impl DiffView {
                 d.child(ui::section_label("Your comments"))
                     .children(self.unplaced.iter().map(|&ix| self.draft_card(ix, true, cx)))
             })
+    }
+
+    /// Summarize, or Refresh summary once there is one. It fades and says why when the agent cannot be asked.
+    fn summarize_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let blocker = self.summarize_blocker(&self.source.send_targets(&self.session));
+        let label = if self.summary().is_some() { "Refresh summary" } else { "Summarize" };
+        let tip = blocker.unwrap_or("Ask the session's agent to summarize what the branch changes");
+        div()
+            .id("diff-summarize-tip")
+            .debug_selector(|| "diff-summarize".to_owned())
+            .flex_none()
+            .when(blocker.is_some(), |d| d.opacity(0.5))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.into())).into())
+            .child(ui::Button::new("diff-summarize", label, ui::ButtonKind::Secondary).disabled(blocker.is_some()).on_click(cx.listener(|this, _, window, cx| {
+                if let Err(e) = this.summarize(window, cx) {
+                    this.review_error = Some(format!("Couldn't ask for a summary: {e}"));
+                }
+                cx.notify();
+            })))
     }
 
     /// A person's mark on a card: a user in a chip circle.
@@ -2718,7 +2799,10 @@ mod tests {
         send_error: Option<SendError>,
         /// The session's agent waits on a prompt.
         blocked: bool,
+        /// The session runs no agent terminal.
+        no_agent: bool,
         others: Vec<SendTarget>,
+        summarized: Arc<Mutex<u32>>,
     }
 
     impl Fake {
@@ -2732,6 +2816,7 @@ mod tests {
                 comments: self.comments.clone(),
                 uncommented: self.uncommented.clone(),
                 sends: self.sends.clone(),
+                summarized: self.summarized.clone(),
                 ..Fake::default()
             }
         }
@@ -2831,7 +2916,11 @@ mod tests {
             Ok(Sent { address: "t4".into(), sent: sent as u32, text: "# Code Review Feedback".into() })
         }
         fn send_targets(&self, _: &str) -> SendTargets {
-            SendTargets { blocked: self.blocked, others: self.others.clone() }
+            SendTargets { agent: !self.no_agent, blocked: self.blocked, others: self.others.clone() }
+        }
+        fn summarize(&self, _: &str) -> Result<(), String> {
+            *self.summarized.lock().unwrap() += 1;
+            Ok(())
         }
     }
 
@@ -3052,14 +3141,14 @@ mod tests {
         let mut changes = changed(0);
         changes.files = ["README.md", "src/a.rs"].map(|p| ChangedFile { path: p.into(), status: "modified".into(), ..ChangedFile::default() }).to_vec();
         let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
-        let first = cx.read(|cx| view.read(cx).items.first().cloned());
-        assert_eq!(first, Some(Item::Header(1)), "src/ first, as the tree lists it");
+        let first = cx.read(|cx| view.read(cx).items.get(1).cloned());
+        assert_eq!(first, Some(Item::Header(1)), "src/ first under the Overview, as the tree lists it");
         assert_eq!(act(&view, cx, "diff.next_file", json!({}))["file"], "README.md");
         view.update(cx, |v, cx| {
             v.tree = false;
             v.rebuild(cx);
         });
-        assert_eq!(cx.read(|cx| view.read(cx).items.first().cloned()), Some(Item::Header(0)), "flat is the list's own order");
+        assert_eq!(cx.read(|cx| view.read(cx).items.get(1).cloned()), Some(Item::Header(0)), "flat is the list's own order");
     }
 
     fn headers(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> Vec<usize> {
@@ -3201,7 +3290,7 @@ mod tests {
         assert_eq!(act(&view, cx, "diff.dismiss", json!({}))["comments"], 1);
         assert_eq!(act(&view, cx, "diff.dismiss", json!({}))["walk"], serde_json::Value::Null, "the last dismiss ends the walk");
         assert!(view.update_in(cx, |v, window, cx| v.act("diff.dismiss", &json!({}), window, cx)).is_err(), "no walk, nothing to dismiss");
-        cx.read(|cx| assert!(view.read(cx).items.iter().all(|i| !matches!(i, Item::Overview(_) | Item::Card(..))), "everything dismissed leaves no Overview"));
+        cx.read(|cx| assert!(view.read(cx).items.iter().all(|i| !matches!(i, Item::Overview(1..) | Item::Card(..))), "everything dismissed leaves only the Overview's heading"));
     }
 
     /// A card sits under the row it ends on: a walk shows that row too, so the comment is read next to its code.
@@ -3424,7 +3513,7 @@ mod tests {
         let fake = Fake { changes: changed(1), ..Fake::default() };
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
-        cx.read(|cx| assert!(!view.read(cx).items.iter().any(|i| matches!(i, Item::Overview(_))), "nothing to show yet"));
+        cx.read(|cx| assert!(matches!(view.read(cx).items.first(), Some(Item::Overview(0))), "a diff with files always has the Overview's heading"));
         assert_eq!(act(&view, cx, "diff.comment", json!({ "kind": "review" }))["composer"], "review");
         cx.read(|cx| assert!(matches!(view.read(cx).items.first(), Some(Item::Overview(0))), "the Overview holds the box"));
         type_into_composer(&view, cx, "split this PR");
@@ -3549,6 +3638,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn summarize_asks_the_agent_and_a_summary_after_new_commits_says_outdated(cx: &mut TestAppContext) {
+        let summary = || serde_json::from_value(json!({ "open": [{ "id": "rv-s", "author": "summary", "agent": "claude", "head": "abc1234", "summary": "Adds **one** thing.", "created_at": "2026-12-05T02:21:49Z", "comments": [] }] })).unwrap();
+        let fake = Fake { changes: Changes { head: "abc1234".into(), ..changed(1) }, reviews: Arc::new(Mutex::new(summary())), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        let (seen, _keep) = toasts(&view, cx);
+        assert_eq!(act(&view, cx, "diff.summarize", json!({}))["summary"], "current");
+        assert_eq!(*spare.summarized.lock().unwrap(), 1, "the prompt went to the agent once");
+        assert_eq!(seen.lock().unwrap()[0]["title"], "Asked the agent to summarize the change");
+        cx.read(|cx| assert!(!view.read(cx).summarizing));
+
+        let (moved, cx) = open(cx, Fake { changes: Changes { head: "def5678".into(), ..changed(1) }, reviews: Arc::new(Mutex::new(summary())), ..Fake::default() });
+        assert_eq!(act(&moved, cx, "diff.summarize", json!({}))["summary"], "outdated", "the branch moved past the HEAD the summary read");
+        assert!(cx.debug_bounds("diff-summary-outdated").is_some());
+    }
+
+    #[gpui::test]
+    fn summarize_fades_and_is_refused_without_an_agent_or_a_branch(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(1), no_agent: true, ..Fake::default() });
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.summarize", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("No agent runs"), "{err}");
+        assert!(cx.debug_bounds("diff-summarize").is_some(), "the button fades, it is never hidden");
+
+        let (view, cx) = open(cx, Fake { changes: Changes { branch_available: false, ..changed(1) }, ..Fake::default() });
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.summarize", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("no branch to compare"), "{err}");
+
+        let (view, cx) = open(cx, Fake { changes: changed(1), blocked: true, ..Fake::default() });
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.summarize", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("waits on a prompt"), "{err}");
+    }
+
+    #[gpui::test]
     fn a_failed_send_raises_an_error_toast_that_can_copy_the_text(cx: &mut TestAppContext) {
         let mut fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
         fake.send_error = Some(SendError { message: "the terminal went away".into(), text: Some("# Code Review Feedback\n\n1. fix it".into()) });
@@ -3570,7 +3692,7 @@ mod tests {
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
         assert!(cx.debug_bounds("diff-send").is_some() && cx.debug_bounds("diff-send-more").is_some(), "the control fades, it is never hidden");
-        let targets = SendTargets { blocked: true, others: Vec::new() };
+        let targets = SendTargets { agent: true, blocked: true, others: Vec::new() };
         cx.read(|cx| assert!(view.read(cx).send_blocker(&targets).is_some_and(|why| why.contains("prompt"))));
         let err = view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({}), window, cx)).unwrap_err();
         assert!(err.contains("prompt"), "{err}");
@@ -3585,7 +3707,7 @@ mod tests {
         let fake = Fake { changes: changed(1), reviews: Arc::new(Mutex::new(reviewed(false))), others: others.clone(), ..Fake::default() };
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
-        let entries = cx.read(|cx| view.read(cx).send_menu_entries(&SendTargets { blocked: false, others }));
+        let entries = cx.read(|cx| view.read(cx).send_menu_entries(&SendTargets { agent: true, blocked: false, others }));
         let ids: Vec<String> = entries.iter().filter_map(|e| if let crate::ui::MenuEntry::Item { id, .. } = e { Some(id.to_string()) } else { None }).collect();
         assert_eq!(ids, ["note", "terminal:codex", "to:s-chat"]);
         view.update_in(cx, |v, window, cx| v.pick_send("terminal:codex", window, cx));

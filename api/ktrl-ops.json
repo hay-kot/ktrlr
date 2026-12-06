@@ -11809,6 +11809,55 @@
     },
     {
       "effect": "write",
+      "guidance": "Types a fixed prompt into the session's own agent: summarize what the branch changes against its base, change no file, and save the summary with `ktrl review put --author summary`. That put replaces the session's earlier open summary, and the diff pane's Overview shows it with the HEAD it read. Needs an agent terminal in the session and a branch to compare; an agent waiting on a prompt is refused, since the Enter would answer it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session whose change to summarize: its id (`box/s-1a2b` for another machine's), name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ReviewSummarizeIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "review.summarize",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "description": "The agent terminal the prompt went to.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "text": {
+            "description": "The prompt typed into the agent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "address",
+          "text"
+        ],
+        "title": "ReviewSummarizeOut",
+        "type": "object"
+      },
+      "summary": "Ask a session's agent to summarize its change",
+      "toolset": "reviews"
+    },
+    {
+      "effect": "write",
       "guidance": "Deletes an unsent comment or reply of the person's draft; the draft goes with its last comment. Sent comments stay. Answers the session's state.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -4644,6 +4644,36 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
 }
 
 #[test]
+fn summarize_types_the_prompt_into_the_agent_and_a_new_summary_replaces_the_old_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let asked = conn.call("review.summarize", json!({"session": id})).unwrap();
+    let text = asked["text"].as_str().unwrap();
+    assert!(text.starts_with("Summarize the change on this branch") && text.contains("git diff main...HEAD"), "{text}");
+    assert!(text.contains(&format!("ktrl review put --session {} --author summary --summary", id.trim_start_matches("local/"))), "{text}");
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert_eq!(h.fake.core.lock().unwrap().sent.last().cloned(), Some((agent.address.clone(), text.to_owned())), "typed through session.send's path");
+
+    conn.call("review.put", json!({"session": id, "author": "claude", "summary": "a review"})).unwrap();
+    let first = conn.call("review.put", json!({"session": id, "author": "summary", "summary": "first"})).unwrap();
+    let second = conn.call("review.put", json!({"session": id, "author": "summary", "summary": "second"})).unwrap();
+    let state = conn.call("review.state", json!({"session": id})).unwrap();
+    let open: Vec<(&str, &str)> = state["open"].as_array().unwrap().iter().map(|r| (r["author"].as_str().unwrap(), r["summary"].as_str().unwrap())).collect();
+    assert_eq!(open, [("claude", "a review"), ("summary", "second")], "the newer summary replaced the older, and the review stays: {state}");
+    assert_ne!(first["id"], second["id"]);
+
+    h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().status = Some(Status { state: "blocked".into(), ..Status::default() });
+    let blocked = conn.call("review.summarize", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&blocked), "conflict", "{blocked}");
+
+    let bare = create(&mut conn, json!({"name": "Bare", "path": h.folder("bare"), "no_agent": true})).unwrap();
+    let none = conn.call("review.summarize", json!({"session": bare["id"]})).unwrap_err();
+    assert_eq!(kind(&none), "invalid", "{none}");
+    assert!(none["message"].as_str().unwrap().contains("runs no agent"), "{none}");
+}
+
+#[test]
 fn a_send_that_cannot_type_changes_nothing_and_hands_back_the_text() {
     let h = Harness::start();
     let mut conn = h.conn();

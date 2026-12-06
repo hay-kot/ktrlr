@@ -966,6 +966,11 @@ The main ones:
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
   same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with
   the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text.
+  The Overview's Summarize button (Refresh summary once there is one; `diff.summarize`, `ktrl review summarize <session>`)
+  types a fixed prompt into the session's agent: summarize the branch against its base, change no file, and save it with
+  `ktrl review put --author summary`. That put replaces the earlier summary, and the Overview shows it with the HEAD it read,
+  marked outdated after new commits. Summarize fades, with the reason, when no agent runs in the session, the agent waits on a
+  prompt, or there is no branch to compare.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
@@ -2707,7 +2712,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the agent as Hive's "# Code Review Feedback" text and marks them sent; `--to` sends
   to another session on the same machine, such as a chat. An agent on a prompt is
   refused, and a send that cannot type changes nothing and returns the text in the
-  error's `detail.text`.
+  error's `detail.text`. `ktrl review summarize <session>` asks the session's agent
+  for a summary of the branch, saved as a review with `--author summary`; a put with
+  that author replaces the session's earlier summary.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

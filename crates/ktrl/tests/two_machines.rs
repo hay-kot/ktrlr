@@ -589,6 +589,17 @@ fn two_machines_review_send() {
 }
 
 #[test]
+fn two_machines_review_summarize() {
+    let f = ReviewFixture::new();
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+    // The box's session has no terminal in this fixture, so the box finds no agent to ask and types nothing.
+    let failed = hub.call("review.summarize", json!({"session": Fixture::qualified()}));
+    assert_eq!(failed["error"]["data"]["kind"], "not_found", "{failed}");
+    assert!(failed["error"]["message"].as_str().unwrap().contains(SAME_ID), "{failed}");
+}
+
+#[test]
 fn two_machines_session_delete() {
     let f = Fixture::new(State::Stopped, State::Stopped);
     let deleted = f.machines.local.json(&["session", "delete", &Fixture::qualified()]);

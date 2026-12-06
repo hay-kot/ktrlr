@@ -716,6 +716,51 @@ impl Op for ReviewSeen {
     type Out = ReviewState;
 }
 
+/// The author label of a summary review: what `review.summarize` asks the agent to put. A put with it replaces the
+/// session's earlier open summary, so the diff pane's Overview shows one.
+pub const SUMMARY_AUTHOR: &str = "summary";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewSummarizeIn {
+    /// The session whose change to summarize: its id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for ReviewSummarizeIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewSummarizeOut {
+    pub machine: String,
+    pub session: String,
+    /// The agent terminal the prompt went to.
+    pub address: String,
+    /// The prompt typed into the agent.
+    pub text: String,
+}
+
+pub struct ReviewSummarize;
+
+impl Op for ReviewSummarize {
+    const SPEC: Spec = Spec {
+        name: "review.summarize",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Ask a session's agent to summarize its change",
+        guidance: "Types a fixed prompt into the session's own agent: summarize what the branch changes against its base, change no file, \
+                   and save the summary with `ktrl review put --author summary`. That put replaces the session's earlier open summary, \
+                   and the diff pane's Overview shows it with the HEAD it read. Needs an agent terminal in the session and a branch to compare; \
+                   an agent waiting on a prompt is refused, since the Enter would answer it.",
+    };
+    type In = ReviewSummarizeIn;
+    type Out = ReviewSummarizeOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
