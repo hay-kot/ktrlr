@@ -26,13 +26,12 @@ pub struct MachineEntry {
 }
 
 impl MachineEntry {
-    /// Why the machine gave no live rows, as the group says it. None while it answers.
+    /// Why the machine gave no live rows, for the connection strip. None while it answers.
     pub fn problem(&self) -> Option<String> {
         if self.error.is_none() && self.state == "connected" {
             return None;
         }
-        let why = self.error.clone().unwrap_or_else(|| self.state.replace('_', " "));
-        Some(format!("Inbox on {} is not reachable: {why}", machine_label(&self.name)))
+        Some(self.error.clone().unwrap_or_else(|| self.state.replace('_', " ")))
     }
 }
 
@@ -120,6 +119,11 @@ impl Listing {
         }
     }
 
+    /// The connection strip's lines, one per machine that gives no live rows.
+    pub fn strip_lines(&self) -> Vec<String> {
+        self.machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
+    }
+
     /// The unread items of the inboxes `filter` lets through.
     pub fn total_unread(&self, filter: &Filter) -> u64 {
         self.inboxes.iter().filter(|i| i.passes(filter)).map(|i| i.unread).sum()
@@ -149,7 +153,8 @@ impl Listing {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelRow {
-    Machine { name: String, problem: Option<String> },
+    /// `unreachable` dims the heading; the reason is in the connection strip.
+    Machine { name: String, unreachable: bool },
     /// `id` is `<machine>/<sheet>`, which `flow.open` takes.
     Sheet { id: String, name: String, error: Option<String> },
     Folder { name: String, id: Option<String>, tags: Vec<String> },
@@ -174,12 +179,13 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     let mut out = Vec::new();
     for name in names {
         let problem = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem);
+        let unreachable = problem.is_some();
         let has_match = listing.inboxes.iter().any(|i| i.machine == name && i.passes(filter));
         let sheet_problems = listing.sheets.iter().any(|s| s.machine == name && s.error.is_some());
         if filtering && !has_match && !((problem.is_some() || sheet_problems) && problems_show(name)) {
             continue;
         }
-        out.push(PanelRow::Machine { name: name.to_owned(), problem });
+        out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
         for sheet in listing.sheets.iter().filter(|s| s.machine == name) {
             let mine: Vec<&InboxEntry> = listing.inboxes.iter().filter(|i| i.machine == name && i.sheet == sheet.id && i.passes(filter)).collect();
             if filtering && mine.is_empty() && !(sheet.error.is_some() && problems_show(name)) {
@@ -332,22 +338,24 @@ impl InboxPanel {
         self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).map(|i| i.title.clone())
     }
 
-    /// The whole call failed: no machine answered, so there is no machine to name.
-    fn unreachable_text(&self) -> Option<String> {
-        Some(format!("Inbox is not reachable: {}", self.error.as_ref()?))
+    /// The strip's lines: the machines that do not answer, or the whole call's failure when no machine answered.
+    fn strip_lines(&self) -> Vec<String> {
+        if let Some(error) = &self.error {
+            return vec![ui::connection_strip::line("Inbox", error)];
+        }
+        self.listing.as_ref().map(Listing::strip_lines).unwrap_or_default()
     }
 
     fn row(&self, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
         match row {
-            PanelRow::Machine { name, problem } => div()
+            PanelRow::Machine { name, unreachable } => div()
                 .flex()
                 .flex_col()
                 .flex_none()
                 .px(z(16.0))
                 .pt(z(10.0))
                 .pb(z(2.0))
-                .child(div().text_size(z(12.5)).text_color(c("foreground")).child(machine_label(&name).to_owned()))
-                .when_some(problem, |d, p| d.child(div().text_size(z(11.5)).line_height(z(16.0)).text_color(c("dim")).opacity(0.8).whitespace_normal().child(p)))
+                .child(div().text_size(z(12.5)).text_color(if unreachable { c("dim") } else { c("foreground") }).child(machine_label(&name).to_owned()))
                 .into_any_element(),
             PanelRow::Sheet { id, name, error } => div()
                 .id(SharedString::from(format!("inbox-panel-sheet-{id}")))
@@ -370,10 +378,10 @@ impl InboxPanel {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .flex_none()
-                    .h(z(24.0))
+                    .h(z(ROW_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(z(6.0))
+                    .gap(z(8.0))
                     .pl(z(16.0 + INDENT * 2.0))
                     .pr(z(14.0))
                     .text_size(z(12.0))
@@ -384,6 +392,7 @@ impl InboxPanel {
                             cx.emit(PanelEvent::Menu { kind: "folder", id: id.clone() });
                         }))
                     })
+                    .child(ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")))
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(tag_slot(&tags))
                     .into_any_element()
@@ -415,6 +424,7 @@ impl InboxPanel {
                     cx.stop_propagation();
                     cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone() });
                 }))
+                .child(ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")))
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(tag_slot(&tags))
                 .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(unread_label(unread)))
@@ -443,19 +453,19 @@ impl Render for InboxPanel {
         let empty = if filtered_out {
             Some("No inbox matches the filter.")
         } else {
-            self.listing.as_ref().is_some_and(|l| l.sheets.is_empty() && l.inboxes.is_empty() && l.machines.iter().all(|m| m.problem().is_none())).then_some("No inboxes yet. A sheet is a YAML file in the inbox folder of a machine's config.")
+            self.listing.as_ref().is_some_and(|l| l.sheets.is_empty() && l.inboxes.is_empty() && l.strip_lines().is_empty()).then_some("No inboxes yet. A sheet is a YAML file in the inbox folder of a machine's config.")
         };
         let stale = self.error.is_some();
-        let message = self.unreachable_text();
+        let lines = self.strip_lines();
         let rows: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, cx)).collect();
         div()
             .id("inbox-panel")
             .size_full()
             .flex()
             .flex_col()
-            .when_some(message, |d, m| d.child(ui::empty_hint(m).debug_selector(|| "inbox-panel-error".into())))
             .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(0.55)).children(rows))
             .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
+            .children(ui::connection_strip::strip("inbox-panel-error", lines))
     }
 }
 
@@ -574,9 +584,10 @@ mod tests {
 
     #[test]
     fn only_the_machine_that_does_not_answer_says_so() {
-        let problems: Vec<Option<String>> = rows(&listing(), &Filter::default()).into_iter().filter_map(|r| if let PanelRow::Machine { problem, .. } = r { Some(problem) } else { None }).collect();
-        assert_eq!(problems, [None, None, Some("Inbox on gone is not reachable: ssh timed out".to_owned())]);
-        assert_eq!(machine("box", "offline", None).problem().as_deref(), Some("Inbox on box is not reachable: offline"));
+        let unreachable: Vec<bool> = rows(&listing(), &Filter::default()).into_iter().filter_map(|r| if let PanelRow::Machine { unreachable, .. } = r { Some(unreachable) } else { None }).collect();
+        assert_eq!(unreachable, [false, false, true], "the heading carries no error text, only that it is down");
+        assert_eq!(listing().strip_lines(), ["Couldn't connect to gone: ssh timed out"], "the strip names the machine that does not answer");
+        assert_eq!(machine("box", "offline", None).problem().as_deref(), Some("offline"));
         assert_eq!(machine("local", "connected", None).problem(), None);
     }
 
@@ -590,7 +601,9 @@ mod tests {
     fn a_failed_read_says_so_and_keeps_the_last_list(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (panel, visual) = cx.add_window_view(|_, cx| InboxPanel::new(cx));
-        panel.update(visual, |p, cx| p.apply(Ok(listing()), cx));
+        let mut healthy = listing();
+        healthy.machines.pop();
+        panel.update(visual, |p, cx| p.apply(Ok(healthy), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-panel-row-local/work/mine").is_some());
         assert!(visual.debug_bounds("inbox-panel-row-box/work/mine").is_some());
@@ -600,7 +613,7 @@ mod tests {
         assert!(visual.debug_bounds("inbox-panel-error").is_some(), "the message shows");
         assert!(visual.debug_bounds("inbox-panel-row-local/work/mine").is_some(), "the last list stays");
         panel.read_with(visual, |p, _| {
-            assert_eq!(p.unreachable_text().as_deref(), Some("Inbox is not reachable: connection refused"));
+            assert_eq!(p.strip_lines(), ["Couldn't connect to Inbox: connection refused"]);
             assert_eq!(p.default_inbox().as_deref(), Some("local/work/mine"), "the first inbox in the panel's order");
         });
     }

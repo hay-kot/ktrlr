@@ -1719,41 +1719,10 @@ fn no_project(projects: &Load<Projects>) -> String {
 /// came back since then has none.
 fn banners(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> Vec<String> {
     match projects {
-        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| format!("Couldn't connect to {m}: {e}")).collect(),
+        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
         Load::Failed(e) => vec![e.clone()],
         Load::Loading => Vec::new(),
     }
-}
-
-/// The strip along the tree's bottom edge while a machine's Drive can't be read (t-vs8xubmq): an alert and a short
-/// label, the errors on hover. It sits under the tree, so a machine that drops or comes back never moves a row above
-/// it, and it is gone while every machine answers.
-fn error_strip(lines: Vec<String>) -> Option<AnyElement> {
-    let label = match lines.as_slice() {
-        [] => return None,
-        [one] => one.split_once(':').map_or(one.as_str(), |(head, _)| head).to_owned(),
-        many => format!("{} machines unreachable", many.len()),
-    };
-    let detail = SharedString::from(lines.join("\n"));
-    Some(
-        div()
-            .id("drive-machine-errors")
-            .debug_selector(|| "drive-machine-errors".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(8.0))
-            .h(z(ui::shell::FOOTER))
-            .px(z(16.0))
-            .border_t_1()
-            .border_color(c("border"))
-            .text_size(z(11.5))
-            .text_color(c("dim"))
-            .child(ui::icon(Icon::Alert, sidebar_icons::ROW_ICON, c("blocked")))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip(detail.clone())).into())
-            .into_any_element(),
-    )
 }
 
 /// A machine the project list said was unreachable has its link up again, so the list is out of date.
@@ -1799,7 +1768,7 @@ impl Render for DriveView {
             .flex_col()
             .child(self.render_search_field(cx))
             .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).child(self.render_tree(cx)))
-            .children(error_strip(banners(&self.projects, crate::daemon::machine_connected)));
+            .children(ui::connection_strip::strip("drive-machine-errors", banners(&self.projects, crate::daemon::machine_connected)));
         let (top, reader) = self.render_reader(cx);
         let menu = self.render_menu(cx);
         div()

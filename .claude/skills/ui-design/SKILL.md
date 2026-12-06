@@ -123,6 +123,12 @@ Hayden (t-hz8h3ox3): icon sizes must not vary around the sidebar, and no `+` is 
 - The scope bar (Code tab filter) is a sidebar row, not a bordered field: search icon, a short placeholder ("Filter") with the grammar in its tooltip, the X, then Filter and Views as header icons, `SECTION_HEADER` tall with the section titles' 16 px inset (`QueryField::sidebar`).
 - `sidebar_icons_follow_one_spec` checks that both spec copies agree and that the sidebar files hold no literal icon size.
 
+## Remote errors use the connection strip
+
+A machine or remote that can't be reached shows in one shared strip at the bottom of its list: an alert and "Couldn't connect to <machine>" (or "N machines unreachable"), the full error on hover. Never as wrapped text in the list, which shifts its rows (Hayden, t-nmb7fcyx). A machine that is down may keep its group row, dimmed, with no message on it.
+
+- Component: `ui::connection_strip` (`src/ui/connection_strip.rs`): `line(machine, error)` builds a line and `strip(id, lines)` draws the strip, or nothing while there are no lines. Drive's tree (`banners` in `src/drive_view/mod.rs`) and the Inbox panel (`Listing::strip_lines` in `src/inbox_view/panel.rs`) use it.
+
 ## Text areas where people write
 
 Comments, prompts and other free text get a multi-line text area: Enter types a newline, Cmd+Enter (Ctrl+Enter off macOS) sends, and the hint says so. See `ui::text_area` in `src/tasks_view/detail.rs`.
