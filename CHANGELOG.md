@@ -1,5 +1,20 @@
 # ktrlr changelog
 
+## [0.1.92] - 2026-12-06
+
+### Features
+
+- Inbox items show a pull request, issue or generic icon tinted by state, and the detail pane renders the item's description as Markdown.
+
+### Fixes
+
+- An inbox opens in its own space instead of as a tab inside the active session, and each Code view comes back to the inbox or session it showed.
+- An unreachable machine no longer prints its error in the Inbox list and moves the rows: it shows in a connection strip, as in Drive.
+
+### Improvements
+
+- Inbox and folder rows have icons, the inbox list width is shared across tabs, and flow cards draw one outline with the node kind as a dot.
+
 ## [0.1.91] - 2026-12-06
 
 ### Features
