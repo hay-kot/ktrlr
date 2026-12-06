@@ -254,19 +254,62 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
     Some(MachineSelect { items: entries, selected, locked: None })
 }
 
+/// What the new-task field holds: the title, with `repo:owner/name` and `tag:a,b` written anywhere in it, as in the search box.
+#[derive(Debug, Default, PartialEq)]
+struct NewTask {
+    title: String,
+    repo: Option<String>,
+    tags: Vec<String>,
+}
+
+fn new_task(text: &str) -> NewTask {
+    let mut task = NewTask::default();
+    let mut words = Vec::new();
+    for token in text.split_whitespace() {
+        if let Some(repo) = token.strip_prefix("repo:").filter(|r| !r.is_empty()) {
+            task.repo = Some(repo.to_owned());
+        } else if let Some(tags) = token.strip_prefix("tag:").filter(|t| !t.is_empty()) {
+            task.tags.extend(tags.split([',', '+']).filter(|t| !t.is_empty()).map(str::to_owned));
+        } else {
+            words.push(token);
+        }
+    }
+    task.title = words.join(" ");
+    task
+}
+
 /// The `task.create` input for the title field: a child of `parent` (the daemon takes its machine from the parent),
 /// or an epic, which names its machine only when that is not this computer. A parent of an offline machine is an error with the reason.
-fn create_params(title: &str, items: &BTreeMap<String, Value>, linked: &[Value], parent: Option<&str>, chosen: &str) -> Result<Value, String> {
+/// The repo is the typed one, else the parent's, else `scope_repo`: the one repo the search narrows to.
+fn create_params(field: &str, items: &BTreeMap<String, Value>, linked: &[Value], parent: Option<&str>, chosen: &str, scope_repo: Option<&str>) -> Result<Value, String> {
+    let typed = new_task(field);
+    if typed.title.is_empty() {
+        return Err("A task needs a title beside its repo: and tag:".to_owned());
+    }
     let parent_item = parent.and_then(|id| items.get(id));
     if let Some(why) = parent_item.and_then(offline_reason) {
         return Err(why);
     }
     let machine = machine_select(linked, items, parent_item, chosen).map_or_else(|| LOCAL.to_owned(), |m| m.selected.value.to_string());
-    Ok(match parent {
-        Some(parent) => json!({ "title": title, "parent_id": parent }),
-        None if machine == LOCAL => json!({ "title": title, "type": "epic" }),
-        None => json!({ "title": title, "type": "epic", "machine": machine }),
-    })
+    let mut params = match parent {
+        Some(parent) => json!({ "title": typed.title, "parent_id": parent }),
+        None if machine == LOCAL => json!({ "title": typed.title, "type": "epic" }),
+        None => json!({ "title": typed.title, "type": "epic", "machine": machine }),
+    };
+    let parent_repo = parent_item.map(|p| text(p, "repo")).filter(|r| !r.is_empty());
+    if let Some(repo) = typed.repo.as_deref().or(parent_repo).or(scope_repo) {
+        params["repo"] = json!(repo);
+    }
+    if !typed.tags.is_empty() {
+        params["tags"] = json!(typed.tags);
+    }
+    Ok(params)
+}
+
+/// N puts the keyboard in the new-task field, unless a key press is typing.
+fn opens_new_task(keystroke: &Keystroke, typing: bool) -> bool {
+    let m = keystroke.modifiers;
+    !typing && keystroke.key == "n" && !m.platform && !m.control && !m.alt && !m.function && !m.shift
 }
 
 /// F opens the filter, unless a key press is typing.
@@ -289,7 +332,7 @@ impl TasksView {
             QueryEvent::Escape => {}
         })
         .detach();
-        let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task"));
+        let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task  (N)  repo:owner/name tag:a,b"));
         cx.subscribe(&new_title, |this, _, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.pending_create = true;
@@ -517,7 +560,9 @@ impl TasksView {
             return;
         }
         let items = daemon::with_tasks(|t| t.items.clone());
-        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &self.machine_chosen) {
+        let query = query::parse(&self.query_text(cx));
+        let scope_repo = (query.repo.len() == 1).then(|| query.repo[0].clone());
+        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &self.machine_chosen, scope_repo.as_deref()) {
             Ok(params) => params,
             Err(why) => {
                 self.error = Some(why);
@@ -786,6 +831,9 @@ impl Render for TasksView {
                 } else if opens_filter(&event.keystroke, this.typing(window, cx)) {
                     this.toggle_filter_menu(window, cx);
                     cx.stop_propagation();
+                } else if opens_new_task(&event.keystroke, this.typing(window, cx)) {
+                    this.new_title.update(cx, |input, cx| input.focus(window, cx));
+                    cx.stop_propagation();
                 }
             }))
             .relative()
@@ -833,7 +881,7 @@ impl Render for TasksView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{assignable, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, offline_reason, opens_filter, without_newline_before};
+    use super::{NewTask, assignable, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
     use gpui::Keystroke;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -872,26 +920,39 @@ mod tests {
     }
 
     #[test]
+    fn the_new_task_field_reads_repo_and_tags_and_defaults_the_repo() {
+        assert_eq!(new_task("Fix login repo:acme/app tag:ui,bug now"), NewTask { title: "Fix login now".into(), repo: Some("acme/app".into()), tags: vec!["ui".into(), "bug".into()] });
+        let items = tasks(vec![json!({"id": "t-1", "repo": "acme/parent"}), json!({"id": "t-2"})]);
+        let made = |text: &str, parent: Option<&str>, scope: Option<&str>| create_params(text, &items, &[], parent, "local", scope).unwrap();
+        assert_eq!(made("A repo:x/y tag:t", None, Some("s/s")), json!({"title": "A", "type": "epic", "repo": "x/y", "tags": ["t"]}), "a typed repo wins");
+        assert_eq!(made("A", Some("t-1"), Some("s/s")), json!({"title": "A", "parent_id": "t-1", "repo": "acme/parent"}), "then the parent's");
+        assert_eq!(made("A", Some("t-2"), Some("s/s")), json!({"title": "A", "parent_id": "t-2", "repo": "s/s"}), "then the search's one repo");
+        assert!(create_params("repo:x/y", &items, &[], None, "local", None).is_err(), "a title is required");
+        let key = |text: &'static str| Keystroke::parse(text).unwrap();
+        assert!(opens_new_task(&key("n"), false) && !opens_new_task(&key("n"), true) && !opens_new_task(&key("cmd-n"), false));
+    }
+
+    #[test]
     fn a_new_epic_names_its_machine_only_when_it_is_not_this_computer() {
         let items = tasks(vec![json!({"id": "t-1"})]);
         let links = linked(&[("box", "connected"), ("vps", "offline")]);
-        let epic = |chosen: &str| create_params("Ship it", &items, &links, None, chosen).unwrap();
+        let epic = |chosen: &str| create_params("Ship it", &items, &links, None, chosen, None).unwrap();
         assert_eq!(epic("local"), json!({"title": "Ship it", "type": "epic"}));
         assert_eq!(epic("box"), json!({"title": "Ship it", "type": "epic", "machine": "box"}));
         assert_eq!(epic("vps"), json!({"title": "Ship it", "type": "epic"}), "a machine that is not connected is not sent");
-        assert_eq!(create_params("Ship it", &items, &[], None, "box").unwrap(), json!({"title": "Ship it", "type": "epic"}), "with one machine the choice never applies");
+        assert_eq!(create_params("Ship it", &items, &[], None, "box", None).unwrap(), json!({"title": "Ship it", "type": "epic"}), "with one machine the choice never applies");
     }
 
     #[test]
     fn a_new_child_goes_by_its_parent_and_shows_the_parents_machine() {
         let items = tasks(vec![json!({"id": "t-1"}), json!({"id": "box/t-1", "machine": "box"}), json!({"id": "far/t-1", "machine": "far", "stale": true, "as_of": "2026-12-05T10:00:00Z"})]);
         let links = linked(&[("box", "connected"), ("far", "offline")]);
-        let child = create_params("Step", &items, &links, Some("box/t-1"), "local").unwrap();
+        let child = create_params("Step", &items, &links, Some("box/t-1"), "local", None).unwrap();
         assert_eq!(child, json!({"title": "Step", "parent_id": "box/t-1"}), "the daemon takes the machine from the parent; none is sent");
         let picker = machine_select(&links, &items, items.get("box/t-1"), "local").unwrap();
         assert_eq!((picker.selected.value.as_ref(), picker.locked.is_some()), ("box", true));
         assert!(machine_select(&links, &items, items.get("t-1"), "box").unwrap().locked.is_some());
-        let why = create_params("Step", &items, &links, Some("far/t-1"), "local").unwrap_err();
+        let why = create_params("Step", &items, &links, Some("far/t-1"), "local", None).unwrap_err();
         assert!(why.starts_with("far is offline, last seen"), "{why}");
         assert_eq!(offline_reason(&items["far/t-1"]).as_deref(), Some(why.as_str()));
         assert_eq!(offline_reason(&items["t-1"]), None);
