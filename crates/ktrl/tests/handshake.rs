@@ -129,3 +129,55 @@ fn a_subscriber_sees_the_snapshot_then_events_from_ktrl() {
     assert_eq!(event.seq, reply.seq + 1);
     assert_eq!(event.data["id"], created["id"]);
 }
+
+/// t-acblgutn: on a machine a hub links to, the link starts a new daemon as
+/// soon as the old one goes. The new one may wait on `daemon.lock` while the
+/// old one shuts down, take it the moment it is free, and answer on the same
+/// socket, so the socket never goes quiet and the lock is never seen free. The
+/// fake does exactly that: after `daemon.stop` it keeps the lock and answers
+/// again as another pid. `ktrl daemon stop` waits for the daemon it stopped.
+#[test]
+fn daemon_stop_answers_when_a_new_daemon_takes_over_the_socket_at_once() {
+    use std::os::fd::AsRawFd;
+    let s = Scratch::new();
+    let paths = paths(&s);
+    std::fs::create_dir_all(&paths.run_dir).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.run_dir.join("daemon.lock")).unwrap();
+    // SAFETY: flock on an fd this test owns.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let socket = paths.socket.clone();
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let _held = lock;
+        let mut pid = 111;
+        let mut listener = listener;
+        loop {
+            let Ok((stream, _)) = listener.accept() else { return };
+            let mut out = stream.try_clone().unwrap();
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "hello" => json!({"generation": 1, "version": ktrlr_client::VERSION, "methods": [], "features": []}),
+                    "daemon.status" => json!({"pid": pid}),
+                    _ => json!({}),
+                };
+                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
+                if request["method"] == "daemon.stop" {
+                    drop(out);
+                    drop(listener);
+                    std::fs::remove_file(&socket).unwrap();
+                    if pid == 222 {
+                        return;
+                    }
+                    listener = UnixListener::bind(&socket).unwrap();
+                    pid = 222;
+                    break;
+                }
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(s.json(&["daemon", "stop"])["stopped"], true);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+}

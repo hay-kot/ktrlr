@@ -4423,6 +4423,7 @@ dependencies = [
  "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-tasks",
+ "libc",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

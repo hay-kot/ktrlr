@@ -180,9 +180,10 @@ pub fn connect(
     };
     if launcher.is_some() && replaces(&connected.version) {
         let old = connected.version.clone();
+        let pid = daemon_pid(&mut conn);
         let _ = conn.call("daemon.stop", json!({}));
         drop(conn);
-        wait_until_gone(paths, STOP_TIMEOUT)?;
+        wait_until_stopped(paths, pid, STOP_TIMEOUT)?;
         let (again, started) = greeted(paths, launcher, client, caller, token)?;
         conn = again;
         connected = Connected {
@@ -220,9 +221,10 @@ pub fn stop(paths: &Paths, client: &str) -> Result<bool, RpcError> {
         Err(e) if e.kind() == ErrorKind::Unavailable => return Ok(false),
         Err(e) => return Err(e),
     };
+    let pid = daemon_pid(&mut conn);
     conn.call("daemon.stop", json!({}))?;
     drop(conn);
-    wait_until_gone(paths, STOP_TIMEOUT)?;
+    wait_until_stopped(paths, pid, STOP_TIMEOUT)?;
     Ok(true)
 }
 
@@ -354,15 +356,50 @@ fn open_log(paths: &Paths) -> io::Result<File> {
     Ok(log)
 }
 
-/// Waits until nothing answers on the socket and `daemon.lock` is free, so a
-/// daemon started next does not lose the lock race against its predecessor.
-pub fn wait_until_gone(paths: &Paths, timeout: Duration) -> Result<(), RpcError> {
+/// How often a stop wait asks the daemon that answers for its pid: each ask is a connection and a `hello`.
+const PID_POLL: Duration = Duration::from_millis(100);
+
+/// The pid of the daemon that answers now. A stopping daemon may take the
+/// connection into its backlog and never read it, so the ask gets its own
+/// short `patience`, not the client's minute.
+fn answering_pid(paths: &Paths, patience: Duration) -> Option<u32> {
+    let stream = UnixStream::connect(&paths.socket).ok()?;
+    let mut conn = Client::new(stream).ok()?;
+    conn.writer.set_write_timeout(Some(patience)).ok()?;
+    conn.reader.get_ref().set_read_timeout(Some(patience)).ok()?;
+    conn.greet("ktrl stop wait", None, None).ok()?;
+    daemon_pid(&mut conn)
+}
+
+fn daemon_pid(conn: &mut Client) -> Option<u32> {
+    conn.call("daemon.status", json!({})).ok()?["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())
+}
+
+/// Waits until the daemon with `pid` has stopped: nothing answers on the
+/// socket and `daemon.lock` is free, so a daemon started next does not lose
+/// the lock race against its predecessor. A daemon with another pid that
+/// answers counts too. Something may start a new daemon as soon as the old
+/// one goes, such as a hub's link that runs `ktrl daemon stdio` here
+/// (t-acblgutn), and the new one serves only once it holds `daemon.lock`, so
+/// the old one has let go of it. A pid is compared, not checked for life: a
+/// daemon whose starter never reaps it stays a zombie after it exits.
+fn wait_until_stopped(paths: &Paths, pid: Option<u32>, timeout: Duration) -> Result<(), RpcError> {
     let deadline = Instant::now() + timeout;
+    let mut next_ask = Instant::now();
     loop {
         if UnixStream::connect(&paths.socket).is_err()
             && lock_is_free(&paths.run_dir.join("daemon.lock"))
         {
             return Ok(());
+        }
+        if let Some(pid) = pid
+            && Instant::now() >= next_ask
+        {
+            next_ask = Instant::now() + PID_POLL;
+            let answering = answering_pid(paths, PID_POLL.max(deadline.saturating_duration_since(Instant::now())).min(Duration::from_secs(1)));
+            if answering.is_some_and(|other| other != pid) {
+                return Ok(());
+            }
         }
         if Instant::now() >= deadline {
             return Err(unavailable(format!(
