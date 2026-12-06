@@ -96,7 +96,11 @@ impl Staged {
             for (name, bytes) in files {
                 let path = staged.0.join(folder).join(name);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, bytes).unwrap();
+                if *name == "notifications/main.js" {
+                    std::fs::write(path, [pinned_date().as_bytes(), bytes].concat()).unwrap();
+                } else {
+                    std::fs::write(path, bytes).unwrap();
+                }
             }
         }
         staged
@@ -764,9 +768,20 @@ fn the_page_bar_bell_shows_the_unread_count(cx: &mut TestAppContext) {
     }
 }
 
-/// The daemon's timestamp for `seconds` ago, so local day grouping holds in any time zone.
+/// The instant the notifications mod takes as now in these tests: 2026-01-15T12:07:30Z. Rows minutes
+/// old must fall on the same local day as now in every time zone; a zone's offset is a whole number
+/// of quarter hours, so this instant is 7 to 52 minutes past a local hour, never just after midnight.
+/// With the wall clock, the popup tests failed between 00:00 and 00:04 local time.
+const NOTIFICATIONS_NOW: i64 = 1_768_478_850;
+
+/// A prelude for the notifications mod that makes `new Date()` and `Date.now()` answer `NOTIFICATIONS_NOW`.
+fn pinned_date() -> String {
+    format!("const PinnedDate = Date; globalThis.Date = class extends PinnedDate {{ constructor(...a) {{ super(...(a.length ? a : [{ms}])); }} static now() {{ return {ms}; }} }};\n", ms = NOTIFICATIONS_NOW * 1000)
+}
+
+/// The daemon's timestamp for `seconds` before `NOTIFICATIONS_NOW`.
 fn iso_ago(seconds: i64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - seconds;
+    let now = NOTIFICATIONS_NOW - seconds;
     // Days since 1970 to a civil date (Hinnant's algorithm).
     let z = now.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -785,7 +800,6 @@ fn iso_ago(seconds: i64) -> String {
 fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    // Offsets from now, so the local day grouping holds in any time zone.
     let ago = iso_ago;
     let row = |id: i64, at: String, level: &str, event: &str, title: &str, read: bool, machine: &str| json!({
         "id": id, "machine": machine, "at": at, "kind": "agent", "level": level, "event": event,
