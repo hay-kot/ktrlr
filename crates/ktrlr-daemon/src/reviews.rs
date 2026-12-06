@@ -5,14 +5,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gitdiff::{Base, FileState, GitError, Repo, Row, Side, Target, span_quote};
-use ktrlr_ops::agent::reviews::{CommentInput, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use reviews::{CommentKind, ListFilter, NewComment, NewReview, Review, ReviewError, ReviewState};
+use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewError, ReviewState, feedback, outgoing};
 use serde_json::{Value, json};
 use sessions::{Kind, Session};
 
-use crate::agent_sessions::{agent_name, resolve};
+use crate::agent_sessions::{agent_name, resolve, target};
+use crate::terminals::{send_text, shown};
 use crate::{Caller, Ctx, Inner, Router, State};
 
 pub fn review_handlers(router: &mut Router) {
@@ -23,11 +25,16 @@ pub fn review_handlers(router: &mut Router) {
     router.bind::<ReviewClear>(|ctx: &mut Ctx, input| clear(ctx.state, &input));
     router.bind::<ReviewDismiss>(|ctx: &mut Ctx, input| dismiss(ctx.state, &input));
     router.bind::<ReviewViewed>(|ctx: &mut Ctx, input| viewed(ctx.state, &input));
+    // Free: a comment on lines reads the diff to quote them, and a send types into a terminal.
+    router.bind_free::<ReviewComment>(|inner, _, input| comment(inner, &input));
+    router.bind::<ReviewUncomment>(|ctx: &mut Ctx, input| uncomment(ctx.state, &input));
+    router.bind_free::<ReviewSend>(|inner, _, input| send(inner, &input));
 }
 
 pub(crate) fn review_error(error: ReviewError) -> RpcError {
     match error {
         ReviewError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
+        ReviewError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
         ReviewError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         ReviewError::Db(cause) => {
             tracing::error!(error = %cause, "review store failed");
@@ -112,6 +119,104 @@ fn viewed(state: &mut State, input: &ReviewViewedIn) -> Result<ReviewState, RpcE
     // Another pane of the same diff (another window, another app on the hub) shows the mark too.
     publish(state, &session, None);
     state.reviews.state(&session).map_err(review_error)
+}
+
+/// A person's comment on the diff the pane shows. Its rows are quoted from that diff now, as `put` quotes an agent's, so a
+/// later edit of the file shows the comment as moved. A reply takes its file and lines from the agent comment it answers.
+fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, RpcError> {
+    let text = input.text.trim().to_owned();
+    if let Some(id) = &input.id {
+        let mut state = inner.state();
+        let session = session_id(&state, &input.session)?;
+        state.reviews.edit_draft_comment(&session, id, &text).map_err(review_error)?;
+        publish(&mut state, &session, None);
+        return state.reviews.state(&session).map_err(review_error);
+    }
+    let session = resolve(&inner.state(), &input.session)?;
+    let repo = Repo::new(checkout(&session)?);
+    // A reply's lines are the agent comment's, which counts in the branch diff.
+    let wanted = if input.parent.is_some() { Target { base: Base::Branch, ..Target::default() } } else { input.target.target() };
+    let (changes, range) = repo.changes(&wanted).map_err(git_error)?;
+    let mut new = NewDraftComment {
+        session: session.id.clone(),
+        repo: session.repo.clone(),
+        head: changes.head.clone(),
+        parent: input.parent.clone(),
+        kind: input.kind.kind(),
+        path: None,
+        start: None,
+        end: None,
+        quote: String::new(),
+        version: String::new(),
+        text,
+        target: changes.resolved.clone(),
+    };
+    if input.parent.is_none() && input.kind != DraftKind::Review {
+        let path = input.path_text();
+        if !changes.files.iter().any(|f| f.path == path) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{path} is not in the diff")));
+        }
+        let diff = repo.file_diffs(&range, &changes.files, std::slice::from_ref(&path)).into_iter().find(|d| d.path == path);
+        let version = diff.as_ref().map(|d| d.version.clone()).unwrap_or_default();
+        if let Some(read) = input.version.as_deref().filter(|v| !v.is_empty())
+            && read != version
+        {
+            return Err(RpcError::new(ErrorKind::Conflict, format!("the diff of {path} changed since it was read; read it again and comment on the rows it shows now")));
+        }
+        if input.kind == DraftKind::Lines {
+            let rows: Vec<Row> = diff.filter(|d| d.state == FileState::Text).map(|d| d.hunks.into_iter().flat_map(|h| h.rows).collect()).ok_or_else(|| {
+                RpcError::new(ErrorKind::Invalid, format!("git shows no text diff for {path}; comment on the whole file with kind file"))
+            })?;
+            let (start, end) = input.span();
+            let quote = span_quote(&rows, start, end).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{} of {path} is not a run of rows in the diff", span_label(start, end))))?;
+            if quote.matches('\n').count() + 1 > MAX_QUOTED_ROWS {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("{} covers more than {MAX_QUOTED_ROWS} rows; comment on the whole file instead", span_label(start, end))));
+            }
+            (new.start, new.end, new.quote) = (Some(start), Some(end), quote);
+        }
+        (new.path, new.version) = (Some(path), version);
+    }
+    let mut state = inner.state();
+    state.reviews.add_draft_comment(new).map_err(review_error)?;
+    publish(&mut state, &session.id, None);
+    state.reviews.state(&session.id).map_err(review_error)
+}
+
+fn uncomment(state: &mut State, input: &ReviewUncommentIn) -> Result<ReviewState, RpcError> {
+    let session = session_id(state, &input.session)?;
+    state.reviews.delete_draft_comment(&session, &input.comment).map_err(review_error)?;
+    publish(state, &session, None);
+    state.reviews.state(&session).map_err(review_error)
+}
+
+/// Types the review into the agent the way `session.send` types text, then marks what it held as sent. A failure before the
+/// text lands changes nothing and carries the text in `detail.text`, so the pane can offer it to copy.
+fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcError> {
+    let (session, out) = {
+        let state = inner.state();
+        let session = session_id(&state, &input.session)?;
+        let review = state.reviews.state(&session).map_err(review_error)?;
+        (session, outgoing(&review, input.note.as_deref().unwrap_or("")))
+    };
+    if out.comments.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "there is no feedback to send: the draft is empty and no agent comment is open"));
+    }
+    let text = feedback(&out.comments);
+    let undelivered = |e: RpcError| e.detail(json!({ "text": text }));
+    let receiver = input.to.as_deref().unwrap_or(&session);
+    let (_, name, address, _) = target(inner, receiver, input.terminal.as_deref()).map_err(undelivered)?;
+    // The Enter after the text would answer the prompt, as in Hive.
+    if shown(&inner.terminals.get(&address).map_err(undelivered)?).as_deref() == Some("blocked") {
+        return Err(undelivered(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed"))));
+    }
+    send_text(inner.terminals.as_ref(), &address, &text, &SendText::default()).map_err(undelivered)?;
+    let mut state = inner.state();
+    if let Err(e) = state.reviews.mark_sent(&session, &out.draft, &out.agent) {
+        tracing::error!(error = %e, "a sent review was not marked sent");
+        return Err(RpcError::new(ErrorKind::Internal, format!("the review was typed into {name}, but marking it sent failed; the draft is kept, so a second send repeats it")));
+    }
+    publish(&mut state, &session, None);
+    Ok(ReviewSendOut { machine: LOCAL.to_owned(), session, address, sent: out.comments.len() as u32, text })
 }
 
 /// The folder of a session's checkout, or why a review of it makes no sense.

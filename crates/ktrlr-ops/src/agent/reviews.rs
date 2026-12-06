@@ -9,6 +9,7 @@ use reviews::{CommentKind, Review, ReviewState, ReviewStatus, Severity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::diff::DiffTargetIn;
 use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -435,6 +436,257 @@ impl Op for ReviewViewed {
     type Out = ReviewState;
 }
 
+/// What a person's comment is about, as the CLI takes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftKind {
+    /// A run of rows in one file.
+    #[default]
+    Lines,
+    /// One file as a whole.
+    File,
+    /// The changes as a whole: no file.
+    Review,
+}
+
+impl DraftKind {
+    pub fn kind(self) -> CommentKind {
+        match self {
+            DraftKind::Lines => CommentKind::Lines,
+            DraftKind::File => CommentKind::File,
+            DraftKind::Review => CommentKind::Review,
+        }
+    }
+}
+
+/// Which version of the file a line number counts in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum LineSide {
+    /// The file as the diff ends: the new lines and the context.
+    #[default]
+    Additions,
+    /// The file as the diff starts: the removed lines.
+    Deletions,
+}
+
+impl LineSide {
+    pub fn side(self) -> Side {
+        match self {
+            LineSide::Additions => Side::Additions,
+            LineSide::Deletions => Side::Deletions,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewCommentIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// Edit this comment of the draft (`box/rc-1a2b3c4d` for another machine's): only its text changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub id: Option<String>,
+    /// Reply to this open agent comment (`box/rc-1a2b3c4d` for another machine's). A reply takes the comment's file and lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// `lines` (default), `file`, or `review` for the changes as a whole.
+    #[serde(default)]
+    #[arg(long, value_enum, default_value_t = DraftKind::Lines)]
+    pub kind: DraftKind,
+    /// The diff the comment's lines count in, as `diff.changes` read it. Default: branch.
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub target: DiffTargetIn,
+    /// The file, as `diff.changes` lists it, for `lines` and `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub path: Option<String>,
+    /// Which version of the file `start_line` counts in: `additions` (default) or `deletions`.
+    #[serde(default)]
+    #[arg(long, value_enum, default_value_t = LineSide::Additions)]
+    pub start_side: LineSide,
+    /// The first line of the run, from 1. It must be a row of the diff.
+    #[serde(default)]
+    #[arg(long, default_value_t = 0)]
+    pub start_line: u32,
+    /// Default: `start_side`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub end_side: Option<LineSide>,
+    /// The last line of the run. Default: `start_line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub end_line: Option<u32>,
+    /// The file's `version` from `diff.files` that the person read. A file whose diff changed since is refused, so a comment
+    /// never lands on lines that moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub version: Option<String>,
+    /// What the agent should do. At most 8000 characters.
+    #[arg(long)]
+    pub text: String,
+}
+
+impl ReviewCommentIn {
+    pub fn path_text(&self) -> String {
+        self.path.as_deref().map(|p| p.trim().trim_start_matches("./").to_owned()).unwrap_or_default()
+    }
+
+    /// The first and last row of a `lines` comment.
+    pub fn span(&self) -> ((Side, u32), (Side, u32)) {
+        let start = (self.start_side.side(), self.start_line);
+        (start, (self.end_side.map_or(start.0, LineSide::side), self.end_line.unwrap_or(self.start_line)))
+    }
+}
+
+impl Validate for ReviewCommentIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        let text = self.text.trim();
+        if text.is_empty() {
+            return Err(invalid("a comment needs text"));
+        }
+        if text.len() > MAX_TEXT {
+            return Err(invalid(format!("text is longer than {MAX_TEXT} characters")));
+        }
+        if self.id.is_some() && self.parent.is_some() {
+            return Err(invalid("give id to edit a comment or parent to reply, not both"));
+        }
+        if self.id.is_some() || self.parent.is_some() {
+            return Ok(());
+        }
+        self.target.validate()?;
+        match self.kind {
+            DraftKind::Review => Ok(()),
+            _ if self.path_text().is_empty() => Err(invalid("a comment on a file needs a path")),
+            DraftKind::File => Ok(()),
+            DraftKind::Lines => {
+                let ((_, start), (_, end)) = self.span();
+                if start < 1 || end < 1 { Err(invalid("lines start at 1")) } else { Ok(()) }
+            }
+        }
+    }
+}
+
+pub struct ReviewComment;
+
+impl Op for ReviewComment {
+    const SPEC: Spec = Spec {
+        name: "review.comment",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Add a person's comment to a session's draft review, or edit one",
+        guidance: "The diff pane's comment box. A session has one draft: the person's unsent comments, which review.send types into the agent. \
+                   A comment is on rows of a file (kind lines: start_line, optionally end_line, as in review.put), on a whole file (kind file), \
+                   or on the changes as a whole (kind review). The lines count in the diff that target names (base, against, commit, as diff.changes takes them), \
+                   and must be rows of it; give the file's version from diff.files and a file that changed since is refused. \
+                   parent replies to an open agent comment: the reply goes out under it. id edits a draft comment's text. Answers the session's state.",
+    };
+    type In = ReviewCommentIn;
+    type Out = ReviewState;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewUncommentIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The draft comment to delete (`box/rc-1a2b3c4d` for another machine's).
+    #[arg(long)]
+    pub comment: String,
+}
+
+impl Validate for ReviewUncommentIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.comment.trim().is_empty() {
+            return Err(invalid("give the comment"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ReviewUncomment;
+
+impl Op for ReviewUncomment {
+    const SPEC: Spec = Spec {
+        name: "review.uncomment",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Delete a comment from a session's draft review",
+        guidance: "Deletes an unsent comment or reply of the person's draft; the draft goes with its last comment. Sent comments stay. Answers the session's state.",
+    };
+    type In = ReviewUncommentIn;
+    type Out = ReviewState;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewSendIn {
+    /// The session whose review to send: its id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// Send to another session on the same machine instead, such as a chat: its id, name or slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub to: Option<String>,
+    /// The terminal's name in the receiving session. Default: its agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// A note on the changes as a whole, sent first and not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+impl Validate for ReviewSendIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.note.as_deref().is_some_and(|n| n.trim().len() > MAX_TEXT) {
+            return Err(invalid(format!("note is longer than {MAX_TEXT} characters")));
+        }
+        if self.to.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(invalid("to is empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewSendOut {
+    pub machine: String,
+    pub session: String,
+    /// The terminal the text went to.
+    pub address: String,
+    /// The pieces of feedback the text holds.
+    pub sent: u32,
+    /// The text typed into the agent.
+    pub text: String,
+}
+
+pub struct ReviewSend;
+
+impl Op for ReviewSend {
+    const SPEC: Spec = Spec {
+        name: "review.send",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Type a session's review into its agent",
+        guidance: "Formats the person's draft comments and every open agent comment, with the person's replies under it, as a \"# Code Review Feedback\" text \
+                   and types it into the session's agent, or into terminal, or into the session to names (only one on the same machine, such as a chat). \
+                   On success the comments are marked sent and the draft ends. An agent waiting on a prompt is refused, since the Enter would answer it. \
+                   If the text cannot be typed nothing changes, and the error's detail.text holds the text so it can be copied.",
+    };
+    type In = ReviewSendIn;
+    type Out = ReviewSendOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +699,34 @@ mod tests {
         assert!(viewed(serde_json::json!({"session": "s-1", "path": "a.rs", "version": ""})).validate().is_err());
         assert!(viewed(serde_json::json!({"session": "s-1", "path": "a.rs", "version": "", "viewed": false})).validate().is_ok());
         assert!(viewed(serde_json::json!({"session": "s-1", "path": " ", "version": "v1"})).validate().is_err());
+    }
+
+    fn comment_in(json: serde_json::Value) -> Result<(), RpcError> {
+        serde_json::from_value::<ReviewCommentIn>(json).unwrap().validate()
+    }
+
+    #[test]
+    fn a_draft_comment_needs_what_its_kind_needs() {
+        assert!(comment_in(serde_json::json!({"session": "s-1", "path": "a.rs", "start_line": 2, "text": "x"})).is_ok());
+        assert!(comment_in(serde_json::json!({"session": "s-1", "kind": "review", "text": "x"})).is_ok());
+        assert!(comment_in(serde_json::json!({"session": "s-1", "kind": "file", "path": "a.rs", "text": "x"})).is_ok());
+        assert!(comment_in(serde_json::json!({"session": "s-1", "kind": "file", "text": "x"})).unwrap_err().message.contains("needs a path"));
+        assert!(comment_in(serde_json::json!({"session": "s-1", "path": "a.rs", "text": "x"})).unwrap_err().message.contains("lines start at 1"));
+        assert!(comment_in(serde_json::json!({"session": "s-1", "path": "a.rs", "start_line": 1, "text": " "})).is_err());
+        assert!(comment_in(serde_json::json!({"session": "s-1", "parent": "rc-1", "text": "agreed"})).is_ok(), "a reply takes its lines from the comment");
+        assert!(comment_in(serde_json::json!({"session": "s-1", "id": "rc-1", "text": "edited"})).is_ok());
+        assert!(comment_in(serde_json::json!({"session": "s-1", "id": "rc-1", "parent": "rc-2", "text": "x"})).is_err());
+        assert!(comment_in(serde_json::json!({"session": "s-1", "path": "a.rs", "start_line": 1, "base": "branch", "against": "main", "text": "x"})).is_err(), "against is a full ref");
+        let range = serde_json::from_value::<ReviewCommentIn>(serde_json::json!({"session": "s-1", "path": "./a.rs", "start_side": "deletions", "start_line": 2, "end_line": 4, "text": "x"})).unwrap();
+        assert_eq!((range.path_text().as_str(), range.span()), ("a.rs", ((Side::Deletions, 2), (Side::Deletions, 4))));
+    }
+
+    #[test]
+    fn a_send_note_stays_within_the_text_limit() {
+        let send = |json: serde_json::Value| serde_json::from_value::<ReviewSendIn>(json).unwrap().validate();
+        assert!(send(serde_json::json!({"session": "s-1"})).is_ok());
+        assert!(send(serde_json::json!({"session": "s-1", "note": "x".repeat(MAX_TEXT + 1)})).is_err());
+        assert!(send(serde_json::json!({"session": "s-1", "to": " "})).is_err());
     }
 
     fn put(json: serde_json::Value) -> ReviewPutIn {

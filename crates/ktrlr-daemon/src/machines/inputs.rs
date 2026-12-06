@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 /// Input fields of session, run and task ops that hold a record id or a session reference.
-const ID_FIELDS: &[&str] = &["id", "session", "run", "parent_id", "epic_id", "session_id", "task_id", "run_id", "batch_id", "retry_of", "add_blocker", "remove_blocker", "assign_session", "item_id", "review", "comment"];
+const ID_FIELDS: &[&str] = &["id", "session", "run", "parent_id", "epic_id", "session_id", "task_id", "run_id", "batch_id", "retry_of", "add_blocker", "remove_blocker", "assign_session", "item_id", "review", "comment", "parent"];
 /// Input fields that hold a list of them.
 const ID_LISTS: &[&str] = &["sessions", "ids"];
 

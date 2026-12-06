@@ -6,10 +6,12 @@
 
 mod feedback;
 mod model;
+mod outgoing;
 mod store;
 
 pub use feedback::{FeedbackComment, feedback};
+pub use outgoing::{Outgoing, outgoing};
 pub use model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, ListFilter, NewComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Summary, Viewed, LOCAL_MACHINE,
+    AuthorKind, Comment, CommentKind, CommentStatus, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Summary, Viewed, LOCAL_MACHINE,
 };
 pub use store::{Store, new_id};

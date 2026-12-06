@@ -64,7 +64,7 @@ impl DiffTargetIn {
         Target { base, against: self.against.clone(), commit: self.commit.clone() }
     }
 
-    fn validate(&self) -> Result<(), RpcError> {
+    pub fn validate(&self) -> Result<(), RpcError> {
         if let Some(against) = &self.against
             && !(against.starts_with("refs/heads/") || against.starts_with("refs/remotes/"))
         {

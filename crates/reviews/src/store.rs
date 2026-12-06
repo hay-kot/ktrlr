@@ -5,7 +5,7 @@ use gitdiff::Side;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, LOCAL_MACHINE, ListFilter, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Summary, Timestamp, Viewed,
+    AuthorKind, Comment, CommentKind, CommentStatus, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Summary, Timestamp, Viewed,
 };
 
 const REVIEW_PREFIX: &str = "rv-";
@@ -38,10 +38,14 @@ CREATE TABLE review_viewed (
 CREATE TABLE review_seen (
   machine TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (machine, session_id)
 );
+", "
+ALTER TABLE review_comments ADD COLUMN target TEXT;
 "];
 
 const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at";
-const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status";
+const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target";
+/// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
+const PERSON: &str = "me";
 
 /// A new id: the prefix and eight base-36 characters.
 pub fn new_id(prefix: &str) -> String {
@@ -114,7 +118,7 @@ impl Store {
             let (start_side, start_line) = comment.start.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
             let (end_side, end_line) = comment.end.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
             tx.execute(
-                &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+                &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)"),
                 params![
                     comment_id,
                     id,
@@ -229,6 +233,121 @@ impl Store {
         Ok(out)
     }
 
+    /// Adds a person's comment to the session's draft and returns its id. The first comment starts the draft; a session has one.
+    /// A reply (`parent`) must answer an open comment of an open agent review in the session, and takes its file and lines.
+    pub fn add_draft_comment(&mut self, new: NewDraftComment) -> Result<String, ReviewError> {
+        let now = (self.clock)();
+        let comment_id = (self.ids)(COMMENT_PREFIX);
+        let fresh_draft = (self.ids)(REVIEW_PREFIX);
+        let tx = self.conn.transaction()?;
+        let (kind, path, start, end, target) = match &new.parent {
+            Some(parent) => {
+                let (answered, target) = open_agent_comment(&tx, &new.session, parent)?;
+                let span = |side: Option<Side>, line: u32| side.map(|side| (side, line));
+                (answered.kind, answered.path, span(answered.start_side, answered.start_line), span(answered.end_side, answered.end_line), target)
+            }
+            None => (new.kind, new.path.clone(), new.start, new.end, serde_json::to_string(&new.target).expect("a target serializes")),
+        };
+        let draft = match draft_of(&tx, &new.session)? {
+            Some(draft) => draft,
+            None => {
+                tx.execute(
+                    &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, ?, '', ?, ?, NULL)"),
+                    params![fresh_draft, LOCAL_MACHINE, new.session, new.repo, AuthorKind::Human.as_str(), PERSON, new.head, target, ReviewStatus::Draft.as_str(), now.0],
+                )?;
+                fresh_draft
+            }
+        };
+        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM review_comments WHERE review_id = ?", params![draft], |row| row.get(0))?;
+        let (start_side, start_line) = start.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
+        let (end_side, end_line) = end.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
+        tx.execute(
+            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)"),
+            params![comment_id, draft, new.parent, kind.as_str(), path, start_side, start_line, end_side, end_line, new.quote, new.version, new.text, CommentStatus::Open.as_str(), target, seq],
+        )?;
+        tx.commit()?;
+        Ok(comment_id)
+    }
+
+    /// Replaces the text of a comment in the session's draft.
+    pub fn edit_draft_comment(&mut self, session: &str, id: &str, text: &str) -> Result<(), ReviewError> {
+        let changed = self.conn.execute(
+            "UPDATE review_comments SET text = ?1 WHERE id = ?2 AND status = 'open'
+               AND review_id IN (SELECT id FROM reviews WHERE machine = ?3 AND session_id = ?4 AND status = 'draft')",
+            params![text, id, LOCAL_MACHINE, session],
+        )?;
+        if changed == 0 {
+            return Err(not_in_draft(session, id));
+        }
+        Ok(())
+    }
+
+    /// Deletes a comment of the session's draft: it was never sent, so nothing keeps it. The draft goes with its last comment.
+    pub fn delete_draft_comment(&mut self, session: &str, id: &str) -> Result<(), ReviewError> {
+        let tx = self.conn.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM review_comments WHERE id = ?1 AND status = 'open'
+               AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND status = 'draft')",
+            params![id, LOCAL_MACHINE, session],
+        )?;
+        if deleted == 0 {
+            return Err(not_in_draft(session, id));
+        }
+        drop_empty_drafts(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records that the agent got these comments: the draft's become `sent` and the draft with them, and the agent comments
+    /// become `sent`, which ends a review with none left open. A draft comment written after the text was made stays open in
+    /// a new draft, so it is never marked sent unread.
+    pub fn mark_sent(&mut self, session: &str, draft_comments: &[String], agent_comments: &[String]) -> Result<(), ReviewError> {
+        let now = (self.clock)();
+        let fresh_draft = (self.ids)(REVIEW_PREFIX);
+        let tx = self.conn.transaction()?;
+        let mut ended = Vec::new();
+        for id in agent_comments {
+            let review: Option<String> = tx
+                .query_row(
+                    "SELECT review_id FROM review_comments WHERE id = ?1 AND status = 'open'
+                       AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND author_kind = 'agent')",
+                    params![id, LOCAL_MACHINE, session],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(review) = review {
+                tx.execute("UPDATE review_comments SET status = 'sent' WHERE id = ?", params![id])?;
+                ended.push(review);
+            }
+        }
+        ended.sort();
+        ended.dedup();
+        for review in &ended {
+            end_review_without_open_comments(&tx, review, now)?;
+        }
+        if let Some(draft) = draft_of(&tx, session)? {
+            let mut sent = 0;
+            for id in draft_comments {
+                sent += tx.execute("UPDATE review_comments SET status = 'sent' WHERE id = ? AND review_id = ? AND status = 'open'", params![id, draft])?;
+            }
+            if sent > 0 {
+                tx.execute("UPDATE reviews SET status = 'sent', sent_at = ? WHERE id = ?", params![now.0, draft])?;
+                let left: u32 = tx.query_row("SELECT COUNT(*) FROM review_comments WHERE review_id = ? AND status = 'open'", params![draft], |row| row.get(0))?;
+                if left > 0 {
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO reviews ({REVIEW_COLUMNS}) SELECT ?1, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, 'draft', ?2, NULL FROM reviews WHERE id = ?3"
+                        ),
+                        params![fresh_draft, now.0, draft],
+                    )?;
+                    tx.execute("UPDATE review_comments SET review_id = ? WHERE review_id = ? AND status = 'open'", params![fresh_draft, draft])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Dismisses one comment of an agent's review in the session. The review ends once none of its comments is open. Dismissing a comment twice changes nothing.
     pub fn dismiss_comment(&mut self, session: &str, id: &str) -> Result<(), ReviewError> {
         let now = (self.clock)();
@@ -243,6 +362,7 @@ impl Store {
             .optional()?
             .ok_or_else(|| ReviewError::NotFound(format!("no comment {id} of an agent review in session {session}")))?;
         tx.execute("UPDATE review_comments SET status = 'dismissed' WHERE id = ? AND status = 'open'", params![id])?;
+        drop_replies(&tx, "parent_id = ?", id)?;
         end_review_without_open_comments(&tx, &review, now)?;
         tx.commit()?;
         Ok(())
@@ -312,8 +432,50 @@ impl Store {
     }
 }
 
+fn not_in_draft(session: &str, id: &str) -> ReviewError {
+    ReviewError::NotFound(format!("no unsent comment {id} in session {session}'s draft"))
+}
+
+/// The id of the session's draft, if it has one.
+fn draft_of(tx: &rusqlite::Transaction<'_>, session: &str) -> Result<Option<String>, ReviewError> {
+    Ok(tx.query_row("SELECT id FROM reviews WHERE machine = ? AND session_id = ? AND status = 'draft'", params![LOCAL_MACHINE, session], |row| row.get(0)).optional()?)
+}
+
+/// An agent comment a person replies to, with its review's target: it must be open in an open review of the session.
+fn open_agent_comment(tx: &rusqlite::Transaction<'_>, session: &str, id: &str) -> Result<(Comment, String), ReviewError> {
+    let found = tx
+        .query_row(
+            &format!(
+                "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?1
+                   AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND author_kind = 'agent')"
+            ),
+            params![id, LOCAL_MACHINE, session],
+            row_to_comment,
+        )
+        .optional()?
+        .ok_or_else(|| ReviewError::NotFound(format!("no comment {id} of an agent review in session {session}")))?;
+    let (status, target): (String, String) = tx.query_row("SELECT status, target FROM reviews WHERE id = ?", params![found.review], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    if found.status != CommentStatus::Open || status != ReviewStatus::Open.as_str() {
+        return Err(ReviewError::Conflict(format!("comment {id} is {}: reply only to an open comment", found.status.as_str())));
+    }
+    Ok((found, target))
+}
+
+/// Deletes the unsent replies to the agent comments that `parents` (a clause on `parent_id` with one parameter) picks: the
+/// comment they answer is gone from the review, so they would answer nothing. A draft left empty goes too.
+fn drop_replies(tx: &rusqlite::Transaction<'_>, parents: &str, param: &str) -> Result<(), ReviewError> {
+    tx.execute(&format!("DELETE FROM review_comments WHERE {parents} AND status = 'open' AND review_id IN (SELECT id FROM reviews WHERE status = 'draft')"), params![param])?;
+    drop_empty_drafts(tx)
+}
+
+fn drop_empty_drafts(tx: &rusqlite::Transaction<'_>) -> Result<(), ReviewError> {
+    tx.execute("DELETE FROM reviews WHERE status = 'draft' AND NOT EXISTS (SELECT 1 FROM review_comments WHERE review_id = reviews.id)", [])?;
+    Ok(())
+}
+
 /// Ends an open review and its open comments as dismissed.
 fn dismiss_open(tx: &rusqlite::Transaction<'_>, review: &str) -> Result<(), ReviewError> {
+    drop_replies(tx, "parent_id IN (SELECT id FROM review_comments WHERE review_id = ? AND status = 'open')", review)?;
     tx.execute("UPDATE review_comments SET status = 'dismissed' WHERE review_id = ? AND status = 'open'", params![review])?;
     tx.execute("UPDATE reviews SET status = 'dismissed' WHERE id = ? AND status = 'open'", params![review])?;
     Ok(())
@@ -385,6 +547,7 @@ fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Comment> {
     let end_side: Option<String> = row.get(7)?;
     let severity: Option<String> = row.get(12)?;
     let status: String = row.get(13)?;
+    let target: Option<String> = row.get(14)?;
     Ok(Comment {
         id: row.get(0)?,
         review: row.get(1)?,
@@ -400,6 +563,7 @@ fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Comment> {
         text: row.get(11)?,
         severity: severity.as_deref().map(|s| Severity::parse(s).ok_or_else(|| bad(12, format!("unknown severity {s:?}")))).transpose()?,
         status: CommentStatus::parse(&status).ok_or_else(|| bad(13, format!("unknown status {status:?}")))?,
+        target: target.as_deref().map(|t| serde_json::from_str(t).map_err(|e| bad(14, format!("unreadable target: {e}")))).transpose()?,
     })
 }
 
@@ -411,7 +575,7 @@ mod tests {
     use gitdiff::Target;
 
     use super::*;
-    use crate::model::NewComment;
+    use crate::model::{NewComment, NewDraftComment};
 
     fn store() -> (Store, Arc<AtomicI64>) {
         let now = Arc::new(AtomicI64::new(1_000));
@@ -612,6 +776,112 @@ mod tests {
         store.set_viewed("s-1", "b.rs", "v1", false).unwrap();
         assert_eq!(store.state("s-1").unwrap().viewed, vec![Viewed { path: "a.rs".into(), version: "v2".into() }]);
         assert!(store.state("s-2").unwrap().viewed.is_empty());
+    }
+
+    fn draft(session: &str, path: &str, line: u32, text: &str) -> NewDraftComment {
+        NewDraftComment {
+            session: session.into(),
+            repo: "hay-kot/ktrlr".into(),
+            head: "abc".into(),
+            parent: None,
+            kind: CommentKind::Lines,
+            path: Some(path.into()),
+            start: Some((Side::Additions, line)),
+            end: Some((Side::Additions, line)),
+            quote: "+x".into(),
+            version: "v1".into(),
+            text: text.into(),
+            target: Target { base: gitdiff::Base::Uncommitted, ..Target::default() },
+        }
+    }
+
+    fn reply(session: &str, parent: &str, text: &str) -> NewDraftComment {
+        NewDraftComment { parent: Some(parent.into()), kind: CommentKind::Review, path: None, start: None, end: None, quote: String::new(), version: String::new(), ..draft(session, "", 0, text) }
+    }
+
+    #[test]
+    fn a_session_has_one_draft_that_goes_with_its_last_comment() {
+        let (mut store, _) = store();
+        let first = store.add_draft_comment(draft("s-1", "a.rs", 1, "one")).unwrap();
+        let second = store.add_draft_comment(draft("s-1", "b.rs", 2, "two")).unwrap();
+        store.add_draft_comment(draft("s-2", "a.rs", 1, "elsewhere")).unwrap();
+        let state = store.state("s-1").unwrap();
+        let draft_review = state.draft.unwrap();
+        assert_eq!((draft_review.status, draft_review.author_kind, draft_review.author.as_str()), (ReviewStatus::Draft, AuthorKind::Human, "me"));
+        assert_eq!(draft_review.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [first.as_str(), second.as_str()]);
+        assert_eq!(draft_review.comments[0].target.as_ref().map(|t| t.base), Some(gitdiff::Base::Uncommitted));
+        assert!(state.open.is_empty(), "a draft is not an open agent review");
+
+        store.edit_draft_comment("s-1", &first, "one, edited").unwrap();
+        assert!(matches!(store.edit_draft_comment("s-2", &first, "x"), Err(ReviewError::NotFound(_))), "another session's draft");
+        store.delete_draft_comment("s-1", &first).unwrap();
+        let left = store.state("s-1").unwrap().draft.unwrap();
+        assert_eq!(left.comments.len(), 1);
+        store.delete_draft_comment("s-1", &second).unwrap();
+        assert!(store.state("s-1").unwrap().draft.is_none());
+        assert!(matches!(store.delete_draft_comment("s-1", &second), Err(ReviewError::NotFound(_))));
+        assert!(store.state("s-2").unwrap().draft.is_some());
+    }
+
+    #[test]
+    fn a_reply_answers_an_open_agent_comment_and_takes_its_lines() {
+        let (mut store, _) = store();
+        let put = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 7), comment("a.rs", 8)])).unwrap();
+        let answered = &put.comments[0];
+        let id = store.add_draft_comment(reply("s-1", &answered.id, "fixed upstream")).unwrap();
+        let draft_review = store.state("s-1").unwrap().draft.unwrap();
+        let stored = &draft_review.comments[0];
+        assert_eq!(stored.id, id);
+        assert_eq!((stored.parent.as_deref(), stored.kind, stored.path.as_deref(), stored.start_line, stored.end_side), (Some(answered.id.as_str()), CommentKind::Lines, Some("a.rs"), 7, Some(Side::Additions)));
+        assert_eq!(stored.target, Some(Target::default()), "the agent review's target");
+
+        assert!(matches!(store.add_draft_comment(reply("s-2", &answered.id, "x")), Err(ReviewError::NotFound(_))), "another session's comment");
+        assert!(matches!(store.add_draft_comment(reply("s-1", "rc-nope", "x")), Err(ReviewError::NotFound(_))));
+        store.dismiss_comment("s-1", &put.comments[1].id).unwrap();
+        assert!(matches!(store.add_draft_comment(reply("s-1", &put.comments[1].id, "x")), Err(ReviewError::Conflict(_))), "a dismissed comment takes no reply");
+    }
+
+    #[test]
+    fn dismissing_an_agent_comment_drops_the_replies_to_it() {
+        let (mut store, _) = store();
+        let put = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1), comment("a.rs", 2)])).unwrap();
+        store.add_draft_comment(reply("s-1", &put.comments[0].id, "no")).unwrap();
+        let kept = store.add_draft_comment(draft("s-1", "a.rs", 3, "mine")).unwrap();
+        store.dismiss_comment("s-1", &put.comments[0].id).unwrap();
+        let comments = store.state("s-1").unwrap().draft.unwrap().comments;
+        assert_eq!(comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+
+        store.add_draft_comment(reply("s-1", &put.comments[1].id, "yes")).unwrap();
+        store.delete_draft_comment("s-1", &kept).unwrap();
+        store.dismiss_review("s-1", &put.id).unwrap();
+        assert!(store.state("s-1").unwrap().draft.is_none(), "a draft left with no comments goes");
+    }
+
+    #[test]
+    fn sending_marks_what_the_text_held_and_keeps_a_later_comment_in_a_new_draft() {
+        let (mut store, now) = store();
+        let put = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1)])).unwrap();
+        let other = store.insert_agent_review(review("s-1", "codex", vec![comment("b.rs", 1), comment("b.rs", 2)])).unwrap();
+        let mine = store.add_draft_comment(draft("s-1", "a.rs", 3, "mine")).unwrap();
+        let answer = store.add_draft_comment(reply("s-1", &put.comments[0].id, "agreed")).unwrap();
+        let draft_id = store.state("s-1").unwrap().draft.unwrap().id;
+        let late = store.add_draft_comment(draft("s-1", "a.rs", 4, "written while the text was typed")).unwrap();
+
+        now.store(5_000, Ordering::SeqCst);
+        store.mark_sent("s-1", &[mine.clone(), answer.clone()], &[put.comments[0].id.clone(), other.comments[0].id.clone()]).unwrap();
+
+        let sent = store.get(&draft_id).unwrap();
+        assert_eq!((sent.status, sent.sent_at), (ReviewStatus::Sent, Some(Timestamp(5_000))));
+        assert_eq!(sent.comments.iter().map(|c| (c.id.as_str(), c.status)).collect::<Vec<_>>(), [(mine.as_str(), CommentStatus::Sent), (answer.as_str(), CommentStatus::Sent)]);
+        assert_eq!(store.get(&put.id).unwrap().status, ReviewStatus::Sent, "its only comment went to the agent");
+        assert_eq!(store.get(&other.id).unwrap().status, ReviewStatus::Open, "one comment is still open");
+
+        let state = store.state("s-1").unwrap();
+        let next = state.draft.unwrap();
+        assert_ne!(next.id, draft_id);
+        assert_eq!(next.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [late.as_str()]);
+        let history = store.list(&ListFilter { session: Some("s-1".into()), status: vec![ReviewStatus::Sent], ..ListFilter::default() }).unwrap();
+        assert_eq!(history.len(), 2, "the sent draft and the ended agent review");
     }
 
     #[test]

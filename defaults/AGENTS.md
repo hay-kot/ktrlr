@@ -2641,6 +2641,19 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the diff pane's viewed mark on a file; `version` is the file's from `ktrl diff files`,
   and the mark stops counting once the file's diff changes. `review state` lists them
   in `viewed`.
+  A person's comments wait in the session's one draft until they are sent:
+  `ktrl review comment <session> --path p --start-line n [--end-line m] --text t`
+  comments on rows of the diff (`--base`/`--against`/`--commit` name it, as in
+  `ktrl diff changes`; `--version` from `ktrl diff files` refuses a file that changed
+  since), `--kind file --path p` on a whole file, `--kind review` on the changes as a
+  whole, `--parent <agent comment id>` replies to an agent's comment and `--id <id>`
+  edits a draft comment's text. `ktrl review uncomment <session> --comment <id>`
+  deletes one. `ktrl review send <session> [--note t] [--to <session>] [--terminal
+  name]` types the draft and every open agent comment (with the replies under it) into
+  the agent as Hive's "# Code Review Feedback" text and marks them sent; `--to` sends
+  to another session on the same machine, such as a chat. An agent on a prompt is
+  refused, and a send that cannot type changes nothing and returns the text in the
+  error's `detail.text`.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

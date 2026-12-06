@@ -113,6 +113,9 @@ pub struct Comment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
     pub status: CommentStatus,
+    /// The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
 }
 
 /// A review of a session's diff with its comments.
@@ -202,6 +205,26 @@ pub struct NewComment {
     pub severity: Severity,
 }
 
+/// A person's comment to add to the session's draft. The daemon has checked it and quoted its rows.
+#[derive(Clone, Debug)]
+pub struct NewDraftComment {
+    pub session: String,
+    /// The session's `owner/repo`, for a draft this comment starts.
+    pub repo: String,
+    /// The session's HEAD, for a draft this comment starts.
+    pub head: String,
+    /// The agent comment this one replies to. A reply takes its file and lines from it.
+    pub parent: Option<String>,
+    pub kind: CommentKind,
+    pub path: Option<String>,
+    pub start: Option<(Side, u32)>,
+    pub end: Option<(Side, u32)>,
+    pub quote: String,
+    pub version: String,
+    pub text: String,
+    pub target: Target,
+}
+
 /// What `Store::list` keeps. An empty `status` keeps every status.
 #[derive(Clone, Debug, Default)]
 pub struct ListFilter {
@@ -216,6 +239,9 @@ pub struct ListFilter {
 pub enum ReviewError {
     #[error("{0}")]
     NotFound(String),
+    /// The write does not fit the rows as they are, such as a reply to a comment that is no longer open.
+    #[error("{0}")]
+    Conflict(String),
     #[error("database is newer than this ktrl; update ktrl")]
     TooNew,
     #[error("database error: {0}")]

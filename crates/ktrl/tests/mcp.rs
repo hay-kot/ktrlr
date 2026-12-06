@@ -117,3 +117,44 @@ fn tools_round_trip_through_the_daemon() {
     let listed = s.json(&["task", "list", "--status", "all"]).to_string();
     assert!(listed.contains(id), "{listed}");
 }
+
+/// A git checkout with one commit, for a seeded session the review tools can read.
+fn one_commit_checkout(s: &Scratch) -> String {
+    let dir = s.dir.path().canonicalize().unwrap().join("checkout");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]] {
+        let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    dir.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_person_drafts_and_sends_a_review_through_the_review_tools() {
+    let s = Scratch::new();
+    let checkout = one_commit_checkout(&s);
+    s.seed_session("s-mcp00001", "reviewed", &checkout, sessions::State::Active);
+    let mut mcp = McpSession::spawn(&s, &["mcp", "--tools", "reviews"]);
+    mcp.request(1, "initialize", json!({"protocolVersion": "2025-06-18"}));
+    mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+
+    let listed = mcp.request(2, "tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for tool in ["review_comment", "review_uncomment", "review_send"] {
+        assert!(names.contains(&tool), "{names:?}");
+    }
+
+    let call = |mcp: &mut McpSession, id: u64, name: &str, arguments: Value| mcp.request(id, "tools/call", json!({"name": name, "arguments": arguments}))["result"].clone();
+    let drafted = call(&mut mcp, 3, "review_comment", json!({"session": "s-mcp00001", "kind": "review", "text": "split this up"}));
+    assert_eq!(drafted["isError"], json!(false), "{drafted}");
+    let comment = drafted["structuredContent"]["draft"]["comments"][0]["id"].as_str().unwrap().to_owned();
+    assert!(comment.starts_with("local/rc-"), "{drafted}");
+
+    let unsent = call(&mut mcp, 4, "review_send", json!({"session": "s-mcp00001"}));
+    assert_eq!(unsent["isError"], json!(true), "the seeded session has no agent terminal: {unsent}");
+    assert!(unsent["content"][0]["text"].as_str().unwrap().starts_with("not_found:"), "{unsent}");
+
+    let removed = call(&mut mcp, 5, "review_uncomment", json!({"session": "s-mcp00001", "comment": comment}));
+    assert_eq!((removed["isError"].clone(), removed["structuredContent"]["draft"].clone()), (json!(false), Value::Null), "{removed}");
+}

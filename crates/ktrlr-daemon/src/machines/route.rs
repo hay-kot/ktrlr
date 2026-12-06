@@ -323,17 +323,41 @@ fn reviews(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params
         return list_reviews(inner, caller, params);
     }
     let Some(reference) = params.get("session").and_then(Value::as_str).map(str::to_owned) else { return Routed::Here(params) };
-    if let (Target::There(machine), _) = split(inner, &reference)
-        && let Err(e) = own_review_ids(&machine, &mut params)
+    let machine = match split(inner, &reference) {
+        (Target::There(machine), _) => Some(machine),
+        (Target::Here, _) => None,
+    };
+    if let Err(e) = same_machine_receiver(inner, machine.as_deref(), &mut params) {
+        return Routed::Done(Err(e));
+    }
+    if let Some(machine) = &machine
+        && let Err(e) = own_review_ids(machine, &mut params)
     {
         return Routed::Done(Err(e));
     }
     by_reference(inner, method, "session", params)
 }
 
+/// `review.send`'s `to` must be a session on the reviewed session's machine: the text is typed there, and a review never
+/// crosses to another machine. It reaches that machine as its own (`local/<id>`).
+fn same_machine_receiver(inner: &Arc<Inner>, machine: Option<&str>, params: &mut Value) -> Result<(), RpcError> {
+    let Some(to) = params.get("to").and_then(Value::as_str).map(str::to_owned) else { return Ok(()) };
+    let (receiver, rest) = match split(inner, &to) {
+        (Target::There(m), rest) => (Some(m), rest),
+        (Target::Here, rest) => (None, rest),
+    };
+    if receiver.as_deref() != machine {
+        let on = |m: Option<&str>| m.map_or_else(|| LOCAL.to_owned(), str::to_owned);
+        return Err(RpcError::new(ErrorKind::Invalid, format!("to names a session on {}, but the review is of a session on {}: send only within one machine", on(receiver.as_deref()), on(machine)))
+            .hint(format!("give a session of {} as {}/<id>", on(machine), on(machine))));
+    }
+    params["to"] = json!(if machine.is_some() { format!("{LOCAL}/{rest}") } else { rest.to_owned() });
+    Ok(())
+}
+
 /// The comment and review ids of a call for another machine's session must be that machine's: the remote knows them bare.
 fn own_review_ids(machine: &str, params: &mut Value) -> Result<(), RpcError> {
-    for key in ["comment", "review"] {
+    for key in ["comment", "review", "id", "parent"] {
         let Some(id) = params.get(key).and_then(Value::as_str).map(str::to_owned) else { continue };
         match id.strip_prefix(&format!("{machine}/")).filter(|rest| !rest.is_empty() && !rest.contains('/')) {
             Some(rest) => params[key] = json!(rest),

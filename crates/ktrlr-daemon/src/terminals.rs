@@ -225,7 +225,7 @@ pub(crate) fn send_text(terminals: &dyn Terminals, address: &str, text: &str, op
 }
 
 /// The status people see: blocked, working, done or idle; None when the program never reported.
-fn shown(t: &Terminal) -> Option<String> {
+pub(crate) fn shown(t: &Terminal) -> Option<String> {
     let seen = t.labels.get(sessions::view::SEEN_LABEL).and_then(|s| s.parse().ok());
     t.status.as_ref().map(|s| sessions::view::shown_status(&s.state, t.turn, seen).to_owned())
 }

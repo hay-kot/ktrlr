@@ -525,6 +525,61 @@ fn two_machines_review_dismiss() {
 }
 
 #[test]
+fn two_machines_review_comment() {
+    let f = ReviewFixture::new();
+    let put = f.put_on_box("one");
+    let state = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--path", "keep.txt", "--start-line", "2", "--text", "keep the case"]);
+    assert_eq!((state["machine"].as_str(), state["session"].as_str()), (Some(REMOTE), Some("box/s-same0001")), "{state}");
+    let mine = &state["draft"]["comments"][0];
+    assert!(state["draft"]["id"].as_str().unwrap().starts_with("box/rv-") && mine["id"].as_str().unwrap().starts_with("box/rc-"), "{state}");
+    assert_eq!(mine["quote"], "+TWO", "the box's checkout was read: {state}");
+
+    let agent_comment = put["comments"][0]["id"].as_str().unwrap().to_owned();
+    let replied = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--parent", &agent_comment, "--text", "agreed"]);
+    assert_eq!(replied["draft"]["comments"][1]["parent"].as_str(), Some(agent_comment.as_str()), "{replied}");
+    let edited = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--id", mine["id"].as_str().unwrap(), "--text", "edited"]);
+    assert_eq!(edited["draft"]["comments"][0]["text"], "edited");
+    let wrong_machine = f.machines.local.run(&["review", "comment", &Fixture::qualified(), "--parent", "local/rc-whatever", "--text", "x"]);
+    assert_eq!(wrong_machine.status.code(), Some(2), "{}", String::from_utf8_lossy(&wrong_machine.stderr));
+
+    assert_eq!(f.box_state()["draft"]["comments"].as_array().unwrap().len(), 2, "the draft is in the box's store");
+    assert_eq!(f.here_state()["draft"], Value::Null, "the same session id here has none");
+}
+
+#[test]
+fn two_machines_review_uncomment() {
+    let f = ReviewFixture::new();
+    let state = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--kind", "review", "--text", "split this up"]);
+    let id = state["draft"]["comments"][0]["id"].as_str().unwrap().to_owned();
+    let here = f.machines.local.json(&["review", "comment", &format!("local/{SAME_ID}"), "--kind", "review", "--text", "local one"]);
+    let gone = f.machines.local.json(&["review", "uncomment", &Fixture::qualified(), "--comment", &id]);
+    assert_eq!((gone["session"].as_str(), gone["draft"].clone()), (Some("box/s-same0001"), Value::Null), "{gone}");
+    assert_eq!(f.box_state()["draft"], Value::Null);
+    assert_eq!(f.here_state()["draft"]["id"], here["draft"]["id"], "the local draft is untouched");
+}
+
+#[test]
+fn two_machines_review_send() {
+    let f = ReviewFixture::new();
+    f.put_on_box("one");
+    f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--kind", "review", "--text", "from the hub"]);
+    f.machines.local.json(&["review", "comment", &format!("local/{SAME_ID}"), "--kind", "review", "--text", "stays here"]);
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+
+    let across = hub.call("review.send", json!({"session": Fixture::qualified(), "to": format!("local/{SAME_ID}")}));
+    assert_eq!(across["error"]["data"]["kind"], "invalid", "a review never crosses machines: {across}");
+
+    // The box's session has no terminal in this fixture, so the box builds the text and cannot type it.
+    let failed = hub.call("review.send", json!({"session": Fixture::qualified()}));
+    assert_eq!(failed["error"]["data"]["kind"], "not_found", "{failed}");
+    let text = failed["error"]["data"]["detail"]["text"].as_str().unwrap();
+    assert!(text.contains("> from the hub") && text.contains("> claude (issue): why TWO?") && !text.contains("stays here"), "the box's review, not this machine's: {text}");
+    assert_eq!(f.box_state()["draft"]["comments"][0]["status"], "open", "nothing changed on the box");
+    assert_eq!(f.here_state()["draft"]["comments"][0]["status"], "open");
+}
+
+#[test]
 fn two_machines_session_delete() {
     let f = Fixture::new(State::Stopped, State::Stopped);
     let deleted = f.machines.local.json(&["session", "delete", &Fixture::qualified()]);

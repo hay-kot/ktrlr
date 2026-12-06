@@ -4531,3 +4531,100 @@ fn reviews_stay_listable_by_repo_after_the_session_is_deleted() {
     let snapshot = h.conn().call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
     assert_eq!(snapshot["snapshot"]["reviews"], json!([]));
 }
+
+#[test]
+fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    let put = conn.call("review.put", json!({"session": id, "author": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]})).unwrap();
+    let agent_comment = put["comments"][0]["id"].clone();
+    sub.event_until(|_, data| data["review"] == put["id"]);
+
+    let files = conn.call("diff.files", json!({"session": id, "paths": ["keep.txt"]})).unwrap();
+    let version = files["files"][0]["version"].clone();
+    let state = conn.call("review.comment", json!({"session": id, "path": "keep.txt", "start_line": 1, "end_line": 2, "version": version, "text": " keep the case "})).unwrap();
+    let draft = &state["draft"];
+    assert!(draft["id"].as_str().unwrap().starts_with("local/rv-"), "{state}");
+    assert_eq!((draft["status"].as_str(), draft["author_kind"].as_str(), draft["target"]["base"].as_str()), (Some("draft"), Some("human"), Some("branch")), "{state}");
+    let mine = &draft["comments"][0];
+    assert!(mine["id"].as_str().unwrap().starts_with("local/rc-"), "{state}");
+    assert_eq!((mine["quote"].as_str(), mine["text"].as_str(), mine["version"].clone()), (Some(" one\n-two\n+TWO"), Some("keep the case"), version.clone()));
+    assert_eq!(mine["target"]["base"], "branch");
+    assert_eq!(state["open"].as_array().unwrap().len(), 1, "the agent review stays open beside the draft");
+    sub.event_until(|kind, data| kind == "review.changed" && data["session"] == json!(id));
+
+    let mine_id = mine["id"].clone();
+    conn.call("review.comment", json!({"session": id, "kind": "file", "path": "new.txt", "text": "needs a test"})).unwrap();
+    conn.call("review.comment", json!({"session": id, "kind": "review", "text": "nice work otherwise"})).unwrap();
+    let replied = conn.call("review.comment", json!({"session": id, "parent": agent_comment, "text": "agreed"})).unwrap();
+    let reply = replied["draft"]["comments"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((reply["parent"].clone(), reply["path"].as_str(), reply["start_line"].as_u64()), (agent_comment.clone(), Some("keep.txt"), Some(2)), "a reply takes the comment's lines");
+    let extra = conn.call("review.comment", json!({"session": id, "kind": "review", "text": "on second thought"})).unwrap();
+    let extra_id = extra["draft"]["comments"].as_array().unwrap().last().unwrap()["id"].clone();
+    let state = conn.call("review.uncomment", json!({"session": id, "comment": extra_id})).unwrap();
+    assert_eq!(state["draft"]["comments"].as_array().unwrap().len(), 4);
+    let edited = conn.call("review.comment", json!({"session": id, "id": mine_id, "text": "keep the lower case"})).unwrap();
+    assert_eq!(edited["draft"]["comments"][0]["text"], "keep the lower case");
+
+    let moved = conn.call("review.comment", json!({"session": id, "path": "keep.txt", "start_line": 2, "version": "an older read", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&moved), "conflict", "{moved}");
+    let outside = conn.call("review.comment", json!({"session": id, "path": "nope.txt", "start_line": 1, "text": "x"})).unwrap_err();
+    assert_eq!(kind(&outside), "invalid", "{outside}");
+    let no_row = conn.call("review.comment", json!({"session": id, "path": "keep.txt", "start_line": 90, "text": "x"})).unwrap_err();
+    assert!(no_row["message"].as_str().unwrap().contains("L90 of keep.txt is not a run of rows"), "{no_row}");
+    let missing = conn.call("review.comment", json!({"session": id, "parent": "rc-nope0000", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found", "{missing}");
+
+    let sent = conn.call("review.send", json!({"session": id, "note": "Please fix these."})).unwrap();
+    assert_eq!((sent["machine"].as_str(), sent["session"].as_str(), sent["sent"].as_u64()), (Some("local"), Some(id.as_str()), Some(5)), "{sent}");
+    let text = sent["text"].as_str().unwrap();
+    assert!(text.starts_with("# Code Review Feedback\n\nI reviewed the changes in this session and have 5 pieces of feedback:"), "{text}");
+    assert!(text.contains("## Overall\n> Please fix these.\n\n> nice work otherwise\n"), "{text}");
+    assert!(text.contains("keep.txt (lines 1-2)\n```\n one\n-two\n+TWO\n```\n> keep the lower case\n"), "{text}");
+    assert!(text.contains("keep.txt (line 2)\n```\n+TWO\n```\n> claude (issue): why TWO?\n>\n> My reply: agreed\n"), "{text}");
+    assert!(text.contains("new.txt (whole file)\n> needs a test\n"), "{text}");
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert_eq!(sent["address"].as_str(), Some(agent.address.as_str()));
+    assert_eq!(h.fake.core.lock().unwrap().sent.last().cloned(), Some((agent.address.clone(), text.to_owned())), "typed through session.send's path");
+    sub.event_until(|kind, data| kind == "review.changed" && data["open"] == 0);
+
+    let after = conn.call("review.state", json!({"session": id})).unwrap();
+    assert_eq!((after["draft"].clone(), after["open"].as_array().unwrap().len()), (Value::Null, 0), "{after}");
+    let history = conn.call("review.list", json!({"session": id, "status": ["sent"]})).unwrap();
+    let rows: Vec<(&str, usize)> = history["reviews"].as_array().unwrap().iter().map(|r| (r["author_kind"].as_str().unwrap(), r["comments"].as_array().unwrap().len())).collect();
+    assert_eq!(rows.len(), 2, "{history}");
+    assert!(rows.contains(&("human", 4)) && rows.contains(&("agent", 1)), "{history}");
+    let nothing = conn.call("review.send", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&nothing), "invalid", "{nothing}");
+}
+
+#[test]
+fn a_send_that_cannot_type_changes_nothing_and_hands_back_the_text() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    conn.call("review.comment", json!({"session": id, "kind": "review", "text": "split this up"})).unwrap();
+
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().status = Some(Status { state: "blocked".into(), ..Status::default() });
+    let blocked = conn.call("review.send", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&blocked), "conflict", "{blocked}");
+    assert!(blocked["message"].as_str().unwrap().contains("waiting on a prompt"), "{blocked}");
+    assert!(blocked["data"]["detail"]["text"].as_str().unwrap().contains("> split this up"), "{blocked}");
+
+    let refused = conn.call("review.send", json!({"session": id, "terminal": "nope"})).unwrap_err();
+    assert_eq!(kind(&refused), "not_found", "{refused}");
+    assert!(refused["data"]["detail"]["text"].as_str().unwrap().starts_with("# Code Review Feedback"), "{refused}");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing typed");
+    let state = conn.call("review.state", json!({"session": id})).unwrap();
+    assert_eq!(state["draft"]["comments"][0]["status"], "open", "the draft is kept: {state}");
+
+    let chat = create(&mut conn, json!({"name": "Notes", "path": h.folder("chat"), "agent": "claude"})).unwrap();
+    let sent = conn.call("review.send", json!({"session": id, "to": chat["id"]})).unwrap();
+    let chat_agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.address != agent.address).unwrap();
+    assert_eq!(sent["address"].as_str(), Some(chat_agent.address.as_str()), "the text goes to the other session's agent: {sent}");
+    assert_eq!(conn.call("review.state", json!({"session": id})).unwrap()["draft"], Value::Null);
+}

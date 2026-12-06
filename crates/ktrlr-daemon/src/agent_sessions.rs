@@ -1019,7 +1019,7 @@ fn session_at(sessions: &[Session], folder: &Path) -> Option<Session> {
 
 /// The session and the address of its named terminal (its agent by default),
 /// from a fresh core listing.
-fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String, Role), RpcError> {
+pub(crate) fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String, Role), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let terminals = session_terminals(inner, &session.id, false)?;
     let view = SessionView::new(session, None, terminals.iter().map(session_terminal).collect());
