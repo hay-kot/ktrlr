@@ -159,7 +159,9 @@ const HIVE_LIGHT: Palette = Palette {
         ("accent_foreground", "#14100a"),
         ("ring", "#b0b9c6"),
         ("working", "#4ade80"),
-        ("blocked", "#fbbf24"),
+        // The accent itself: dialog primaries (`ui::warm`) take `blocked`, and a lemon one beside the amber
+        // focus ring and checkboxes read as two ambers.
+        ("blocked", "#f5a524"),
         ("done", "#4b5568"),
         ("idle", "#99a3b2"),
         ("unknown", "#99a3b2"),

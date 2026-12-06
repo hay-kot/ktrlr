@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn ink_is_dark_on_both_hive_ambers_and_white_on_a_dark_accent() {
         assert!(ink_on(hex(0xe5a33a)).l < 0.2, "hive");
-        assert!(ink_on(hex(0xfbbf24)).l < 0.2, "hive-light");
+        assert!(ink_on(hex(0xf5a524)).l < 0.2, "hive-light");
         assert!(ink_on(hex(0x1d4ed8)).l > 0.9);
     }
 }
