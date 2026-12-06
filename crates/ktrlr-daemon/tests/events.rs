@@ -109,16 +109,23 @@ impl Conn {
         }
     }
 
-    fn try_event(&mut self) -> Option<(u64, String, Value)> {
-        let mut line = String::new();
-        match self.reader.read_line(&mut line) {
-            Ok(n) if n > 0 => {}
-            _ => return None,
+    /// Every line up to the one that shows the task `end` was created: its `task.created` event, or a `missed` snapshot that holds it.
+    /// Events arrive in order, so a test writes `end` last and knows it has seen everything before it, however slow the daemon is.
+    fn lines_until_created(&mut self, end: &str) -> Vec<Value> {
+        let mut lines = Vec::new();
+        loop {
+            let line = self.read();
+            let params = &line["params"];
+            let last = match line["method"].as_str() {
+                Some("event") => params["type"] == "task.created" && params["data"]["id"] == end,
+                Some("missed") => params["snapshot"]["tasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["id"] == end)),
+                _ => false,
+            };
+            lines.push(line);
+            if last {
+                return lines;
+            }
         }
-        let line: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(line["method"], "event", "{line}");
-        let params = &line["params"];
-        Some((params["seq"].as_u64().unwrap(), params["type"].as_str().unwrap().to_string(), params["data"].clone()))
     }
 
     fn event(&mut self) -> (u64, String, Value) {
@@ -213,17 +220,21 @@ fn subscribe_sends_a_snapshot_then_events_from_other_connections_with_consecutiv
     let b = id_of(&writer.call("task.create", json!({"title": "b", "parent_id": epic_id})).unwrap());
     writer.call("task.comment", json!({"id": a, "message": "hello"})).unwrap();
     writer.call("task.update", json!({"id": epic_id, "status": "done"})).unwrap();
+    let end = id_of(&writer.call("task.create", json!({"title": "end", "type": "epic"})).unwrap());
 
     // Three creates, one comment, then the epic's cascade. Creating a child also updates the epic's
-    // blocked flag, so the exact number of task.updated events is the store's business: read until quiet.
-    subscriber.stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    // blocked flag, so the exact number of task.updated events is the store's business.
     let mut seen = Vec::new();
     let mut last = start;
-    while let Some((seq, kind, data)) = subscriber.try_event() {
+    for line in subscriber.lines_until_created(&end) {
+        assert_eq!(line["method"], "event", "{line}");
+        let params = &line["params"];
+        let seq = params["seq"].as_u64().unwrap();
         assert_eq!(seq, last + 1, "events must be consecutive");
         last = seq;
-        seen.push((kind, data));
+        seen.push((params["type"].as_str().unwrap().to_string(), params["data"].clone()));
     }
+    seen.pop();
     let mut tally: BTreeMap<(String, String), usize> = BTreeMap::new();
     for (kind, data) in &seen {
         let key = if kind == "task.comment.created" { data["item_id"].clone() } else { data["id"].clone() };
@@ -247,7 +258,7 @@ fn subscribe_sends_a_snapshot_then_events_from_other_connections_with_consecutiv
 fn a_subscribed_connection_ignores_what_the_client_sends_and_stop_closes_it() {
     let mut h = Harness::start();
     let mut subscriber = h.greeted(None);
-    subscriber.call("events.subscribe", json!({})).unwrap();
+    subscriber.call("events.subscribe", json!({"topics": ["tasks"]})).unwrap();
     subscriber.stream.write_all(b"junk\n").unwrap();
     let mut other = h.greeted(None);
     other.call("task.create", json!({"title": "e", "type": "epic"})).unwrap();
@@ -263,7 +274,7 @@ fn a_subscribed_connection_ignores_what_the_client_sends_and_stop_closes_it() {
 fn an_idle_subscriber_gets_heartbeats() {
     let h = Harness::start_with(|o| o.heartbeat = Duration::from_millis(50));
     let mut subscriber = h.greeted(None);
-    let subscribed = subscriber.call("events.subscribe", json!({})).unwrap();
+    let subscribed = subscriber.call("events.subscribe", json!({"topics": ["tasks"]})).unwrap();
     let beat = subscriber.read();
     assert_eq!(beat["method"], "heartbeat", "{beat}");
     assert_eq!(beat["params"]["seq"], subscribed["seq"]);
@@ -280,20 +291,16 @@ fn a_cascade_larger_than_the_queue_leaves_the_subscriber_consistent() {
         writer.call("task.create", json!({"title": format!("t{n}"), "parent_id": epic})).unwrap();
     }
     let mut subscriber = h.greeted(None);
-    let subscribed = subscriber.call("events.subscribe", json!({})).unwrap();
+    // Only tasks: the daemon's own background scans send workspace and Drive events, with no id, whenever they finish.
+    let subscribed = subscriber.call("events.subscribe", json!({"topics": ["tasks"]})).unwrap();
     assert_eq!(subscribed["snapshot"]["tasks"].as_array().unwrap().len(), 301);
     writer.call("task.update", json!({"id": epic, "status": "done"})).unwrap();
+    let end = id_of(&writer.call("task.create", json!({"title": "end", "type": "epic"})).unwrap());
 
-    subscriber.stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
     let mut state: BTreeMap<String, String> =
         subscribed["snapshot"]["tasks"].as_array().unwrap().iter().map(|t| (id_of(t), t["status"].as_str().unwrap().to_string())).collect();
     let mut floor = subscribed["seq"].as_u64().unwrap();
-    loop {
-        let mut line = String::new();
-        if !matches!(subscriber.reader.read_line(&mut line), Ok(n) if n > 0) {
-            break;
-        }
-        let line: Value = serde_json::from_str(&line).unwrap();
+    for line in subscriber.lines_until_created(&end) {
         match line["method"].as_str().unwrap() {
             "missed" => {
                 state = line["params"]["snapshot"]["tasks"].as_array().unwrap().iter().map(|t| (id_of(t), t["status"].as_str().unwrap().to_string())).collect();
@@ -306,6 +313,7 @@ fn a_cascade_larger_than_the_queue_leaves_the_subscriber_consistent() {
             _ => {}
         }
     }
+    assert!(state.remove(&end).is_some());
     assert_eq!(state.len(), 301);
     assert!(state.values().all(|status| status == "done"), "{:?}", state.values().filter(|s| *s != "done").count());
 }
