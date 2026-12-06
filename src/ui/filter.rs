@@ -322,7 +322,7 @@ pub fn checkbox(checked: bool) -> Div {
         .size(z(15.0))
         .rounded(z(4.0))
         .border_1()
-        .border_color(if checked { warm() } else { c("border") })
+        .border_color(if checked { warm() } else { c("ring") })
         .when(checked, |d| d.child(icon(Icon::Check, 11.0, warm())))
 }
 

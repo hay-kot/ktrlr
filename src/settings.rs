@@ -435,7 +435,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("chrome", hex(chrome)),
         ("popover", popover.clone()),
         // Selected and hovered rows: a surface step barely off the well, whichever way the theme leans.
-        ("row_step", if light { "#00000009".into() } else { "#ffffff12".into() }),
+        ("row_step", if light { "#00000012".into() } else { "#ffffff12".into() }),
         ("raised", raised),
         ("hover", hover),
         ("selected", selected),
