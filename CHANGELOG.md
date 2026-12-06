@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.80] - 2026-12-06
+
+### Features
+
+- Releases now include the Linux app for x86_64 and aarch64, so install.sh and the updater can install and update it on Linux.
+- [UI coming] Comment on Drive documents and send the comments to an agent, also when the document and the agent are on different machines. Comments follow a document when it moves. Try it: `ktrl drive comments <project> <path>`
+- Click the branch or the +N/-M line counts in the session status bar to open the session's diff.
+
+### Fixes
+
+- install.sh no longer picks the bare ktrl daemon instead of the Linux app from latest.json.
+
+### Improvements
+
+- The Diff pane's file tree can be resized and folded like the Drive tree, and every diff pane keeps the same width.
+
 ## [0.1.79] - 2026-12-06
 
 ### Fixes
