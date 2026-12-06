@@ -47,22 +47,6 @@ pub struct Config {
     pub forges: BTreeMap<String, String>,
     /// What this machine does with its own tasks.
     pub tasks: TasksConfig,
-    /// Where the inbox lives.
-    pub inbox: InboxConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct InboxConfig {
-    /// The machine that holds the inbox sheets, polls their sources and keeps the items. An `inbox.*` op without a `machine` goes there.
-    /// It is the hub's choice: a remote daemon ignores its own, because the hub always names the machine when it forwards.
-    pub home: String,
-}
-
-impl Default for InboxConfig {
-    fn default() -> Self {
-        InboxConfig { home: ktrlr_ops::core::machines::LOCAL.to_owned() }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -230,7 +214,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), inbox: InboxConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default() }
     }
 }
 
@@ -496,9 +480,6 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         crate::forge::Forge::parse(forge).map_err(|reason| format!("{}: forges.{host}: {reason}", path.display()))?;
     }
     config.tasks.archive_after().map_err(|reason| format!("{}: {reason}", path.display()))?;
-    if !ktrlr_ops::core::machines::valid_machine_name(&config.inbox.home) {
-        return Err(format!("{}: inbox.home {:?} is not a machine name", path.display(), config.inbox.home));
-    }
     Ok(config)
 }
 

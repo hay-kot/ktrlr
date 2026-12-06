@@ -1,6 +1,7 @@
 //! The inbox: items that sources bring in (GitHub searches so far), the inboxes of the workflow sheets they land in, and a
-//! "seen up to" mark per inbox. One home machine polls and keeps them; every op takes a `machine` and, without one, the hub
-//! uses the `inbox.home` of its `daemon.json`.
+//! "seen up to" mark per inbox. Every machine runs its own inbox: its daemon polls the sheets in its own config home with its own
+//! logins and keeps its own items. Nothing moves between machines. A client reads them all like sessions: `inbox.list` merges the
+//! machines, and every other op goes to the machine its id names (`machine` input, else `local`).
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -8,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "inbox";
@@ -26,17 +28,19 @@ fn check_machine(machine: &Option<String>) -> Result<(), RpcError> {
     }
 }
 
-/// An inbox is `<sheet>/<node>`.
+/// An inbox is `<machine>/<sheet>/<node>`, as `inbox.list` shows it. The bare `<sheet>/<node>` is the machine that takes the call.
 pub fn check_inbox(inbox: &str) -> Result<(), RpcError> {
-    match inbox.split_once('/') {
-        Some((sheet, node)) if !sheet.is_empty() && !node.is_empty() && !node.contains('/') => Ok(()),
-        _ => Err(invalid(format!("inbox {inbox:?} is <sheet>/<node>, as inbox.list shows it"))),
+    let parts: Vec<&str> = inbox.split('/').collect();
+    if matches!(parts.len(), 2 | 3) && parts.iter().all(|part| !part.is_empty()) {
+        Ok(())
+    } else {
+        Err(invalid(format!("inbox {inbox:?} is <machine>/<sheet>/<node>, as inbox.list shows it")))
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxListIn {
-    /// The machine whose inbox to read. Default: the hub's `inbox.home` in daemon.json, which is `local` unless set.
+    /// Only this machine's inboxes. Default: every linked machine, and this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -50,8 +54,9 @@ impl Validate for InboxListIn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SheetRow {
-    /// The sheet file's name without `.yaml`.
+    /// The sheet file's name without `.yaml`. The same name can be a sheet on several machines: the row's `machine` tells them apart.
     pub id: String,
+    pub machine: String,
     pub name: String,
     /// Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.
     pub error: Option<String>,
@@ -59,7 +64,7 @@ pub struct SheetRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InboxRow {
-    /// `<sheet>/<node>`. It names no machine: the row's `machine` does.
+    /// `<machine>/<sheet>/<node>`: `local/work/mine`, `box/work/mine`.
     pub id: String,
     pub machine: String,
     pub sheet: String,
@@ -74,7 +79,7 @@ pub struct InboxRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceRow {
-    /// `<sheet>/<node>`.
+    /// `<machine>/<sheet>/<node>`.
     pub id: String,
     pub machine: String,
     pub sheet: String,
@@ -89,10 +94,11 @@ pub struct SourceRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct InboxListOut {
-    pub machine: String,
     pub sheets: Vec<SheetRow>,
     pub inboxes: Vec<InboxRow>,
     pub sources: Vec<SourceRow>,
+    /// Every machine asked, with whether it answered. A machine that is offline has a row here and none above.
+    pub machines: Vec<MachineStatus>,
 }
 
 pub struct InboxList;
@@ -103,8 +109,10 @@ impl Op for InboxList {
         effect: Effect::Read,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "List the inbox sheets, inboxes and sources with unread counts",
-        guidance: "Sheets are the YAML files in the inbox folder of the home machine's config home. Each inbox node of a sheet is an inbox, shown with its unread and open counts. \
+        summary: "List the inbox sheets, inboxes and sources of every machine with unread counts",
+        guidance: "Every machine has its own sheets: the YAML files in the inbox folder of its config home. Each machine polls them with its own logins, so the same sheet name on two machines is two inboxes. \
+                   Every row names its machine, and the ids start with it. Each inbox node of a sheet is an inbox, shown with its unread and open counts. \
+                   A machine that is offline shows in machines and has no rows. \
                    Each source node is shown with its last poll and the error of that poll. A sheet whose newest edit was refused shows its error and keeps running as before.",
     };
     type In = InboxListIn;
@@ -113,7 +121,7 @@ impl Op for InboxList {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxItemListIn {
-    /// The inbox, as `<sheet>/<node>`.
+    /// The inbox, as `<machine>/<sheet>/<node>`. A bare `<sheet>/<node>` is this machine's.
     #[arg(index = 1)]
     pub inbox: String,
     /// The most items to return. Default: 100. At most 500.
@@ -124,7 +132,7 @@ pub struct InboxItemListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub before: Option<String>,
-    /// The machine whose inbox to read. Default: the hub's `inbox.home` in daemon.json.
+    /// The machine whose inbox to read. Default: the machine the inbox id names, else `local`. It must not name another machine than the id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -188,10 +196,10 @@ impl Op for InboxItemList {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxItemShowIn {
-    /// The item's id. One of another machine has a machine part: `box/i-1a2b3c4d`, which also picks the machine.
+    /// The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.
     #[arg(index = 1)]
     pub item: String,
-    /// The machine that holds the item. Default: the machine part of the id, else the hub's `inbox.home`.
+    /// The machine that holds the item. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -222,7 +230,7 @@ pub struct InboxItemShowOut {
     pub first_seen_at: i64,
     pub last_event_at: i64,
     pub payload: Value,
-    /// The inboxes the item is in, as `<sheet>/<node>`.
+    /// The inboxes the item is in, as `<machine>/<sheet>/<node>`.
     pub inboxes: Vec<String>,
 }
 
@@ -243,14 +251,14 @@ impl Op for InboxItemShow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxSeenIn {
-    /// The inbox, as `<sheet>/<node>`.
+    /// The inbox, as `<machine>/<sheet>/<node>`. A bare `<sheet>/<node>` is this machine's.
     #[arg(index = 1)]
     pub inbox: String,
     /// Mark everything up to this time as seen, in milliseconds since the Unix epoch. Default: now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub up_to: Option<i64>,
-    /// The machine whose inbox to mark. Default: the hub's `inbox.home` in daemon.json.
+    /// The machine whose inbox to mark. Default: the machine the inbox id names, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -294,15 +302,15 @@ impl Op for InboxSeen {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxRefreshIn {
-    /// Poll the sources of this sheet.
+    /// Poll the sources of this sheet, as `<sheet>` or `<machine>/<sheet>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub sheet: Option<String>,
-    /// Poll the sources that feed this inbox (`<sheet>/<node>`).
+    /// Poll the sources that feed this inbox (`<machine>/<sheet>/<node>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub inbox: Option<String>,
-    /// The machine whose sources to poll. Default: the hub's `inbox.home` in daemon.json.
+    /// The machine whose sources to poll. Default: the machine the sheet or inbox id names, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -321,7 +329,7 @@ impl Validate for InboxRefreshIn {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct InboxRefreshOut {
     pub machine: String,
-    /// The sources the poller was told to read now, as `<sheet>/<node>`. The poll runs after the answer: read the items again, or wait for `inbox.changed`.
+    /// The sources the poller was told to read now, as `<machine>/<sheet>/<node>`. The poll runs after the answer: read the items again, or wait for `inbox.changed`.
     pub sources: Vec<String>,
 }
 

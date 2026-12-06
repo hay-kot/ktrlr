@@ -4727,15 +4727,15 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
 
     write_sheet(&h, "work", INBOX_SHEET);
     sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "work" && data["error"].is_null());
-    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "work/mine" && data["open"] == 2);
+    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 2);
     assert_eq!((changed["machine"].clone(), changed["unread"].clone()), (json!("local"), json!(2)), "{changed}");
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert_eq!(listed["machine"], "local");
-    assert_eq!(listed["sheets"], json!([{"id": "work", "name": "Work", "error": null}]));
-    assert_eq!(listed["inboxes"], json!([{"id": "work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": "Pull requests", "unread": 2, "open": 2}]));
+    assert_eq!(listed["machines"][0]["name"], "local");
+    assert_eq!(listed["sheets"], json!([{"id": "work", "machine": "local", "name": "Work", "error": null}]));
+    assert_eq!(listed["inboxes"], json!([{"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": "Pull requests", "unread": 2, "open": 2}]));
     let source = &listed["sources"][0];
-    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("work/prs"), Some("github"), Value::Null), "{listed}");
+    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/work/prs"), Some("github"), Value::Null), "{listed}");
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
 
     let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
@@ -4758,17 +4758,17 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     // Both forms of the id reach the same item, and the item names its inboxes.
     for form in [id.clone(), id.strip_prefix("local/").unwrap().to_owned()] {
         let shown = conn.call("inbox_item.show", json!({"item": form})).unwrap();
-        assert_eq!((shown["id"].as_str(), shown["inboxes"].clone(), shown["key_id"].as_str()), (Some(id.as_str()), json!(["work/mine"]), Some("acme/app#8")), "{shown}");
+        assert_eq!((shown["id"].as_str(), shown["inboxes"].clone(), shown["key_id"].as_str()), (Some(id.as_str()), json!(["local/work/mine"]), Some("acme/app#8")), "{shown}");
     }
     assert_eq!(kind(&conn.call("inbox_item.show", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
 
     // A client that subscribes later gets the counts in its snapshot.
     let late = h.conn().call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
-    assert_eq!(late["snapshot"]["inbox"], json!([{"machine": "local", "inbox": "work/mine", "unread": 2, "open": 2}]));
+    assert_eq!(late["snapshot"]["inbox"], json!([{"machine": "local", "inbox": "local/work/mine", "unread": 2, "open": 2}]));
 
     let seen = conn.call("inbox.seen", json!({"inbox": "work/mine"})).unwrap();
     assert_eq!((seen["unread"].clone(), seen["open"].clone()), (json!(0), json!(2)), "{seen}");
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "work/mine" && data["unread"] == 0);
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["unread"] == 0);
     assert_eq!(kind(&conn.call("inbox.seen", json!({"inbox": "work/nowhere"})).unwrap_err()), "not_found");
     let earlier = conn.call("inbox.seen", json!({"inbox": "work/mine", "up_to": 1_796_464_800_000_i64})).unwrap();
     assert_eq!(earlier["unread"], 1, "a mark before the newer item makes it unread again: {earlier}");
@@ -4791,7 +4791,7 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     // A poll replaces the source's items: the one that is gone from the search leaves the inbox, and a failed poll touches nothing.
     set_search_answer(&h, &search_answer(&[(8, "Fix poll", "2026-12-05T11:00:00Z")]));
     let refreshed = conn.call("inbox.refresh", json!({"inbox": "work/mine"})).unwrap();
-    assert_eq!(refreshed["sources"], json!(["work/prs"]));
+    assert_eq!(refreshed["sources"], json!(["local/work/prs"]));
     wait_until("the refresh to drop the item that left the search", || item_titles(&mut conn, "work/mine") == ["Fix poll"]);
 
     std::fs::write(h.paths.data_home.join("gh-fail"), "").unwrap();
@@ -4826,7 +4826,7 @@ fn a_sheet_that_never_read_lists_with_its_error_and_an_unchanged_poll_publishes_
     assert_eq!((listed["sheets"][0]["id"].as_str(), listed["sheets"][0]["error"].is_string(), listed["inboxes"].clone()), (Some("broken"), true, json!([])));
 
     write_sheet(&h, "work", INBOX_SHEET);
-    sub.event_until(|kind, data| kind == "inbox.item" && data["inboxes"] == json!(["work/mine"]));
+    sub.event_until(|kind, data| kind == "inbox.item" && data["inboxes"] == json!(["local/work/mine"]));
     conn.call("inbox.refresh", json!({})).unwrap();
     wait_until("a second poll", || std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api graphql").count() >= 2);
     sub.set_read_timeout(Duration::from_millis(600));
@@ -4835,22 +4835,11 @@ fn a_sheet_that_never_read_lists_with_its_error_and_an_unchanged_poll_publishes_
 }
 
 #[test]
-fn inbox_home_reloads_live_and_a_bad_edit_keeps_the_last_good_home() {
+fn an_inbox_key_in_daemon_json_is_refused_like_any_unknown_key() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = config_sub(&h);
-    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["machine"], "local", "the home is local until a file says otherwise");
-
-    set_config(&h, &mut sub, json!({"inbox": {"home": "box"}}));
-    assert_eq!(kind(&conn.call("inbox.list", json!({})).unwrap_err()), "not_found", "the default now goes to box, which this daemon does not link");
-    assert_eq!(conn.call("inbox.list", json!({"machine": "local"})).unwrap()["machine"], "local", "a machine input still names this daemon");
-
-    let invalid = set_config(&h, &mut sub, json!({"inbox": {"home": ""}}));
-    assert!(invalid["error"].as_str().unwrap().contains("inbox.home"), "{invalid}");
-    assert_eq!(kind(&conn.call("inbox.list", json!({})).unwrap_err()), "not_found", "the last good home stays");
-    let unknown = set_config(&h, &mut sub, json!({"inbox": {"homes": "box"}}));
-    assert!(unknown["error"].as_str().unwrap().contains("homes"), "{unknown}");
-
-    set_config(&h, &mut sub, json!({}));
-    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["machine"], "local");
+    let refused = set_config(&h, &mut sub, json!({"inbox": {"home": "box"}}));
+    assert!(refused["error"].as_str().unwrap().contains("inbox"), "{refused}");
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"], json!([]), "the last good config keeps running");
 }

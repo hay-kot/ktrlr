@@ -32,6 +32,31 @@ fn set_machine(slot: &mut Value, machine: &str) {
     }
 }
 
+/// An inbox address as the wire shows it: `work/mine` of `box` as `box/work/mine`. One that already names a machine stays,
+/// except a remote's own `local/work/mine`, which moves to the remote's name. A sheet cannot be called `local`, so the first
+/// part of a three-part address is always a machine.
+pub(crate) fn qualify_inbox(machine: &str, address: &str) -> String {
+    match address.split('/').count() {
+        2 => format!("{machine}/{address}"),
+        3 if machine != LOCAL => format!("{machine}/{}", address.split_once('/').map_or(address, |(_, rest)| rest)),
+        _ => address.to_owned(),
+    }
+}
+
+fn qualify_inbox_field(machine: &str, object: &mut Value, key: &str) {
+    if let Some(Value::String(address)) = object.get_mut(key) {
+        *address = qualify_inbox(machine, address);
+    }
+}
+
+fn qualify_inbox_ids(machine: &str, object: &mut Value, key: &str) {
+    for address in object.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Value::String(text) = address {
+            *text = qualify_inbox(machine, text);
+        }
+    }
+}
+
 fn qualify_field(machine: &str, object: &mut Value, key: &str) {
     if let Some(Value::String(id)) = object.get_mut(key) {
         *id = qualify(machine, id);
@@ -305,7 +330,13 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_field(machine, data, "session");
             qualify_id_field(machine, data, "review");
         }
-        "inbox.changed" | "inbox.sheet" => {
+        "inbox.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_inbox_field(machine, data, "inbox");
+        }
+        "inbox.sheet" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
@@ -315,6 +346,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 set_machine(slot, machine);
             }
             qualify_field(machine, data, "item");
+            qualify_inbox_ids(machine, data, "inboxes");
         }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
@@ -371,6 +403,7 @@ pub(crate) fn own_snapshot(snapshot: &mut ktrlr_proto::Snapshot) {
     snapshot.runs.iter_mut().flatten().for_each(|row| run_detail(LOCAL, row));
     snapshot.workspaces.iter_mut().flatten().for_each(|row| workspace_row(LOCAL, row));
     snapshot.reviews.iter_mut().flatten().for_each(|row| review_summary(LOCAL, row));
+    snapshot.inbox.iter_mut().flatten().for_each(|row| inbox_summary(LOCAL, row));
 }
 
 /// An event line on its way to a client. Events of another machine were qualified when the hub took them in.
@@ -385,7 +418,6 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
-    // An inbox is addressed `<sheet>/<node>` beside its row's `machine`, so only an item's id gets the machine in front.
     "inbox.list", "inbox.refresh", "inbox.seen", "inbox_item.list", "inbox_item.show",
     "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
     "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.comment", "drive.comments", "drive.comments_sent", "drive.projects", "drive.search", "drive.send_comments", "drive.show", "drive.uncomment", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
@@ -432,26 +464,35 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     }
 }
 
-/// An inbox op's answer: the machine on the answer and on each row, and the ids of items.
-fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
+/// An inbox op's answer: the machine on the answer and on each row, and the ids of items and inboxes.
+pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
     if let Some(slot) = reply.get_mut("machine") {
         set_machine(slot, machine);
     }
     match method {
         "inbox.list" => {
-            for key in ["inboxes", "sources"] {
+            for key in ["sheets", "inboxes", "sources"] {
                 for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                     set_machine(&mut row["machine"], machine);
+                    if key != "sheets" {
+                        qualify_inbox_field(machine, row, "id");
+                    }
                 }
             }
         }
         "inbox_item.list" => {
+            qualify_inbox_field(machine, reply, "inbox");
             for row in reply.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
                 set_machine(&mut row["machine"], machine);
                 qualify_field(machine, row, "id");
             }
         }
-        "inbox_item.show" => qualify_field(machine, reply, "id"),
+        "inbox_item.show" => {
+            qualify_field(machine, reply, "id");
+            qualify_inbox_ids(machine, reply, "inboxes");
+        }
+        "inbox.seen" => qualify_inbox_field(machine, reply, "inbox"),
+        "inbox.refresh" => qualify_inbox_ids(machine, reply, "sources"),
         _ => {}
     }
 }
@@ -521,11 +562,12 @@ fn review_state(machine: &str, state: &mut Value) {
     }
 }
 
-/// A row of the `inbox` snapshot. The inbox's address names no machine; the row's `machine` does.
+/// A row of the `inbox` snapshot.
 pub(crate) fn inbox_summary(machine: &str, row: &mut Value) {
     if let Some(slot) = row.get_mut("machine") {
         set_machine(slot, machine);
     }
+    qualify_inbox_field(machine, row, "inbox");
 }
 
 /// A row of the `reviews` snapshot.

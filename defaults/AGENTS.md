@@ -2930,10 +2930,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   pull request of each session; `github.com` is github without an entry, a
   host with no entry gets no lookup, and the values are `github` and `gitea`, which
   covers Forgejo; Gitea uses the token of the `tea` login for that host in
-  `~/.config/tea/config.yml` on the session's machine), `inbox`
-  (`{ "home": "box" }`: the machine that holds the inbox sheets and polls their
-  sources, default `local`; an `inbox` op with no `machine` goes there, so only
-  the hub's own value counts) and `rules`
+  `~/.config/tea/config.yml` on the session's machine) and `rules`
   (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in
@@ -2957,13 +2954,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 ### The inbox
 
 The inbox collects items from sources, today GitHub searches, into inboxes
-you read. One machine, the home (`inbox.home` in the hub's `daemon.json`),
-keeps the sheets, polls and stores the items; other machines' daemons do
-nothing unless their own config home has sheets. A sheet is one YAML file,
-`inbox/<sheet>.yaml` in this folder on the home machine, and the file name
-without `.yaml` is the sheet's id (`local` is reserved). A `github` node polls
-a search through `gh`, so it uses the login `gh` has on that machine; wires
-send its items to `inbox` nodes:
+you read. Every machine runs its own inbox: its daemon reads the sheets in its
+own config home, polls their sources with its own logins and keeps its own
+items. Nothing is copied between machines, and the hub only merges the lists
+and routes a call to the machine it names. A sheet is one YAML file,
+`inbox/<sheet>.yaml` in this folder, and the file name without `.yaml` is the
+sheet's id (`local` is reserved). The same sheet name on two machines is two
+sheets. A `github` node polls a search through `gh`, so it uses the login `gh`
+has on that machine; wires send its items to `inbox` nodes:
 
 ```yaml
 name: Work
@@ -2993,21 +2991,26 @@ file it refuses leaves the last good sheet running, writes the reason to
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in its inboxes: an item that leaves
 the search leaves the inbox. A failed poll shows its error on the source and
-changes nothing. Item ids look like `local/i-1a2b3c4d` or `box/i-1a2b3c4d`;
-an id with a machine part picks that machine. Inboxes are addressed
-`<sheet>/<node>`.
+changes nothing. Item ids look like `local/i-1a2b3c4d` or `box/i-1a2b3c4d`,
+and inbox and source ids like `local/work/mine` or `box/work/mine`
+(`<machine>/<sheet>/<node>`). An id with a machine part picks that machine; a
+bare id (`i-1a2b3c4d`, `work/mine`) is this machine's, unless `--machine` says
+otherwise. A `--machine` that disagrees with the id is `invalid`.
 
-- `ktrl inbox list` shows sheets (with their errors), inboxes with `unread`
-  and `open` counts, and sources with the time and error of their last poll.
-- `ktrl inbox item list <sheet>/<node> [--limit 100] [--before <cursor>]`
+- `ktrl inbox list [--machine <name>]` shows the sheets (with their errors),
+  inboxes with `unread` and `open` counts, and sources with the time and error
+  of their last poll, of every machine. Each row has a `machine`, and
+  `machines` says which machine answered; one that is offline has no rows.
+- `ktrl inbox item list <machine>/<sheet>/<node> [--limit 100] [--before <cursor>]`
   lists items newest first, each with `unread` and the source's `payload`;
   `next` in the answer is the cursor for the next page.
 - `ktrl inbox item show <item>` shows one item and the inboxes it is in.
-- `ktrl inbox seen <sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
+- `ktrl inbox seen <machine>/<sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
   time (default now).
-- `ktrl inbox refresh [--sheet <sheet> | --inbox <sheet>/<node>]` polls
-  sources now, whatever their interval.
-- Every one takes `--machine`; without it the hub's `inbox.home` decides.
+- `ktrl inbox refresh [--sheet <machine>/<sheet> | --inbox <machine>/<sheet>/<node>]`
+  polls sources of that machine now, whatever their interval.
+- Every one but `list` takes `--machine`; without it the machine in the id
+  decides, else `local`.
   `ktrl events --topic inbox` follows `inbox.changed`, `inbox.item` and
   `inbox.sheet`.
 

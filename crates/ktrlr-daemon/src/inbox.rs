@@ -1,6 +1,6 @@
 //! `inbox.*`: workflow sheets read from `<config home>/inbox/*.yaml`, a poller that runs their GitHub search sources through `gh`,
-//! and the items and seen marks in `inbox.db`. Only the daemon that holds the sheets polls, so "home" is the machine whose
-//! config home has them; the hub routes `inbox.*` there (`machines::route`).
+//! and the items and seen marks in `inbox.db`. Every daemon runs its own inbox with its own `gh` login and never copies it to
+//! another machine; the hub merges and routes them (`machines::route`).
 //!
 //! The sheets, their source statuses and the store sit in `State`, so one lock covers every read and write and a handler never
 //! holds two. `gh` runs with the lock released.
@@ -146,10 +146,10 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
         .inbox
         .sheets
         .values()
-        .map(|sheet| SheetRow { id: sheet.id.clone(), name: sheet.name.clone(), error: state.inbox.errors.get(&sheet.id).cloned() })
+        .map(|sheet| SheetRow { id: sheet.id.clone(), machine: LOCAL.to_owned(), name: sheet.name.clone(), error: state.inbox.errors.get(&sheet.id).cloned() })
         .collect();
     // A file that never read has no sheet; it still shows with its error.
-    sheets.extend(state.inbox.errors.iter().filter(|(id, _)| !state.inbox.sheets.contains_key(*id)).map(|(id, error)| SheetRow { id: id.clone(), name: id.clone(), error: Some(error.clone()) }));
+    sheets.extend(state.inbox.errors.iter().filter(|(id, _)| !state.inbox.sheets.contains_key(*id)).map(|(id, error)| SheetRow { id: id.clone(), machine: LOCAL.to_owned(), name: id.clone(), error: Some(error.clone()) }));
     sheets.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut inboxes = Vec::new();
@@ -169,7 +169,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             }
         }
     }
-    Ok(InboxListOut { machine: LOCAL.to_owned(), sheets, inboxes, sources })
+    Ok(InboxListOut { sheets, inboxes, sources, machines: Vec::new() })
 }
 
 fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemListOut, RpcError> {
