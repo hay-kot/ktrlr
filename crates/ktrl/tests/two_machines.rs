@@ -469,6 +469,18 @@ fn two_machines_review_state() {
 }
 
 #[test]
+fn two_machines_review_viewed() {
+    let f = ReviewFixture::new();
+    let state = f.machines.local.json(&["review", "viewed", &Fixture::qualified(), "--path", "keep.txt", "--version", "v1"]);
+    assert_eq!((state["machine"].as_str(), state["session"].as_str()), (Some(REMOTE), Some("box/s-same0001")), "{state}");
+    assert_eq!(state["viewed"], json!([{"path": "keep.txt", "version": "v1"}]), "{state}");
+    assert_eq!(f.box_state()["viewed"], json!([{"path": "keep.txt", "version": "v1"}]), "the mark is in the box's store");
+    assert_eq!(f.here_state()["viewed"], json!([]), "the same session id here has none");
+    let cleared = f.machines.local.json(&["review", "viewed", &Fixture::qualified(), "--path", "keep.txt", "--version", "", "--viewed", "false"]);
+    assert_eq!(cleared["viewed"], json!([]), "{cleared}");
+}
+
+#[test]
 fn two_machines_review_clear() {
     let f = ReviewFixture::new();
     f.put_on_box("one");

@@ -186,6 +186,7 @@ impl Catalog {
                 info::<agent::reviews::ReviewStateOp>(),
                 info::<agent::reviews::ReviewClear>(),
                 info::<agent::reviews::ReviewDismiss>(),
+                info::<agent::reviews::ReviewViewed>(),
                 info::<agent::repos::RepoDiff>(),
                 info::<agent::repos::RepoCommit>(),
                 info::<agent::repos::RepoSuggestFolders>(),

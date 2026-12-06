@@ -7460,6 +7460,448 @@
       "toolset": "reviews"
     },
     {
+      "effect": "write",
+      "guidance": "The diff pane's viewed check. A mark names the file's version from diff.files and stops counting once the file's diff changes, so a file the agent edits again shows as not viewed. Answers the session's state; review.state lists the marks.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The file's path in the diff.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), name or slug.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The file's `version` from diff.files: the mark holds while the file's diff stays this version.",
+            "type": "string"
+          },
+          "viewed": {
+            "default": true,
+            "description": "true marks the file viewed (the default), false clears the mark.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session",
+          "path",
+          "version"
+        ],
+        "title": "ReviewViewedIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "review.viewed",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "enum": [
+              "open",
+              "sent",
+              "accepted",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "Review": {
+            "description": "A review of a session's diff with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "Viewed": {
+            "description": "A file's diff the person marked as read, and the version it had.",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a session's review view needs.",
+        "properties": {
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's unsent comments."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "open": {
+            "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "unseen": {
+            "description": "An open agent review is newer than the last time the person looked.",
+            "type": "boolean"
+          },
+          "viewed": {
+            "items": {
+              "$ref": "#/$defs/Viewed"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "open",
+          "viewed",
+          "unseen"
+        ],
+        "title": "ReviewState",
+        "type": "object"
+      },
+      "summary": "Mark a file of a session's diff viewed, or clear the mark",
+      "toolset": "reviews"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the merged result of the machine's `rules` and `agents` (daemon.json) for a remote or a folder, and the rules that matched, as session.create would apply them. Scalar fields (agent, branch_template, clone_strategy) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. Setup commands are shown, not run.",
       "input_schema": {

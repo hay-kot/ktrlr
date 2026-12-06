@@ -385,9 +385,69 @@ impl Op for ReviewDismiss {
     type Out = ReviewState;
 }
 
+fn viewed_default() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewViewedIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The file's path in the diff.
+    #[arg(long)]
+    pub path: String,
+    /// The file's `version` from diff.files: the mark holds while the file's diff stays this version.
+    #[arg(long)]
+    pub version: String,
+    /// true marks the file viewed (the default), false clears the mark.
+    #[serde(default = "viewed_default")]
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub viewed: bool,
+}
+
+impl Validate for ReviewViewedIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.path.trim().is_empty() {
+            return Err(invalid("path is empty"));
+        }
+        if self.viewed && self.version.trim().is_empty() {
+            return Err(invalid("version is empty: take it from diff.files"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ReviewViewed;
+
+impl Op for ReviewViewed {
+    const SPEC: Spec = Spec {
+        name: "review.viewed",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Mark a file of a session's diff viewed, or clear the mark",
+        guidance: "The diff pane's viewed check. A mark names the file's version from diff.files and stops counting once the file's diff \
+                   changes, so a file the agent edits again shows as not viewed. Answers the session's state; review.state lists the marks.",
+    };
+    type In = ReviewViewedIn;
+    type Out = ReviewState;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewed_mark_needs_a_path_and_a_version_and_a_clear_needs_no_version() {
+        let viewed = |json: serde_json::Value| serde_json::from_value::<ReviewViewedIn>(json).unwrap();
+        let marked = viewed(serde_json::json!({"session": "s-1", "path": "a.rs", "version": "v1"}));
+        assert!(marked.viewed && marked.validate().is_ok(), "viewed defaults to true");
+        assert!(viewed(serde_json::json!({"session": "s-1", "path": "a.rs", "version": ""})).validate().is_err());
+        assert!(viewed(serde_json::json!({"session": "s-1", "path": "a.rs", "version": "", "viewed": false})).validate().is_ok());
+        assert!(viewed(serde_json::json!({"session": "s-1", "path": " ", "version": "v1"})).validate().is_err());
+    }
 
     fn put(json: serde_json::Value) -> ReviewPutIn {
         serde_json::from_value(json).unwrap()

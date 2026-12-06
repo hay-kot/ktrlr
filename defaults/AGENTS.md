@@ -2611,6 +2611,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   stay, also after the session is deleted. `ktrl review dismiss <session> --comment <id>`
   or `--review <id>` and `ktrl review clear <session> [--author a]` change a status and
   delete nothing. Ids carry their machine (`box/rv-1a2b3c4d`, `box/rc-1a2b3c4d`).
+  `ktrl review viewed <session> --path p --version v [--viewed false]` sets or clears
+  the diff pane's viewed mark on a file; `version` is the file's from `ktrl diff files`,
+  and the mark stops counting once the file's diff changes. `review state` lists them
+  in `viewed`.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

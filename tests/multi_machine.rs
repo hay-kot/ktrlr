@@ -78,6 +78,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("review.state", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("review.clear", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("review.dismiss", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("review.viewed", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("drive.list", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.read", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.file", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gitdiff::{Base, FileState, GitError, Repo, Row, Side, Target, span_quote};
-use ktrlr_ops::agent::reviews::{CommentInput, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewStateIn, ReviewStateOp, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::agent::reviews::{CommentInput, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use reviews::{CommentKind, ListFilter, NewComment, NewReview, Review, ReviewError, ReviewState};
@@ -22,6 +22,7 @@ pub fn review_handlers(router: &mut Router) {
     router.bind::<ReviewStateOp>(|ctx: &mut Ctx, input| state_of(ctx.state, &input));
     router.bind::<ReviewClear>(|ctx: &mut Ctx, input| clear(ctx.state, &input));
     router.bind::<ReviewDismiss>(|ctx: &mut Ctx, input| dismiss(ctx.state, &input));
+    router.bind::<ReviewViewed>(|ctx: &mut Ctx, input| viewed(ctx.state, &input));
 }
 
 pub(crate) fn review_error(error: ReviewError) -> RpcError {
@@ -102,6 +103,14 @@ fn dismiss(state: &mut State, input: &ReviewDismissIn) -> Result<ReviewState, Rp
         (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "give exactly one of comment and review")),
     };
     publish(state, &session, review);
+    state.reviews.state(&session).map_err(review_error)
+}
+
+fn viewed(state: &mut State, input: &ReviewViewedIn) -> Result<ReviewState, RpcError> {
+    let session = session_id(state, &input.session)?;
+    state.reviews.set_viewed(&session, input.path.trim(), &input.version, input.viewed).map_err(review_error)?;
+    // Another pane of the same diff (another window, another app on the hub) shows the mark too.
+    publish(state, &session, None);
     state.reviews.state(&session).map_err(review_error)
 }
 
