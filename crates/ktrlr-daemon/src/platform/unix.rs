@@ -6,6 +6,9 @@ pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 /// The longest socket path `sun_path` holds, without the terminating NUL.
 pub(super) const SOCKET_PATH_MAX: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 
+/// A shutdown from `stop` wakes a read blocked on any handle of the socket, so connection reads block.
+pub(crate) const READ_POLL: Option<std::time::Duration> = None;
+
 pub(super) fn socket_path_len(socket: &Path) -> usize {
     use std::os::unix::ffi::OsStrExt;
     socket.as_os_str().as_bytes().len()

@@ -9,6 +9,11 @@ use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, Wa
 /// Windows' `sun_path` is 108 bytes, as on Linux, without the terminating NUL.
 pub(super) const SOCKET_PATH_MAX: usize = 107;
 
+/// A shutdown from `stop` does not wake a recv blocked on another handle of the socket (`try_clone` is
+/// WSADuplicateSocket), and `serve` waits for every connection thread, so connection reads wake this often
+/// to look at the stop flag. The sockets are overlapped, so SO_RCVTIMEO takes effect.
+pub(crate) const READ_POLL: Option<std::time::Duration> = Some(std::time::Duration::from_millis(200));
+
 /// The socket's path goes to the system as UTF-8.
 pub(super) fn socket_path_len(socket: &Path) -> usize {
     socket.to_string_lossy().len()

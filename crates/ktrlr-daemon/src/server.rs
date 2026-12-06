@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -9,7 +9,7 @@ use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcE
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
-use crate::platform::{Listener, Stream};
+use crate::platform::{Listener, READ_POLL, Stream};
 use crate::{Caller, Daemon, Inner, lock};
 
 const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status", "daemon.stop"];
@@ -105,8 +105,38 @@ enum Outcome {
     Stop,
 }
 
+/// Reads a connection, and from the daemon's stop on reads EOF. Where a read blocks until the peer writes
+/// ([`READ_POLL`] `None`), the shutdown in `stop` wakes it; elsewhere it wakes on the poll to look.
+struct ConnReader {
+    stream: Stream,
+    inner: Arc<Inner>,
+}
+
+impl ConnReader {
+    fn new(inner: &Arc<Inner>, stream: &Stream) -> io::Result<Self> {
+        let stream = stream.try_clone()?;
+        stream.set_read_timeout(READ_POLL)?;
+        Ok(ConnReader { stream, inner: Arc::clone(inner) })
+    }
+}
+
+impl Read for ConnReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.stream.read(buf) {
+                Err(e) if READ_POLL.is_some() && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    if self.inner.stopping.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
 fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(ConnReader::new(inner, stream)?);
     let mut out = stream.try_clone()?;
     let mut caller: Option<Caller> = None;
     let mut greeted = false;
@@ -166,7 +196,7 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
 
 /// Hands the socket's write side to a writer thread, which sends the reply
 /// before any event, and keeps reading (and ignoring) lines until EOF.
-fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<Stream>, line: Value, extra: Vec<Value>, subscription: Subscription, topics: Vec<ktrlr_proto::Topic>) -> io::Result<()> {
+fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<ConnReader>, line: Value, extra: Vec<Value>, subscription: Subscription, topics: Vec<ktrlr_proto::Topic>) -> io::Result<()> {
     let mut out = stream.try_clone()?;
     let writer_inner = Arc::clone(inner);
     thread::spawn(move || {
