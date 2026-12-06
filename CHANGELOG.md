@@ -1,5 +1,19 @@
 # ktrlr changelog
 
+## [0.1.52] - 2026-12-06
+
+### Features
+- On macOS, Drive shows HTML documents as rendered pages, from any machine. Pages run in a sandbox: links to other documents in the project open in the pane, and web links open in your browser. Drive is off by default: turn it on in features.json.
+- [CLI only] Ids in `ktrl` replies name their machine, this one's as `local/<id>`, and every command takes either form. Try it: `ktrl session list`, then pass a `local/` id to `ktrl session show`.
+
+### Improvements
+- While ktrlr is in the background, every agent sends a desktop notification when it finishes or needs you, and a blocked agent bounces the Dock once. Toasts wait for you to come back instead of timing out.
+- Sidebar session rows drop the branch name and show their start time only on hover.
+
+### Fixes
+- An agent that stops or crashes mid-turn alerts as stopped.
+- Clicks on embedded native views work under hover-only controls.
+
 ## [0.1.51] - 2026-12-06
 
 ### Fixes
