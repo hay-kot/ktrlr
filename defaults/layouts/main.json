@@ -455,6 +455,17 @@
           ]
         },
         {
+          "id": "session-status",
+          "type": "block",
+          "size": {
+            "px": 32
+          },
+          "hide_when_empty": true,
+          "content": {
+            "mod": "session-status"
+          }
+        },
+        {
           "id": "work-bottom",
           "type": "row",
           "size": {

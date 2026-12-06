@@ -240,13 +240,6 @@ export default class Tabs extends View {
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
     };
-    // The diff is a tab in the session, not a panel; a plain terminals space has no session to diff.
-    const diffButton = () => h_flex().id("open-diff").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-      .accessibility_label("Diff").tooltip(plain ? "Terminals have no session to diff" : "Open the session's diff")
-      .text_size(12.5).text_color(t.muted).on_mouse_down("left", stop)
-      .when(plain, el => el.opacity(0.4))
-      .when(!plain, el => el.hover(s => s.bg(t.hover)).on_click(() => run("diff.open", { session: space.id })))
-      .child(svg("mods/page-bar/diff.svg").size(14)).when(panelLabels, el => el.child("Diff"));
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
@@ -277,7 +270,6 @@ export default class Tabs extends View {
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-        .when(panelIcons, el => el.child(diffButton()))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))

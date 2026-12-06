@@ -908,8 +908,8 @@ The main ones:
   Retry and Dismiss.
   `diff.open {session?}` shows a coding session's diff as a tab in its space
   (default: the shown space's session; the + menu's Diff view, the branch and
-  its line counts in the Code layout's status bar, the Diff button next to
-  Changes in the Main layout, the session menu's Open diff and the palette's
+  its line counts in the status bar of the Code and Main layouts, the session
+  menu's Open diff and the palette's
   Open diff do the same), or the tab that shows it already. It reads the session's checkout on the
   session's machine through `ktrl diff changes` and `ktrl diff files`, against
   the branch by default: a toolbar with what it compares, the file count and

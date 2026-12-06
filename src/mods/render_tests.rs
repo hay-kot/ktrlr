@@ -1302,30 +1302,21 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             }
             assert_eq!(tree.contains("mods/files/file.svg"), panels, "{tree}");
             assert_eq!(tree.contains("mods/changes/changes.svg"), panels, "{tree}");
-            assert_eq!(tree.contains("mods/page-bar/diff.svg"), panels, "{tree}");
+            assert!(!tree.contains("open-diff"), "{tree}");
         }
     }
 }
 
-/// The Diff button sits in the tab rows of layouts with no status bar (next to Changes where there is one); in a plain
-/// terminals space it stays, faded, with why. The Code layout's session tabs have none: its status bar opens the diff.
+/// No tab row has a Diff button (Hayden, t-eygv6tnh): the session status bar under the panes opens the diff.
 #[gpui::test]
-fn tab_rows_fade_the_diff_button_where_there_is_no_session(cx: &mut TestAppContext) {
+fn tab_rows_leave_the_diff_to_the_status_bar(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    let mut values = fixture(true, props(), updates("current", "current"));
-    values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":false,"branch":"main","active":true,"status":null,"tabs":[]}]));
-    let tree = describe_with_values(cx, &staged, "mods/session-tabs", values, None).unwrap();
-    assert!(!tree.contains("open-diff"), "the session tabs leave the diff to the status bar: {tree}");
-    for module in ["mods/sheet-tabs", "mods/tabs"] {
-        for plain in [true, false] {
-            let mut values = fixture(true, props(), updates("current", "current"));
-            values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":plain,"branch":"main","active":true,"status":null,"tabs":[]}]));
-            let tree = describe_with_values(cx, &staged, module, values, None).unwrap();
-            let line = tree.lines().find(|l| l.contains("open-diff")).unwrap_or_else(|| panic!("{module}: no Diff button: {tree}"));
-            assert_eq!(line.contains("opacity"), plain, "{module}, plain {plain}: {line}");
-            assert_eq!(line.contains("Terminals have no session to diff"), plain, "{module}, plain {plain}: {line}");
-        }
+    for module in ["mods/session-tabs", "mods/sheet-tabs", "mods/tabs"] {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":false,"branch":"main","active":true,"status":null,"tabs":[]}]));
+        let tree = describe_with_values(cx, &staged, module, values, None).unwrap();
+        assert!(!tree.contains("open-diff") && !tree.contains("diff.svg"), "{module}: {tree}");
     }
 }
 

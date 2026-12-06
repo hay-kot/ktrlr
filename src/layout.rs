@@ -955,6 +955,8 @@ impl Node {
                 node.hidden |= children.is_empty();
                 node.kind = Kind::Row { children };
                 node.size = Some(Size::Px { px: width });
+                // Each mod keeps its own slot_size: two side by side are not a split to drag.
+                node.resizable = Some(false);
                 *changed = true;
             } else if let Some(children) = node.children_mut() {
                 for child in children {
@@ -1134,6 +1136,7 @@ mod tests {
         let status = filled.find("status").unwrap();
         assert_eq!(status.size, Some(Size::Px { px: 76.0 }));
         assert!(!status.hidden);
+        assert!(!status.resizable(), "no drag edge between the mods in a slot");
         let kids: Vec<_> = status.children().iter().map(|c| (c.id.clone(), c.content().cloned(), c.size)).collect();
         assert_eq!(kids, [
             ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 40.0 })),
