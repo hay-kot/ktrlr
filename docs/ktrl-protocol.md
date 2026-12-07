@@ -91,6 +91,8 @@ Each op in the catalog is a method with the same name, for example `task.create`
 - **toolset.** A group such as `tasks`. `ktrl mcp --tools` selects toolsets or whole layers.
 - **effect.** `read` or `write`.
 
+Every op is a `ktrl` subcommand under its own name. A few `ktrl` commands are client-side wrappers over ops, not ops themselves, and have no MCP tool: `ktrl notify` calls `notification.raise` with `source: ktrl`, `ktrl doctor` calls `setup.check` on this machine and on each linked one and merges the reports, and `ktrl hc` calls `terminal.hc` and prints hc's output and exit code as they are. `ktrl daemon`, `ktrl ops`, `ktrl events` and `ktrl mcp` are local commands.
+
 ### Tasks
 
 Items form a tree: an epic holds tasks, and a task can hold tasks. `repo` and `session_id` are optional, and nothing assumes the caller is a coding agent.
@@ -426,6 +428,8 @@ After the reply, the connection carries only notifications. Lines you send are r
 - **Write timeout.** A subscriber that does not read for 30 s is disconnected.
 
 ## Daemon methods
+
+Four methods are protocol, not ops: `hello`, `events.subscribe`, `daemon.status` and `daemon.stop`. They are not in the catalog, have no JSON Schema, are not MCP tools, and do not relay to other machines. Every other method is a catalog op (`router_methods_are_the_catalog_op_names` checks that).
 
 - `daemon.status` returns `{ version, machine_id, pid, socket, data_home, config_home, started_at }`.
 - `daemon.stop` replies `{}`, then closes every connection and exits.
