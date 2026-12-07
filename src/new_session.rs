@@ -479,12 +479,8 @@ enum Field {
     Pin,
 }
 
-#[derive(Clone, PartialEq)]
-enum Load {
-    Loading,
-    Ready,
-    Failed(String),
-}
+/// What a form list has from the daemon; the list itself lives in its select.
+type Load = crate::ui::Load<()>;
 
 pub struct NewSession {
     backend: Arc<dyn Backend>,
@@ -638,7 +634,7 @@ impl NewSession {
         }
         self.mode = mode;
         self.failure = None;
-        if mode == Mode::Chat && self.workspaces_load != Load::Ready {
+        if mode == Mode::Chat && self.workspaces_load != Load::Ready(()) {
             self.load_workspaces(window, cx);
         }
         self.refresh_name_placeholder(window, cx);
@@ -661,11 +657,11 @@ impl NewSession {
             match result {
                 Ok(rows) => {
                     this.workspaces = rows;
-                    this.workspaces_load = Load::Ready;
+                    this.workspaces_load = Load::Ready(());
                     let usable = |w: &&WorkspaceChoice| w.problems.is_empty();
                     this.chosen_workspace = this.want_workspace.as_deref().and_then(|want| this.workspaces.iter().filter(usable).find(|w| w.id == want)).or_else(|| this.workspaces.iter().find(usable)).cloned();
                 }
-                Err(failure) => this.workspaces_load = Load::Failed(failure.message),
+                Err(failure) => this.workspaces_load = Load::Failed(failure.message.into()),
             }
             this.sync_workspace_select(cx);
         });
@@ -678,8 +674,8 @@ impl NewSession {
         let (placeholder, why) = match &self.workspaces_load {
             Load::Loading => ("Loading workspaces...".to_owned(), None),
             Load::Failed(message) => ("Could not list workspaces".to_owned(), Some(format!("Could not list workspaces: {message}"))),
-            Load::Ready if none_usable => (format!("No {} here", WORKSPACE_LABEL.to_lowercase()), Some(self.no_workspace_reason())),
-            Load::Ready => (format!("Pick a {}", WORKSPACE_LABEL.to_lowercase()), None),
+            Load::Ready(()) if none_usable => (format!("No {} here", WORKSPACE_LABEL.to_lowercase()), Some(self.no_workspace_reason())),
+            Load::Ready(()) => (format!("Pick a {}", WORKSPACE_LABEL.to_lowercase()), None),
         };
         self.workspace.update(cx, |select, cx| {
             select.set_items(items, cx);
@@ -739,7 +735,7 @@ impl NewSession {
         match result {
             Ok(repos) => {
                 self.repos = repos;
-                self.repos_load = Load::Ready;
+                self.repos_load = Load::Ready(());
                 self.chosen = match preselect(&self.repos, self.want.as_deref()) {
                     Preselect::Listed(i) => Some(self.repos[i].clone()),
                     Preselect::Pasted(text) => Some(Repo::pasted(&text)),
@@ -747,7 +743,7 @@ impl NewSession {
                 };
             }
             Err(failure) => {
-                self.repos_load = Load::Failed(failure.message);
+                self.repos_load = Load::Failed(failure.message.into());
                 self.chosen = self.chosen.take().filter(|r| r.pasted);
             }
         }
@@ -798,8 +794,8 @@ impl NewSession {
                             None => item,
                         }
                     })
-                    .collect::<Vec<_>>(), Load::Ready),
-            Err(message) => (Vec::new(), Load::Failed(message)),
+                    .collect::<Vec<_>>(), Load::Ready(())),
+            Err(message) => (Vec::new(), Load::Failed(message.into())),
         };
         self.agent.update(cx, |select, cx| {
             select.set_selected(items.first().cloned(), cx);
@@ -857,7 +853,7 @@ impl NewSession {
         let placeholder = match &self.repos_load {
             Load::Loading => "Loading repositories...",
             Load::Failed(_) => "Paste a remote to start",
-            Load::Ready => "Pick a repository",
+            Load::Ready(()) => "Pick a repository",
         };
         let empty = match &self.repos_load {
             Load::Failed(message) => format!("Could not list repositories: {message}"),
@@ -911,7 +907,7 @@ impl NewSession {
             Mode::Code => check(self.chosen.as_ref(), &self.machine, &name, self.sessions.as_deref()),
             // A made chat keeps its name: only the pin is left to retry.
             Mode::Chat if self.made.is_some() => Check::Ready,
-            Mode::Chat if self.workspaces_load == Load::Ready && self.chosen_workspace.is_none() => Check::Problem(self.no_workspace_reason()),
+            Mode::Chat if self.workspaces_load == Load::Ready(()) && self.chosen_workspace.is_none() => Check::Problem(self.no_workspace_reason()),
             Mode::Chat => check_target(self.chosen_workspace.is_some(), &self.machine, &name, self.sessions.as_deref()),
         }
     }

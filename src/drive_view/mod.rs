@@ -21,6 +21,7 @@ mod search;
 pub mod web;
 mod words;
 
+use crate::ui::Load;
 use crate::ui::tokens;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -88,13 +89,6 @@ pub enum DriveEvent {
 pub type Reply = Box<dyn FnOnce(Result<Value, String>)>;
 
 impl EventEmitter<DriveEvent> for DriveView {}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Load<T> {
-    Loading,
-    Ready(T),
-    Failed(String),
-}
 
 pub struct DriveView {
     /// Set for a linked file outside Drive (`machine`, absolute `path`): the view reads only that file, with no tree and no Drive actions.
@@ -354,7 +348,7 @@ impl DriveView {
         self.load(window, cx, |b| b.projects(), |this, result, window, cx| {
             this.projects = match result {
                 Ok(projects) => Load::Ready(projects),
-                Err(e) => Load::Failed(e),
+                Err(e) => Load::Failed(e.into()),
             };
             this.fill_picker(cx);
             // With no project asked for, the first one opens, so the page never starts empty.
@@ -432,7 +426,7 @@ impl DriveView {
             }
             this.entries = match result {
                 Ok(entries) => Load::Ready(entries),
-                Err(e) => Load::Failed(e),
+                Err(e) => Load::Failed(e.into()),
             };
             cx.notify();
         });
@@ -466,7 +460,7 @@ impl DriveView {
                     this.sync_comments(window, cx);
                 }
                 Err(Some(e)) => {
-                    this.document = Some(Load::Failed(e.message().to_owned()));
+                    this.document = Some(Load::Failed(e.message().to_owned().into()));
                     this.forget_comments(cx);
                 }
             }
@@ -1085,7 +1079,7 @@ impl DriveView {
         self.load(window, cx, move |b| b.read_file(&machine, &path), |this, result, window, cx| {
             match result {
                 Ok(doc) => this.show_document(doc, window, cx),
-                Err(e) => this.document = Some(Load::Failed(e.message().to_owned())),
+                Err(e) => this.document = Some(Load::Failed(e.message().to_owned().into())),
             }
             cx.notify();
         });
@@ -1346,17 +1340,17 @@ impl DriveView {
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.project.is_none() {
             if let Load::Failed(e) = &self.projects {
-                return failed_note(e.clone(), "drive-projects-retry", cx);
+                return ui::failed_note("drive-projects-failed", e.clone(), ui::Place::List, Some(retry_button("drive-projects-retry", cx)));
             }
-            return note(no_project(&self.projects)).into_any_element();
+            return ui::empty_hint(no_project(&self.projects)).into_any_element();
         }
         if self.searching() {
             return self.render_results(cx);
         }
         let entries = match &self.entries {
             Load::Ready(entries) => entries,
-            Load::Loading => return note("Loading…").into_any_element(),
-            Load::Failed(e) => return failed_note(e.clone(), "drive-tree-retry", cx),
+            Load::Loading => return ui::empty_hint(ui::load::LOADING).into_any_element(),
+            Load::Failed(e) => return ui::failed_note("drive-tree-failed", e.clone(), ui::Place::List, Some(retry_button("drive-tree-retry", cx))),
         };
         let files = self.files_heading(cx);
         // An empty project keeps its Files heading: it is where New folder here lives.
@@ -1531,8 +1525,8 @@ impl DriveView {
             Some(Load::Ready(doc)) => doc,
             other => {
                 let body = match other {
-                    Some(Load::Loading) => note("Loading…").into_any_element(),
-                    Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
+                    Some(Load::Loading) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
+                    Some(Load::Failed(e)) => ui::failed_note("drive-reader-failed", e.clone(), ui::Place::Pane, Some(retry_button("drive-reader-retry", cx))),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
                 return (top_bar(self.tree_toggle(toggle), self.top_picker(), None, None, None, None), body);
@@ -1725,7 +1719,7 @@ fn rewritten(path: &str, mv: &Move) -> Option<String> {
 /// What the tree says before a project shows: an empty Drive says so instead of loading forever.
 fn no_project(projects: &Load<Projects>) -> String {
     match projects {
-        Load::Loading => "Loading…".to_owned(),
+        Load::Loading => ui::load::LOADING.to_owned(),
         Load::Ready(p) if p.projects.is_empty() => words::none_yet_explained(),
         _ => words::pick_placeholder(),
     }
@@ -1736,7 +1730,7 @@ fn no_project(projects: &Load<Projects>) -> String {
 fn banners(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> Vec<String> {
     match projects {
         Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
-        Load::Failed(e) => vec![e.clone()],
+        Load::Failed(e) => vec![e.to_string()],
         Load::Loading => Vec::new(),
     }
 }
@@ -1746,33 +1740,23 @@ fn unreachable_came_back(projects: &Load<Projects>, connected: impl Fn(&str) -> 
     matches!(projects, Load::Ready(p) if p.unreachable.iter().any(|(machine, _)| connected(machine)))
 }
 
-/// A load that failed: its error and a Retry that reads everything again.
-fn failed_note(error: String, id: &'static str, cx: &mut Context<DriveView>) -> AnyElement {
-    note(error)
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(z(8.0))
-        .child(
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .px(z(10.0))
-                .py(z(4.0))
-                .rounded(z(tokens::radius::MD))
-                .border_1()
-                .border_color(c("border"))
-                .text_color(c("foreground"))
-                .cursor_pointer()
-                .hover(|s| s.bg(c("hover")))
-                .child("Retry")
-                .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
-        )
+/// A Retry that reads everything again, under a failed load's note.
+fn retry_button(id: &'static str, cx: &mut Context<DriveView>) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .px(z(10.0))
+        .py(z(4.0))
+        .rounded(z(tokens::radius::MD))
+        .border_1()
+        .border_color(c("border"))
+        .text_size(z(tokens::text::BODY))
+        .text_color(c("foreground"))
+        .cursor_pointer()
+        .hover(|s| s.bg(c("hover")))
+        .child("Retry")
+        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)))
         .into_any_element()
-}
-
-fn note(text: impl Into<SharedString>) -> Div {
-    div().p(z(16.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text.into())
 }
 
 impl Render for DriveView {

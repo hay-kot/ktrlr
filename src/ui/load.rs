@@ -2,6 +2,7 @@
 //! every list and pane says "Loading…", "Nothing here" and "Couldn't load" the same way, and a
 //! failure never passes for an empty list.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::{Tip, empty_hint, empty_state};
@@ -54,7 +55,8 @@ enum Note {
     Failed(SharedString),
 }
 
-const LOADING: &str = "Loading…";
+/// What a list or pane says while the daemon answers.
+pub const LOADING: &str = "Loading…";
 const FAILED: &str = "Couldn't load";
 
 impl Note {
@@ -64,17 +66,33 @@ impl Note {
             (Note::Loading, Place::List) => empty_hint(LOADING).into_any_element(),
             (Note::Empty(text), Place::Pane) => empty_state(text, None).into_any_element(),
             (Note::Empty(text), Place::List) => empty_hint(text).into_any_element(),
-            (Note::Failed(error), Place::Pane) => empty_state(FAILED, Some(error)).into_any_element(),
-            // One line in the row's box, as an empty list's; the error is on hover, so a long one
-            // never wraps the list.
-            (Note::Failed(error), Place::List) => div()
-                .id(id)
-                .child(empty_hint(format!("{FAILED}.")).text_color(c("danger")).whitespace_nowrap().truncate())
-                .tooltip(move |_, cx| cx.new(|_| Tip(error.clone())).into())
-                .max_w_full()
-                .min_w(z(0.0))
-                .into_any_element(),
+            (Note::Failed(error), place) => failed_note(id, error, place, None),
         }
+    }
+}
+
+/// A failed load's note, with `retry` (a button that loads again) under it when the view has one.
+/// In a pane it is "Couldn't load" over the error; in a list one line in the row's box, the error on
+/// hover, so a long one never wraps the list.
+pub fn failed_note(id: impl Into<ElementId>, error: SharedString, place: Place, retry: Option<AnyElement>) -> AnyElement {
+    match place {
+        Place::Pane => empty_state(FAILED, Some(error)).children(retry).into_any_element(),
+        Place::List => div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .max_w_full()
+            .min_w(z(0.0))
+            .child(
+                div()
+                    .id(id.into())
+                    .child(empty_hint(format!("{FAILED}.")).text_color(c("danger")).whitespace_nowrap().truncate())
+                    .tooltip(move |_, cx| cx.new(|_| Tip(error.clone())).into())
+                    .max_w_full()
+                    .min_w(z(0.0)),
+            )
+            .when_some(retry, |d, retry| d.child(div().pl(z(14.0)).pt(z(4.0)).child(retry)))
+            .into_any_element(),
     }
 }
 

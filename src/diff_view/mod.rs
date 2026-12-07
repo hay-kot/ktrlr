@@ -2635,9 +2635,12 @@ impl DiffView {
     }
 
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let message = |text: String| div().flex_1().flex().items_center().justify_center().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child(text).into_any_element();
+        let message = |text: String| div().flex_1().child(ui::empty_state(text, None)).into_any_element();
         let Some(changes) = &self.changes else {
-            return message(self.error.clone().unwrap_or_else(|| "Reading the changes\u{2026}".into()));
+            return match self.error.clone() {
+                Some(e) => div().flex_1().child(ui::failed_note("diff-failed", e.into(), ui::Place::Pane, None)).into_any_element(),
+                None => message("Reading the changes\u{2026}".into()),
+            };
         };
         if let Some(why) = &changes.unavailable {
             return message(why.clone());
@@ -2656,8 +2659,6 @@ impl DiffView {
             .h_full()
             .flex()
             .flex_col()
-            .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
-            .when_some(self.review_error.clone(), |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
             .child(
                 div()
                     .relative()
@@ -2667,6 +2668,7 @@ impl DiffView {
                     .when_some(sticky, |d, header| d.child(div().absolute().top_0().left_0().right_0().child(header)))
                     .children(self.walk.map(|at| self.walk_bar(at, cx))),
             )
+            .children(ui::connection_strip::errors("diff-errors", error.into_iter().chain(self.review_error.clone()).collect()))
             .into_any_element()
     }
 }

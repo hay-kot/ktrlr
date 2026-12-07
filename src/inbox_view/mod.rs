@@ -946,9 +946,7 @@ impl Render for InboxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Another inbox tab may have dragged the one shared width since this tab last drew.
         self.list_width.reload();
-        let error = self.error.clone().map(|e| {
-            div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(format!("Inbox is not reachable: {e}"))
-        });
+        let errors = ui::connection_strip::errors("inbox-errors", self.error.iter().map(|e| format!("Inbox is not reachable: {e}")).collect());
         // The reading keys (`j`, `e`, `/` ...) leave the letters to the search box while it has the keyboard.
         let mut keys = KeyContext::default();
         keys.add("View");
@@ -973,7 +971,7 @@ impl Render for InboxView {
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.search_row(cx)).children(error).child(self.list(scroll_to, cx)))
+            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.search_row(cx)).child(self.list(scroll_to, cx)).children(errors))
             .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
             .when(self.list_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.list_width, cx)))
     }

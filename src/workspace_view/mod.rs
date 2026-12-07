@@ -74,12 +74,8 @@ enum Field {
     Context,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Load {
-    Loading,
-    Ready,
-    Failed(String),
-}
+/// What a form list has from the daemon; the list itself lives in its select.
+type Load = crate::ui::Load<()>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
@@ -229,7 +225,7 @@ impl WorkspaceView {
             machine_items: Vec::new(),
             detail: None,
             library: Library::default(),
-            load: if mode == Mode::Edit { Load::Loading } else { Load::Ready },
+            load: if mode == Mode::Edit { Load::Loading } else { Load::Ready(()) },
             library_load: Load::Loading,
             mcps: Vec::new(),
             skills: Vec::new(),
@@ -287,13 +283,13 @@ impl WorkspaceView {
                     let first = this.detail.is_none();
                     this.machine = detail.machine.clone();
                     this.apply_detail(detail, window, cx);
-                    this.load = Load::Ready;
+                    this.load = Load::Ready(());
                     this.load_schedules(window, cx);
-                    if first || this.library_load != Load::Ready {
+                    if first || this.library_load != Load::Ready(()) {
                         this.load_library(window, cx);
                     }
                 }
-                Err(failure) => this.load = Load::Failed(failure.message),
+                Err(failure) => this.load = Load::Failed(failure.message.into()),
             }
             cx.notify();
         });
@@ -326,9 +322,9 @@ impl WorkspaceView {
                     rows.retain(|r| r.workspace == id);
                     rows.sort_by_key(|r| r.name.to_lowercase());
                     this.schedules = rows;
-                    this.schedules_load = Load::Ready;
+                    this.schedules_load = Load::Ready(());
                 }
-                Err(failure) => this.schedules_load = Load::Failed(failure.message),
+                Err(failure) => this.schedules_load = Load::Failed(failure.message.into()),
             }
             cx.notify();
         });
@@ -565,7 +561,7 @@ impl WorkspaceView {
             Load::Failed(message) => Some(quiet(format!("Could not list their state: {message}"))),
             _ => None,
         };
-        let empty = self.schedule_edits.is_empty().then(|| quiet(if self.load == Load::Ready { strings::NO_SCHEDULES } else { strings::SCHEDULES_LOADING }.to_owned()));
+        let empty = self.schedule_edits.is_empty().then(|| quiet(if self.load == Load::Ready(()) { strings::NO_SCHEDULES } else { strings::SCHEDULES_LOADING }.to_owned()));
         let cards = div().flex().flex_col().gap(z(10.0)).children(self.schedule_edits.iter().enumerate().map(|(i, e)| self.schedule_card(i, e, window, cx)));
         let body = div()
             .flex()
@@ -604,14 +600,14 @@ impl WorkspaceView {
             match result {
                 Ok(library) => {
                     this.library = library;
-                    this.library_load = Load::Ready;
+                    this.library_load = Load::Ready(());
                     if this.mode != Mode::Edit && this.command.read(cx).value().trim().is_empty()
                         && let Some(first) = this.library.presets.first().map(|p| p.command.clone())
                     {
                         this.command.update(cx, |s, cx| s.set_value(first, window, cx));
                     }
                 }
-                Err(failure) => this.library_load = Load::Failed(failure.message),
+                Err(failure) => this.library_load = Load::Failed(failure.message.into()),
             }
             this.sync_preset(cx);
             cx.notify();
@@ -624,7 +620,7 @@ impl WorkspaceView {
 
     /// Whether the fields take typing: not while the workspace loads, and never for an external one.
     fn editable(&self) -> bool {
-        !self.read_only() && self.load == Load::Ready
+        !self.read_only() && self.load == Load::Ready(())
     }
 
     fn form(&self, cx: &App) -> Form {
@@ -1411,7 +1407,7 @@ mod tests {
         let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
         assert_eq!(*listed.lock().unwrap(), ["box"], "the schedules are the workspace's machine's");
         assert_eq!(cx.read(|cx| view.read(cx).schedules.iter().map(|s| s.name.clone()).collect::<Vec<_>>()), ["alpha", "Zebra"]);
-        assert_eq!(cx.read(|cx| view.read(cx).schedules_load.clone()), super::Load::Ready);
+        assert_eq!(cx.read(|cx| view.read(cx).schedules_load.clone()), super::Load::Ready(()));
     }
 
     #[gpui::test]

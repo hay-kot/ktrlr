@@ -11,7 +11,7 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
 use super::data::{Found, Hit};
-use super::{DriveView, note};
+use super::DriveView;
 use crate::settings::{color as c, z};
 use crate::ui;
 
@@ -202,12 +202,12 @@ impl DriveView {
     /// The hits, in the well where Recent and Files would be.
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
         let found = match &self.search.results {
-            None => return note("Searching…").into_any_element(),
-            Some(Err(e)) => return note(e.clone()).into_any_element(),
+            None => return ui::empty_hint("Searching…").into_any_element(),
+            Some(Err(e)) => return ui::failed_note("drive-search-failed", e.clone().into(), ui::Place::List, None),
             Some(Ok(found)) => found,
         };
         if found.hits.is_empty() {
-            return div().flex().flex_col().child(note("No documents match")).when(found.indexing, |d| d.child(note("Still indexing"))).into_any_element();
+            return div().flex().flex_col().child(ui::empty_hint("No documents match")).when(found.indexing, |d| d.child(ui::empty_hint("Still indexing"))).into_any_element();
         }
         div()
             .id("drive-results")
@@ -217,7 +217,7 @@ impl DriveView {
             .track_scroll(&self.search.scroll)
             .py(z(4.0))
             .children(found.hits.iter().enumerate().map(|(ix, hit)| self.render_hit(ix, hit, cx)))
-            .when(found.indexing, |d| d.child(note("Still indexing")))
+            .when(found.indexing, |d| d.child(ui::empty_hint("Still indexing")))
             .into_any_element()
     }
 

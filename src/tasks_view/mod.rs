@@ -849,13 +849,7 @@ impl Render for TasksView {
             .relative()
             .size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
         if !crate::features::enabled("tasks") {
-            return base
-                .items_center()
-                .justify_center()
-                .text_color(c("dim"))
-                .text_size(z(tokens::text::FIELD))
-                .child(crate::features::refusal(Some("tasks".into())).unwrap_or_default())
-                .into_any_element();
+            return base.child(ui::empty_state(crate::features::refusal(Some("tasks".into())).unwrap_or_default(), None)).into_any_element();
         }
         let query = query::parse(&self.query_text(cx));
         let (loaded, items) = daemon::with_tasks(|t| (t.loaded, t.items.clone()));
@@ -881,8 +875,8 @@ impl Render for TasksView {
         self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
         base.child(self.toolbar(counts, cx))
-            .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
             .child(div().relative().flex().flex_1().min_h_0().child(body))
+            .children(ui::connection_strip::errors("tasks-errors", self.error.clone().into_iter().collect()))
             .children(menu)
             .when(self.detail_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.detail_width, cx)))
             .into_any_element()

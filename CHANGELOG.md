@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- An error in Tasks, the Inbox list or Diff shows in a strip under the list, with the whole error on hover, instead of a line that pushes the list down. Drive and Diff say "Couldn't load" the same way as Runs, and an empty Tasks list or Diff shows the same centred note as other empty panes.
+
 ## [0.1.105] - 2026-12-07
 
 ### Fixes

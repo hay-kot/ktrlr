@@ -34,7 +34,7 @@ pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
-pub use load::{Load, Place, load_note};
+pub use load::{Load, Place, failed_note, load_note};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use status_mark::status_mark;

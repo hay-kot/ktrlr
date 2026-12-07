@@ -27,11 +27,11 @@ impl TasksView {
             .min_h_0()
             .overflow_y_scroll()
             .when(empty, |d| {
-                d.child(div().p(z(24.0)).text_size(z(tokens::text::FIELD)).text_color(c("dim")).child(if items.is_empty() {
-                    "No tasks yet. Type a title below to start an epic, or run `ktrl task create \"Ship it\" --type epic`."
+                d.child(if items.is_empty() {
+                    ui::empty_state("No tasks yet", Some("Type a title below to start an epic, or run `ktrl task create \"Ship it\" --type epic`.".into()))
                 } else {
-                    "No tasks match. Change the search, the filter or the segment."
-                }))
+                    ui::empty_state("No tasks match", Some("Change the search, the filter or the segment.".into()))
+                })
             })
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
             .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, many, cx))));
