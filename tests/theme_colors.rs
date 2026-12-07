@@ -4,9 +4,12 @@
 //! its reason. A new role belongs in the theme as a token (derived in
 //! `add_component_tokens` when users should not have to set it), not here.
 
-use std::path::{Path, PathBuf};
+mod source;
+
+use std::path::Path;
 
 use regex::Regex;
+use source::{files, test_lines};
 
 /// Whole files whose colours are definitions or a deliberate fixed look.
 const ALLOWED_FILES: &[(&str, &str)] = &[
@@ -40,61 +43,6 @@ fn literal_colour() -> Regex {
 /// `"#00000000"` is no colour at all (a border kept for its width).
 fn transparent(line: &str) -> String {
     line.replace("\"#00000000\"", "")
-}
-
-fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            files(&path, ext, out);
-        } else if path.extension().is_some_and(|e| e == ext) {
-            out.push(path);
-        }
-    }
-}
-
-/// Which lines of a Rust file are test code: each item under a `#[cfg(test)]` (a `mod tests { }`,
-/// a test-only fn or use), to its closing brace at the item's own indent. Production code after a
-/// test module is still scanned. A raw string's lines (mod scripts in tests) never close the item,
-/// even when one starts with `}`.
-fn test_lines(source: &str) -> Vec<bool> {
-    let mut marks = Vec::new();
-    let (mut next_is_test, mut open_until, mut in_raw): (bool, Option<String>, bool) = (false, None, false);
-    for line in source.lines() {
-        let indent = &line[..line.len() - line.trim_start().len()];
-        if let Some(close) = &open_until {
-            marks.push(true);
-            let opens = line.matches("r#\"").count();
-            let closes = line.matches("\"#").count();
-            if in_raw {
-                in_raw = closes == 0;
-            } else if opens > closes {
-                in_raw = true;
-            } else if line.starts_with(close.as_str()) {
-                open_until = None;
-            }
-            continue;
-        }
-        if line.trim_start().starts_with("#[cfg(test)]") {
-            marks.push(true);
-            next_is_test = true;
-            continue;
-        }
-        if next_is_test {
-            marks.push(true);
-            if line.trim_start().starts_with("#[") {
-                continue;
-            }
-            next_is_test = false;
-            if line.trim_end().ends_with('{') {
-                open_until = Some(format!("{indent}}}"));
-            }
-            continue;
-        }
-        marks.push(false);
-    }
-    marks
 }
 
 /// The lines of `source` that hold a literal colour outside the allowlist.
