@@ -6,6 +6,10 @@
 
 - A side panel's resize edge no longer lights up or starts a drag through Settings or another dialog or popup on top of it.
 
+### Improvements
+
+- A focused pane's border is a softer amber. Themes can set it with the `pane_focus` token.
+
 ## [0.1.141] - 2026-12-07
 
 ### Features

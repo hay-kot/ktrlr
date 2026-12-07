@@ -380,7 +380,7 @@
                       },
                       "focus": {
                         "width": 1,
-                        "color": "accent"
+                        "color": "pane_focus"
                       },
                       "focus_lone": false,
                       "veil": 0.15,

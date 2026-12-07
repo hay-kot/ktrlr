@@ -518,9 +518,10 @@ fn add_component_tokens(t: &mut Theme) {
     // A diff's added and removed rows, its hunk lines, search matches and the marks of a Drive document's comments: a tint of the change colors on the page, so code on them
     // keeps its syntax colors in every theme. Inline code's chip is the ink at 12% on the page, as GitHub's is: `code`
     // (`raised`) sat one step off the page and vanished on dark themes. A tree's indent guides (`guide`) are half of `dim`: `border` vanishes on the sidebar's
-    // well, and full `dim` competes with the labels.
+    // well, and full `dim` competes with the labels. A focused pane's border (`pane_focus`) is the accent at 55%: full accent
+    // read too loud around a split (Hayden, t-ysgrrmqp).
     let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5), ("inline_code", "foreground", 0.12)]
+    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5), ("inline_code", "foreground", 0.12), ("pane_focus", "accent", 0.55)]
         .into_iter()
         .filter(|(token, ..)| !t.contains_key(*token))
         .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))
@@ -1120,6 +1121,19 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
             let (track, knob) = (&t[track_token(on)], &t[knob_token(on)]);
             assert_ne!(track, knob, "{name}: the knob vanishes into its track (on: {on})");
         }
+    }
+}
+
+/// t-ysgrrmqp: a focused pane's border is a softer accent, apart from the plain border, in every theme.
+#[test]
+fn every_theme_draws_a_softer_pane_focus_than_its_accent() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let focus = t.get("pane_focus").and_then(|v| parse_hex(v)).unwrap_or_else(|| panic!("{name} has no pane_focus"));
+        assert_ne!(Some(focus), t.get("accent").and_then(|v| parse_hex(v)), "{name}: pane_focus is the full accent");
+        assert_ne!(Some(focus), t.get("surface").and_then(|v| parse_hex(v)), "{name}: pane_focus vanishes into the page");
     }
 }
 
