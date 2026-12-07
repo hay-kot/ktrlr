@@ -6,6 +6,7 @@
 
 pub mod card;
 pub mod data;
+pub mod inline;
 pub mod search;
 pub mod stream;
 

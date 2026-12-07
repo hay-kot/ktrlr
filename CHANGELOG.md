@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Edits in the conversation view show their changed lines as the diff view draws them, with syntax colours and context, for every file a Codex change touches, and a code session's edits link to its diff view.
+
 ## [0.1.147] - 2026-12-07
 
 ### Features

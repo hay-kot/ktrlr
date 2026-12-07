@@ -1910,6 +1910,10 @@ impl AppWindow {
                 let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
                     crate::conversation_view::ConversationViewEvent::ToTerminal => this.run("conversation.switch", json!({ "pane": at, "view": "terminal" }), window, cx),
                     crate::conversation_view::ConversationViewEvent::OpenImage(props) => this.open_conversation_image(&at, props.clone(), window, cx),
+                    crate::conversation_view::ConversationViewEvent::OpenDiff => {
+                        let session = this.model.space_of(&at).map(|space| space.id.clone());
+                        this.run("diff.open", json!({ "session": session }), window, cx)
+                    }
                 });
                 self.conversation_views.insert(pane, (view, subscription));
             }

@@ -13,6 +13,8 @@ use gpui_base::input::{Input, InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
 use crate::daemon;
+use crate::diff_view::data::RowKind;
+use crate::diff_view::inline::{self as inline_diff, Line};
 use crate::settings::{color as c, z};
 use crate::status::AgentStatus;
 use crate::ui::{self, Button, ButtonKind, Icon, mono, sidebar_icons, tokens};
@@ -24,6 +26,8 @@ pub enum ConversationViewEvent {
     ToTerminal,
     /// A thumbnail asks for its image full size: the overlay view's props (`conversation_image::props`).
     OpenImage(Value),
+    /// "Open in diff view" under an edit: the session's diff, as `diff.open` opens it.
+    OpenDiff,
 }
 
 impl EventEmitter<ConversationViewEvent> for ConversationView {}
@@ -216,7 +220,7 @@ fn tool_header(name: &str, input: &Value) -> (ToolKind, String, String) {
         }
         ToolKind::Write => (format!("Write  {}", path_of(input)), String::new()),
         ToolKind::Edit => {
-            let (added, removed) = edit_counts(&edit_pairs(input));
+            let (added, removed) = edit_counts(&edit_files(input));
             (format!("Edit  {}", path_of(input)), format!("+{added} -{removed}"))
         }
         ToolKind::Grep => (format!("Grep  {} in {}", s("pattern"), Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
@@ -229,30 +233,45 @@ fn tool_header(name: &str, input: &Value) -> (ToolKind, String, String) {
     (kind, title, hint)
 }
 
-/// The (old, new) text pairs an edit tool call carries: one for `Edit`, several for `MultiEdit`.
-fn edit_pairs(input: &Value) -> Vec<(String, String)> {
-    let pair = |v: &Value| (v["old_string"].as_str().unwrap_or_default().to_owned(), v["new_string"].as_str().unwrap_or_default().to_owned());
-    match input["edits"].as_array() {
-        Some(edits) => edits.iter().map(pair).collect(),
-        None if input["old_string"].is_string() || input["new_string"].is_string() => vec![pair(input)],
-        None => Vec::new(),
+/// Each file an edit tool call changes, with its diff: claude's `Edit` and `MultiEdit` and pi's `edit` carry old and
+/// new text for one file, codex's file change carries a diff per file (`files`, from the daemon).
+fn edit_files(input: &Value) -> Vec<(String, Vec<Line>)> {
+    if let Some(files) = input["files"].as_array() {
+        return files
+            .iter()
+            .map(|file| {
+                let diff = file["diff"].as_str().unwrap_or_default();
+                let lines = match file["kind"].as_str() {
+                    Some("add") => inline_diff::all(RowKind::Addition, diff),
+                    Some("delete") => inline_diff::all(RowKind::Deletion, diff),
+                    _ => inline_diff::from_unified(diff),
+                };
+                (file["path"].as_str().unwrap_or_default().to_owned(), lines)
+            })
+            .collect();
     }
+    let side = |v: &Value, keys: [&str; 2]| keys.iter().find_map(|k| v[*k].as_str()).map(str::to_owned);
+    let pair = |v: &Value| Some((side(v, ["old_string", "oldText"])?, side(v, ["new_string", "newText"]).unwrap_or_default())).or_else(|| Some((String::new(), side(v, ["new_string", "newText"])?)));
+    let pairs: Vec<(String, String)> = match input["edits"].as_array() {
+        Some(edits) => edits.iter().filter_map(pair).collect(),
+        None => pair(input).into_iter().collect(),
+    };
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for (old, new) in pairs {
+        if !lines.is_empty() {
+            lines.push(Line::Gap);
+        }
+        lines.extend(inline_diff::from_edit(&old, &new));
+    }
+    vec![(path_of(input).to_owned(), lines)]
 }
 
-fn line_count(text: &str) -> usize {
-    text.lines().count()
-}
-
-/// Lines added and removed by `pairs`.
-fn edit_counts(pairs: &[(String, String)]) -> (usize, usize) {
-    pairs.iter().fold((0, 0), |(added, removed), (old, new)| (added + line_count(new), removed + line_count(old)))
-}
-
-/// The diff's lines as (sign, text), at most `PREVIEW_LINES`, and how many more there are.
-fn diff_preview(pairs: &[(String, String)]) -> (Vec<(char, String)>, usize) {
-    let all: Vec<(char, String)> = pairs.iter().flat_map(|(old, new)| old.lines().map(|l| ('-', l.to_owned())).chain(new.lines().map(|l| ('+', l.to_owned())))).collect();
-    let hidden = all.len().saturating_sub(PREVIEW_LINES);
-    (all.into_iter().take(PREVIEW_LINES).collect(), hidden)
+/// Lines added and removed across `files`.
+fn edit_counts(files: &[(String, Vec<Line>)]) -> (usize, usize) {
+    files.iter().map(|(_, lines)| inline_diff::counts(lines)).fold((0, 0), |(a, r), (fa, fr)| (a + fa, r + fr))
 }
 
 /// A shell command with its leading `cd <path> && ` shortened to `cd …/<last folder> && `; the copy button keeps the
@@ -486,18 +505,6 @@ fn tool_frame() -> Div {
 /// A section of a tool frame with a copy button in its corner.
 fn copy_section(key: String, shown: String, copy: String, window: &mut Window, cx: &mut App) -> Div {
     div().relative().p(z(space::ROW)).pr(z(36.0)).child(shown).child(div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx)))
-}
-
-fn diff_section(lines: Vec<(char, String)>, hidden: usize) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .py(z(space::TIGHT))
-        .children(lines.into_iter().map(|(sign, line)| {
-            let (fg, bg) = if sign == '+' { (c("git_added"), c("diff_added_bg")) } else { (c("git_removed"), c("diff_removed_bg")) };
-            div().px(z(8.0)).bg(bg).text_color(fg).child(format!("{sign} {line}"))
-        }))
-        .when(hidden > 0, |d| d.child(div().px(z(8.0)).pt(z(space::TIGHT)).text_color(c("dim")).child(format!("{hidden} more lines"))))
 }
 
 fn todo_section(input: &Value) -> Div {
@@ -1261,14 +1268,11 @@ impl ConversationView {
                 }
             }
             ToolKind::Edit => {
-                let (lines, hidden) = diff_preview(&edit_pairs(input));
-                frame = frame.child(diff_section(lines, hidden));
+                frame = frame.child(self.diff_section(id, &edit_files(input), cx));
             }
             ToolKind::Write => {
-                let content = input["content"].as_str().unwrap_or_default();
-                let total = content.lines().count();
-                let lines: Vec<(char, String)> = content.lines().take(PREVIEW_LINES).map(|l| ('+', l.to_owned())).collect();
-                frame = frame.child(div().px(z(8.0)).pt(z(space::ROW)).text_color(c("dim")).child("Created")).child(diff_section(lines, total.saturating_sub(PREVIEW_LINES)));
+                let created = vec![(path_of(input).to_owned(), inline_diff::all(RowKind::Addition, input["content"].as_str().unwrap_or_default()))];
+                frame = frame.child(div().px(z(8.0)).pt(z(space::ROW)).text_color(c("dim")).child("Created")).child(self.diff_section(id, &created, cx));
             }
             ToolKind::Todo => {
                 frame = frame.child(todo_section(input));
@@ -1292,6 +1296,61 @@ impl ConversationView {
             }
         }
         div().pt(z(space::TIGHT)).pb(z(space::STACK)).child(frame).into_any_element()
+    }
+
+    /// The changed lines of each file, at most `PREVIEW_LINES` in all, as the diff view draws them. A path heads each file
+    /// when there are several. A session with a checkout offers its diff view for the rest.
+    fn diff_section(&self, id: &str, files: &[(String, Vec<Line>)], cx: &mut Context<Self>) -> Div {
+        let several = files.len() > 1;
+        let mut room = PREVIEW_LINES;
+        let mut hidden = 0;
+        let mut section = div().flex().flex_col().py(z(space::TIGHT));
+        for (path, lines) in files {
+            let (shown, left) = inline_diff::clip(lines, room);
+            room -= shown.iter().filter(|l| matches!(l, Line::Row(_))).count();
+            hidden += left;
+            if shown.is_empty() {
+                continue;
+            }
+            if several {
+                let (added, removed) = inline_diff::counts(lines);
+                section = section.child(
+                    div()
+                        .flex()
+                        .gap(z(space::ROW))
+                        .px(z(8.0))
+                        .pt(z(space::TIGHT))
+                        .text_size(z(tokens::text::DETAIL))
+                        .child(div().min_w_0().truncate().text_color(c("muted")).child(path.clone()))
+                        .child(div().flex_none().text_color(c("dim")).child(format!("+{added} -{removed}"))),
+                );
+            }
+            section = section.child(inline_diff::element(path, &shown));
+        }
+        let has_checkout = daemon::with_sessions(|d| d.items.get(&self.session).is_some_and(|s| s["kind"] == "code"));
+        if hidden == 0 && !has_checkout {
+            return section;
+        }
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(z(space::ROW))
+            .px(z(8.0))
+            .pt(z(space::TIGHT))
+            .text_size(z(tokens::text::DETAIL))
+            .when(hidden > 0, |d| d.child(div().text_color(c("dim")).child(format!("{hidden} more lines"))))
+            .when(has_checkout, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("conversation-open-diff-{id}")))
+                        .text_color(c("muted"))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c("foreground")))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)))
+                        .child("Open in diff view"),
+                )
+            });
+        section.child(footer)
     }
 
     /// A tool's output: the first lines, with a click for the rest, and its own copy button.
@@ -1907,7 +1966,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{ChipMenu, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{ChipMenu, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2112,9 +2171,13 @@ mod tests {
 
     #[test]
     fn edits_count_added_and_removed_lines() {
-        assert_eq!(edit_counts(&edit_pairs(&json!({"old_string": "a\nb", "new_string": "c"}))), (1, 2));
-        assert_eq!(edit_counts(&edit_pairs(&json!({"edits": [{"old_string": "a", "new_string": "b\nc"}, {"old_string": "", "new_string": "d"}]}))), (3, 1));
-        assert_eq!(edit_counts(&edit_pairs(&json!({"file_path": "x"}))), (0, 0));
+        assert_eq!(edit_counts(&edit_files(&json!({"old_string": "a\nb", "new_string": "c"}))), (1, 2));
+        assert_eq!(edit_counts(&edit_files(&json!({"edits": [{"old_string": "a", "new_string": "b\nc"}, {"old_string": "", "new_string": "d"}]}))), (3, 1));
+        assert_eq!(edit_counts(&edit_files(&json!({"file_path": "x"}))), (0, 0));
+        assert_eq!(edit_counts(&edit_files(&json!({"path": "a.ts", "oldText": "a", "newText": "b"}))), (1, 1), "pi's edit");
+        let codex = edit_files(&json!({"files": [{"path": "a.rs", "kind": "update", "diff": "@@ -1 +1 @@\n-a\n+b\n"}, {"path": "n.txt", "kind": "add", "diff": "x\ny\n"}]}));
+        assert_eq!(codex.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["a.rs", "n.txt"]);
+        assert_eq!(edit_counts(&codex), (3, 1));
     }
 
     #[test]

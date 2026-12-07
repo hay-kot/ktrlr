@@ -471,8 +471,10 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
         "fileChange" => {
             let changes = item["changes"].as_array().cloned().unwrap_or_default();
             let paths: Vec<&str> = changes.iter().filter_map(|c| c["path"].as_str()).collect();
-            let diff = changes.iter().filter_map(|c| c["diff"].as_str()).collect::<Vec<_>>().join("\n");
-            let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths }), output: clip(&diff), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None };
+            // Each file with its own diff, so a client draws them per file: `kind` is add, delete or update, and `diff`
+            // is a unified diff for an update and the whole text for an add or a delete.
+            let files: Vec<Value> = changes.iter().map(|c| json!({ "path": c["path"], "kind": c["kind"]["type"], "diff": clip(c["diff"].as_str().unwrap_or_default()) })).collect();
+            let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths, "files": files }), output: String::new(), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "mcpToolCall" | "dynamicToolCall" => {
@@ -565,6 +567,20 @@ mod tests {
         assert_eq!(out[0]["method"], "turn/start");
         assert_eq!(out[0]["params"]["input"][0]["text"], "hi");
         assert_eq!(fold.send("again")[0]["params"]["threadId"], "th-1");
+    }
+
+    #[test]
+    fn a_file_change_keeps_each_files_diff_and_kind() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        let changes = json!([
+            {"path": "src/a.rs", "kind": {"type": "update", "move_path": null}, "diff": "@@ -1 +1 @@\n-a\n+b\n"},
+            {"path": "new.txt", "kind": {"type": "add"}, "diff": "hello\n"},
+        ]);
+        run(&mut fold, &mut items, json!({"method": "item/completed", "params": {"item": {"type": "fileChange", "id": "f", "changes": changes, "status": "completed"}}}));
+        let input = &items.get("f").unwrap().tool.as_ref().unwrap().input;
+        assert_eq!(input["path"], "src/a.rs, new.txt");
+        assert_eq!(input["files"], json!([{"path": "src/a.rs", "kind": "update", "diff": "@@ -1 +1 @@\n-a\n+b\n"}, {"path": "new.txt", "kind": "add", "diff": "hello\n"}]));
     }
 
     #[test]

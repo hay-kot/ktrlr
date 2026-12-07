@@ -43,6 +43,11 @@ def stream_block(index, kind, pieces, delay, field, delta_type):
 
 
 THOUGHT = "The login route has no limit on attempts. I'll check the route and the tests before I add one.".split(" ")
+EDIT = {
+    "file_path": "src/routes/login.ts",
+    "old_string": 'import { Router } from "express";\nimport { verify } from "../auth";\n\nexport const login = Router();\n\nlogin.post("/login", async (req, res) => {',
+    "new_string": 'import { Router } from "express";\nimport { verify } from "../auth";\nimport { rateLimit } from "../middleware/rate-limit";\n\nexport const login = Router();\n\nlogin.post("/login", rateLimit(5, 60_000), async (req, res) => {',
+}
 COMMAND = "bun test test/login.test.ts"
 OUTPUT = "test/login.test.ts:\n(pass) logs in with the right password\n(pass) refuses a wrong password\n(pass) answers 429 on the sixth attempt\n\n 3 pass\n 0 fail"
 ANSWER = (
@@ -57,6 +62,10 @@ def turn(session_id):
     wait(0.6)
     stream_block(0, "thinking", [w + " " for w in THOUGHT], 0.12, "thinking", "thinking_delta")
     out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "thinking", "thinking": " ".join(THOUGHT)}]}})
+    edit = f"toolu_{uuid.uuid4().hex[:12]}"
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": edit, "name": "Edit", "input": EDIT}]}})
+    wait(0.8)
+    out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": edit, "content": "The file src/routes/login.ts has been updated.", "is_error": False}]}})
     tool = f"toolu_{uuid.uuid4().hex[:12]}"
     raw = json.dumps({"command": COMMAND, "description": "Run the login tests"})
     event({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": tool, "name": "Bash", "input": {}}})
