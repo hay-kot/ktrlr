@@ -526,6 +526,13 @@ fn status_from_core_reaches_views_and_subscribers() {
     assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"][0]["status"], "done");
 }
 
+/// Starts the daemon's terminal watcher while core has no terminals. A watcher that starts later gets the fake's whole history
+/// replayed, and the first call's own list of core can run ahead of it: the status that call saw is gone again until the replay
+/// reaches it. Real core starts a watch with a snapshot of now, so this only matters with the fake.
+fn watch_from_the_start(conn: &mut Conn) {
+    conn.call("session.list", json!({})).unwrap();
+}
+
 /// Reports the agent's status as core does: on the record too, so a later label event that carries the record keeps it.
 fn agent_status(h: &Harness, seq: u64, state: &str) {
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
@@ -538,6 +545,7 @@ fn agent_status(h: &Harness, seq: u64, state: &str) {
 fn session_wait_answers_when_an_agent_reaches_a_status_or_the_timeout_passes() {
     let h = Harness::start();
     let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
     let folder = h.folder("w");
     let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
@@ -606,6 +614,7 @@ fn send_passes_the_cores_own_if_through_and_has_no_guards_of_its_own() {
 fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
     let h = Harness::start();
     let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
     let folder = h.folder("w");
     let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
@@ -645,6 +654,7 @@ fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
 fn an_agents_input_box_is_on_its_view_and_on_a_fresh_read() {
     let h = Harness::start();
     let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
     let folder = h.folder("w");
     let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
