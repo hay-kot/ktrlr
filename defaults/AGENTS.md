@@ -3667,7 +3667,8 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   shows its error in a band under the top bar, over the last good graph; a file
   that no longer parses keeps the last graph it drew. The tab is named after the
   workflow's `name` once it is read. A panel on the right (drag its left edge to
-  resize it) shows the workflow's `description` (Markdown) and file path, or,
+  resize it; the header's panel button, B or `workflow.panel` hides it so the
+  graph takes the width, for every workflow tab and across restarts) shows the workflow's `description` (Markdown) and file path, or,
   after a click on a node, that node's `description`, its problem (a missing
   inbox), its settings as the file has them and its last preview; Esc or a click
   on the empty canvas goes back to the workflow. Preview runs `workflow.preview`

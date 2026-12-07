@@ -410,6 +410,23 @@ impl FlowView {
             .child(div().flex_1())
             .child(self.bar_button("flow-edit", "Open in editor", ButtonKind::Secondary, "Edit the workflow's file in your editor (settings.json editor); the graph follows the file", true, |this, cx| cx.emit(FlowViewEvent::Edit(this.workflow.clone())), cx))
             .child(self.bar_button("flow-preview", "Preview", ButtonKind::Secondary, preview_tip, can_preview, |this, cx| this.run_preview(cx), cx))
+            .child(
+                ui::icon_button("flow-panel", Icon::Sidebar, !self.side_width.hidden())
+                    .debug_selector(|| "flow-panel".into())
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip("Descriptions panel (B)".into())).into())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))),
+            )
+    }
+
+    /// Shows or hides the descriptions panel; the graph takes its width. Every workflow tab shares the
+    /// choice, kept in shared.json with the panel's width (`flow.drawer`).
+    pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.side_width.toggle();
+        cx.notify();
+    }
+
+    pub fn panel_shown(&self) -> bool {
+        !self.side_width.hidden()
     }
 
     /// A bar button that stays put and fades when there is nothing to do; its tooltip says why.
@@ -766,7 +783,7 @@ impl Render for FlowView {
             .children(error.map(Self::band))
             .children(preview_error.map(Self::band))
             .children(read_error.map(Self::band))
-            .child(div().flex().flex_1().min_h_0().child(canvas).child(side))
+            .child(div().flex().flex_1().min_h_0().child(canvas).when(!self.side_width.hidden(), |d| d.child(side)))
             .when(self.side_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.side_width, cx)))
     }
 }
@@ -805,6 +822,30 @@ mod tests {
             "ports": { "prs": { "inputs": 0, "outputs": 1 }, "mine": { "inputs": 1, "outputs": 0 } },
             "node_errors": {}
         })
+    }
+
+    /// t-8a70u8yw: the descriptions panel hides so the graph takes its width, and the next workflow tab starts with it
+    /// hidden too.
+    #[gpui::test]
+    fn the_descriptions_panel_hides_and_the_graph_takes_its_width(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        view.update(visual, |v, cx| v.seed(&workflow(Some("Triage.")), cx));
+        let mut draw = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+            (visual.debug_bounds("flow-canvas").expect("the canvas draws").size.width, visual.debug_bounds("flow-side-edge").is_some())
+        };
+        let (with_panel, shown) = draw(visual);
+        assert!(shown, "the panel shows by default");
+        view.update(visual, |v, cx| v.toggle_panel(cx));
+        let (without_panel, shown) = draw(visual);
+        assert!(!shown, "the panel is gone");
+        assert!(without_panel > with_panel, "the graph takes the panel's width: {without_panel:?} > {with_panel:?}");
+        assert!(super::SideWidth::load(super::SIDE).hidden(), "the choice is kept for the next tab");
+        view.update(visual, |v, cx| v.toggle_panel(cx));
+        assert!(draw(visual).1, "and it comes back");
     }
 
     /// An edit to the file that does not parse keeps the last graph on the canvas, under its error; the next good read replaces it.

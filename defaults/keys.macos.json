@@ -103,6 +103,9 @@
     "/": "diff.search",
     "cmd-f": "diff.search"
   },
+  "view:workflow": {
+    "b": "workflow.panel"
+  },
   "view:inbox": {
     "j": "inbox.next",
     "down": "inbox.next",

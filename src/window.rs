@@ -2686,6 +2686,16 @@ impl AppWindow {
     }
 
     /// The diff pane a `diff.*` command acts on: `pane` when given, else the focused pane, else the only one.
+    /// The workflow pane a command names (`pane`), else the focused one, else the only one.
+    fn flow_view_for(&self, a: &Value) -> Result<Entity<crate::flow_view::FlowView>, String> {
+        if let Some(pane) = a["pane"].as_str() {
+            return self.flow_views.get(pane).cloned().ok_or_else(|| format!("pane {pane:?} is not a workflow"));
+        }
+        let focused = self.model.focused_pane().and_then(|p| self.flow_views.get(&p));
+        let only = (self.flow_views.len() == 1).then(|| self.flow_views.values().next()).flatten();
+        focused.or(only).cloned().ok_or_else(|| "no workflow tab has the keyboard: open one with workflow.open, or name its pane".to_owned())
+    }
+
     fn diff_view_for(&self, a: &Value) -> Result<Entity<crate::diff_view::DiffView>, String> {
         if let Some(pane) = a["pane"].as_str() {
             return self.diff_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not a diff"));
@@ -6743,6 +6753,13 @@ impl AppWindow {
             }
             n if n.starts_with("diff.") => {
                 let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
+                self.answer(r);
+            }
+            "workflow.panel" => {
+                let r = self.flow_view_for(a).map(|view| view.update(cx, |v, cx| {
+                    v.toggle_panel(cx);
+                    json!({ "shown": v.panel_shown() })
+                }));
                 self.answer(r);
             }
             "file.edit" => {
