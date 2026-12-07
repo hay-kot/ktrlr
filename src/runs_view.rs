@@ -91,7 +91,12 @@ fn options(runs: &[&Value]) -> (Vec<String>, Vec<String>) {
 
 impl RunsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let watch = daemon::watch_view(cx, |_, cx| cx.notify());
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
+            if this.read_again() {
+                this.refresh(cx);
+            }
+            cx.notify();
+        });
         let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading }, _watch: watch };
         view.refresh(cx);
         view
@@ -114,6 +119,12 @@ impl RunsView {
             })
         })
         .detach();
+    }
+
+    /// A list restored with the window reads before the daemon answers: a failed read tries again on any news, which
+    /// the daemon's answer to the app's connect is. The stream keeps a list that was read up to date.
+    fn read_again(&self) -> bool {
+        matches!(self.listed, ui::Load::Failed(_))
     }
 
     /// The session the list is narrowed to, if any.
@@ -362,6 +373,17 @@ impl Render for RunsView {
 mod tests {
     use super::{options, visible};
     use serde_json::{Value, json};
+
+    #[gpui::test]
+    fn a_failed_list_read_tries_again_on_the_next_news(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let view = cx.new(|cx| super::RunsView::new(cx));
+        view.update(cx, |v, _| {
+            assert!(!v.read_again(), "nothing failed");
+            v.listed = crate::ui::Load::Failed("no ktrl daemon answers".into());
+            assert!(v.read_again());
+        });
+    }
 
     /// hc-m6cqxgqf: in a narrow pane the filter row wraps instead of running past
     /// the pane's edge, and the session chip names the session, not its id.

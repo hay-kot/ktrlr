@@ -81,7 +81,12 @@ pub fn log_text(lines: &[Value]) -> String {
 
 impl RunView {
     pub fn new(run_id: String, cx: &mut Context<Self>) -> Self {
-        let watch = daemon::watch_view(cx, |_, cx| cx.notify());
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
+            if this.read_again() {
+                this.catch_up(cx);
+            }
+            cx.notify();
+        });
         let mut view = RunView { run_id, opened: HashMap::new(), scroll: ScrollHandle::new(), follow: true, error: None, copied: false, _watch: watch };
         view.catch_up(cx);
         view
@@ -132,11 +137,22 @@ impl RunView {
                 let more = lines.len() >= PAGE;
                 daemon::update_runs(|r| r.merge_lines(&id, lines));
                 if !more {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.error.take().is_some() {
+                            cx.notify();
+                        }
+                    });
                     return;
                 }
             }
         })
         .detach();
+    }
+
+    /// A view restored with the window reads before the daemon answers: a failed catch-up tries again on any news,
+    /// which the daemon's answer to the app's connect is. The stream keeps a run that was read up to date.
+    fn read_again(&self) -> bool {
+        self.error.is_some()
     }
 
     fn toggle(&mut self, step: u32, open: bool, cx: &mut Context<Self>) {
@@ -316,6 +332,17 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{log_text, meta_line, open_by_default};
     use serde_json::json;
+
+    #[gpui::test]
+    fn a_failed_catch_up_tries_again_on_the_next_news(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let view = cx.new(|cx| super::RunView::new("r-1".into(), cx));
+        view.update(cx, |v, _| {
+            assert!(!v.read_again(), "nothing failed");
+            v.error = Some("no ktrl daemon answers".into());
+            assert!(v.read_again());
+        });
+    }
 
     #[test]
     fn the_meta_line_names_kind_machine_start_and_duration() {
