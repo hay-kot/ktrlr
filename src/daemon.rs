@@ -748,6 +748,10 @@ pub struct Conversation {
     pub view: Value,
     /// The items, oldest first; an event replaces the one with its id or appends a new one.
     pub items: Vec<Value>,
+    /// Each item's change counter, beside `items`: a view remeasures only the items whose counter moved.
+    pub item_revisions: Vec<u64>,
+    /// Rises with every change to the view or an item, so a view that saw this number has nothing to draw again.
+    pub revision: u64,
 }
 
 impl Conversation {
@@ -757,15 +761,36 @@ impl Conversation {
             Value::Array(items) => Some(items),
             _ => None,
         });
-        Conversation { view: reply, items: items.unwrap_or_default() }
+        let items = items.unwrap_or_default();
+        let revision = next_conversation_revision();
+        Conversation { view: reply, item_revisions: vec![revision; items.len()], items, revision }
     }
 
     fn put(&mut self, item: Value) {
-        match self.items.iter_mut().find(|i| i["id"] == item["id"]) {
-            Some(held) => *held = item,
-            None => self.items.push(item),
+        self.revision = next_conversation_revision();
+        // A streaming item is nearly always one of the last, so look from the end.
+        match self.items.iter().rposition(|i| i["id"] == item["id"]) {
+            Some(at) => {
+                self.items[at] = item;
+                self.item_revisions[at] = self.revision;
+            }
+            None => {
+                self.items.push(item);
+                self.item_revisions.push(self.revision);
+            }
         }
     }
+
+    fn set_view(&mut self, view: Value) {
+        self.view = view;
+        self.revision = next_conversation_revision();
+    }
+}
+
+/// One counter for every conversation, so a conversation read again (`set_conversation`) never repeats a number a view saw.
+fn next_conversation_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Shared {
@@ -831,7 +856,7 @@ impl Shared {
             let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(session)) else { return false };
             match kind.as_str() {
                 "conversation.item" => conversation.put(data["item"].take()),
-                _ => conversation.view = data,
+                _ => conversation.set_view(data),
             }
         } else if kind.starts_with("run.") {
             self.runs.apply(&machine, seq, &kind, data);
@@ -1291,7 +1316,7 @@ pub fn set_conversation(session: &str, reply: Value) {
 pub fn update_conversation_view(session: &str, view: Value) {
     change(|s| {
         if let Some(conversation) = s.conversations.get_mut(session) {
-            conversation.view = view;
+            conversation.set_view(view);
         }
     });
 }
@@ -1816,6 +1841,8 @@ mod tests {
         shared.apply_event(Event { seq: 4, machine: "local".into(), kind: "conversation.changed".into(), data: changed });
         let held = &shared.conversations["s-1"];
         assert_eq!(held.items.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), ["hi", "Hello"], "an item with a held id is replaced");
+        let [first, streamed] = held.item_revisions[..] else { panic!("one revision per item") };
+        assert!(first < streamed && streamed < held.revision, "only the streamed item's revision moved, and the view's change moved the conversation's");
         assert_eq!(held.view["status"], "working");
         assert!(held.view.get("items").is_none());
     }

@@ -6,6 +6,10 @@
 
 - Inbox items hand work to agents. Start session (`s`, the item's ⋮ or its detail pane) opens New Session prefilled from the item: its repository, a pull request's head branch, a name from its title and a prompt with its title, link and a summary. The session remembers the item, and the item's detail lists the sessions started from it. Send to session (`shift-s`) types the item into a running session or chat you pick, on any machine.
 
+### Improvements
+
+- A long conversation in the Conversation view no longer slows the window: the pane lays out only the messages in view, and it draws again only when its own conversation changes.
+
 ## [0.1.131] - 2026-12-07
 
 ### Features

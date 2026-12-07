@@ -34,9 +34,14 @@ pub struct ConversationView {
     pending_send: bool,
     /// Tool rows the person opened.
     open: HashSet<String>,
-    scroll: ScrollHandle,
-    /// How many items the list showed last, so a new one scrolls the list to its end.
-    shown: usize,
+    /// Lays out only the items in view, so a long conversation costs what the pane shows. It follows the end while
+    /// the person has not scrolled up.
+    list: ListState,
+    /// The held conversation's `revision` the list matches, and each item's, so a change remeasures only what moved.
+    seen_revision: u64,
+    seen_items: Vec<u64>,
+    /// The session's name the header drew: a rename is news for this view, other sessions' changes are not.
+    seen_name: Option<String>,
     /// The first `conversation.show`: the pane shows its note until the daemon answers.
     load: ui::Load<()>,
     /// The last failed call, shown above the composer until the next one.
@@ -70,15 +75,57 @@ impl ConversationView {
                 cx.notify();
             }
         });
+        // The pane is drawn cached: it draws again only when its own conversation or its session's name moved.
         let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
             if this.read_again() {
                 this.load(cx);
             }
-            cx.notify();
+            if this.sync_list() | this.sync_name() {
+                cx.notify();
+            }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), scroll: ScrollHandle::new(), shown: 0, load: ui::Load::Loading, error: None, _watch: watch, _composer: subscription };
+        let list = ListState::new(0, ListAlignment::Top, px(1000.0));
+        list.set_follow_mode(FollowMode::Tail);
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, load: ui::Load::Loading, error: None, _watch: watch, _composer: subscription };
         view.load(cx);
         view
+    }
+
+    /// Brings the list up to the held conversation: new items are added, changed ones remeasured, and a conversation
+    /// read again from the start replaces them all. Whether anything moved.
+    fn sync_list(&mut self) -> bool {
+        let Some((revision, items)) = daemon::with_conversation(&self.session, |c| c.filter(|c| c.revision != self.seen_revision).map(|c| (c.revision, c.item_revisions.clone()))) else {
+            return false;
+        };
+        let old = self.seen_items.len();
+        if items.len() < old {
+            self.list.reset(items.len());
+        } else {
+            let changed = || items.iter().zip(&self.seen_items).enumerate().filter(|(_, (a, b))| a != b).map(|(ix, _)| ix);
+            // One range: each remeasure rebuilds the list's tree, and a stream changes only the last items anyway.
+            if let (Some(first), Some(last)) = (changed().next(), changed().last()) {
+                self.list.remeasure_items(first..last + 1);
+            }
+            if items.len() > old {
+                self.list.splice(old..old, items.len() - old);
+            }
+        }
+        self.seen_revision = revision;
+        self.seen_items = items;
+        true
+    }
+
+    fn sync_name(&mut self) -> bool {
+        let name = daemon::with_sessions(|d| d.items.get(&self.session).and_then(|s| s["name"].as_str().map(str::to_owned)));
+        let moved = name != self.seen_name;
+        self.seen_name = name;
+        moved
+    }
+
+    /// The list's item at `ix`, read from the held conversation: one item, not the whole conversation, per draw.
+    fn render_item_at(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.get(ix).cloned())) else { return div().into_any_element() };
+        div().px(z(20.0)).pb(z(12.0)).when(ix == 0, |d| d.pt(z(16.0))).child(self.render_item(&item, cx)).into_any_element()
     }
 
     /// A failed first read tries again on the next news.
@@ -96,6 +143,7 @@ impl ConversationView {
             let shown = cx.background_executor().spawn({ let session = session.clone(); async move { daemon::call("conversation.show", json!({ "session": session })) } }).await;
             let _ = this.update(cx, |this, cx| {
                 this.load = ui::Load::from_result(shown.map(|reply| daemon::set_conversation(&session, reply)).map_err(|e| e.message));
+                this.sync_list();
                 cx.notify();
             });
         })
@@ -112,6 +160,7 @@ impl ConversationView {
                 match reply {
                     Ok(reply) => {
                         daemon::update_conversation_view(&session, reply);
+                        this.sync_list();
                         this.error = None;
                     }
                     Err(e) => this.error = Some(e.message),
@@ -258,30 +307,22 @@ impl Render for ConversationView {
             self.send(window, cx);
         }
         self.composer.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-        let held = daemon::with_conversation(&self.session, |c| c.cloned());
-        let Some(conversation) = held else {
+        self.sync_list();
+        let Some(view) = daemon::with_conversation(&self.session, |c| c.map(|c| c.view.clone())) else {
             let note = ui::load_note("conversation-load", &self.load, |_| false, "", ui::Place::Pane);
             return div().id("conversation-view").size_full().children(note).into_any_element();
         };
-        let view = conversation.view.clone();
         let agent = view["agent"].as_str().unwrap_or_default();
         let body: AnyElement = if agent.is_empty() {
             ui::empty_state("No conversation view for this agent", Some("Only claude and pi sessions and codex coding sessions can show their agent as a conversation so far.".into())).into_any_element()
         } else if view["view"] != "conversation" {
             ui::empty_state("The agent is going back to its terminal", Some("This pane shows it as soon as it runs again.".into())).into_any_element()
         } else {
-            if conversation.items.len() != self.shown {
-                self.shown = conversation.items.len();
-                self.scroll.scroll_to_bottom();
-            }
-            let items: Vec<AnyElement> = conversation.items.iter().map(|item| self.render_item(item, cx)).collect();
             div()
                 .id("conversation-items")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .child(div().flex().flex_col().gap(z(12.0)).px(z(20.0)).py(z(16.0)).children(items))
+                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.render_item_at(ix, cx))).size_full())
                 .into_any_element()
         };
         let error = self.error.clone().or_else(|| view["error"].as_str().map(str::to_owned));
