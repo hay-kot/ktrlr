@@ -476,7 +476,7 @@ mod tests {
 
     #[gpui::test]
     fn the_filter_menu_takes_arrows_enter_and_escape(cx: &mut gpui::TestAppContext) {
-        use gpui::{AppContext as _, Modifiers};
+        use gpui::Modifiers;
         cx.update(ktrlr_shell::init);
         let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![json!({"run": run("r-1", "command", "failed", "")}), json!({"run": run("r-2", "command", "succeeded", "")})]);
@@ -501,7 +501,7 @@ mod tests {
 
     #[gpui::test]
     fn the_list_keys_move_the_selection(cx: &mut gpui::TestAppContext) {
-        use gpui::{AppContext as _, Modifiers};
+        use gpui::Modifiers;
         cx.update(ktrlr_shell::init);
         let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test((1..=3).map(|n| json!({"run": run(&format!("r-{n}"), "command", "failed", "")})).collect());

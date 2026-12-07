@@ -13249,7 +13249,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        view.update_in(cx, |this, window, cx| {
+        view.update_in(cx, |this, window, _| {
             assert_eq!(this.overlays.len(), 1, "Esc goes to the terminal, not to overlay.close");
             let term = this.overlays[0].layout.as_ref().unwrap().panes()[0].id.clone();
             assert!(this.terms.get(&term).is_some_and(|t| t.focus.is_focused(window)), "the terminal holds the keyboard");
@@ -14374,7 +14374,7 @@ mod tests {
     /// at once; a failed call puts the row back marked; a stop dims at once.
     #[gpui::test]
     fn session_lifecycle_is_optimistic(cx: &mut gpui::TestAppContext) {
-        use crate::session_risk::{Risk, RiskState};
+        use crate::session_risk::RiskState;
         use crate::sessions::tree::NodeId;
         use ktrlr_proto::{ErrorKind, RpcError};
         use serde_json::json;
@@ -19569,7 +19569,7 @@ export default class Probe extends View { render() { return div().child("probe")
         use serde_json::json;
         let adopt = |labels: serde_json::Value| {
             let calls = std::cell::RefCell::new(Vec::new());
-            let ready = super::ready_to_adopt(|method, params| {
+            let ready = super::ready_to_adopt(|method, _| {
                 calls.borrow_mut().push(method.to_owned());
                 Ok(match method {
                     "terminal.get" => json!({"state": "live", "keep": false, "labels": labels.clone()}),

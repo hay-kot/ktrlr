@@ -303,7 +303,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
         {
-            let mut store = SessionStore::open(&path).unwrap();
+            let store = SessionStore::open(&path).unwrap();
             store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE notifications DROP COLUMN deliver_to; ALTER TABLE notifications DROP COLUMN target_url; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
             store.conn.pragma_update(None, "user_version", crate::store::migration_index("ADD COLUMN deliver_to") as u32).unwrap();
         }
@@ -322,7 +322,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
         {
-            let mut store = SessionStore::open(&path).unwrap();
+            let store = SessionStore::open(&path).unwrap();
             store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; ALTER TABLE notifications DROP COLUMN target_url; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
             store.conn.pragma_update(None, "user_version", crate::store::migration_index("ADD COLUMN target_url") as u32).unwrap();
         }

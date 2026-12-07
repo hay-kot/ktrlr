@@ -2571,7 +2571,7 @@ mod tests {
 
         view.update_in(cx, |v, window, cx| v.read("plans/runs.md".into(), window, cx));
         cx.run_until_parked();
-        view.update(cx, |v, cx| assert_eq!((v.title().as_deref(), v.body()), (Some("Runs"), Some("# Runs\n"))));
+        view.update(cx, |v, _| assert_eq!((v.title().as_deref(), v.body()), (Some("Runs"), Some("# Runs\n"))));
 
         view.update(cx, |v, cx| v.toggle("plans", cx));
         view.update(cx, |v, _| assert_eq!(v.shown().2, ["plans"], "a folded folder hides what is in it"));

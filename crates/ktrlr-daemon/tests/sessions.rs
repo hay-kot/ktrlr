@@ -4149,7 +4149,7 @@ fn drive_show_errors_publish_nothing() {
     let mut foreign = conn_as(&h, Some("m-zzzzzzzzzzzzzzzz/s-1"), None);
     let mut agent = conn_as(&h, Some(&h.caller_token(&id)), None);
 
-    let mut fails = |conn: &mut Conn, params: Value, want: &str| {
+    let fails = |conn: &mut Conn, params: Value, want: &str| {
         let error = conn.call("drive.show", params.clone()).unwrap_err();
         assert_eq!(kind(&error), want, "{params}: {error}");
     };
