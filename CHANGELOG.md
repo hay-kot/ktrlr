@@ -6,6 +6,7 @@
 
 - Comment on a whole element of an HTML document in Drive: turn on the crosshair in the reader's top bar and click an image, a table or any element. Links don't open while it is on, and Esc turns it off. `c` now comments on a selection in an HTML page too.
 - New memory on the Memories page adds a memory where it applies: the shown project's scope, or any other Drive project's (a repository, a workspace, a machine's global scope, or your own, which can be private), on that project's machine.
+- The conversation view's composer completes as you type: `@` lists the session's files and folders (changed ones first), and `/` lists the agent's own commands and skills with their descriptions, for claude, codex and pi. (Experimental.)
 
 ## [0.1.150] - 2026-12-07
 
@@ -13,7 +14,6 @@
 
 - The Memories page gives a person the controls agents have: edit a memory in place, approve it as verified, retire or restore it, and delete it after a confirm.
 - A person can approve a memory as verified, in the Memories page or with `ktrl memory approve <id>` (`--remove` takes it back). Agents cannot approve. An approved memory shows Verified everywhere it is listed and `approved` in lists, search, recall and show, and recall ranks it above unapproved ones.
-- The conversation view's composer completes as you type: `@` lists the session's files and folders (changed ones first), and `/` lists the agent's own commands and skills with their descriptions, for claude, codex and pi. (Experimental.)
 
 ## [0.1.149] - 2026-12-07
 
