@@ -63,7 +63,7 @@ export default class Pane extends View {
         if (typeof command === "function") command(e);
         else run(command, args);
       })
-      .child(svg(`mods/pane/${icon}.svg`).size(14));
+      .child(svg(`icons/ui/${icon}.svg`).size(14));
   }
 
   render() {
@@ -99,11 +99,11 @@ export default class Pane extends View {
         .bg(tint(t.accent, "fill")).text_size(TEXT.caption).font_medium().text_color(t.accent).cursor_pointer()
         .hover(s => s.bg(tint(t.accent, "edge"))).tooltip("Show all panes")
         .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
-        .child(svg("mods/pane/unzoom.svg").size(12))
+        .child(svg("icons/ui/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       // The folder and branch are the session's: the session shows them, not each pane.
       .child(div().flex_1())
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t[status.working.token]).spin(shell().motion.spin)))
+      .when(st === "working", el => el.child(svg("icons/ui/spinner.svg").size(12).flex_none().text_color(t[status.working.token]).spin(shell().motion.spin)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(RADIUS.controlSm).bg(tint(t[status.blocked.token], "fill")).text_size(TEXT.caption).font_semibold().text_color(t[status.blocked.token]).child(status.blocked.label)))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(RADIUS.sm).bg(t[status.done.token])))
       .when(this.hovered, el => el

@@ -150,7 +150,7 @@ export default class Notifications extends View {
         ? svg(program.icon).size(16).flex_none().text_color(t.muted)
         : image(program.icon).size(16).flex_none();
     }
-    return svg(`mods/workspace-chrome/${GLYPH[n.kind] ?? "bell"}.svg`).size(16).flex_none().text_color(t.dim);
+    return svg(`icons/ui/${GLYPH[n.kind] ?? "bell"}.svg`).size(16).flex_none().text_color(t.dim);
   }
   entry(t, entry, now, programs) {
     const n = entry.latest;
@@ -171,7 +171,7 @@ export default class Notifications extends View {
       .tab_index(0).accessibility_label("Dismiss").tooltip("Dismiss")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.dismiss(entry, cx); })
-      .child(svg("mods/pane/close.svg").size(12));
+      .child(svg("icons/ui/close.svg").size(12));
     return h_flex().id(`notif-${id}`).w_full().px(10).py(6).gap(9).items_start().flex_none()
       .border_l(2).border_color(needs ? t.blocked : "#00000000")
       .cursor_pointer().hover(s => s.bg(t.row_step))
@@ -242,7 +242,7 @@ export default class Notifications extends View {
       // ui::search_field's look: a 28 px outlined box on canvas with the magnifier, as in Drive and Tasks.
       .child(div().px(12).pb(8).flex_none()
         .child(h_flex().h(28).px(9).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.canvas)
-          .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
+          .child(svg("icons/ui/search.svg").size(13).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(TEXT.body).text_color(t.foreground))))
       .child(div().h(1).bg(t.border).flex_none())
       .child(rows.length === 0 && this.rows !== null

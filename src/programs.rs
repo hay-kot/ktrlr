@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 const BUILT_IN: &str = include_str!("../defaults/programs.json");
 include!(concat!(env!("OUT_DIR"), "/default_icons.rs"));
+include!(concat!(env!("OUT_DIR"), "/ui_icons.rs"));
 
 #[derive(Deserialize, Default)]
 struct Table {
@@ -180,11 +181,17 @@ pub fn path() -> std::path::PathBuf {
     crate::mods::app_dir().join("programs.json")
 }
 
-/// Writes the shipped icons into the home folder.
+/// Writes the shipped icons into the home folder: program icons in `icons/`, the icons mods and
+/// frames share in `icons/ui/` (a mod's `svg("icons/ui/<name>.svg")`).
 pub fn install_icons() {
     let dir = crate::mods::app_dir().join("icons");
-    let _ = std::fs::create_dir_all(&dir);
-    for (name, bytes) in DEFAULT_ICONS {
+    install_into(&dir, DEFAULT_ICONS);
+    install_into(&dir.join("ui"), UI_ICONS);
+}
+
+fn install_into(dir: &std::path::Path, icons: &[(&str, &[u8])]) {
+    let _ = std::fs::create_dir_all(dir);
+    for (name, bytes) in icons {
         let file = dir.join(name);
         if std::fs::read(&file).ok().as_deref() != Some(*bytes) {
             let _ = crate::persist::write_atomic(&file, bytes);

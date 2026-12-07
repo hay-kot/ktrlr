@@ -53,7 +53,7 @@ export default class SessionTabs extends View {
     const close = (id, shown, label, command, args) => div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded(RADIUS.sm)
       .text_color(t.dim).opacity(shown ? 1 : 0).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(label)
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run(command, args); })
-      .child(svg("mods/pane/close.svg").size(10));
+      .child(svg("icons/ui/close.svg").size(10));
     const item = c => {
       const lead = all.find(p => p.tab === c.id && p.program?.agent) ?? all.find(p => p.tab === c.id);
       const program = lead?.program;
@@ -82,7 +82,7 @@ export default class SessionTabs extends View {
         .when(!c.view && Boolean(program?.icon), el => el.child(div().flex_none().opacity(shown ? 1 : 0.7)
           .child(program.tint ? svg(program.icon).size(13).text_color(ink) : image(program.icon).size(13))))
         .child(div().min_w(0).max_w(180).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : name))
-        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(shell().motion.spin)))
+        .when(c.status === "working", el => el.child(svg("icons/ui/spinner.svg").size(11).flex_none().text_color(t[STATUS.working.token]).spin(shell().motion.spin)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS[c.status].token])))
         .when(c.unseen && !c.status, el => el.child(div().size(6).rounded(3).flex_none().bg(t[STATUS.done.token])))
         .child(close(`stab-close-${c.id}`, shown || this.hovered === c.id, "Close tab", "tab.close", { id: c.id }));
@@ -98,6 +98,6 @@ export default class SessionTabs extends View {
         .on_mouse_down("left", stop)
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space, 420); })
         .on_click(() => newTab(space, 420))
-        .child(svg("mods/workspace-chrome/plus.svg").size(14)));
+        .child(svg("icons/ui/plus.svg").size(14)));
   }
 }

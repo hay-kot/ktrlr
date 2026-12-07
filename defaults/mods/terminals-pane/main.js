@@ -49,7 +49,7 @@ export default class TerminalsPane extends View {
         if (typeof command === "function") command(e);
         else run(command, args);
       })
-      .child(svg(`mods/pane/${icon}.svg`).size(15));
+      .child(svg(`icons/ui/${icon}.svg`).size(15));
   }
 
   render() {

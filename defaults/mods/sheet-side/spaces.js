@@ -419,7 +419,7 @@ export class SpaceList {
       const rebuilt = this.rebuilt(machine) || !!repair;
       const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
-      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(ROW_ICON).flex_none();
+      const icon = svg(`icons/ui/${m ? "server" : "monitor"}.svg`).size(ROW_ICON).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
       const head = h_flex().id(`machine-${m ?? "local"}`).h(collapsed ? 26 : GROUP_HEIGHT).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(ROW_RIGHT)).gap(7).items_center().text_size(TEXT.caption).text_color(t.dim)
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(RADIUS.md).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
@@ -446,15 +446,15 @@ export class SpaceList {
               .child(repair?.busy ? "Connecting…" : "Connect"))))
           .when(connected, el => el.child(h_flex().id(`machine-add-${m ?? "local"}`).size(ROW_BUTTON).flex_none().items_center().justify_center().rounded(RADIUS.controlSm).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip(`New terminal on ${m ?? "this computer"}`)
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child(svg("mods/workspace-chrome/plus.svg").size(ROW_ICON))))
+            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child(svg("icons/ui/plus.svg").size(ROW_ICON))))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
-          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON).flex_none()));
+          .child(svg(`icons/ui/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON).flex_none()));
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(ROW_RIGHT)).gap(7).items_center()
         .text_size(TEXT.body).text_color(t.dim).hover(s => s.bg(collapsed ? t.hover : t.row_step).text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(RADIUS.md).justify_center().tooltip(`New terminal on ${m ?? "this computer"}`)
-          .child(svg("mods/workspace-chrome/plus.svg").size(ROW_ICON)))
-        .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(ROW_ICON)).child("New terminal there"));
+          .child(svg("icons/ui/plus.svg").size(ROW_ICON)))
+        .when(!collapsed, el => el.child(svg("icons/ui/plus.svg").size(ROW_ICON)).child("New terminal there"));
       if (!collapsed && rebuilt) { before += 1; return [head]; }
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [v_flex().pl(ROW_INSET).pr(ROW_RIGHT).pb(6).gap(3).flex_none()
@@ -552,7 +552,7 @@ export class SpaceList {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.child(svg("mods/workspace-chrome/branch.svg").size(ROW_ICON).flex_none().text_color(t.dim)))
+          .when(Boolean(tree), el => el.child(svg("icons/ui/branch.svg").size(ROW_ICON).flex_none().text_color(t.dim)))
           .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(TEXT.field).child(emoji) : div().size(9).rounded(3).bg(fill))))

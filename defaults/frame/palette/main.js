@@ -30,16 +30,16 @@ const GROUPS = ["Recent", "Tab", "Pane", "Session", "Layout", "Terminal", "Agent
 
 // Each row's icon tile: the command's own, else its group's.
 const GROUP_ICON = {
-  Tab: "mods/workspace-chrome/square.svg", Page: "mods/page-bar/page.svg", Pane: "mods/pane/split-right.svg",
-  Space: "mods/workspace-chrome/git-branch.svg", Session: "mods/workspace-chrome/git-branch.svg",
-  Layout: "mods/workspace-chrome/layers.svg", Terminal: "mods/workspace-chrome/terminal.svg",
-  Agent: "mods/page-bar/chats.svg", Window: "mods/workspace-chrome/monitor.svg", App: "mods/page-bar/settings.svg",
-  Launcher: "mods/workspace-chrome/play.svg",
+  Tab: "icons/ui/square.svg", Page: "mods/page-bar/page.svg", Pane: "icons/ui/split-right.svg",
+  Space: "icons/ui/git-branch.svg", Session: "icons/ui/git-branch.svg",
+  Layout: "icons/ui/layers.svg", Terminal: "icons/ui/terminal.svg",
+  Agent: "mods/page-bar/chats.svg", Window: "icons/ui/monitor.svg", App: "mods/page-bar/settings.svg",
+  Launcher: "icons/ui/play.svg",
 };
 const COMMAND_ICON = {
-  "session.new": "mods/workspace-chrome/plus.svg", "terminal.open": "mods/workspace-chrome/terminal.svg",
-  "pane.split:down": "mods/pane/split-down.svg", "pane.zoom": "mods/pane/zoom.svg", "pane.close": "mods/workspace-chrome/x.svg",
-  "tab.close": "mods/workspace-chrome/x.svg", "app.help": "frame/settings/keyboard.svg", "app.theme": "frame/settings/palette.svg",
+  "session.new": "icons/ui/plus.svg", "terminal.open": "icons/ui/terminal.svg",
+  "pane.split:down": "icons/ui/split-down.svg", "pane.zoom": "icons/ui/zoom.svg", "pane.close": "icons/ui/x.svg",
+  "tab.close": "icons/ui/x.svg", "app.help": "frame/settings/keyboard.svg", "app.theme": "frame/settings/palette.svg",
   "app.settings": "mods/page-bar/settings.svg", "session.tasks": "mods/page-bar/tasks.svg",
 };
 const iconOf = (e) => e.icon ?? COMMAND_ICON[`${e.name}:${e.args.direction}`] ?? COMMAND_ICON[e.name] ?? GROUP_ICON[e.group] ?? "frame/palette/command.svg";
@@ -294,10 +294,10 @@ function newWork() {
   const remote = machines().filter((m) => m.name && m.layout === "ready").map((m) => m.name);
   const entry = (args, title, icon, name = "tab.new") => ({ name, args, title, icon, group: "New", words: "new create add", id: `${name}:${JSON.stringify(args)}` });
   return [
-    entry({}, "New session…", "mods/workspace-chrome/plus.svg", "session.new"),
-    entry({ space: here?.id }, "New terminal", "mods/workspace-chrome/terminal.svg"),
+    entry({}, "New session…", "icons/ui/plus.svg", "session.new"),
+    entry({ space: here?.id }, "New terminal", "icons/ui/terminal.svg"),
     ...(here ? viewKinds(here.id) : []).map((v) => entry({ space: here.id, view: v.kind }, `New ${v.title} tab`, `mods/page-bar/${v.icon}.svg`)),
-    ...remote.map((m) => entry({ machine: m }, `New terminal on ${m}`, "mods/workspace-chrome/server.svg", "space.new")),
+    ...remote.map((m) => entry({ machine: m }, `New terminal on ${m}`, "icons/ui/server.svg", "space.new")),
     ...(featureEnabled("chats") ? chatWorkspaces() : []).map((w) => entry({ workspace: w.id }, w.machine === "local" ? `New chat in ${w.name}` : `New chat in ${w.name} on ${w.machine}`, "mods/page-bar/chats.svg", "chat.new")),
   ].map((e) => ({ ...e, goto: true }));
 }
@@ -542,12 +542,12 @@ export default class Palette extends View {
     const program = e.place?.lead?.program;
     const glyph = e.place?.tab.view ? svg(`mods/page-bar/${e.place.tab.view.icon}.svg`).size(14).text_color(ink)
       : e.place && program?.icon ? (program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))
-      : svg(e.place ? "mods/workspace-chrome/terminal.svg" : iconOf(e)).size(14).text_color(ink);
+      : svg(e.place ? "icons/ui/terminal.svg" : iconOf(e)).size(14).text_color(ink);
     return h_flex().size(26).flex_none().rounded(RADIUS.md).bg(t.raised).items_center().justify_center().child(glyph);
   }
 
   status(t, st) {
-    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
+    if (st === "working") return svg("icons/ui/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
     if (st === "blocked" || st === "done") return div().size(7).flex_none().rounded(RADIUS.sm).bg(t[st]);
     return null;
   }
@@ -671,7 +671,7 @@ export default class Palette extends View {
           .items_center()
           .border_b_1()
           .border_color(t.border)
-          .child(svg("mods/workspace-chrome/search.svg").size(17).text_color(t.dim))
+          .child(svg("icons/ui/search.svg").size(17).text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(TEXT.title).text_color(t.foreground))
           .child(div().id("palette-esc").flex_none().px(6).py(1).rounded(RADIUS.controlSm).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.dim)
             .cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => this.close()).child("esc")),

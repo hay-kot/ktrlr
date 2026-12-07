@@ -114,7 +114,7 @@ export default class NewMenu extends View {
     const session = !split && props().session ? props().space : null;
     const terminal = session ? () => run("session.open", { id: session, terminal: "shell" }) : () => open({});
     const starters = [
-      ...(session ? [{ id: "session-agent", icon: svg("mods/workspace-chrome/play.svg").size(14).text_color(t.foreground), name: "Session agent",
+      ...(session ? [{ id: "session-agent", icon: svg("icons/ui/play.svg").size(14).text_color(t.foreground), name: "Session agent",
         pick: () => run("session.open", { id: session, terminal: "agent" }) }] : []),
       ...(plain ? [] : this.agents.filter(a => a.installed).map(a => ({ id: a.key, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name,
         pick: () => open({ argv: a.run }) }))),

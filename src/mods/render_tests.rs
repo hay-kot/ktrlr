@@ -730,8 +730,8 @@ fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &
     for row in rows {
         assert!(!row.contains(" .bg["), "a row is filled on open, so it reads as chosen: {row}");
     }
-    assert!(tree.contains("text \"Inbox\"") && tree.contains("workspace-chrome/inbox.svg"), "Inbox has its icon: {tree}");
-    assert!(!tree.contains("\"mods/workspace-chrome/square.svg\""), "no section falls back to the square: {tree}");
+    assert!(tree.contains("text \"Inbox\"") && tree.contains("icons/ui/inbox.svg"), "Inbox has its icon: {tree}");
+    assert!(!tree.contains("\"icons/ui/square.svg\""), "no section falls back to the square: {tree}");
 }
 
 /// hc-igoad824: the sidebar's machine picker reads and writes the shown Code tab's machine: term.
@@ -1376,7 +1376,7 @@ fn ktrlr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext)
         values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
         let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, None).unwrap();
         assert!(tree.lines().next().unwrap().contains(&format!(".pl[Number({inset}.0)]")), "{tree}");
-        assert!(!tree.contains("mods/tabs/win-"), "{tree}");
+        assert!(!tree.contains("icons/ui/win-"), "{tree}");
     }
 }
 
@@ -1394,8 +1394,8 @@ fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
                     assert!(tree.contains(icon), "missing {icon}: {tree}");
                 }
             } else {
-                assert!(!tree.contains("mods/tabs/win-"), "{tree}");
-                assert!(tree.contains("mods/pane/close.svg"), "{tree}");
+                assert!(!tree.contains("icons/ui/win-"), "{tree}");
+                assert!(tree.contains("icons/ui/close.svg"), "{tree}");
             }
         }
     }

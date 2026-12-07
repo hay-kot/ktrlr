@@ -115,7 +115,7 @@ function items(p) {
 
 function menuIcon(command, args) {
   const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "view.apply" ? "search" : command === "view.save" ? (args?.new ? "plus" : "square-pen") : command === "view.revert" ? "rotate-ccw" : "terminal";
-  return `mods/workspace-chrome/${name}.svg`;
+  return `icons/ui/${name}.svg`;
 }
 
 function formatShortcut(keys, mac) {
@@ -229,7 +229,7 @@ export default class Menu extends View {
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(it[0]))
-            .when(it[3] === true, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(13).flex_none().text_color(t.accent)))
+            .when(it[3] === true, (el) => el.child(svg("icons/ui/check.svg").size(13).flex_none().text_color(t.accent)))
             .child(div().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );

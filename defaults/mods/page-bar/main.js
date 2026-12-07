@@ -163,7 +163,7 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "notifications", kind: "popup", width: 360, height: 0.7 }))
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));
     // Linux and Windows: the system draws no window buttons, so the bar does.
-    const caption = (id, name, label, command) => button(id, `mods/tabs/win-${name}.svg`, label, () => run(command));
+    const caption = (id, name, label, command) => button(id, `icons/ui/win-${name}.svg`, label, () => run(command));
     return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
       .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))

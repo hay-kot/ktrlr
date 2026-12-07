@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_literal_icon_size_is_found() {
         assert_eq!(literal_icon_sizes(r#".child(icon(Icon::Plus, 13.0, c("dim")))"#).len(), 1);
-        assert_eq!(literal_icon_sizes(r#".child(svg("mods/pane/close.svg").size(10))"#).len(), 1);
+        assert_eq!(literal_icon_sizes(r#".child(svg("icons/ui/close.svg").size(10))"#).len(), 1);
         assert_eq!(literal_icon_sizes(r#".child(icon("chevron-down", 12))"#).len(), 1);
         assert_eq!(literal_icon_sizes(r#".child(icons::image(icon, z(14.0)))"#).len(), 1);
         assert!(literal_icon_sizes(r#".child(icon(Icon::Plus, ROW_ICON, c("dim")))"#).is_empty());

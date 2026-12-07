@@ -804,7 +804,7 @@ export default class Settings extends View {
     const state = this.setup[machine];
     const loading = !state || state.loading;
     // The spinner's slot is always there, so the heading never moves.
-    heading.child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))));
+    heading.child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))));
     const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.danger, skip: t.dim };
     const rows = state?.checks
       ? state.checks.map((c) => {
@@ -1000,7 +1000,7 @@ export default class Settings extends View {
           }))));
     }
     if (progress) row.child(h_flex().gap(8).items_center()
-      .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))
+      .child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))
       .child(div().text_size(TEXT.body).text_color(t.dim).child(busy === "update" ? `Updating: ${progress}` : `${progress}...`)));
     if (edit && !busy) {
       const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
@@ -1049,7 +1049,7 @@ export default class Settings extends View {
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .child(div().text_size(TEXT.field).text_color(t.foreground).child(label))
-      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
+      .child(svg("icons/ui/chevron-down.svg").size(12).text_color(t.muted));
     trigger.on_click((_e, cx) => {
       this.picking = open ? null : "wsl";
       if (open) this.handle.focus();
@@ -1089,7 +1089,7 @@ export default class Settings extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
             .child(div().text_size(TEXT.field).text_color(on ? t.foreground : t.muted).child(label))
-            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
+            .when(on, (el) => el.child(svg("icons/ui/check.svg").size(12).text_color(t.accent)));
         }),
       );
   }
@@ -1143,7 +1143,7 @@ export default class Settings extends View {
     ];
     const daemonState = updates().daemon?.state;
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
-      .when(Boolean(daemonState) && daemonState !== "connected", (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(TEXT.body).text_color(t.muted).child("Waiting for the ktrl daemon..."))))
+      .when(Boolean(daemonState) && daemonState !== "connected", (el) => el.child(h_flex().gap(8).items_center().child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(TEXT.body).text_color(t.muted).child("Waiting for the ktrl daemon..."))))
       .when(machines.length === 0 && (!daemonState || daemonState === "connected"), (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).child("No other machines yet.")))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(TEXT.body).text_color(t.ansi2).child(this.machineNotice)))
       .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
@@ -1175,7 +1175,7 @@ export default class Settings extends View {
         const on = selected.includes(value);
         return h_flex().id(`${id}-${value}`).gap(7).items_center().cursor_pointer().on_click((_e, cx) => toggle(value, !on, cx))
           .child(div().w(16).h(16).rounded(RADIUS.sm).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
-            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.accent_foreground))))
+            .when(on, (el) => el.child(svg("icons/ui/check.svg").size(11).text_color(t.accent_foreground))))
           .child(div().text_size(TEXT.field).text_color(t.foreground).child(label));
       }),
     );

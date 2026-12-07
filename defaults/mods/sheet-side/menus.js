@@ -67,7 +67,7 @@ const NOTIFY_MODES = [
 const swatches = () => [[null, "No color"], ...PALETTE];
 
 export function icon(name, size) {
-  return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
+  return svg(`icons/ui/${name}.svg`).size(size).flex_none();
 }
 
 // What ends a space: a daemon session stops, recycles or is deleted; a plain space closes.

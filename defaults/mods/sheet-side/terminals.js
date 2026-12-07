@@ -113,14 +113,14 @@ export class TerminalRows {
       .tooltip("Close terminal")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.close", { pane: p.pane }); })
-      .child(svg("mods/pane/close.svg").size(ROW_ICON));
+      .child(svg("icons/ui/close.svg").size(ROW_ICON));
   }
 
   rows(t, rail) {
     const items = plainTerminals();
     const drop = this.target(items);
     return items.map(p => {
-      const pic = appIcon(p.program, ROW_ICON, t) ?? svg("mods/workspace-chrome/terminal.svg").size(ROW_ICON).flex_none().text_color(t.dim);
+      const pic = appIcon(p.program, ROW_ICON, t) ?? svg("icons/ui/terminal.svg").size(ROW_ICON).flex_none().text_color(t.dim);
       const editing = !rail && this.rename.editing(p.pane);
       const held = this.drag?.pane === p.pane;
       const row = h_flex().id(`plain-${p.pane}`).h(ROW).flex_none().items_center().relative()

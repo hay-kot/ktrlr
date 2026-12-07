@@ -14,7 +14,7 @@ import { daemonMachines, daemonCall, hc, exec, run, home, readTextFile, theme, p
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 
-const I = (name) => `mods/workspace-chrome/${name}.svg`;
+const I = (name) => `icons/ui/${name}.svg`;
 // What a failed add leaves a person to answer in a terminal: core's own words
 // (`reason` from the daemon), or the text when only a run's error is left.
 const ASK_REASONS = ["hc_missing", "incompatible", "login_needed", "auth_failed", "host_key"];

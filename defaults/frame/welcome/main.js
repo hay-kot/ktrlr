@@ -9,7 +9,7 @@ const TEXT = shell().text;
 const RADIUS = shell().radius;
 
 const I = (name) => `frame/welcome/${name}.svg`;
-const W = (name) => `mods/workspace-chrome/${name}.svg`;
+const W = (name) => `icons/ui/${name}.svg`;
 const PAGES = 6;
 const PAGE_HIVE = 5;
 // The last step that saves through the daemon.
@@ -1025,7 +1025,7 @@ export default class Welcome extends View {
           .when(waiting, (el) =>
             el.child(
               h_flex().h(40).gap(8).items_center()
-                .when(daemon?.state !== "failed", (row) => row.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
+                .when(daemon?.state !== "failed", (row) => row.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900)))
                 .child(div().text_size(TEXT.field).text_color(t.muted).child(daemon?.state === "failed" ? `The ktrl daemon did not start${daemon.error ? `: ${daemon.error}` : "."}` : "Waiting for the ktrl daemon...")),
             ),
           )
@@ -1083,7 +1083,7 @@ export default class Welcome extends View {
           .text_color(t.muted)
           .child(machine === "local" ? "This computer" : machine)
           // The spinner's slot is always there, so the heading never moves.
-          .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))),
+          .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900)))),
       )
       // Two columns, so a dozen checks and the start hints fit without a scroll.
       .child(h_flex().flex_wrap().children(rows.map((c) => this.checkRow(t, machine, c, loading))))

@@ -78,7 +78,7 @@ export function mark(t, status, compact = false) {
   if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(RADIUS.controlSm)
     .bg(tint(s.token, "fill")).text_color(t[s.token]).text_size(TEXT.caption).font_semibold().child(compact ? "!" : s.label);
   const slot = h_flex().w(ROW_ICON).flex_none().items_center().justify_center();
-  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(shell().motion.spin));
+  if (status === "working") return slot.child(svg("icons/ui/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(shell().motion.spin));
   const dot = div().size(7).rounded_full();
   if (status === "idle") return slot.child(dot.border(1.5).border_color(t[s.token]));
   return status === "done" ? slot.child(dot.bg(t[s.token])) : slot;
@@ -173,7 +173,7 @@ export class AgentList {
         .when(!forced, btn => btn.h(18).px(3).rounded(RADIUS.sm).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
-        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON))
+        .child(svg(`icons/ui/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON))
         .when(folded, btn => btn.child(String(members.length)))))
       // The duration gives its place to the pin on hover; both stay laid out, so the label never
       // re-truncates (Rust's ui::hidden_on_hover, done with the row's hover state here).
@@ -188,7 +188,7 @@ export class AgentList {
               cx.stop_propagation();
               this.togglePin(a);
             }))
-          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(ROW_ICON))))
+          .child(svg(`icons/ui/${a.pinned ? "pin-off" : "pin"}.svg`).size(ROW_ICON))))
       .child(mark(t, a.status, byPriority));
   }
 
@@ -273,7 +273,7 @@ export class AgentList {
         })
         .child(div().flex_1())
         .when(!open && !byPriority && top && top !== "idle", el => el.child(mark(t, top, true)))
-        .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(CHEVRON).text_color(t.dim)));
+        .when(!open || idle, el => el.child(svg(`icons/ui/chevron-${open ? "down" : "right"}.svg`).size(CHEVRON).text_color(t.dim)));
       const choices = helperChoices();
       return [header, ...(open ? members.flatMap(({ agent: a }) => {
         const kids = helpers.get(a.address);
