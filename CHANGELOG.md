@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.130] - 2026-12-07
+
 ### Features
 
 - The experimental conversation view opens in the same pane: right-click the pane that shows a session's agent and choose Conversation View, and Terminal View switches back. The separate Conversation tab and its Open in terminal button are gone.
