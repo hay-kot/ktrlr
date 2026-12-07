@@ -31,12 +31,12 @@ Remote connections use SSH through the core.
 
 Installed releases check the Ktrlr release service, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
 The app switches to the downloaded version on quit. Source builds do not update themselves.
-Core updates are handled separately by the core's updater.
+The core follows the app: each release pins one herdr-core, and the first start after an app update brings the core to that pin.
 
 A checksum from the same service detects a damaged download; it is not an independent signature on the manifest.
 The app does not verify a separate cryptographic signature on update manifests.
 
-The release pipeline supports Apple Developer ID signing on macOS and Azure artifact signing on Windows when their credentials are configured.
+The release pipeline supports Apple Developer ID signing on macOS when its credentials are configured.
 Without them, packages can be unsigned or ad hoc signed.
 On macOS the installer and updater verify certificate-signed bundles and preserve their signatures.
 Apple notarization is tested separately; it is not required for publishing a release.
