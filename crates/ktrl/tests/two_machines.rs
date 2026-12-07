@@ -5025,6 +5025,29 @@ fn two_machines_conversation_answer() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_conversation_image() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUg==";
+    let c = Conversations::new();
+    let with_image = STUB_CLAUDE.replace(
+        r#""content":"written""#,
+        &format!(r#""content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{PNG}"}}}}]"#),
+    );
+    c.f.machines.remote.write_executable("agent/claude", &with_image);
+    c.ask();
+    c.ktrl("answer", &[&Fixture::qualified(), "r1", "--allow"]);
+    let done = c.until(|v| v["status"] == "idle");
+    let image = done["items"].as_array().unwrap().iter().flat_map(|i| i["images"].as_array().cloned().unwrap_or_default()).next().unwrap_or_else(|| panic!("no image item: {done}"));
+    let id = image["id"].as_str().unwrap();
+
+    let shown = c.ktrl("image", &[&Fixture::qualified(), id]);
+    assert_eq!((shown["machine"].as_str(), shown["media_type"].as_str(), shown["data"].as_str()), (Some(REMOTE), Some("image/png"), Some(PNG)), "the box answers its own image: {shown}");
+
+    let here = c.f.machines.local.run(&["conversation", "image", &format!("local/{SAME_ID}"), id]);
+    assert!(!here.status.success(), "the local session with the same id has no such image: {}", stderr(&here));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_conversation_interrupt() {
     let c = Conversations::new();
     c.ask();
