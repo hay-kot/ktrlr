@@ -1310,7 +1310,7 @@ The main ones:
 - Tasks (the tasks feature): `tasks.open {id?, view?, query?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (epics with their tasks under them) and a board (a column per status); its search box takes `repo:owner/name` (`repo:a/b,c/d` for any of several), `status:open,in_progress`, `machine:box,local` (`local` is this computer), `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, `session:<id>` (tasks assigned to that session, `box/<id>` for another machine's), `is:archived` (archived tasks are left out of the list, the board and the counts unless the query asks for them; the Filter menu's Archived field adds it), a leading `-` to negate, and plain words for the title or id. The Filter button (or `F` in the view) opens a two-level menu that edits the same text: pick a field, tick values, and the query text changes with it (the text is the only place filters show; the X in the box clears it). The box colors known keys and underlines unknown ones, and completes keys and values as you type (Tab or Enter takes one, Esc closes the list). `tasks.open` with a query leaves the caret after it. `tasks.filter {field?, open?}` opens that menu (at `status`, `type`, `assignee`, `blocked`, `repo`, `machine` or `tag` when given; `open: false` closes it). With more than one machine known (a linked machine, or a task from another), the Filter menu gets a Machine field and each row, card and the detail header names the task's machine ("This computer" for local); with one machine none of that shows. Tasks of another machine have ids like `box/t-1a2b`, and a task of an offline machine shows dimmed from the hub's copy, with its status, done, assign, comment and create-child controls faded and the reason as the tooltip. The new-task field gets a machine select beside it (default this computer; a machine that is not connected is listed but cannot be picked); a task selected makes the new one its child and the select shows the parent's machine, which it cannot change. `N` in the view puts the keyboard in the new-task field. The field reads `repo:owner/name` and `tag:a,b` anywhere in the text (`Fix login repo:acme/app tag:ui`); without a typed repo the task takes its parent's repo, else the one repo the search narrows to (`repo:acme/app`), else none. The Assign menu lists only sessions on the task's machine. A task with a session shows a chip with the session's name and what its agent does (working, needs you, done, idle, or the session's state when it is not active), live from the daemon; a click shows the session (`space.select`). A session the app cannot see (its machine offline, a deleted session) shows its id, outlined. `tasks.delete {id, confirmed?}` deletes a task with its comments and blocker links; a person confirms first unless `confirmed` is true, and a task with tasks under it is refused. `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (herdr-core to the version this Ktrlr pins, terminals kept;
-  never one a package manager owns), `app.welcome` (while it shows, `frame-welcome.next` and `frame-welcome.back` act as its Next and Back, and `frame-welcome.import` as Import selected on its Hive step; its last step runs the same checks as Settings > Setup and starts a New session when this computer has repos), `app.whats_new`, `app.reset`,
+  never one a package manager owns), `app.welcome` (while it shows, `frame-welcome.next` and `frame-welcome.back` act as its Next and Back; its last step runs the same checks as Settings > Setup and starts a New session when this computer has repos), `app.whats_new`, `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`, `app.copy {text}` (put text on the clipboard),
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
@@ -2589,7 +2589,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - Per-repo setup rules (`rules` and `agents` in `daemon.json`, see below) give
   a session of a matching repo its agent, branch, copied files and terminals
   with no flags. `ktrl rules resolve --remote acme/app [--machine box]` shows
-  what applies and which rules matched. `ktrl hive import` brings a Hive setup in (see below).
+  what applies and which rules matched.
 - `ktrl agent detect claude codex pi [--machine box]` says which agent
   programs that machine's login shell finds, with each one's permission levels
   and flags the profile that machine's `daemon.json` already has for it, and what
@@ -2620,29 +2620,6 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl doctor [--machine box] [--json]` runs it on this machine and every
   machine in `ktrl machine list` and prints one line per check; a machine whose
   link is down counts as a fail. It exits 1 when any check fails.
-- `ktrl hive inventory [--machine box] [--file <config.yaml>]` reads that
-  machine's Hive config (`~/.config/hive/config.yaml`) and lists what an import
-  could bring: repo folders (with how many are new), agent profiles, rules, the
-  Drive root, Hive's agent workspaces and the terminal look, each with a count and
-  a preview, plus the Hive keys that never import and what the translation
-  dropped. `look` holds the look in the app's `settings.json` names
-  (`appearance` light or dark, `font`, `terminal_line_height`), for the welcome
-  to write on this computer. No Hive config answers `found: false` with every
-  group unavailable. It changes nothing. The welcome's Hive step shows the same
-  groups for a machine and imports the ticked ones.
-- `ktrl hive import --groups repo_folders,agents,rules,drive_root,agent_workspaces
-  [--machine box] [--file <config.yaml>] [--dry-run]` merges the groups you name
-  (the keys `ktrl hive inventory` lists; `look` is not one, the app imports it)
-  into that machine's `daemon.json` in one write, and answers per group what it
-  `added`, `kept` and `skipped`. It never changes what the machine has: repo
-  folders are appended, an agent profile or a rule pattern that exists stays as
-  it is (`agents.default` and `drive.root` are set only when empty), and a Hive
-  agent workspace folder is copied into ktrlr's agent workspaces folder only
-  when no folder of that name is there. A second identical import adds
-  nothing. Before it changes `daemon.json` it copies the file to
-  `daemon.json.bak-hive-<date>-<time>` beside it and answers the path as
-  `backup`. `--dry-run` reports the same and writes nothing. The edit applies
-  live, with no restart.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
@@ -3069,8 +3046,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   nothing) or `replaced`. A link that points elsewhere is a `conflict` until
   `--force` replaces it; a folder or file in its place is a `conflict` even
   with `--force` and is never touched. Use it as a rule's setup command
-  (`"setup": ["ktrl drive init"]`) to give every session a `.hive` link; `ktrl
-  hive import` turns Hive's `hive drive init` into it. On Windows the link is
+  (`"setup": ["ktrl drive init"]`) to give every session a `.hive` link. On Windows the link is
   a folder symlink, which needs Developer Mode on.
   `ktrl drive comments <id> [path]` reads the comments a person wrote on
   Markdown documents, kept as reviews on the document's machine: with a path,

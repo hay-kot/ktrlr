@@ -2217,7 +2217,7 @@ fn the_welcome_says_why_next_waits_for_the_daemon(cx: &mut TestAppContext) {
     };
     let welcome = |cx: &mut TestAppContext, update: Value, page: u32| describe(cx, &staged, "frame/welcome", true, props(), update, Some(&format!("this.page = {page};"))).unwrap();
 
-    for page in 1..=6 {
+    for page in 1..=5 {
         let tree = welcome(cx, updates("current", "current"), page);
         assert!(!tree.contains("w-next-why"), "connected: Next says nothing on page {page}: {tree}");
     }
@@ -2236,7 +2236,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let start = Instant::now();
     let staged = Staged::new();
-    for page in 1..=6 {
+    for page in 1..=5 {
         let tree = describe(
             cx,
             &staged,
@@ -2247,7 +2247,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             Some(&format!("this.page = {page};")),
         )
         .unwrap();
-        let expected = ["Which agents do you use?", "Let your agents drive Ktrlr", "Where are your repos?", "What do you want to see?", "Bring your Hive setup", "Ready"][page - 1];
+        let expected = ["Which agents do you use?", "Let your agents drive Ktrlr", "Where are your repos?", "What do you want to see?", "Ready"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for query in ["settings", "zzqxjv"] {

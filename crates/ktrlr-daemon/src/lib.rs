@@ -25,7 +25,6 @@ mod inbox;
 mod inbox_migrate;
 mod item_tags;
 mod kv;
-pub mod hive_import;
 mod logging;
 mod machines;
 mod op_ids;
@@ -48,8 +47,6 @@ mod scheduler;
 mod session_runs;
 mod session_setup;
 mod session_token;
-mod hive_inventory;
-mod hive_merge;
 mod setup_check;
 mod skills;
 mod server;
@@ -110,7 +107,6 @@ pub fn all_handlers(router: &mut Router) {
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
     setup_check::setup_handlers(router);
-    hive_inventory::hive_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.

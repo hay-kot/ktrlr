@@ -11,15 +11,12 @@ const RADIUS = shell().radius;
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `icons/ui/${name}.svg`;
-const PAGES = 6;
-const PAGE_HIVE = 5;
+const PAGES = 5;
 // The last step that saves through the daemon.
 const PAGE_REPOS = 3;
 const LEVEL_LABELS = { ask: "Ask", auto: "Auto-edit", full: "Full access" };
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
 const DISCORD = "https://discord.gg/MbjyQj9fGa";
-// What step 5 ticks first: the groups that make a working setup. Drive, agent workspaces and look are opt-in.
-const HIVE_DEFAULT_GROUPS = ["repo_folders", "agents", "rules"];
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],
@@ -39,9 +36,6 @@ export default class Welcome extends View {
     this.agentMachine = "local";
     this.agentState = {};
     this.catalog = null;
-    this.hiveFound = null;
-    this.hiveMachine = "local";
-    this.hiveState = {};
     this.repoMachine = "local";
     this.repoState = {};
     this.repoTyped = "";
@@ -101,18 +95,15 @@ export default class Welcome extends View {
       this.loadUser("local", cx);
       this.loadAgents("local", cx);
       this.loadRepos("local", cx);
-      this.loadHive("local", cx);
     };
     startWhenConnected(cx);
     cx.timer.every(500, startWhenConnected);
-    // `ktrlr do frame-welcome.next` / `.back` act as Enter and Left, and `.import` as step 5's
-    // Import selected, so an agent can walk the steps.
+    // `ktrlr do frame-welcome.next` / `.back` act as Enter and Left, so an agent can walk the steps.
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
         if (command === "next") this.page === PAGES ? this.start() : this.next(cx);
         else if (command === "back") this.go(this.page - 1, cx);
-        else if (command === "import" && this.page === PAGE_HIVE) this.importIfReady(cx);
       }
     });
   }
@@ -374,115 +365,13 @@ export default class Welcome extends View {
     return ok;
   }
 
-  // Hive (step 5) ------------------------------------------------------
-
-  loadHive(machine, cx) {
-    const state = (this.hiveState[machine] ??= { inv: null, picked: null, loading: true, token: 0, error: null, importing: false, result: null });
-    const token = ++state.token;
-    state.loading = true;
-    state.error = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const answer = await daemonCall("hive.inventory", { machine });
-      if (state.token !== token) return;
-      state.loading = false;
-      if (answer.ok) {
-        state.inv = answer.result;
-        state.picked ??= new Set(answer.result.groups.filter((g) => g.available && HIVE_DEFAULT_GROUPS.includes(g.key)).map((g) => g.key));
-      } else {
-        state.error = answer.error?.message || "Hive's config could not be read.";
-      }
-      if (machine === "local") this.hiveFound = Boolean(answer.ok && answer.result.found);
-      cx.notify();
-    });
-  }
-
-  hiveMachineShown() {
-    return this.connectedMachines().includes(this.hiveMachine) ? this.hiveMachine : "local";
-  }
-
-  hiveImportable(machine) {
-    const state = this.hiveState[machine];
-    return Boolean(state?.inv?.found) && !state.loading && !state.importing && [...state.picked].some((k) => k !== "look" || machine === "local");
-  }
-
-  importIfReady(cx) {
-    const machine = this.hiveMachineShown();
-    if (this.daemonConnected() && this.hiveImportable(machine)) this.importHive(machine, cx);
-  }
-
-  pickHiveMachine(machine, cx) {
-    this.hiveMachine = machine;
-    if (!this.hiveState[machine]) this.loadHive(machine, cx);
-    cx.notify();
-  }
-
-  // Imports the picked groups into the machine's daemon, and the look into this app's
-  // settings; then steps 1 and 3 ask again, so they show what came in.
-  importHive(machine, cx) {
-    const state = this.hiveState[machine];
-    const groups = [...state.picked].filter((k) => k !== "look");
-    const look = state.picked.has("look") && machine === "local";
-    const title = (key) => state.inv.groups.find((g) => g.key === key)?.title ?? key;
-    state.importing = true;
-    state.error = null;
-    state.result = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const lines = [];
-      if (groups.length) {
-        const answer = await daemonCall("hive.import", { machine, groups });
-        if (!answer.ok) {
-          state.error = answer.error?.message || "The import didn't run; nothing changed.";
-          state.importing = false;
-          return cx.notify();
-        }
-        for (const r of answer.result.results) {
-          const counts = [[r.added, "added"], [r.kept, "kept"], [r.skipped, "skipped"]].filter(([list]) => list.length).map(([list, word]) => `${list.length} ${word}`);
-          lines.push(`${title(r.key)}: ${counts.join(", ") || "nothing new"}`);
-        }
-        delete this.agentState[machine];
-        delete this.repoState[machine];
-        this.loadAgents(machine, cx);
-        this.loadRepos(machine, cx);
-      }
-      if (look) lines.push((await this.writeLook(state.inv.look)) ? "Look: set on this computer" : "Look: settings.json could not be written");
-      state.result = lines.join(". ");
-      state.importing = false;
-      // The previews ("1 new") describe the machine before the import.
-      this.loadHive(machine, cx);
-    });
-  }
-
-  async writeLook(look) {
-    const file = `${appHome()}/settings.json`;
-    for (let i = 0; i < 3; i++) {
-      const raw = await readTextFile(file);
-      let p;
-      try {
-        p = raw ? JSON.parse(raw) : {};
-      } catch {
-        return false;
-      }
-      if (look.appearance) p.appearance = look.appearance;
-      if (look.font) p.font = look.font;
-      if (look.terminal_line_height) p.terminal_line_height = look.terminal_line_height;
-      try {
-        await writeTextFile(file, JSON.stringify(p, null, 2) + "\n", raw);
-        if (look.appearance) this.appearance = look.appearance;
-        return true;
-      } catch {}
-    }
-    return false;
-  }
-
   go(page, cx) {
     this.page = Math.max(1, Math.min(PAGES, page));
     if (this.page === PAGES) this.runChecks(cx);
     cx.notify();
   }
 
-  // Check (step 6) -----------------------------------------------------
+  // Check (step 5) -----------------------------------------------------
 
   // This computer plus every machine whose link is up; the others are listed, not checked.
   checkMachines() {
@@ -690,75 +579,6 @@ export default class Welcome extends View {
   }
 
   // Pages ---------------------------------------------------------------
-
-  pageHive(t) {
-    const machines = this.connectedMachines();
-    const machine = this.hiveMachineShown();
-    const state = this.hiveState[machine];
-    const waiting = !this.daemonConnected();
-    const inv = waiting ? null : state?.inv;
-    const found = Boolean(inv?.found);
-    const where = machine === "local" ? "this computer" : machine;
-    const importable = this.hiveImportable(machine);
-    const sub = !inv ? "Looking for a Hive setup..." : found ? `Found ${inv.file}. Pick what to bring; nothing in Hive changes.` : `No Hive setup on ${where}, so there is nothing to bring. Go on to the next step.`;
-    return v_flex()
-      .gap(16)
-      .child(
-        h_flex()
-          .gap(12)
-          .items_start()
-          .child(div().flex_1().min_w(0).child(this.title(t, "Bring your Hive setup", sub)))
-          .when(machines.length > 0, (el) =>
-            el.child(this.segment(t, [["local", "This computer"], ...machines.map((m) => [m, m])], machine, (v, cx) => this.pickHiveMachine(v, cx)).flex_none()),
-          ),
-      )
-      .child(
-        v_flex()
-          .gap(4)
-          .opacity(!found || state?.loading ? 0.5 : 1)
-          .when(!inv, (el) => el.child(div().h(28).text_size(TEXT.field).text_color(t.muted).child(waiting ? "Waiting for the ktrl daemon..." : "Reading Hive's config...")))
-          .children((inv?.groups ?? []).map((g) => this.hiveRow(t, machine, state, g, found))),
-      )
-      .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.dim).opacity(found ? 1 : 0.5).child(inv?.not_imported?.length ? `Not imported: ${inv.not_imported.join(", ")}.` : ""))
-      .child(
-        h_flex()
-          .gap(12)
-          .items_center()
-          .child(
-            div()
-              .id("w-hive-result")
-              .flex_1()
-              .min_w(0)
-              .h(17)
-              .truncate()
-              .text_size(TEXT.body)
-              .line_height("17px")
-              .text_color(state?.error ? t.danger : t.muted)
-              .when(Boolean(state?.error ?? state?.result), (el) => el.tooltip(state.error ?? state.result))
-              .child(state?.error ?? state?.result ?? ""),
-          )
-          .child(this.button(t, "w-hive-import", state?.importing ? "Importing..." : "Import selected", true, (_e, cx) => this.importIfReady(cx), undefined, importable)),
-      );
-  }
-
-  hiveRow(t, machine, state, g, found) {
-    // Look goes to this app's settings.json, so it only applies to the computer the app runs on.
-    const here = g.key !== "look" || machine === "local";
-    const usable = found && g.available && here;
-    const on = usable && state.picked.has(g.key);
-    return h_flex()
-      .id(`w-hive-${g.key}`)
-      .h(28)
-      .gap(10)
-      .items_center()
-      .child(this.checkbox(t, `w-hive-use-${g.key}`, on, usable && !state.importing, (cx) => {
-        if (on) state.picked.delete(g.key);
-        else state.picked.add(g.key);
-        cx.notify();
-      }))
-      .child(div().flex_none().w(150).text_size(TEXT.field).text_color(usable ? t.foreground : t.muted).opacity(usable ? 1 : 0.6).child(g.title))
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.dim).opacity(usable ? 1 : 0.6).child(here ? g.preview : "Only for this computer"));
-  }
 
   checkbox(t, id, on, enabled, onToggle) {
     return div()
@@ -1031,19 +851,6 @@ export default class Welcome extends View {
       )
       .child(this.userRow(t, machine, waiting))
       .child(
-        h_flex()
-          .gap(12)
-          .items_center()
-          .h(56)
-          .px(12)
-          .rounded(RADIUS.xl)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.raised)
-          .child(div().flex_1().min_w(0).text_size(TEXT.field).text_color(this.hiveFound && !waiting ? t.foreground : t.dim).child(this.hiveFound === null || waiting ? "Looking for a Hive setup..." : this.hiveFound ? "Found a Hive setup -- import it first?" : "No Hive setup on this machine"))
-          .child(this.button(t, "w-hive-banner", "Import", false, (_e, cx) => this.go(PAGE_HIVE, cx), undefined, Boolean(this.hiveFound))),
-      )
-      .child(
         v_flex()
           .gap(14)
           .opacity(loading ? 0.5 : 1)
@@ -1250,7 +1057,7 @@ export default class Welcome extends View {
               .overflow_y_scroll()
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageConnect, this.pageRepos, this.pageFeatures, this.pageHive, this.pageLast][this.page - 1].call(this, t))),
+              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageConnect, this.pageRepos, this.pageFeatures, this.pageLast][this.page - 1].call(this, t))),
           )
           .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
       )
