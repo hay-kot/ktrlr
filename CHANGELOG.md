@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+## [0.1.123] - 2026-12-07
+
 ### Features
 
 - `actions.yml` actions with `targets: [session]` show in a session row's menu, and `targets: [statusbar]` as buttons on the session status bar. They run on the session's machine, in its folder, with the session in `KTRLR_SESSION_*` variables. `ktrl action run <id> --session <id>` does the same from the shell.
+
+### Fixes
+
+- Opening a memory in Drive by the id `ktrl memory list` shows now marks its row in the Memories list.
 
 ## [0.1.122] - 2026-12-07
 
