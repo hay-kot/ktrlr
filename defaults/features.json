@@ -26,7 +26,7 @@
       "title": "Chats",
       "about": "Talk with an agent in a workspace folder, with no repository or checkout. Chats group under their workspace in the Chats section at the bottom of Code. Pin a chat to keep it in Code's Pinned section.",
       "default": true,
-      "adds": { "nodes": ["chats"], "views": [{ "kind": "workspace", "title": "Workspace", "icon": "chats", "view": "workspace", "where": ["commands"] }], "commands": ["workspace.open", "workspace.new", "workspace.delete"] }
+      "adds": { "nodes": ["chats"], "views": [{ "kind": "workspace", "title": "Workspace", "icon": "chats", "view": "workspace", "where": ["commands"], "own_header": true }], "commands": ["workspace.open", "workspace.new", "workspace.delete"] }
     },
     {
       "id": "runs",

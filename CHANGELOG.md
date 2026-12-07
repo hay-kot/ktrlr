@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- A workspace editor tab shows one header row, the workspace's name and path, instead of a second "Workspace" row above it whose icon and title did not line up.
+
 ## [0.1.110] - 2026-12-07
 
 ### Features

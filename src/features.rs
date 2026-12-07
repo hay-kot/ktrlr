@@ -535,6 +535,17 @@ mod tests {
         }
     }
 
+    /// The frame's pane header names the view; a view with its own top row (title, place, actions) would show two rows
+    /// whose icons and titles never line up (t-v9lv6k24).
+    #[test]
+    fn views_that_draw_their_own_top_row_take_no_frame_header() {
+        let kinds: Vec<SessionView> = registry().iter().flat_map(|f| f.adds.views.iter().cloned()).collect();
+        for kind in ["inbox", "workflow", "workspace"] {
+            let view = kinds.iter().find(|v| v.kind == kind).unwrap_or_else(|| panic!("no {kind} view"));
+            assert!(view.own_header, "{kind} draws its own top row");
+        }
+    }
+
     #[test]
     fn every_page_and_view_kind_has_its_own_icon() {
         for f in registry() {
