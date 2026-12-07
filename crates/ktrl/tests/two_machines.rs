@@ -23,6 +23,11 @@ use sessions::State;
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
 const PENDING: &[(&str, &str)] = &[
+    ("conversation.answer", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
+    ("conversation.interrupt", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
+    ("conversation.send", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
+    ("conversation.show", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
+    ("conversation.switch", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
     ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
