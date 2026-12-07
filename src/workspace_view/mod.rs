@@ -259,9 +259,9 @@ impl WorkspaceView {
             toggle_focus: RefCell::default(),
             _subscriptions: subscriptions,
         };
+        crate::daemon::watch_view_in(window, cx, |this, window, cx| this.on_daemon_news(window, cx)).detach();
         if mode == Mode::Edit {
             view.load_detail(window, cx);
-            view.watch_schedules(window, cx);
         } else {
             view.sync_machines(cx);
             // A machine that cannot take a workspace is no default: the form opens on this computer.
@@ -305,15 +305,20 @@ impl WorkspaceView {
         });
     }
 
-    /// Wakes on every daemon change and refetches when this workspace's schedules changed, so a pause, a resume or a fire from the CLI or the scheduler shows at once.
-    /// Tests call `schedules_moved` themselves (`daemon::watch_view`).
-    fn watch_schedules(&mut self, window: &Window, cx: &mut Context<Self>) {
-        crate::daemon::watch_view_in(window, cx, |this, window, cx| this.schedules_moved(window, cx)).detach();
-    }
-
-    fn schedules_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs on every daemon change. A tab restored with the window loads before the daemon answers, or before its scan
+    /// lists the workspace: a failed load tries again on the next news, and the daemon's answer to the app's connect is
+    /// news. A schedule change for this workspace (a pause, a resume or a fire from the CLI or the scheduler) refetches
+    /// the rows. Tests call this themselves (`daemon::watch_view`).
+    fn on_daemon_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.load, Load::Failed(_)) {
+            self.load_detail(window, cx);
+            return;
+        }
+        if matches!(self.library_load, Load::Failed(_)) {
+            self.load_library(window, cx);
+        }
         let moved = self.id.as_deref().is_some_and(|id| crate::daemon::schedule_changes(id) != self.schedule_changes_seen);
-        if moved && self.detail.is_some() {
+        if self.detail.is_some() && (moved || matches!(self.schedules_load, Load::Failed(_))) {
             self.load_schedules(window, cx);
         }
     }
@@ -1193,6 +1198,17 @@ mod tests {
         specs: Vec<ScheduleSpec>,
         /// How many times `schedule.list` was asked.
         listed: Arc<Mutex<Vec<String>>>,
+        /// Every read fails, as it does before the daemon answers.
+        no_daemon: Arc<Mutex<bool>>,
+    }
+
+    impl Fake {
+        fn answer(&self) -> Result<(), Failure> {
+            if *self.no_daemon.lock().unwrap() {
+                return Err(Failure { message: "no ktrl daemon answers on daemon.sock".into(), hint: String::new(), op_id: None });
+            }
+            Ok(())
+        }
     }
 
     fn schedule(workspace: &str, id: &str, name: &str) -> Schedule {
@@ -1204,10 +1220,12 @@ mod tests {
             vec![json!({ "name": "box", "link": "connected" })]
         }
         fn show(&self, id: &str) -> Result<Detail, Failure> {
+            self.answer()?;
             Ok(Detail { schedules: self.specs.clone(), ..detail(id, self.external) })
         }
         fn library(&self, machine: &str) -> Result<Library, Failure> {
             self.libraries.lock().unwrap().push(machine.to_owned());
+            self.answer()?;
             Ok(library())
         }
         fn create(&self, input: Value) -> Result<Value, Failure> {
@@ -1230,6 +1248,7 @@ mod tests {
         }
         fn schedules(&self, machine: &str) -> Result<Vec<Schedule>, Failure> {
             self.listed.lock().unwrap().push(machine.to_owned());
+            self.answer()?;
             Ok(self.schedules.clone())
         }
         fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure> {
@@ -1531,13 +1550,48 @@ mod tests {
         assert_eq!(listed.lock().unwrap().len(), 1);
         let event = |workspace: &str, seq: u64| json!({ "seq": seq, "machine": "box", "type": "schedule.changed", "data": { "machine": "local", "workspace": workspace, "schedule": "a" } });
         crate::daemon::apply_event_for_test(event("local/workspace/elsewhere", 1));
-        view.update_in(cx, |v, window, cx| v.schedules_moved(window, cx));
+        view.update_in(cx, |v, window, cx| v.on_daemon_news(window, cx));
         cx.run_until_parked();
         assert_eq!(listed.lock().unwrap().len(), 1, "another workspace's change is not ours");
         crate::daemon::apply_event_for_test(event("local/workspace/ops", 2));
-        view.update_in(cx, |v, window, cx| v.schedules_moved(window, cx));
+        view.update_in(cx, |v, window, cx| v.on_daemon_news(window, cx));
         cx.run_until_parked();
         assert_eq!(listed.lock().unwrap().len(), 2);
+    }
+
+    /// A tab restored with the window opens before the daemon answers. The daemon's next news (its connect) loads it
+    /// again, though nothing about the workspace changed.
+    #[gpui::test]
+    fn an_editor_that_opened_before_the_daemon_answered_loads_on_the_next_news(cx: &mut TestAppContext) {
+        let backend = Fake { schedules: vec![schedule("box/workspace/ops", "a", "A")], ..Fake::default() };
+        *backend.no_daemon.lock().unwrap() = true;
+        let no_daemon = backend.no_daemon.clone();
+        let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
+        assert!(matches!(cx.read(|cx| view.read(cx).load.clone()), super::Load::Failed(_)), "no daemon, no workspace");
+        *no_daemon.lock().unwrap() = false;
+        view.update_in(cx, |v, window, cx| v.on_daemon_news(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!((v.load.clone(), v.library_load.clone(), v.schedules_load.clone()), (super::Load::Ready(()), super::Load::Ready(()), super::Load::Ready(())));
+            assert_eq!(v.schedules.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn a_create_form_that_opened_before_the_daemon_answered_lists_its_picks_on_the_next_news(cx: &mut TestAppContext) {
+        let backend = Fake::default();
+        *backend.no_daemon.lock().unwrap() = true;
+        let (no_daemon, libraries) = (backend.no_daemon.clone(), backend.libraries.clone());
+        let (view, cx) = open(cx, backend, Target::Create { machine: None, existing: false });
+        assert!(matches!(cx.read(|cx| view.read(cx).library_load.clone()), super::Load::Failed(_)));
+        *no_daemon.lock().unwrap() = false;
+        view.update_in(cx, |v, window, cx| v.on_daemon_news(window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).library_load.clone()), super::Load::Ready(()));
+        view.update_in(cx, |v, window, cx| v.on_daemon_news(window, cx));
+        cx.run_until_parked();
+        assert_eq!(libraries.lock().unwrap().len(), 2, "a loaded library is not asked again");
     }
 
     fn spec(id: &str) -> ScheduleSpec {
