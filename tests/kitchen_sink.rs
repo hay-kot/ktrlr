@@ -104,9 +104,9 @@ fn to_host(value: &Value) -> HostValue {
         Value::Number(n) => HostValue::Number(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => HostValue::Str(s.clone()),
         Value::Array(items) => HostValue::Array(items.iter().map(to_host).collect()),
-        Value::Object(map) => {
-            HostValue::Object(map.iter().map(|(k, v)| (k.clone(), to_host(v))).collect())
-        }
+        Value::Object(map) => HostValue::Object(
+            map.iter().map(|(k, v)| (k.clone(), to_host(v))).collect(),
+        ),
     }
 }
 
@@ -236,10 +236,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
                 "selection": null
             }]),
         ),
-        (
-            "terminalRows",
-            json!({ "total": 1, "from": 0, "rows": ["ready"] }),
-        ),
+        ("terminalRows", json!({ "total": 1, "from": 0, "rows": ["ready"] })),
         (
             "focused",
             json!({
@@ -256,10 +253,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("layout", json!({ "kind": "terminal" })),
         ("layoutOptions", json!({"compact": true})),
         ("layouts", json!(["main"])),
-        (
-            "features",
-            json!([{ "id": "tasks", "title": "Tasks", "about": "A task list.", "enabled": false, "adds": { "mods": [], "layouts": [], "nodes": [], "commands": [], "settings": [] } }]),
-        ),
+        ("features", json!([{ "id": "tasks", "title": "Tasks", "about": "A task list.", "enabled": false, "adds": { "mods": [], "layouts": [], "nodes": [], "commands": [], "settings": [] } }])),
         ("featureEnabled", json!(false)),
         ("modEnabled", json!(true)),
         ("nodeEnabled", json!(true)),
@@ -267,10 +261,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("views", json!({ "code": [], "tasks": [] })),
         ("pageKinds", json!([])),
         ("viewKinds", json!([])),
-        (
-            "commands",
-            json!([{ "name": "space.next", "args": [], "about": "Next space" }]),
-        ),
+        ("commands", json!([{ "name": "space.next", "args": [], "about": "Next space" }])),
         (
             "window",
             json!({
@@ -284,20 +275,11 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("placement", Value::Null),
-        (
-            "theme",
-            json!({ "background": "#111827", "foreground": "#f8fafc" }),
-        ),
-        (
-            "themes",
-            json!([{ "name": "graphite", "light": false, "colors": { "background": "#111827" } }]),
-        ),
+        ("theme", json!({ "background": "#111827", "foreground": "#f8fafc" })),
+        ("themes", json!([{ "name": "graphite", "light": false, "colors": { "background": "#111827" } }])),
         ("inkOn", json!("#ffffff")),
         ("tint", json!("#ffffff14")),
-        (
-            "shell",
-            json!({ "bar": 40, "tab": { "height": 28, "radius": 8 } }),
-        ),
+        ("shell", json!({ "bar": 40, "tab": { "height": 28, "radius": 8 } })),
         ("fonts", json!(["Monospace", "Sans"])),
         (
             "updates",
@@ -323,10 +305,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
-        (
-            "keys",
-            json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }]),
-        ),
+        ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
     ];
 
@@ -358,8 +337,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         module = module.function("setShared", move |a| {
             let mut s = state.borrow_mut();
             s.called.insert("setShared".into());
-            s.shared
-                .insert(a.string(0)?.to_owned(), from_host(a.value(1)?));
+            s.shared.insert(a.string(0)?.to_owned(), from_host(a.value(1)?));
             Ok(HostValue::Null)
         });
     }
@@ -397,10 +375,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
 
     let async_replies: Vec<(&str, Value)> = vec![
         ("exec", json!({ "code": 0, "stdout": "ok\n", "stderr": "" })),
-        (
-            "hc",
-            json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" }),
-        ),
+        ("hc", json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" })),
         ("readTextFile", json!("{}")),
         ("writeTextFile", Value::Null),
         ("daemonCall", json!({ "ok": true, "result": {} })),
@@ -420,25 +395,19 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
 
     {
         let state = state.clone();
-        module =
-            module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), move |_| {
+        module = module.cancellable_async_function(
+            "watchFolder",
+            HostValue::Array(vec![]),
+            move |_| {
                 state.borrow_mut().called.insert("watchFolder".into());
                 Ok(std::future::pending::<ktrlr_shell::HostResult>())
-            });
+            },
+        );
     }
 
     // The app's shared components are Rust elements; a plain box stands in for each.
-    for name in [
-        "Badge",
-        "BarButton",
-        "Chip",
-        "SectionLabel",
-        "SwitchFace",
-        "TagInput",
-    ] {
-        module = module.component(name, |_, _, _| {
-            gpui::IntoElement::into_any_element(gpui::div())
-        });
+    for name in ["Badge", "BarButton", "Chip", "SectionLabel", "SwitchFace", "TagInput"] {
+        module = module.component(name, |_, _, _| gpui::IntoElement::into_any_element(gpui::div()));
     }
     module
 }
@@ -485,9 +454,7 @@ fn declared_ktrlr_functions() -> BTreeSet<String> {
     for line in dts.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("export function ")
-            && let Some(name) = rest
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .next()
+            && let Some(name) = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()
             && !name.is_empty()
         {
             names.insert(name.to_owned());
@@ -630,10 +597,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     });
     context.simulate_event(KeyUpEvent { keystroke: a_key });
     context.simulate_event(ModifiersChangedEvent {
-        modifiers: Modifiers {
-            shift: true,
-            ..Modifiers::default()
-        },
+        modifiers: Modifiers { shift: true, ..Modifiers::default() },
         capslock: Default::default(),
     });
     context.simulate_keystrokes("ctrl-k");
@@ -690,10 +654,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     }
     let expected_ktrlr_fns = declared_ktrlr_functions();
     let called_so_far = stub_state.borrow().called.clone();
-    let missing_so_far: Vec<_> = expected_ktrlr_fns
-        .difference(&called_so_far)
-        .cloned()
-        .collect();
+    let missing_so_far: Vec<_> = expected_ktrlr_fns.difference(&called_so_far).cloned().collect();
     assert!(
         async_settled,
         "timed out waiting for async ktrlr chain (`async-done`) and timer (`timer-after`) to complete; recorded events: {events:?}; missing ktrlr calls: {missing_so_far:?}"
@@ -817,10 +778,7 @@ export default class BrokenClose extends View {
     });
     context.run_until_parked();
 
-    assert_eq!(
-        stub_state.borrow().shared.get("ks-closed"),
-        Some(&json!(true))
-    );
+    assert_eq!(stub_state.borrow().shared.get("ks-closed"), Some(&json!(true)));
     let logged = issues.lock().unwrap().clone();
     assert!(
         logged.iter().any(|m| m.contains("close exploded")),

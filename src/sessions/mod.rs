@@ -69,9 +69,7 @@ pub struct Workspace {
 
 impl Workspace {
     /// Rows `workspace.list` and the workspaces topic send. A row that names no machine is dropped, not taken as local.
-    pub fn from_items<'a>(
-        items: impl IntoIterator<Item = &'a serde_json::Value>,
-    ) -> Vec<Workspace> {
+    pub fn from_items<'a>(items: impl IntoIterator<Item = &'a serde_json::Value>) -> Vec<Workspace> {
         items
             .into_iter()
             .filter_map(|item| {
@@ -80,19 +78,8 @@ impl Workspace {
                     "local" => None,
                     other => Some(other.to_owned()),
                 };
-                let name = item["name"]
-                    .as_str()
-                    .filter(|n| !n.is_empty())
-                    .or(item["key"].as_str())
-                    .unwrap_or(&id)
-                    .to_owned();
-                Some(Workspace {
-                    id,
-                    machine,
-                    name,
-                    offline: Offline::of(item),
-                    tags: crate::session_tags::tags_of(&item["tags"]),
-                })
+                let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or(&id).to_owned();
+                Some(Workspace { id, machine, name, offline: Offline::of(item), tags: crate::session_tags::tags_of(&item["tags"]) })
             })
             .collect()
     }
@@ -110,26 +97,14 @@ impl Offline {
     /// Set for a record `session.list` sent from the hub's copy (`stale`).
     pub fn of(item: &serde_json::Value) -> Option<Offline> {
         (item["stale"] == true).then(|| Offline {
-            machine: item["machine"]
-                .as_str()
-                .filter(|m| !m.is_empty())
-                .unwrap_or("local")
-                .to_owned(),
-            as_of: item["as_of"]
-                .as_str()
-                .filter(|a| !a.is_empty())
-                .map(str::to_owned),
+            machine: item["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or("local").to_owned(),
+            as_of: item["as_of"].as_str().filter(|a| !a.is_empty()).map(str::to_owned),
         })
     }
 
     /// What a faded control or a row's tooltip says.
     pub fn reason(&self) -> String {
-        match self
-            .as_of
-            .as_deref()
-            .map(crate::ui::time::ago_long)
-            .filter(|ago| !ago.is_empty())
-        {
+        match self.as_of.as_deref().map(crate::ui::time::ago_long).filter(|ago| !ago.is_empty()) {
             Some(ago) => format!("{} is offline, last seen {ago}", self.machine),
             None => format!("{} is offline", self.machine),
         }
@@ -174,22 +149,14 @@ pub const SETUP_SEEN_PROP: &str = "ktrlr.setup_seen";
 
 /// The run of a session's failed setup that still needs the person, if any: an active session whose create run's setup
 /// step failed and that nobody dismissed.
-pub fn unseen_setup_failure(
-    item: &serde_json::Value,
-    runs: &crate::daemon::Runs,
-) -> Option<String> {
+pub fn unseen_setup_failure(item: &serde_json::Value, runs: &crate::daemon::Runs) -> Option<String> {
     let run = item["run_id"].as_str().filter(|r| !r.is_empty())?;
     // Each hub names the run by its own view of the machine (`local/r-1` there, `box/r-1` here), so only the bare id compares.
     let bare = |id: &str| id.rsplit('/').next().unwrap_or(id).to_owned();
-    if item["state"] != "active"
-        || item["props"][SETUP_SEEN_PROP].as_str().map(bare) == Some(bare(run))
-    {
+    if item["state"] != "active" || item["props"][SETUP_SEEN_PROP].as_str().map(bare) == Some(bare(run)) {
         return None;
     }
-    runs.steps(run)
-        .iter()
-        .any(|s| s["title"] == SETUP_STEP && s["status"] == "failed")
-        .then(|| run.to_owned())
+    runs.steps(run).iter().any(|s| s["title"] == SETUP_STEP && s["status"] == "failed").then(|| run.to_owned())
 }
 
 /// Where a plain space (no daemon session) keeps its color: shared state,
@@ -234,10 +201,7 @@ impl Session {
 }
 
 pub fn rollup(statuses: impl IntoIterator<Item = Option<&'static str>>) -> Option<&'static str> {
-    statuses
-        .into_iter()
-        .flatten()
-        .max_by_key(|s| priority(Some(s)))
+    statuses.into_iter().flatten().max_by_key(|s| priority(Some(s)))
 }
 
 /// Where sessions come from: the daemon, or the window's spaces.
@@ -263,68 +227,27 @@ const SETUP_STEP: &str = "Setup commands";
 /// step its create run is on while it works, "failed" with the run's headline
 /// for a tooltip once it stopped. An active session whose setup commands
 /// failed says so too: the daemon starts it anyway. `runs` are the daemon's, by id.
-pub fn run_notes(
-    sessions: &mut [Session],
-    items: &std::collections::BTreeMap<String, serde_json::Value>,
-    runs: &crate::daemon::Runs,
-) {
+pub fn run_notes(sessions: &mut [Session], items: &std::collections::BTreeMap<String, serde_json::Value>, runs: &crate::daemon::Runs) {
     for session in sessions {
-        let Some(item) = items.get(&session.id) else {
-            continue;
-        };
-        let run_id = item["run_id"]
-            .as_str()
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned);
+        let Some(item) = items.get(&session.id) else { continue };
+        let run_id = item["run_id"].as_str().filter(|r| !r.is_empty()).map(str::to_owned);
         session.note = match item["state"].as_str() {
             Some("creating") => {
                 let step = run_id.as_deref().and_then(|r| runs.current_step(r));
-                Some(Note {
-                    text: step.unwrap_or_else(|| "Creating\u{2026}".into()),
-                    busy: true,
-                    run_id,
-                    ..Note::default()
-                })
+                Some(Note { text: step.unwrap_or_else(|| "Creating\u{2026}".into()), busy: true, run_id, ..Note::default() })
             }
             Some("failed") => {
-                let headline = run_id
-                    .as_deref()
-                    .and_then(|r| runs.run(r))
-                    .and_then(|r| r["error"].as_str())
-                    .map(str::to_owned);
-                Some(Note {
-                    text: "failed".into(),
-                    failed: true,
-                    tip: headline,
-                    run_id,
-                    ..Note::default()
-                })
+                let headline = run_id.as_deref().and_then(|r| runs.run(r)).and_then(|r| r["error"].as_str()).map(str::to_owned);
+                Some(Note { text: "failed".into(), failed: true, tip: headline, run_id, ..Note::default() })
             }
             Some("active") if session.note.is_none() => {
-                let Some(run) = unseen_setup_failure(item, runs) else {
-                    continue;
-                };
-                let code = runs
-                    .steps(&run)
-                    .iter()
-                    .find(|s| s["title"] == SETUP_STEP)
-                    .and_then(|s| s["exit_code"].as_i64());
+                let Some(run) = unseen_setup_failure(item, runs) else { continue };
+                let code = runs.steps(&run).iter().find(|s| s["title"] == SETUP_STEP).and_then(|s| s["exit_code"].as_i64());
                 let tip = match code {
-                    Some(code) => format!(
-                        "Setup commands failed with exit code {code}. Click to open the log and dismiss this."
-                    ),
-                    None => {
-                        "Setup commands failed. Click to open the log and dismiss this.".to_owned()
-                    }
+                    Some(code) => format!("Setup commands failed with exit code {code}. Click to open the log and dismiss this."),
+                    None => "Setup commands failed. Click to open the log and dismiss this.".to_owned(),
                 };
-                Some(Note {
-                    text: "setup failed".into(),
-                    failed: true,
-                    tip: Some(tip),
-                    run_id: Some(run),
-                    dismissable: true,
-                    ..Note::default()
-                })
+                Some(Note { text: "setup failed".into(), failed: true, tip: Some(tip), run_id: Some(run), dismissable: true, ..Note::default() })
             }
             _ => continue,
         };
@@ -337,8 +260,7 @@ impl SessionSource for DaemonSessions<'_> {
         self.items
             .values()
             .map(|item| {
-                let text =
-                    |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                 let id = text(&item["id"]).unwrap_or_default();
                 let active = m.active.as_deref() == Some(id.as_str());
                 let mut terminals: Vec<SessionTerminal> = item["terminals"]
@@ -350,29 +272,16 @@ impl SessionSource for DaemonSessions<'_> {
                         let pane = m.pane_of(&address);
                         let program = self.facts.get(&address).and_then(|f| f.program.as_ref());
                         let agent = t["role"] == "agent";
-                        let tint = program
-                            .and_then(|p| p.get("tint"))
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(true);
-                        let icon = program
-                            .and_then(|p| p.get("icon"))
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|_| agent)
-                            .map(|i| (i.to_owned(), tint));
+                        let tint = program.and_then(|p| p.get("tint")).and_then(serde_json::Value::as_bool).unwrap_or(true);
+                        let icon = program.and_then(|p| p.get("icon")).and_then(serde_json::Value::as_str).filter(|_| agent).map(|i| (i.to_owned(), tint));
                         // The window's word knows who looked; the daemon's is the fallback until the window has one.
-                        let status = m
-                            .status(&address)
-                            .or_else(|| static_status(t["status"].as_str()));
+                        let status = m.status(&address).or_else(|| static_status(t["status"].as_str()));
                         // A name given in the window (a tab or pane rename) wins over the daemon's.
                         let named = pane.as_deref().and_then(|p| window_name(m, p));
                         Some(SessionTerminal {
-                            focused: active
-                                && pane.is_some()
-                                && self.focused_pane == pane.as_deref(),
+                            focused: active && pane.is_some() && self.focused_pane == pane.as_deref(),
                             pane: pane.unwrap_or_else(|| address.clone()),
-                            label: named
-                                .or_else(|| text(&t["name"]))
-                                .unwrap_or_else(|| address.clone()),
+                            label: named.or_else(|| text(&t["name"])).unwrap_or_else(|| address.clone()),
                             address,
                             status,
                             agent,
@@ -382,42 +291,16 @@ impl SessionSource for DaemonSessions<'_> {
                     .collect();
                 // One order for the tree and the tabs: the space's tab order, which tab.move changes.
                 if let Some(space) = m.space(&id) {
-                    let order: Vec<&str> = space
-                        .tabs
-                        .iter()
-                        .flat_map(|tab| tab.root.terminals())
-                        .map(|n| n.id.as_str())
-                        .collect();
-                    terminals.sort_by_key(|t| {
-                        order
-                            .iter()
-                            .position(|p| *p == t.pane)
-                            .unwrap_or(usize::MAX)
-                    });
+                    let order: Vec<&str> = space.tabs.iter().flat_map(|tab| tab.root.terminals()).map(|n| n.id.as_str()).collect();
+                    terminals.sort_by_key(|t| order.iter().position(|p| *p == t.pane).unwrap_or(usize::MAX));
                 }
                 let path = text(&item["path"]).unwrap_or_default();
-                let common = terminals
-                    .iter()
-                    .find_map(|t| m.folder_info.get(&t.address))
-                    .and_then(|f| f.repo.clone())
-                    .unwrap_or_else(|| format!("{}/.git", path.trim_end_matches('/')));
+                let common = terminals.iter().find_map(|t| m.folder_info.get(&t.address)).and_then(|f| f.repo.clone()).unwrap_or_else(|| format!("{}/.git", path.trim_end_matches('/')));
                 // The remote names the repo when the daemon gave none: a checkout that does not exist yet has no folder to name it by.
-                let repo = match text(&item["repo"]).or_else(|| {
-                    text(&item["remote"])
-                        .and_then(|r| origin_slug(&r).or_else(|| Some(repo_name(&r))))
-                }) {
-                    Some(slug) => Some(Repo {
-                        key: slug.clone(),
-                        name: slug,
-                    }),
-                    None => (text(&item["remote"]).is_some()
-                        || m.folder_info
-                            .values()
-                            .any(|f| f.repo.as_deref() == Some(common.as_str())))
-                    .then(|| Repo {
-                        name: repo_name(&common),
-                        key: common,
-                    }),
+                let repo = match text(&item["repo"]).or_else(|| text(&item["remote"]).and_then(|r| origin_slug(&r).or_else(|| Some(repo_name(&r))))) {
+                    Some(slug) => Some(Repo { key: slug.clone(), name: slug }),
+                    None => (text(&item["remote"]).is_some() || m.folder_info.values().any(|f| f.repo.as_deref() == Some(common.as_str())))
+                        .then(|| Repo { name: repo_name(&common), key: common }),
                 };
                 let color = text(&item["props"][COLOR_PROP]);
                 let tags = crate::session_tags::tags_of(&item["tags"]);
@@ -429,11 +312,7 @@ impl SessionSource for DaemonSessions<'_> {
                     None => Some("unknown machine".to_owned()),
                 };
                 let offline = Offline::of(item);
-                let note = text(&item["props"][CHAT_NOTE_PROP]).map(|why| Note {
-                    text: "Started fresh".into(),
-                    tip: Some(why),
-                    ..Note::default()
-                });
+                let note = text(&item["props"][CHAT_NOTE_PROP]).map(|why| Note { text: "Started fresh".into(), tip: Some(why), ..Note::default() });
                 Session {
                     id,
                     machine,
@@ -449,10 +328,8 @@ impl SessionSource for DaemonSessions<'_> {
                     terminals,
                     chat: item["kind"] == "chat",
                     workspace: text(&item["workspace"]),
-                    updated_at: text(&item["updated_at"])
-                        .and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
-                    created_at: text(&item["created_at"])
-                        .and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
+                    updated_at: text(&item["updated_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
+                    created_at: text(&item["created_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
                     scheduled: text(&item["props"][SCHEDULE_PROP]).is_some(),
                 }
             })
@@ -464,32 +341,16 @@ impl SessionSource for DaemonSessions<'_> {
 /// terminals, so the tree lists every pane of the session, in the order
 /// its tabs and splits hold them. A view pane has no terminal: its row goes
 /// by its pane, with its kind's title and icon unless the window named it.
-pub fn add_view_panes(
-    sessions: &mut [Session],
-    m: &Model,
-    kinds: &[crate::features::SessionView],
-    focused_pane: Option<&str>,
-) {
+pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::features::SessionView], focused_pane: Option<&str>) {
     for session in sessions {
-        let Some(space) = m.space(&session.id) else {
-            continue;
-        };
+        let Some(space) = m.space(&session.id) else { continue };
         let active = m.active.as_deref() == Some(session.id.as_str());
         for tab in &space.tabs {
             for node in tab.root.panes() {
-                let Some(content) = node.content() else {
-                    continue;
-                };
-                let Some(kind) = crate::features::view_kind_of(kinds, content) else {
-                    continue;
-                };
+                let Some(content) = node.content() else { continue };
+                let Some(kind) = crate::features::view_kind_of(kinds, content) else { continue };
                 let alone = !tab.name.trim().is_empty() && tab.root.panes().len() == 1;
-                let named = node
-                    .title
-                    .clone()
-                    .or_else(|| alone.then(|| tab.name.clone()))
-                    .map(|n| n.trim().to_owned())
-                    .filter(|n| !n.is_empty());
+                let named = node.title.clone().or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
                 session.terminals.push(SessionTerminal {
                     address: String::new(),
                     pane: node.id.clone(),
@@ -501,18 +362,8 @@ pub fn add_view_panes(
                 });
             }
         }
-        let order: Vec<&str> = space
-            .tabs
-            .iter()
-            .flat_map(|tab| tab.root.panes())
-            .map(|n| n.id.as_str())
-            .collect();
-        session.terminals.sort_by_key(|t| {
-            order
-                .iter()
-                .position(|p| *p == t.pane)
-                .unwrap_or(usize::MAX)
-        });
+        let order: Vec<&str> = space.tabs.iter().flat_map(|tab| tab.root.panes()).map(|n| n.id.as_str()).collect();
+        session.terminals.sort_by_key(|t| order.iter().position(|p| *p == t.pane).unwrap_or(usize::MAX));
     }
 }
 
@@ -522,9 +373,7 @@ fn window_name(m: &Model, pane: &str) -> Option<String> {
     let tab = m.tab_of(pane)?;
     let own = tab.root.find(pane)?.title.clone();
     let alone = !tab.name.is_empty() && tab.root.terminals().len() == 1;
-    own.or_else(|| alone.then(|| tab.name.clone()))
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty())
+    own.or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 /// A daemon status word as the tree's `&'static str`.
@@ -536,22 +385,14 @@ pub(crate) fn static_status(word: Option<&str>) -> Option<&'static str> {
 /// lists the terminals of every other space under Terminals. `daemon` is the
 /// daemon's session ids once it answered: until then every space but the
 /// plain one counts, so no session jumps to Terminals and back at start.
-pub fn is_session(
-    space: &str,
-    plain: bool,
-    daemon: Option<&std::collections::HashSet<String>>,
-) -> bool {
+pub fn is_session(space: &str, plain: bool, daemon: Option<&std::collections::HashSet<String>>) -> bool {
     daemon.map_or(!plain, |ids| ids.contains(space))
 }
 
 /// The kind of space `space` is, for the views that open in it. `daemon` is the daemon's
 /// sessions by id once it answered; until then a space that is not plain counts as a code
 /// session, as in `is_session`.
-pub fn place_of(
-    space: &str,
-    plain: bool,
-    daemon: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
-) -> crate::features::Place {
+pub fn place_of(space: &str, plain: bool, daemon: Option<&std::collections::BTreeMap<String, serde_json::Value>>) -> crate::features::Place {
     use crate::features::Place;
     match daemon.map(|items| items.get(space)) {
         None if plain => Place::Terminals,
@@ -607,18 +448,9 @@ mod tests {
 
     #[test]
     fn origins_name_repos_by_owner() {
-        assert_eq!(
-            origin_slug("git@github.com:hay-kot/ktrlr.git").as_deref(),
-            Some("hay-kot/ktrlr")
-        );
-        assert_eq!(
-            origin_slug("https://github.com/hay-kot/ktrlr").as_deref(),
-            Some("hay-kot/ktrlr")
-        );
-        assert_eq!(
-            origin_slug("ssh://git@host:22/group/sub/app.git/").as_deref(),
-            Some("sub/app")
-        );
+        assert_eq!(origin_slug("git@github.com:hay-kot/ktrlr.git").as_deref(), Some("hay-kot/ktrlr"));
+        assert_eq!(origin_slug("https://github.com/hay-kot/ktrlr").as_deref(), Some("hay-kot/ktrlr"));
+        assert_eq!(origin_slug("ssh://git@host:22/group/sub/app.git/").as_deref(), Some("sub/app"));
         assert_eq!(origin_slug("/srv/git/app.git"), Some("git/app".into()));
         assert_eq!(origin_slug("app"), None);
     }
@@ -627,15 +459,9 @@ mod tests {
     fn only_daemon_sessions_are_sessions_once_the_daemon_answers() {
         let ids = std::collections::HashSet::from(["s-1".to_owned()]);
         assert!(is_session("s-1", false, Some(&ids)));
-        assert!(
-            !is_session("p3", false, Some(&ids)),
-            "a leftover space (the '~' one) goes to Terminals"
-        );
+        assert!(!is_session("p3", false, Some(&ids)), "a leftover space (the '~' one) goes to Terminals");
         assert!(!is_session("terminals", true, Some(&ids)));
-        assert!(
-            is_session("p3", false, None),
-            "before the daemon answers nothing moves"
-        );
+        assert!(is_session("p3", false, None), "before the daemon answers nothing moves");
         assert!(!is_session("terminals", true, None));
     }
 
@@ -643,418 +469,119 @@ mod tests {
     fn a_space_is_code_chat_or_terminals() {
         use crate::features::Place;
         use serde_json::json;
-        let items: std::collections::BTreeMap<String, serde_json::Value> = [
-            ("s-1".to_owned(), json!({ "kind": "code" })),
-            ("c-1".to_owned(), json!({ "kind": "chat" })),
-            ("s-2".to_owned(), json!({})),
-        ]
-        .into();
+        let items: std::collections::BTreeMap<String, serde_json::Value> =
+            [("s-1".to_owned(), json!({ "kind": "code" })), ("c-1".to_owned(), json!({ "kind": "chat" })), ("s-2".to_owned(), json!({}))].into();
         assert_eq!(place_of("s-1", false, Some(&items)), Place::Code);
         assert_eq!(place_of("c-1", false, Some(&items)), Place::Chat);
-        assert_eq!(
-            place_of("s-2", false, Some(&items)),
-            Place::Code,
-            "a record without a kind is a code session"
-        );
+        assert_eq!(place_of("s-2", false, Some(&items)), Place::Code, "a record without a kind is a code session");
         assert_eq!(place_of("p3", false, Some(&items)), Place::Terminals);
-        assert_eq!(
-            place_of("p3", false, None),
-            Place::Code,
-            "before the daemon answers nothing moves"
-        );
+        assert_eq!(place_of("p3", false, None), Place::Code, "before the daemon answers nothing moves");
         assert_eq!(place_of("terminals", true, None), Place::Terminals);
     }
 
     #[test]
     fn daemon_sessions_use_the_window_status_and_panes() {
         let mut m = Model::default();
-        m.add_space(
-            "s-1",
-            "",
-            "/r/app",
-            Tab::with_pane(
-                "s-1:claude",
-                "",
-                Node::block(
-                    "p1",
-                    Content::Terminal {
-                        terminal: "t1".into(),
-                    },
-                ),
-            ),
-        );
-        m.folder_info.insert(
-            "t1".into(),
-            FolderInfo {
-                top: "/r/app".into(),
-                branch: Some("main".into()),
-                repo: Some("/r/app/.git".into()),
-                origin: None,
-            },
-        );
-        m.agents.insert(
-            "t1".into(),
-            Agent {
-                word: Some("idle".into()),
-                app: Some("claude".into()),
-                seen: true,
-                turn: 2,
-                seen_turn: Some(2),
-                seq: 1,
-                since: 0,
-            },
-        );
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("s-1:claude", "", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
+        m.folder_info.insert("t1".into(), FolderInfo { top: "/r/app".into(), branch: Some("main".into()), repo: Some("/r/app/.git".into()), origin: None });
+        m.agents.insert("t1".into(), Agent { word: Some("idle".into()), app: Some("claude".into()), seen: true, turn: 2, seen_turn: Some(2), seq: 1, since: 0 });
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "name": "fix menu", "state": "active", "remote": "git@github.com:a/app.git", "repo": "a/app", "path": "/r/app", "branch": "feat/x",
-                "terminals": [{"name": "claude", "role": "agent", "address": "t1", "status": "done"}, {"name": "shell", "role": "shell", "address": "t2", "status": null}]}),
-            ),
-            (
-                "s-2".to_owned(),
-                serde_json::json!({"id": "s-2", "name": "scratch", "state": "active", "remote": "", "repo": "", "path": "/tmp/x", "terminals": []}),
-            ),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "fix menu", "state": "active", "remote": "git@github.com:a/app.git", "repo": "a/app", "path": "/r/app", "branch": "feat/x",
+                "terminals": [{"name": "claude", "role": "agent", "address": "t1", "status": "done"}, {"name": "shell", "role": "shell", "address": "t2", "status": null}]})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "scratch", "state": "active", "remote": "", "repo": "", "path": "/tmp/x", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: Some("p1"),
-        }
-        .sessions();
-        let [a, b] = sessions.as_slice() else {
-            panic!("{sessions:?}")
-        };
-        assert_eq!(
-            (a.name.as_str(), a.branch.as_deref(), a.active),
-            ("fix menu", Some("feat/x"), true)
-        );
-        assert_eq!(
-            a.repo,
-            Some(Repo {
-                key: "a/app".into(),
-                name: "a/app".into()
-            }),
-            "clones of one remote share a band"
-        );
-        let rows: Vec<_> = a
-            .terminals
-            .iter()
-            .map(|t| {
-                (
-                    t.label.as_str(),
-                    t.pane.as_str(),
-                    t.status,
-                    t.focused,
-                    t.agent,
-                )
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("claude", "p1", Some("idle"), true, true),
-                ("shell", "t2", None, false, false)
-            ],
-            "the window saw the turn; the shell has no pane yet"
-        );
-        assert_eq!(
-            b.repo, None,
-            "a folder with no remote and no known checkout goes under other folders"
-        );
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("p1") }.sessions();
+        let [a, b] = sessions.as_slice() else { panic!("{sessions:?}") };
+        assert_eq!((a.name.as_str(), a.branch.as_deref(), a.active), ("fix menu", Some("feat/x"), true));
+        assert_eq!(a.repo, Some(Repo { key: "a/app".into(), name: "a/app".into() }), "clones of one remote share a band");
+        let rows: Vec<_> = a.terminals.iter().map(|t| (t.label.as_str(), t.pane.as_str(), t.status, t.focused, t.agent)).collect();
+        assert_eq!(rows, [("claude", "p1", Some("idle"), true, true), ("shell", "t2", None, false, false)], "the window saw the turn; the shell has no pane yet");
+        assert_eq!(b.repo, None, "a folder with no remote and no known checkout goes under other folders");
     }
 
     #[test]
     fn a_remote_sessions_terminals_match_its_space_by_their_qualified_address() {
         let mut m = Model::default();
-        m.add_space(
-            "box/s-1",
-            "",
-            "/r/app",
-            Tab::with_pane(
-                "box/tb1",
-                "",
-                Node::block(
-                    "box/p1",
-                    Content::Terminal {
-                        terminal: "box/t7".into(),
-                    },
-                ),
-            ),
-        );
-        m.agents.insert(
-            "box/t7".into(),
-            Agent {
-                word: Some("working".into()),
-                app: Some("claude".into()),
-                seen: true,
-                turn: 1,
-                seen_turn: Some(1),
-                seq: 1,
-                since: 0,
-            },
-        );
+        m.add_space("box/s-1", "", "/r/app", Tab::with_pane("box/tb1", "", Node::block("box/p1", Content::Terminal { terminal: "box/t7".into() })));
+        m.agents.insert("box/t7".into(), Agent { word: Some("working".into()), app: Some("claude".into()), seen: true, turn: 1, seen_turn: Some(1), seq: 1, since: 0 });
         let items = std::collections::BTreeMap::from([
-            (
-                "box/s-1".to_owned(),
-                serde_json::json!({"id": "box/s-1", "machine": "box", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "claude", "role": "agent", "address": "box/t7"}]}),
-            ),
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "claude", "role": "agent", "address": "t7"}]}),
-            ),
+            ("box/s-1".to_owned(), serde_json::json!({"id": "box/s-1", "machine": "box", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "claude", "role": "agent", "address": "box/t7"}]})),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "claude", "role": "agent", "address": "t7"}]})),
         ]);
         let facts = HashMap::new();
-        let sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: Some("box/p1"),
-        }
-        .sessions();
-        let [remote, local] = sessions.as_slice() else {
-            panic!("{sessions:?}")
-        };
-        assert_eq!(
-            (remote.id.as_str(), remote.machine.as_deref(), remote.active),
-            ("box/s-1", Some("box"), true)
-        );
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("box/p1") }.sessions();
+        let [remote, local] = sessions.as_slice() else { panic!("{sessions:?}") };
+        assert_eq!((remote.id.as_str(), remote.machine.as_deref(), remote.active), ("box/s-1", Some("box"), true));
         let term = &remote.terminals[0];
-        assert_eq!(
-            (term.pane.as_str(), term.status, term.focused),
-            ("box/p1", Some("working"), true)
-        );
-        assert_eq!(
-            (local.machine.as_deref(), local.terminals[0].pane.as_str()),
-            (None, "t7"),
-            "t7 here is not box/t7"
-        );
+        assert_eq!((term.pane.as_str(), term.status, term.focused), ("box/p1", Some("working"), true));
+        assert_eq!((local.machine.as_deref(), local.terminals[0].pane.as_str()), (None, "t7"), "t7 here is not box/t7");
     }
 
     #[test]
     fn a_stale_row_is_offline_with_when_it_was_last_seen() {
         let m = Model::default();
         let items = std::collections::BTreeMap::from([
-            (
-                "box/s-1".to_owned(),
-                serde_json::json!({"id": "box/s-1", "machine": "box", "name": "app", "state": "active", "path": "/r", "stale": true, "as_of": "2026-12-05T10:00:00Z", "terminals": []}),
-            ),
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r", "terminals": []}),
-            ),
+            ("box/s-1".to_owned(), serde_json::json!({"id": "box/s-1", "machine": "box", "name": "app", "state": "active", "path": "/r", "stale": true, "as_of": "2026-12-05T10:00:00Z", "terminals": []})),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions();
-        assert_eq!(
-            sessions[0].offline,
-            Some(Offline {
-                machine: "box".into(),
-                as_of: Some("2026-12-05T10:00:00Z".into())
-            })
-        );
-        assert!(
-            sessions[0]
-                .offline
-                .as_ref()
-                .unwrap()
-                .reason()
-                .starts_with("box is offline, last seen ")
-        );
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        assert_eq!(sessions[0].offline, Some(Offline { machine: "box".into(), as_of: Some("2026-12-05T10:00:00Z".into()) }));
+        assert!(sessions[0].offline.as_ref().unwrap().reason().starts_with("box is offline, last seen "));
         assert_eq!(sessions[1].offline, None);
-        assert_eq!(
-            Offline {
-                machine: "box".into(),
-                as_of: None
-            }
-            .reason(),
-            "box is offline"
-        );
+        assert_eq!(Offline { machine: "box".into(), as_of: None }.reason(), "box is offline");
     }
 
     /// hc-biyb7zql: every pane of a session gets a row, a view pane as its terminal does.
     #[test]
     fn view_panes_list_under_their_session_in_pane_order() {
         let mut m = Model::default();
-        m.add_space(
-            "s-1",
-            "",
-            "/r/app",
-            Tab::with_pane(
-                "tab-a",
-                "",
-                Node::block(
-                    "p1",
-                    Content::Terminal {
-                        terminal: "t1".into(),
-                    },
-                ),
-            ),
-        );
-        let view = |id: &str| {
-            Node::block(
-                id,
-                Content::View {
-                    view: "tasks".into(),
-                    props: serde_json::json!({}),
-                },
-            )
-        };
-        m.space_mut("s-1")
-            .unwrap()
-            .tabs
-            .insert(0, Tab::with_pane("tab-v", "", view("pv")));
-        m.space_mut("s-1")
-            .unwrap()
-            .tabs
-            .push(Tab::with_pane("tab-n", "backlog", view("pn")));
-        assert!(m.space_mut("s-1").unwrap().tabs[1].root.split(
-            "p1",
-            Axis::Row,
-            view("ps"),
-            "c1".into()
-        ));
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
+        let view = |id: &str| Node::block(id, Content::View { view: "tasks".into(), props: serde_json::json!({}) });
+        m.space_mut("s-1").unwrap().tabs.insert(0, Tab::with_pane("tab-v", "", view("pv")));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-n", "backlog", view("pn")));
+        assert!(m.space_mut("s-1").unwrap().tabs[1].root.split("p1", Axis::Row, view("ps"), "c1".into()));
         m.active = Some("s-1".into());
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "shell", "address": "t1"}]}),
-            ),
-            (
-                "s-2".to_owned(),
-                serde_json::json!({"id": "s-2", "machine": "local", "name": "other", "state": "active", "path": "/r/b", "terminals": []}),
-            ),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "shell", "address": "t1"}]})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "machine": "local", "name": "other", "state": "active", "path": "/r/b", "terminals": []})),
         ]);
         let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks" })).unwrap()];
         let facts = HashMap::new();
-        let mut sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: Some("ps"),
-        }
-        .sessions();
+        let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("ps") }.sessions();
         add_view_panes(&mut sessions, &m, &kinds, Some("ps"));
-        let rows: Vec<_> = sessions[0]
-            .terminals
-            .iter()
-            .map(|t| {
-                (
-                    t.pane.as_str(),
-                    t.label.as_str(),
-                    t.address.as_str(),
-                    t.focused,
-                )
-            })
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("pv", "Tasks", "", false),
-                ("p1", "shell", "t1", false),
-                ("ps", "Tasks", "", true),
-                ("pn", "backlog", "", false)
-            ],
-            "tab order, then split order; a named tab names its lone view"
-        );
-        assert_eq!(
-            sessions[0].terminals[0].icon,
-            Some(("mods/page-bar/tasks.svg".into(), true))
-        );
-        assert!(
-            sessions[1].terminals.is_empty(),
-            "a session with no space has no panes to add"
-        );
+        let rows: Vec<_> = sessions[0].terminals.iter().map(|t| (t.pane.as_str(), t.label.as_str(), t.address.as_str(), t.focused)).collect();
+        assert_eq!(rows, [("pv", "Tasks", "", false), ("p1", "shell", "t1", false), ("ps", "Tasks", "", true), ("pn", "backlog", "", false)], "tab order, then split order; a named tab names its lone view");
+        assert_eq!(sessions[0].terminals[0].icon, Some(("mods/page-bar/tasks.svg".into(), true)));
+        assert!(sessions[1].terminals.is_empty(), "a session with no space has no panes to add");
     }
 
     #[test]
     fn daemon_terminals_follow_the_tab_order_and_the_window_names() {
         let mut m = Model::default();
-        m.add_space(
-            "s-1",
-            "",
-            "/r/app",
-            Tab::with_pane(
-                "tab-a",
-                "",
-                Node::block(
-                    "p1",
-                    Content::Terminal {
-                        terminal: "t1".into(),
-                    },
-                ),
-            ),
-        );
-        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane(
-            "tab-b",
-            "logs",
-            Node::block(
-                "p2",
-                Content::Terminal {
-                    terminal: "t2".into(),
-                },
-            ),
-        ));
-        let items = std::collections::BTreeMap::from([(
-            "s-1".to_owned(),
-            serde_json::json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app",
-            "terminals": [{"name": "shell", "role": "shell", "address": "t3"}, {"name": "server", "role": "shell", "address": "t2"}, {"name": "claude", "role": "agent", "address": "t1"}]}),
-        )]);
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-b", "logs", Node::block("p2", Content::Terminal { terminal: "t2".into() })));
+        let items = std::collections::BTreeMap::from([("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app",
+            "terminals": [{"name": "shell", "role": "shell", "address": "t3"}, {"name": "server", "role": "shell", "address": "t2"}, {"name": "claude", "role": "agent", "address": "t1"}]}))]);
         let facts = HashMap::new();
         let labels = |m: &Model| -> Vec<String> {
-            DaemonSessions {
-                items: &items,
-                model: m,
-                facts: &facts,
-                focused_pane: None,
-            }
-            .sessions()[0]
-                .terminals
-                .iter()
-                .map(|t| t.label.clone())
-                .collect()
+            DaemonSessions { items: &items, model: m, facts: &facts, focused_pane: None }.sessions()[0].terminals.iter().map(|t| t.label.clone()).collect()
         };
-        assert_eq!(
-            labels(&m),
-            ["claude", "logs", "shell"],
-            "tab order first, a renamed tab names its terminal, unplaced last"
-        );
+        assert_eq!(labels(&m), ["claude", "logs", "shell"], "tab order first, a renamed tab names its terminal, unplaced last");
         assert!(m.move_tab("tab-b", 1));
-        assert_eq!(
-            labels(&m),
-            ["logs", "claude", "shell"],
-            "moving a tab moves its row"
-        );
+        assert_eq!(labels(&m), ["logs", "claude", "shell"], "moving a tab moves its row");
     }
 
     #[test]
     fn daemon_clones_of_one_remote_share_a_repo() {
         let m = Model::default();
         let item = |id: &str, path: &str| serde_json::json!({"id": id, "name": id, "state": "active", "remote": "git@github.com:acme/app.git", "repo": "acme/app", "path": path, "terminals": []});
-        let items = std::collections::BTreeMap::from([
-            ("s-1".to_owned(), item("s-1", "/w/app")),
-            ("s-2".to_owned(), item("s-2", "/w/app-2")),
-        ]);
+        let items = std::collections::BTreeMap::from([("s-1".to_owned(), item("s-1", "/w/app")), ("s-2".to_owned(), item("s-2", "/w/app-2"))]);
         let facts = HashMap::new();
-        let sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
         let repos: Vec<_> = sessions.iter().map(|s| s.repo.clone()).collect();
-        let acme = Some(Repo {
-            key: "acme/app".into(),
-            name: "acme/app".into(),
-        });
+        let acme = Some(Repo { key: "acme/app".into(), name: "acme/app".into() });
         assert_eq!(repos, [acme.clone(), acme]);
     }
 
@@ -1063,23 +590,11 @@ mod tests {
         let m = Model::default();
         let item = |id: &str, props: serde_json::Value| serde_json::json!({"id": id, "name": id, "state": "active", "path": "/w", "terminals": [], "props": props});
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                item("s-1", serde_json::json!({ COLOR_PROP: "ansi5" })),
-            ),
+            ("s-1".to_owned(), item("s-1", serde_json::json!({ COLOR_PROP: "ansi5" }))),
             ("s-2".to_owned(), item("s-2", serde_json::json!({}))),
         ]);
         let facts = HashMap::new();
-        let colors: Vec<_> = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions()
-        .into_iter()
-        .map(|s| s.color)
-        .collect();
+        let colors: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| s.color).collect();
         assert_eq!(colors, [Some("ansi5".to_owned()), None]);
     }
 
@@ -1088,79 +603,28 @@ mod tests {
         let m = Model::default();
         let item = |id: &str, tags: serde_json::Value| serde_json::json!({"id": id, "name": id, "state": "active", "path": "/w", "terminals": [], "tags": tags});
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                item("s-1", serde_json::json!(["Bug", "ui"])),
-            ),
-            (
-                "s-2".to_owned(),
-                serde_json::json!({"id": "s-2", "name": "s-2", "state": "active", "path": "/w", "terminals": []}),
-            ),
+            ("s-1".to_owned(), item("s-1", serde_json::json!(["Bug", "ui"]))),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "s-2", "state": "active", "path": "/w", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
         let rows = tree::TreeState::default().rows(&sessions);
-        let tags: Vec<_> = rows
-            .iter()
-            .filter(|r| matches!(r.id, tree::NodeId::Session(_)))
-            .map(|r| r.tags.clone())
-            .collect();
-        assert_eq!(
-            tags,
-            [
-                vec!["Bug".to_owned(), "ui".to_owned()],
-                Vec::<String>::new()
-            ]
-        );
+        let tags: Vec<_> = rows.iter().filter(|r| matches!(r.id, tree::NodeId::Session(_))).map(|r| r.tags.clone()).collect();
+        assert_eq!(tags, [vec!["Bug".to_owned(), "ui".to_owned()], Vec::<String>::new()]);
     }
 
     #[test]
     fn a_stopped_session_is_listed_with_no_terminals() {
         let m = Model::default();
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "name": "on", "state": "active", "path": "/w", "terminals": []}),
-            ),
-            (
-                "s-2".to_owned(),
-                serde_json::json!({"id": "s-2", "name": "off", "state": "stopped", "path": "/w2", "terminals": []}),
-            ),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "on", "state": "active", "path": "/w", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "off", "state": "stopped", "path": "/w2", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let listed: Vec<_> = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions()
-        .into_iter()
-        .map(|s| (s.id, s.stopped))
-        .collect();
-        assert_eq!(
-            listed,
-            [("s-1".to_owned(), false), ("s-2".to_owned(), true)]
-        );
-        let rows = tree::TreeState::default().rows(
-            &DaemonSessions {
-                items: &items,
-                model: &m,
-                facts: &facts,
-                focused_pane: None,
-            }
-            .sessions(),
-        );
-        let off = rows
-            .iter()
-            .find(|r| r.label == "off")
-            .expect("the stopped session keeps its row");
+        let listed: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| (s.id, s.stopped)).collect();
+        assert_eq!(listed, [("s-1".to_owned(), false), ("s-2".to_owned(), true)]);
+        let rows = tree::TreeState::default().rows(&DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions());
+        let off = rows.iter().find(|r| r.label == "off").expect("the stopped session keeps its row");
         assert!(off.stopped && off.expanded.is_none() && off.count == 0);
     }
 
@@ -1168,31 +632,13 @@ mod tests {
     fn a_creating_row_shows_its_step_and_a_failed_row_its_headline() {
         let m = Model::default();
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/w", "run_id": "r-1", "terminals": []}),
-            ),
-            (
-                "s-2".to_owned(),
-                serde_json::json!({"id": "s-2", "name": "bad", "state": "failed", "path": "/w2", "run_id": "r-2", "branch": "main", "terminals": []}),
-            ),
-            (
-                "s-3".to_owned(),
-                serde_json::json!({"id": "s-3", "name": "ok", "state": "active", "path": "/w3", "run_id": "r-3", "terminals": []}),
-            ),
-            (
-                "s-4".to_owned(),
-                serde_json::json!({"id": "s-4", "name": "unset", "state": "active", "path": "/w4", "run_id": "r-4", "terminals": []}),
-            ),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/w", "run_id": "r-1", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "bad", "state": "failed", "path": "/w2", "run_id": "r-2", "branch": "main", "terminals": []})),
+            ("s-3".to_owned(), serde_json::json!({"id": "s-3", "name": "ok", "state": "active", "path": "/w3", "run_id": "r-3", "terminals": []})),
+            ("s-4".to_owned(), serde_json::json!({"id": "s-4", "name": "unset", "state": "active", "path": "/w4", "run_id": "r-4", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let mut sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions();
+        let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
         let mut runs = crate::daemon::Runs::default();
         runs.insert(serde_json::json!({"run": {"id": "r-3", "status": "succeeded"}, "steps": [{"idx": 0, "title": "Setup commands", "status": "succeeded", "exit_code": 0}]}));
         runs.insert(serde_json::json!({"run": {"id": "r-4", "status": "succeeded"}, "steps": [{"idx": 0, "title": "Setup commands", "status": "failed", "exit_code": 7}, {"idx": 1, "title": "Start terminals", "status": "succeeded"}]}));
@@ -1200,103 +646,40 @@ mod tests {
         runs.insert(serde_json::json!({"run": {"id": "r-2", "status": "failed", "error": "fatal: repository not found"}, "steps": [{"idx": 0, "title": "Clone", "status": "failed"}]}));
         run_notes(&mut sessions, &items, &runs);
         let notes: Vec<_> = sessions.iter().map(|s| s.note.clone()).collect();
-        assert_eq!(
-            notes[0],
-            Some(Note {
-                text: "Start terminals".into(),
-                busy: true,
-                run_id: Some("r-1".into()),
-                ..Note::default()
-            })
-        );
-        assert_eq!(
-            notes[1],
-            Some(Note {
-                text: "failed".into(),
-                failed: true,
-                tip: Some("fatal: repository not found".into()),
-                run_id: Some("r-2".into()),
-                ..Note::default()
-            })
-        );
+        assert_eq!(notes[0], Some(Note { text: "Start terminals".into(), busy: true, run_id: Some("r-1".into()), ..Note::default() }));
+        assert_eq!(notes[1], Some(Note { text: "failed".into(), failed: true, tip: Some("fatal: repository not found".into()), run_id: Some("r-2".into()), ..Note::default() }));
         assert_eq!(notes[2], None);
         assert_eq!(notes[3], Some(Note { text: "setup failed".into(), failed: true, tip: Some("Setup commands failed with exit code 7. Click to open the log and dismiss this.".into()), run_id: Some("r-4".into()), dismissable: true, ..Note::default() }), "an active session still shows its failed setup");
         let mut seen = items.clone();
         seen.get_mut("s-4").unwrap()["props"] = serde_json::json!({ SETUP_SEEN_PROP: "box/r-4" });
-        let mut dismissed = DaemonSessions {
-            items: &seen,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions();
+        let mut dismissed = DaemonSessions { items: &seen, model: &m, facts: &facts, focused_pane: None }.sessions();
         run_notes(&mut dismissed, &seen, &runs);
-        assert_eq!(
-            dismissed[3].note, None,
-            "a dismissed setup failure stays gone, whichever hub named its run"
-        );
+        assert_eq!(dismissed[3].note, None, "a dismissed setup failure stays gone, whichever hub named its run");
         seen.get_mut("s-4").unwrap()["props"] = serde_json::json!({ SETUP_SEEN_PROP: "r-old" });
-        assert_eq!(
-            unseen_setup_failure(&seen["s-4"], &runs).as_deref(),
-            Some("r-4"),
-            "dismissing one run does not hide the next run's failure"
-        );
-        assert_eq!(
-            sessions[1].branch.as_deref(),
-            Some("main"),
-            "the branch is the session's own"
-        );
+        assert_eq!(unseen_setup_failure(&seen["s-4"], &runs).as_deref(), Some("r-4"), "dismissing one run does not hide the next run's failure");
+        assert_eq!(sessions[1].branch.as_deref(), Some("main"), "the branch is the session's own");
         let mut runless = sessions.clone();
         run_notes(&mut runless, &items, &crate::daemon::Runs::default());
-        assert_eq!(
-            runless[0].note.as_ref().map(|n| n.text.as_str()),
-            Some("Creating\u{2026}"),
-            "before the first step the row still says it is working"
-        );
+        assert_eq!(runless[0].note.as_ref().map(|n| n.text.as_str()), Some("Creating\u{2026}"), "before the first step the row still says it is working");
     }
 
     #[test]
     fn a_session_without_a_checkout_groups_under_its_repo_from_the_remote() {
         let m = Model::default();
         let items = std::collections::BTreeMap::from([
-            (
-                "s-1".to_owned(),
-                serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/data/repos/app-9i7h05", "remote": "git@github.com:acme/app.git", "repo": "", "terminals": []}),
-            ),
-            (
-                "s-2".to_owned(),
-                serde_json::json!({"id": "s-2", "name": "old", "state": "active", "path": "/data/repos/app-abc123", "remote": "git@github.com:acme/app.git", "repo": "acme/app", "terminals": []}),
-            ),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/data/repos/app-9i7h05", "remote": "git@github.com:acme/app.git", "repo": "", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "old", "state": "active", "path": "/data/repos/app-abc123", "remote": "git@github.com:acme/app.git", "repo": "acme/app", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let sessions = DaemonSessions {
-            items: &items,
-            model: &m,
-            facts: &facts,
-            focused_pane: None,
-        }
-        .sessions();
-        let acme = Some(Repo {
-            key: "acme/app".into(),
-            name: "acme/app".into(),
-        });
-        assert_eq!(
-            sessions.iter().map(|s| s.repo.clone()).collect::<Vec<_>>(),
-            [acme.clone(), acme],
-            "not the clone folder's name, app-9i7h05"
-        );
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        let acme = Some(Repo { key: "acme/app".into(), name: "acme/app".into() });
+        assert_eq!(sessions.iter().map(|s| s.repo.clone()).collect::<Vec<_>>(), [acme.clone(), acme], "not the clone folder's name, app-9i7h05");
     }
 
     #[test]
     fn rollup_takes_what_needs_the_person_most() {
-        assert_eq!(
-            rollup([Some("idle"), None, Some("working")]),
-            Some("working")
-        );
-        assert_eq!(
-            rollup([Some("done"), Some("blocked"), Some("working")]),
-            Some("blocked")
-        );
+        assert_eq!(rollup([Some("idle"), None, Some("working")]), Some("working"));
+        assert_eq!(rollup([Some("done"), Some("blocked"), Some("working")]), Some("blocked"));
         assert_eq!(rollup([None, None]), None);
     }
 }

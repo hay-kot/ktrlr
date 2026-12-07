@@ -39,11 +39,7 @@ pub(super) fn layout_facts(name: &str) -> Option<Rc<LayoutFacts>> {
 fn facts_at(path: &Path) -> Option<Rc<LayoutFacts>> {
     let meta = std::fs::metadata(path).ok()?;
     let stamp = (meta.modified().ok()?, meta.len());
-    if let Some(facts) = CACHE.with_borrow(|c| {
-        c.get(path)
-            .filter(|(s, _)| *s == stamp)
-            .map(|(_, f)| f.clone())
-    }) {
+    if let Some(facts) = CACHE.with_borrow(|c| c.get(path).filter(|(s, _)| *s == stamp).map(|(_, f)| f.clone())) {
         return Some(facts);
     }
     let text = std::fs::read_to_string(path).ok()?;
@@ -53,22 +49,13 @@ fn facts_at(path: &Path) -> Option<Rc<LayoutFacts>> {
 }
 
 fn parse(text: &str) -> LayoutFacts {
-    let Ok(layout) = serde_json::from_str::<Value>(text) else {
-        return LayoutFacts::default();
-    };
-    LayoutFacts {
-        page: layout["page"].clone(),
-        mods: needed_mods(text, &layout),
-        pane_area: has_pane_area(&layout),
-    }
+    let Ok(layout) = serde_json::from_str::<Value>(text) else { return LayoutFacts::default() };
+    LayoutFacts { page: layout["page"].clone(), mods: needed_mods(text, &layout), pane_area: has_pane_area(&layout) }
 }
 
 fn has_pane_area(v: &Value) -> bool {
     match v {
-        Value::Object(o) => {
-            o.get("content").is_some_and(|c| c.get("tab").is_some())
-                || o.values().any(has_pane_area)
-        }
+        Value::Object(o) => o.get("content").is_some_and(|c| c.get("tab").is_some()) || o.values().any(has_pane_area),
         Value::Array(a) => a.iter().any(has_pane_area),
         _ => false,
     }
@@ -86,16 +73,11 @@ fn needed_mods(text: &str, layout: &Value) -> Vec<String> {
         }
     }
     let mut used = Vec::new();
-    if layout["options"].as_object().is_some_and(|options| {
-        options.values().any(|option| {
-            matches!(option["kind"].as_str(), Some("switch" | "choice"))
-                && option.get("set").is_some()
-        })
-    }) {
+    if layout["options"].as_object().is_some_and(|options| options.values().any(|option| {
+        matches!(option["kind"].as_str(), Some("switch" | "choice")) && option.get("set").is_some()
+    })) {
         // Let the layout reader report an invalid set before checking its mods.
-        let Ok(parsed) = serde_json::from_str::<Node>(text) else {
-            return vec![];
-        };
+        let Ok(parsed) = serde_json::from_str::<Node>(text) else { return vec![] };
         if parsed.has_option_sets() {
             used.extend(parsed.required_option_mods().map(str::to_owned));
         } else {
@@ -119,32 +101,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ktrlr-layout-facts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("mine.json");
-        std::fs::write(
-            &path,
-            r#"{ "id": "root", "page": { "title": "Mine" }, "mod": "a" }"#,
-        )
-        .unwrap();
+        std::fs::write(&path, r#"{ "id": "root", "page": { "title": "Mine" }, "mod": "a" }"#).unwrap();
         let first = facts_at(&path).unwrap();
-        assert_eq!(
-            (first.page["title"].as_str(), first.mods.as_slice()),
-            (Some("Mine"), ["a".to_owned()].as_slice())
-        );
-        assert!(
-            Rc::ptr_eq(&first, &facts_at(&path).unwrap()),
-            "an unchanged file is not read again"
-        );
+        assert_eq!((first.page["title"].as_str(), first.mods.as_slice()), (Some("Mine"), ["a".to_owned()].as_slice()));
+        assert!(Rc::ptr_eq(&first, &facts_at(&path).unwrap()), "an unchanged file is not read again");
 
-        std::fs::write(
-            &path,
-            r#"{ "id": "root", "page": { "title": "Renamed" }, "mod": "frame-x" }"#,
-        )
-        .unwrap();
+        std::fs::write(&path, r#"{ "id": "root", "page": { "title": "Renamed" }, "mod": "frame-x" }"#).unwrap();
         let second = facts_at(&path).unwrap();
-        assert_eq!(
-            (second.page["title"].as_str(), second.mods.len()),
-            (Some("Renamed"), 0),
-            "a write is seen at once"
-        );
+        assert_eq!((second.page["title"].as_str(), second.mods.len()), (Some("Renamed"), 0), "a write is seen at once");
 
         std::fs::remove_file(&path).unwrap();
         assert!(facts_at(&path).is_none());
@@ -153,18 +117,11 @@ mod tests {
 
     #[test]
     fn a_layout_has_a_pane_area_when_a_block_shows_the_active_tab() {
-        let chats = parse(
-            r#"{ "id": "root", "type": "row", "children": [
+        let chats = parse(r#"{ "id": "root", "type": "row", "children": [
             { "id": "side", "type": "block", "content": { "view": "chats" } },
-            { "id": "main", "type": "block", "content": { "tab": "active", "pane": {} } } ] }"#,
-        );
+            { "id": "main", "type": "block", "content": { "tab": "active", "pane": {} } } ] }"#);
         assert!(chats.pane_area);
-        let tasks = parse(
-            r#"{ "id": "root", "type": "block", "content": { "view": "tasks" }, "props": { "tab": "x" } }"#,
-        );
-        assert!(
-            !tasks.pane_area,
-            "a tab key outside a block's content is not a pane area"
-        );
+        let tasks = parse(r#"{ "id": "root", "type": "block", "content": { "view": "tasks" }, "props": { "tab": "x" } }"#);
+        assert!(!tasks.pane_area, "a tab key outside a block's content is not a pane area");
     }
 }

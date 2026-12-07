@@ -3,8 +3,8 @@
 //! how they're split. Plus which pane has focus and agent attention (done vs
 //! seen) with Ktrlr's rollup. Pure data; the window drives it.
 
-use crate::layout::{Axis, Content, Node};
 use crate::status::AgentStatus;
+use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -64,10 +64,7 @@ pub fn plain_terminals_machine(id: &str) -> Option<Option<&str>> {
     if id == TERMINALS_SPACE {
         return Some(None);
     }
-    id.strip_suffix(TERMINALS_SPACE)
-        .and_then(|m| m.strip_suffix('/'))
-        .filter(|m| !m.is_empty() && !m.contains('/'))
-        .map(Some)
+    id.strip_suffix(TERMINALS_SPACE).and_then(|m| m.strip_suffix('/')).filter(|m| !m.is_empty() && !m.contains('/')).map(Some)
 }
 
 const PAGE_SPACE_PREFIX: &str = "page:";
@@ -235,18 +232,12 @@ impl Tab {
 
     /// The focused pane, else the first one.
     pub fn focused_pane(&self) -> Option<String> {
-        self.focused
-            .clone()
-            .filter(|p| self.root.find(p).is_some())
-            .or_else(|| self.root.panes().first().map(|n| n.id.clone()))
+        self.focused.clone().filter(|p| self.root.find(p).is_some()).or_else(|| self.root.panes().first().map(|n| n.id.clone()))
     }
 
     /// What's drawn: only the zoomed pane when one is zoomed.
     pub fn shown(&self) -> &Node {
-        self.zoomed
-            .as_deref()
-            .and_then(|z| self.root.find(z))
-            .unwrap_or(&self.root)
+        self.zoomed.as_deref().and_then(|z| self.root.find(z)).unwrap_or(&self.root)
     }
 }
 
@@ -257,10 +248,7 @@ impl Space {
 
     /// The selected tab, else the first.
     pub fn active_tab(&self) -> Option<&Tab> {
-        self.active
-            .as_deref()
-            .and_then(|a| self.tab(a))
-            .or(self.tabs.first())
+        self.active.as_deref().and_then(|a| self.tab(a)).or(self.tabs.first())
     }
 
     fn select(&mut self, ctx: &str) {
@@ -273,11 +261,7 @@ impl Space {
 impl Model {
     pub fn fresh_id(&mut self, prefix: &str) -> String {
         use std::hash::{BuildHasher, Hasher};
-        let random = || {
-            std::collections::hash_map::RandomState::new()
-                .build_hasher()
-                .finish()
-        };
+        let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
         format!("{prefix}{:016x}{:016x}", random(), random())
     }
 
@@ -292,20 +276,10 @@ impl Model {
 
     pub fn move_space(&mut self, id: &str, index: usize) -> bool {
         self.order_spaces();
-        let Some(from) = self.spaces.iter().position(|s| s.id == id) else {
-            return false;
-        };
+        let Some(from) = self.spaces.iter().position(|s| s.id == id) else { return false };
         let machine = self.spaces[from].machine.clone();
-        let first = self
-            .spaces
-            .iter()
-            .position(|s| s.machine == machine)
-            .unwrap();
-        let last = self
-            .spaces
-            .iter()
-            .rposition(|s| s.machine == machine)
-            .unwrap();
+        let first = self.spaces.iter().position(|s| s.machine == machine).unwrap();
+        let last = self.spaces.iter().rposition(|s| s.machine == machine).unwrap();
         let to = index.saturating_sub(1).clamp(first, last);
         let space = self.spaces.remove(from);
         self.spaces.insert(to, space);
@@ -315,13 +289,7 @@ impl Model {
     /// Moves a tab within its space (1 = first). Only a tab id: not `space_of`, which also
     /// finds the space of a pane or container, and those have no place in `tabs`.
     pub fn move_tab(&mut self, id: &str, index: usize) -> bool {
-        let Some((p, from)) = self
-            .spaces
-            .iter_mut()
-            .find_map(|p| p.tabs.iter().position(|c| c.id == id).map(|from| (p, from)))
-        else {
-            return false;
-        };
+        let Some((p, from)) = self.spaces.iter_mut().find_map(|p| p.tabs.iter().position(|c| c.id == id).map(|from| (p, from))) else { return false };
         let tab = p.tabs.remove(from);
         let to = index.saturating_sub(1).min(p.tabs.len());
         p.tabs.insert(to, tab);
@@ -331,20 +299,8 @@ impl Model {
     /// Moves a tab `by` places, skipping settled tabs as `tab.next` does, wrapping at
     /// either end.
     pub fn shift_tab(&mut self, id: &str, by: i64) -> bool {
-        let Some(p) = self
-            .spaces
-            .iter()
-            .find(|p| p.tabs.iter().any(|c| c.id == id))
-        else {
-            return false;
-        };
-        let shown: Vec<_> = p
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.settled.is_none() || c.id == id)
-            .map(|(i, _)| i)
-            .collect();
+        let Some(p) = self.spaces.iter().find(|p| p.tabs.iter().any(|c| c.id == id)) else { return false };
+        let shown: Vec<_> = p.tabs.iter().enumerate().filter(|(_, c)| c.settled.is_none() || c.id == id).map(|(i, _)| i).collect();
         let from = shown.iter().position(|&i| p.tabs[i].id == id).unwrap();
         let n = shown.len() as i64;
         let to = shown[(from as i64 + by.rem_euclid(n)).rem_euclid(n) as usize];
@@ -353,10 +309,7 @@ impl Model {
 
     pub fn active_index(&self) -> Option<usize> {
         let id = self.active.as_deref()?;
-        self.spaces
-            .iter()
-            .position(|p| p.id == id)
-            .or((!self.spaces.is_empty()).then_some(0))
+        self.spaces.iter().position(|p| p.id == id).or((!self.spaces.is_empty()).then_some(0))
     }
 
     pub fn active_space(&self) -> Option<&Space> {
@@ -388,19 +341,12 @@ impl Model {
     }
 
     pub fn tab_mut(&mut self, id: &str) -> Option<&mut Tab> {
-        self.spaces
-            .iter_mut()
-            .flat_map(|p| p.tabs.iter_mut())
-            .find(|c| c.id == id)
+        self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|c| c.id == id)
     }
 
     /// The space holding a tab or a node inside one.
     pub fn space_of(&self, node: &str) -> Option<&Space> {
-        self.spaces.iter().find(|p| {
-            p.tabs
-                .iter()
-                .any(|c| c.id == node || c.root.find(node).is_some())
-        })
+        self.spaces.iter().find(|p| p.tabs.iter().any(|c| c.id == node || c.root.find(node).is_some()))
     }
 
     /// The tab holding a node (pane, container).
@@ -409,10 +355,7 @@ impl Model {
     }
 
     fn tab_of_mut(&mut self, node: &str) -> Option<&mut Tab> {
-        self.spaces
-            .iter_mut()
-            .flat_map(|p| p.tabs.iter_mut())
-            .find(|c| c.root.find(node).is_some())
+        self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|c| c.root.find(node).is_some())
     }
 
     /// Adds a space at the end and selects it.
@@ -424,12 +367,7 @@ impl Model {
         }
         let first = p.tabs.iter().flat_map(|c| c.root.terminals()).next();
         let folder = first
-            .and_then(|n| {
-                n.terminal()
-                    .and_then(|a| self.folder_info.get(a))
-                    .map(|f| f.top.clone())
-                    .or_else(|| self.pane_folders.get(&n.id).cloned())
-            })
+            .and_then(|n| n.terminal().and_then(|a| self.folder_info.get(a)).map(|f| f.top.clone()).or_else(|| self.pane_folders.get(&n.id).cloned()))
             .unwrap_or_else(|| p.folder.clone());
         folder_name(&folder, home)
     }
@@ -485,15 +423,7 @@ impl Model {
     fn insert_space(&mut self, id: &str, name: &str, folder: &str, ctx: Tab, show: bool) {
         let show = show || self.active_index().is_none();
         let active = Some(ctx.id.clone());
-        self.spaces.push(Space {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            folder: folder.to_owned(),
-            machine: None,
-            tabs: vec![ctx],
-            active,
-            rest: Default::default(),
-        });
+        self.spaces.push(Space { id: id.to_owned(), name: name.to_owned(), folder: folder.to_owned(), machine: None, tabs: vec![ctx], active, rest: Default::default() });
         self.recent.retain(|r| r.name != name);
         if show {
             self.active = Some(id.to_owned());
@@ -511,18 +441,12 @@ impl Model {
     }
 
     fn insert_tab(&mut self, space: &str, ctx: Tab, select: bool) -> bool {
-        let Some(p) = self.space_mut(space) else {
-            return false;
-        };
+        let Some(p) = self.space_mut(space) else { return false };
         if !select {
             p.tabs.push(ctx);
             return true;
         }
-        let at = p
-            .active
-            .as_deref()
-            .and_then(|a| p.tabs.iter().position(|c| c.id == a))
-            .map_or(p.tabs.len(), |i| i + 1);
+        let at = p.active.as_deref().and_then(|a| p.tabs.iter().position(|c| c.id == a)).map_or(p.tabs.len(), |i| i + 1);
         p.active = Some(ctx.id.clone());
         p.tabs.insert(at, ctx);
         true
@@ -538,9 +462,7 @@ impl Model {
         let machine = self.space_of(target).and_then(|s| s.machine.clone());
         let container = self.fresh_id_on("s", machine.as_deref());
         let new_pane = block.id.clone();
-        let Some(c) = self.tab_of_mut(target) else {
-            return false;
-        };
+        let Some(c) = self.tab_of_mut(target) else { return false };
         if !c.root.split(target, axis, block, container) {
             return false;
         }
@@ -551,21 +473,12 @@ impl Model {
 
     /// Rearranges existing panes in one tab without changing their terminal addresses.
     /// No edge swaps their places; an edge places the source beside the target.
-    pub fn move_pane(
-        &mut self,
-        source: &str,
-        target: &str,
-        edge: Option<crate::layout::Edge>,
-    ) -> bool {
+    pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
         if source == target {
             return false;
         }
-        let Some(tab) = self.tab_of(source) else {
-            return false;
-        };
-        if !tab.root.find(source).is_some_and(Node::is_pane)
-            || !tab.root.find(target).is_some_and(Node::is_pane)
-        {
+        let Some(tab) = self.tab_of(source) else { return false };
+        if !tab.root.find(source).is_some_and(Node::is_pane) || !tab.root.find(target).is_some_and(Node::is_pane) {
             return false;
         }
         let mut root = tab.root.clone();
@@ -573,11 +486,7 @@ impl Model {
             use crate::layout::Edge;
             let mut pane = root.remove(source).unwrap();
             pane.size = None;
-            let axis = if matches!(edge, Edge::Left | Edge::Right) {
-                Axis::Row
-            } else {
-                Axis::Column
-            };
+            let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
             let machine = self.space_of(source).and_then(|s| s.machine.clone());
             let container = self.fresh_id_on("s", machine.as_deref());
             if !root.split(target, axis, pane, container) {
@@ -599,18 +508,10 @@ impl Model {
     /// tab in the same space), on `edge`, and closes the emptied tab. The
     /// terminals keep running: only the tree moves. Shows the target's tab
     /// with the joined tab's focused pane.
-    pub fn join_tab(
-        &mut self,
-        id: &str,
-        target: &str,
-        edge: crate::layout::Edge,
-    ) -> Result<(), String> {
+    pub fn join_tab(&mut self, id: &str, target: &str, edge: crate::layout::Edge) -> Result<(), String> {
         use crate::layout::Edge;
         let source = self.tab(id).ok_or_else(|| format!("no tab {id:?}"))?;
-        let into = self
-            .tab_of(target)
-            .filter(|t| t.root.find(target).is_some_and(Node::is_pane))
-            .ok_or_else(|| format!("no pane {target:?}"))?;
+        let into = self.tab_of(target).filter(|t| t.root.find(target).is_some_and(Node::is_pane)).ok_or_else(|| format!("no pane {target:?}"))?;
         if into.id == id {
             return Err("tab.join target is a pane of the tab itself".into());
         }
@@ -622,19 +523,8 @@ impl Model {
         let mut tree = source.root.clone();
         tree.size = None;
         let moved = tree.id.clone();
-        let axis = if matches!(edge, Edge::Left | Edge::Right) {
-            Axis::Row
-        } else {
-            Axis::Column
-        };
-        let container = self.fresh_id_on(
-            "s",
-            space
-                .as_deref()
-                .and_then(|s| self.space(s))
-                .and_then(|s| s.machine.clone())
-                .as_deref(),
-        );
+        let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+        let container = self.fresh_id_on("s", space.as_deref().and_then(|s| self.space(s)).and_then(|s| s.machine.clone()).as_deref());
         let t = self.tab_mut(&into).unwrap();
         if !t.root.split(target, axis, tree, container) {
             return Err(format!("cannot split {target:?}"));
@@ -646,11 +536,7 @@ impl Model {
         if let Some(focus) = &focus {
             t.focus(focus);
         }
-        let p = self
-            .spaces
-            .iter_mut()
-            .find(|p| p.tab(id).is_some())
-            .unwrap();
+        let p = self.spaces.iter_mut().find(|p| p.tab(id).is_some()).unwrap();
         p.tabs.retain(|t| t.id != id);
         p.active = Some(into);
         Ok(())
@@ -659,10 +545,7 @@ impl Model {
     /// Takes a pane out of its split into a tab of its own, placed right after
     /// its old tab and shown. Returns the new tab's id.
     pub fn detach_pane(&mut self, pane: &str) -> Result<String, String> {
-        let from = self
-            .tab_of(pane)
-            .filter(|t| t.root.find(pane).is_some_and(Node::is_pane))
-            .ok_or_else(|| format!("no pane {pane:?}"))?;
+        let from = self.tab_of(pane).filter(|t| t.root.find(pane).is_some_and(Node::is_pane)).ok_or_else(|| format!("no pane {pane:?}"))?;
         if from.root.panes().len() < 2 {
             return Err("the pane is its tab's only pane already".into());
         }
@@ -681,11 +564,7 @@ impl Model {
             node
         };
         node.size = None;
-        let p = self
-            .spaces
-            .iter_mut()
-            .find(|p| p.tab(&from).is_some())
-            .unwrap();
+        let p = self.spaces.iter_mut().find(|p| p.tab(&from).is_some()).unwrap();
         let at = p.tabs.iter().position(|t| t.id == from).unwrap() + 1;
         p.tabs.insert(at, Tab::with_pane(&id, "", node));
         p.active = Some(id.clone());
@@ -693,11 +572,7 @@ impl Model {
     }
 
     pub fn swap_panes(&mut self, pane: &str, target: &str) -> Result<(), String> {
-        let is_pane = |m: &Model, id: &str| {
-            m.tab_of(id)
-                .and_then(|c| c.root.find(id))
-                .is_some_and(Node::is_pane)
-        };
+        let is_pane = |m: &Model, id: &str| m.tab_of(id).and_then(|c| c.root.find(id)).is_some_and(Node::is_pane);
         if !is_pane(self, pane) {
             return Err(format!("no pane {pane:?}"));
         }
@@ -707,9 +582,7 @@ impl Model {
         if pane == target {
             return Err("pane.swap target is the pane itself".into());
         }
-        let Some(c) = self.tab_of_mut(pane) else {
-            return Err(format!("no pane {pane:?}"));
-        };
+        let Some(c) = self.tab_of_mut(pane) else { return Err(format!("no pane {pane:?}")) };
         if c.root.find(target).is_none() {
             return Err(format!("pane.swap target {target:?} is in another tab"));
         }
@@ -719,9 +592,7 @@ impl Model {
 
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
-        let Some(c) = self.tab_of_mut(pane_id) else {
-            return (false, false);
-        };
+        let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
         c.root.remove(pane_id);
         // One pane left is all there is to show: the zoom ends with the split.
         if c.zoomed.as_deref() == Some(pane_id) || c.root.panes().len() < 2 {
@@ -744,9 +615,7 @@ impl Model {
 
     /// Removes a tab. Returns its terminal addresses and whether its space closed.
     pub fn remove_tab(&mut self, ctx: &str) -> (Vec<String>, bool) {
-        let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else {
-            return (vec![], false);
-        };
+        let Some(pi) = self.spaces.iter().position(|p| p.tab(ctx).is_some()) else { return (vec![], false) };
         let p = &mut self.spaces[pi];
         let ci = p.tabs.iter().position(|c| c.id == ctx).unwrap();
         let removed = p.tabs.remove(ci);
@@ -764,32 +633,17 @@ impl Model {
 
     /// Removes a space (remembered in `recent`). Returns its terminal addresses.
     pub fn remove_space(&mut self, id: &str) -> Vec<String> {
-        let Some(pi) = self.spaces.iter().position(|p| p.id == id) else {
-            return vec![];
-        };
+        let Some(pi) = self.spaces.iter().position(|p| p.id == id) else { return vec![] };
         let was_active = self.active_index() == Some(pi);
         let p = self.spaces.remove(pi);
         if !p.is_window_space() {
             self.recent.retain(|r| r.name != p.name);
-            self.recent.insert(
-                0,
-                Recent {
-                    name: p.name.clone(),
-                    folder: p.folder.clone(),
-                },
-            );
+            self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
             self.recent.truncate(20);
         }
         // A page space's neighbors belong to other pages: its page shows none then.
         if was_active {
-            self.active = if p.is_page_space() {
-                None
-            } else {
-                self.spaces
-                    .get(pi)
-                    .or(self.spaces.last())
-                    .map(|p| p.id.clone())
-            };
+            self.active = if p.is_page_space() { None } else { self.spaces.get(pi).or(self.spaces.last()).map(|p| p.id.clone()) };
         }
         p.tabs.iter().flat_map(|c| addresses(&c.root)).collect()
     }
@@ -801,9 +655,7 @@ impl Model {
 
     /// Selects a tab and its space. Shown again, a settled tab is back.
     pub fn select_tab(&mut self, ctx: &str) -> bool {
-        let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else {
-            return false;
-        };
+        let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else { return false };
         p.select(ctx);
         self.active = Some(p.id.clone());
         self.unsettle(ctx);
@@ -813,20 +665,13 @@ impl Model {
     /// Puts a tab away. The shown one hands over to the next unsettled
     /// tab of its space, if there is one.
     pub fn settle(&mut self, ctx: &str, now: u64) -> bool {
-        let Some(c) = self.tab_mut(ctx) else {
-            return false;
-        };
+        let Some(c) = self.tab_mut(ctx) else { return false };
         c.settled = Some(now);
-        let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else {
-            return true;
-        };
+        let Some(p) = self.spaces.iter_mut().find(|p| p.tab(ctx).is_some()) else { return true };
         if p.active_tab().is_some_and(|c| c.id == ctx) {
             let i = p.tabs.iter().position(|c| c.id == ctx).unwrap_or(0);
             let n = p.tabs.len();
-            if let Some(next) = (1..n)
-                .map(|k| &p.tabs[(i + k) % n])
-                .find(|c| c.settled.is_none())
-            {
+            if let Some(next) = (1..n).map(|k| &p.tabs[(i + k) % n]).find(|c| c.settled.is_none()) {
                 p.active = Some(next.id.clone());
             }
         }
@@ -834,17 +679,14 @@ impl Model {
     }
 
     pub fn unsettle(&mut self, ctx: &str) -> bool {
-        self.tab_mut(ctx)
-            .is_some_and(|c| c.settled.take().is_some())
+        self.tab_mut(ctx).is_some_and(|c| c.settled.take().is_some())
     }
 
     /// Zooms a pane, or unzooms it when it's the zoomed one. A tab with one
     /// pane doesn't zoom. Zooming focuses the pane: a zoomed tab never hides
     /// the pane that has the keyboard. Returns whether the pane is now zoomed.
     pub fn toggle_zoom(&mut self, pane_id: &str) -> bool {
-        let Some(c) = self.tab_of_mut(pane_id) else {
-            return false;
-        };
+        let Some(c) = self.tab_of_mut(pane_id) else { return false };
         if c.root.panes().len() < 2 {
             return false;
         }
@@ -859,9 +701,7 @@ impl Model {
 
     /// Focuses a pane anywhere: selects its space and tab.
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {
-        let Some(c) = self.tab_of_mut(pane_id) else {
-            return false;
-        };
+        let Some(c) = self.tab_of_mut(pane_id) else { return false };
         c.focus(pane_id);
         let ctx = c.id.clone();
         self.select_tab(&ctx)
@@ -869,17 +709,11 @@ impl Model {
 
     /// The address shown in a pane block.
     pub fn address_of(&self, pane_id: &str) -> Option<String> {
-        self.tabs()
-            .find_map(|c| c.root.find(pane_id))
-            .and_then(|n| n.terminal())
-            .map(str::to_owned)
+        self.tabs().find_map(|c| c.root.find(pane_id)).and_then(|n| n.terminal()).map(str::to_owned)
     }
 
     pub fn pane_of(&self, address: &str) -> Option<String> {
-        self.tabs()
-            .flat_map(|c| c.root.terminals())
-            .find(|n| n.terminal() == Some(address))
-            .map(|n| n.id.clone())
+        self.tabs().flat_map(|c| c.root.terminals()).find(|n| n.terminal() == Some(address)).map(|n| n.id.clone())
     }
 
     /// Every terminal in every tab, in space → tab → pane order.
@@ -888,30 +722,13 @@ impl Model {
     }
 
     /// Applies a status word from core (Ktrlr's seen rules).
-    pub fn set_word(
-        &mut self,
-        address: &str,
-        word: Option<String>,
-        app: Option<String>,
-        looking: bool,
-    ) -> bool {
-        let a = self
-            .agents
-            .entry(address.to_owned())
-            .or_insert_with(|| Agent {
-                seen: true,
-                ..Default::default()
-            });
+    pub fn set_word(&mut self, address: &str, word: Option<String>, app: Option<String>, looking: bool) -> bool {
+        let a = self.agents.entry(address.to_owned()).or_insert_with(|| Agent { seen: true, ..Default::default() });
         a.app = app.or(a.app.take());
         if a.word == word {
             return false;
         }
-        let busy = |word: Option<&str>| {
-            matches!(
-                word.and_then(AgentStatus::parse),
-                Some(AgentStatus::Working | AgentStatus::Blocked)
-            )
-        };
+        let busy = |word: Option<&str>| matches!(word.and_then(AgentStatus::parse), Some(AgentStatus::Working | AgentStatus::Blocked));
         let was_busy = busy(a.word.as_deref());
         match word.as_deref() {
             w if busy(w) => a.seen = true,
@@ -954,9 +771,7 @@ impl Model {
 
     /// Core's turn and the shared seen turn for an agent; true when either changed.
     pub fn set_turn(&mut self, address: &str, turn: u64, seen_turn: Option<u64>) -> bool {
-        let Some(a) = self.agents.get_mut(address) else {
-            return false;
-        };
+        let Some(a) = self.agents.get_mut(address) else { return false };
         let changed = (a.turn, a.seen_turn) != (turn, seen_turn);
         (a.turn, a.seen_turn) = (turn, seen_turn);
         changed
@@ -975,12 +790,7 @@ impl Model {
 
     /// When something in a tab last changed state, ms (None: nothing since the app started).
     pub fn changed_at(&self, c: &Tab) -> Option<u64> {
-        addresses(&c.root)
-            .iter()
-            .filter_map(|a| self.agents.get(a))
-            .map(|a| a.since)
-            .filter(|t| *t > 0)
-            .max()
+        addresses(&c.root).iter().filter_map(|a| self.agents.get(a)).map(|a| a.since).filter(|t| *t > 0).max()
     }
 
     /// Since when an agent in a tab has been working, ms (the earliest, if several).
@@ -994,24 +804,15 @@ impl Model {
     }
 
     /// The most urgent status among some terminals.
-    pub fn rollup<'a>(
-        &self,
-        addresses: impl IntoIterator<Item = &'a String>,
-    ) -> Option<&'static str> {
-        addresses
-            .into_iter()
-            .filter_map(|a| self.status(a))
-            .max_by_key(|s| priority(Some(s)))
+    pub fn rollup<'a>(&self, addresses: impl IntoIterator<Item = &'a String>) -> Option<&'static str> {
+        addresses.into_iter().filter_map(|a| self.status(a)).max_by_key(|s| priority(Some(s)))
     }
+
+
 }
 
 pub fn pane(id: &str, address: &str) -> Node {
-    Node::block(
-        id,
-        Content::Terminal {
-            terminal: address.to_owned(),
-        },
-    )
+    Node::block(id, Content::Terminal { terminal: address.to_owned() })
 }
 
 /// A folder as a name: its last part, `~` for the home folder (`/` and `\` both).
@@ -1019,36 +820,23 @@ pub fn folder_name(path: &str, home: &str) -> String {
     let full = path;
     let path = path.trim_end_matches(['/', '\\']);
     let home = home.trim_end_matches(['/', '\\']);
-    let same = if cfg!(windows) {
-        path.eq_ignore_ascii_case(home)
-    } else {
-        path == home
-    };
+    let same = if cfg!(windows) { path.eq_ignore_ascii_case(home) } else { path == home };
     if full.is_empty() || same {
         return "~".into();
     }
     if path.is_empty() {
         return full[..1].to_owned();
     }
-    path.rsplit(['/', '\\'])
-        .find(|s| !s.is_empty())
-        .unwrap_or(path)
-        .to_owned()
+    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path).to_owned()
 }
 
 /// Terminal addresses in a subtree, in tree order.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 pub fn addresses(node: &Node) -> Vec<String> {
-    node.terminals()
-        .iter()
-        .filter_map(|n| n.terminal().map(str::to_owned))
-        .collect()
+    node.terminals().iter().filter_map(|n| n.terminal().map(str::to_owned)).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1112,17 +900,11 @@ mod tests {
     fn folders_name_as_in_ktrlr_on_every_system() {
         assert_eq!(folder_name("/home/can", "/home/can"), "~");
         assert_eq!(folder_name("/home/can/", "/home/can"), "~");
-        assert_eq!(
-            folder_name("/Users/can/Projects/ktrlr", "/Users/can"),
-            "ktrlr"
-        );
+        assert_eq!(folder_name("/Users/can/Projects/ktrlr", "/Users/can"), "ktrlr");
         assert_eq!(folder_name("/", "/home/can"), "/");
         assert_eq!(folder_name("", "/home/can"), "~");
         assert_eq!(folder_name(r"C:\Users\can\src\api", r"C:\Users\can"), "api");
-        assert_eq!(
-            folder_name(r"\\?\C:\Users\can\src\api\", r"C:\Users\can"),
-            "api"
-        );
+        assert_eq!(folder_name(r"\\?\C:\Users\can\src\api\", r"C:\Users\can"), "api");
         assert_eq!(folder_name("C:/Users/can/src/web", r"C:\Users\can"), "web");
     }
 
@@ -1136,21 +918,10 @@ mod tests {
         assert_eq!(m.space_name(&p, "/home/me"), "~");
         m.pane_folders.insert("x1".into(), "/src/notes".into());
         assert_eq!(m.space_name(&p, "/home/me"), "notes");
-        m.folder_info.insert(
-            "t1".into(),
-            FolderInfo {
-                top: "/src/ktrlr".into(),
-                branch: Some("main".into()),
-                repo: None,
-                origin: None,
-            },
-        );
+        m.folder_info.insert("t1".into(), FolderInfo { top: "/src/ktrlr".into(), branch: Some("main".into()), repo: None, origin: None });
         assert_eq!(m.space_name(&p, "/home/me"), "ktrlr");
         let names: Vec<String> = p.tabs.iter().map(|c| Model::tab_name(&p, c)).collect();
-        assert_eq!(
-            names.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["1", "review", "3"]
-        );
+        assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), ["1", "review", "3"]);
         m.space_mut("p1").unwrap().name = "api".into();
         assert_eq!(m.space_name(m.space("p1").unwrap(), "/home/me"), "api");
     }
@@ -1162,12 +933,7 @@ mod tests {
         m.add_space("p1", "", "/home/me", Tab::new("c1", "shell", "x1", "t1"));
         m.add_tab("p1", Tab::new("c2", "logs", "x2", "t2"));
         let p = m.space("p1").unwrap().clone();
-        let named: Vec<_> = space_json(&m, &p, 0, None, "/home/me")["tabs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["named"].clone())
-            .collect();
+        let named: Vec<_> = space_json(&m, &p, 0, None, "/home/me")["tabs"].as_array().unwrap().iter().map(|t| t["named"].clone()).collect();
         assert_eq!(named, [serde_json::json!(false), serde_json::json!(true)]);
     }
 
@@ -1181,37 +947,18 @@ mod tests {
         let (_, closed) = m.remove_tab("form");
         assert!(closed);
         assert_eq!(m.active, None, "Code's session does not move into the page");
-        assert!(
-            m.recent.iter().all(|r| r.name != "Page"),
-            "a page space is not a closed session"
-        );
+        assert!(m.recent.iter().all(|r| r.name != "Page"), "a page space is not a closed session");
     }
 
     #[test]
     fn place_tab_makes_only_the_plain_terminals_space() {
         let mut m = Model::default();
-        assert!(
-            !m.place_tab("p1", Tab::new("c0", "", "x0", "t0"), "/home/me", true),
-            "an unknown session space is not made"
-        );
-        assert!(m.place_tab(
-            TERMINALS_SPACE,
-            Tab::new("c1", "", "x1", "t1"),
-            "/home/me",
-            true
-        ));
-        assert!(m.place_tab(
-            TERMINALS_SPACE,
-            Tab::new("c2", "", "x2", "t2"),
-            "/home/me",
-            false
-        ));
+        assert!(!m.place_tab("p1", Tab::new("c0", "", "x0", "t0"), "/home/me", true), "an unknown session space is not made");
+        assert!(m.place_tab(TERMINALS_SPACE, Tab::new("c1", "", "x1", "t1"), "/home/me", true));
+        assert!(m.place_tab(TERMINALS_SPACE, Tab::new("c2", "", "x2", "t2"), "/home/me", false));
         let space = m.space(TERMINALS_SPACE).unwrap();
         assert!(space.holds_plain_terminals());
-        assert_eq!(
-            (m.spaces.len(), space.tabs.len(), space.active.as_deref()),
-            (1, 2, Some("c1"))
-        );
+        assert_eq!((m.spaces.len(), space.tabs.len(), space.active.as_deref()), (1, 2, Some("c1")));
         let mut remote = space.clone();
         (remote.id, remote.machine) = (terminals_space(Some("box")), Some("box".into()));
         assert!(remote.holds_plain_terminals());
@@ -1227,14 +974,7 @@ mod tests {
         let inner = &m.tab("c1").unwrap().root.children()[0];
         assert!(!inner.is_pane() && inner.id != "c1");
         let container = inner.id.clone();
-        let tabs = |m: &Model| {
-            m.space("s1")
-                .unwrap()
-                .tabs
-                .iter()
-                .map(|c| c.id.clone())
-                .collect::<Vec<_>>()
-        };
+        let tabs = |m: &Model| m.space("s1").unwrap().tabs.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
         for id in ["x1", "x3", container.as_str(), "s1", "nope"] {
             assert!(!m.move_tab(id, 2), "{id}");
             assert_eq!(tabs(&m), ["c1", "c2"], "{id}");
@@ -1252,14 +992,7 @@ mod tests {
         for (c, x) in [("c2", "x2"), ("c3", "x3"), ("c4", "x4")] {
             m.add_tab("s1", Tab::new(c, "", x, "t"));
         }
-        let tabs = |m: &Model| {
-            m.space("s1")
-                .unwrap()
-                .tabs
-                .iter()
-                .map(|c| c.id.clone())
-                .collect::<Vec<_>>()
-        };
+        let tabs = |m: &Model| m.space("s1").unwrap().tabs.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
         assert!(m.shift_tab("c2", 1));
         assert_eq!(tabs(&m), ["c1", "c3", "c2", "c4"]);
         assert!(m.shift_tab("c2", -1));
@@ -1292,12 +1025,7 @@ mod tests {
 
     fn model_with_one() -> Model {
         let mut m = Model::default();
-        m.add_space(
-            "p1",
-            "api",
-            "/src/api",
-            Tab::new("c1", "fix login", "x1", "t1"),
-        );
+        m.add_space("p1", "api", "/src/api", Tab::new("c1", "fix login", "x1", "t1"));
         m
     }
 
@@ -1305,47 +1033,22 @@ mod tests {
     fn unshown_spaces_and_unselected_tabs_keep_what_is_shown() {
         let mut m = Model::default();
         m.add_space_unshown("p1", "", "/a", Tab::new("c1", "", "x1", "t1"));
-        assert_eq!(
-            m.active.as_deref(),
-            Some("p1"),
-            "with nothing shown, the new space is"
-        );
+        assert_eq!(m.active.as_deref(), Some("p1"), "with nothing shown, the new space is");
         m.add_space_unshown("p2", "", "/b", Tab::new("c2", "", "x2", "t2"));
         assert_eq!(m.active.as_deref(), Some("p1"));
-        assert_eq!(
-            m.space("p2").unwrap().active.as_deref(),
-            Some("c2"),
-            "shown later, it opens on its tab"
-        );
+        assert_eq!(m.space("p2").unwrap().active.as_deref(), Some("c2"), "shown later, it opens on its tab");
         assert!(m.add_tab_unselected("p1", Tab::new("c3", "", "x3", "t3")));
         assert!(m.add_tab_unselected("p2", Tab::new("c4", "", "x4", "t4")));
         assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
         assert_eq!(m.space("p2").unwrap().active.as_deref(), Some("c2"));
         assert!(m.add_tab_unselected("p1", Tab::new("c5", "", "x5", "t5")));
-        let order: Vec<&str> = m
-            .space("p1")
-            .unwrap()
-            .tabs
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect();
-        assert_eq!(
-            order,
-            ["c1", "c3", "c5"],
-            "at the end, in the order they came"
-        );
+        let order: Vec<&str> = m.space("p1").unwrap().tabs.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(order, ["c1", "c3", "c5"], "at the end, in the order they came");
         assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
 
-        let mut stale = Model {
-            active: Some("gone".into()),
-            ..Model::default()
-        };
+        let mut stale = Model { active: Some("gone".into()), ..Model::default() };
         stale.add_space_unshown("p9", "", "/c", Tab::new("c9", "", "x9", "t9"));
-        assert_eq!(
-            stale.active.as_deref(),
-            Some("p9"),
-            "a stale id shows nothing, so the new space is shown"
-        );
+        assert_eq!(stale.active.as_deref(), Some("p9"), "a stale id shows nothing, so the new space is shown");
     }
 
     #[test]
@@ -1358,10 +1061,7 @@ mod tests {
         assert!(m.mark_tabs_seen(&["c1".into()]));
         assert!(!m.tab("c1").unwrap().unseen);
         assert!(m.tab("c2").unwrap().unseen);
-        assert!(
-            !m.mark_tabs_seen(&["c1".into(), "gone".into()]),
-            "nothing left to clear"
-        );
+        assert!(!m.mark_tabs_seen(&["c1".into(), "gone".into()]), "nothing left to clear");
     }
 
     #[test]
@@ -1383,22 +1083,11 @@ mod tests {
     fn closing_the_last_pane_closes_tab_then_space_and_remembers_it() {
         let mut m = model_with_one();
         m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
-        m.add_space(
-            "p2",
-            "web",
-            "/src/web",
-            Tab::new("c3", "deploy", "x3", "t3"),
-        );
+        m.add_space("p2", "web", "/src/web", Tab::new("c3", "deploy", "x3", "t3"));
         assert_eq!(m.active.as_deref(), Some("p2"));
         assert_eq!(m.remove_pane("x3"), (true, true));
         assert_eq!(m.active.as_deref(), Some("p1"));
-        assert_eq!(
-            m.recent,
-            [Recent {
-                name: "web".into(),
-                folder: "/src/web".into()
-            }]
-        );
+        assert_eq!(m.recent, [Recent { name: "web".into(), folder: "/src/web".into() }]);
         // A tab closes with its last pane; the space stays while it has another.
         assert_eq!(m.remove_pane("x2"), (true, false));
         assert_eq!(m.active_tab().map(|c| c.id.as_str()), Some("c1"));
@@ -1410,13 +1099,7 @@ mod tests {
     #[test]
     fn a_mod_is_a_pane_beside_terminals() {
         let mut m = model_with_one();
-        let viewer = Node::block(
-            "x2",
-            Content::Mod {
-                name: "markdown".into(),
-                props: json!({ "file": "README.md" }),
-            },
-        );
+        let viewer = Node::block("x2", Content::Mod { name: "markdown".into(), props: json!({ "file": "README.md" }) });
         assert!(m.split_with("x1", Axis::Row, viewer));
         let c = m.tab("c1").unwrap();
         assert_eq!(c.root.panes().len(), 2);
@@ -1431,13 +1114,7 @@ mod tests {
     #[test]
     fn pane_moves_preserve_terminals_and_focus_for_swap_and_every_edge() {
         use crate::layout::Edge;
-        for edge in [
-            None,
-            Some(Edge::Left),
-            Some(Edge::Right),
-            Some(Edge::Top),
-            Some(Edge::Bottom),
-        ] {
+        for edge in [None, Some(Edge::Left), Some(Edge::Right), Some(Edge::Top), Some(Edge::Bottom)] {
             let mut m = model_with_one();
             m.split("x1", Axis::Row, "x2", "t2");
             m.split("x2", Axis::Column, "x3", "t3");
@@ -1450,11 +1127,7 @@ mod tests {
             assert_eq!(root.panes().len(), 3);
             if let Some(edge) = edge {
                 let parent = root.parent_of("x1").unwrap();
-                let expected_axis = if matches!(edge, Edge::Left | Edge::Right) {
-                    Axis::Row
-                } else {
-                    Axis::Column
-                };
+                let expected_axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
                 assert_eq!(parent.axis(), Some(expected_axis));
                 let ids: Vec<_> = parent.children().iter().map(|n| n.id.as_str()).collect();
                 let source = ids.iter().position(|id| *id == "x1").unwrap();
@@ -1468,18 +1141,10 @@ mod tests {
     #[test]
     fn cross_axis_pane_moves_split_equally_not_with_the_old_slot_size() {
         use crate::layout::{Edge, Size};
-        for old_size in [
-            Some(Size::Weight { weight: 0.5 }),
-            Some(Size::Px { px: 200. }),
-        ] {
+        for old_size in [Some(Size::Weight { weight: 0.5 }), Some(Size::Px { px: 200. })] {
             let mut m = model_with_one();
             m.split("x1", Axis::Row, "x2", "t2");
-            m.tab_of_mut("x2")
-                .unwrap()
-                .root
-                .find_mut("x2")
-                .unwrap()
-                .size = old_size;
+            m.tab_of_mut("x2").unwrap().root.find_mut("x2").unwrap().size = old_size;
             assert!(m.move_pane("x2", "x1", Some(Edge::Bottom)));
             let parent = m.active_tab().unwrap().root.parent_of("x2").unwrap();
             assert_eq!(parent.children()[0].size, None);
@@ -1492,13 +1157,7 @@ mod tests {
         let mut m = model_with_one();
         m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
         let before = format!("{:?}", m.spaces);
-        for (source, target) in [
-            ("x1", "x1"),
-            ("x1", "missing"),
-            ("missing", "x1"),
-            ("x1", "x2"),
-            ("c1", "x1"),
-        ] {
+        for (source, target) in [("x1", "x1"), ("x1", "missing"), ("missing", "x1"), ("x1", "x2"), ("c1", "x1")] {
             assert!(!m.move_pane(source, target, None));
             assert_eq!(format!("{:?}", m.spaces), before);
         }
@@ -1526,13 +1185,7 @@ mod tests {
     }
 
     fn pane_order(m: &Model, tab: &str) -> Vec<String> {
-        m.tab(tab)
-            .unwrap()
-            .root
-            .panes()
-            .iter()
-            .map(|n| n.id.clone())
-            .collect()
+        m.tab(tab).unwrap().root.panes().iter().map(|n| n.id.clone()).collect()
     }
 
     #[test]
@@ -1543,30 +1196,12 @@ mod tests {
         m.select_tab("c1");
         m.join_tab("c2", "x2", crate::layout::Edge::Left).unwrap();
         assert!(m.tab("c2").is_none(), "the emptied tab closes");
-        assert_eq!(
-            pane_order(&m, "c1"),
-            ["x1", "x4", "x5", "x2", "x3"],
-            "the tree lands left of x2, kept whole"
-        );
-        assert_eq!(
-            m.address_of("x5").as_deref(),
-            Some("t5"),
-            "terminals keep running: only the tree moved"
-        );
+        assert_eq!(pane_order(&m, "c1"), ["x1", "x4", "x5", "x2", "x3"], "the tree lands left of x2, kept whole");
+        assert_eq!(m.address_of("x5").as_deref(), Some("t5"), "terminals keep running: only the tree moved");
         assert_eq!(m.active_tab().unwrap().id, "c1");
-        assert_eq!(
-            m.focused_pane().as_deref(),
-            Some("x5"),
-            "the joined tab's focused pane keeps focus"
-        );
-        assert!(
-            m.join_tab("c1", "x1", crate::layout::Edge::Right).is_err(),
-            "not into itself"
-        );
-        assert!(
-            m.join_tab("nope", "x1", crate::layout::Edge::Right)
-                .is_err()
-        );
+        assert_eq!(m.focused_pane().as_deref(), Some("x5"), "the joined tab's focused pane keeps focus");
+        assert!(m.join_tab("c1", "x1", crate::layout::Edge::Right).is_err(), "not into itself");
+        assert!(m.join_tab("nope", "x1", crate::layout::Edge::Right).is_err());
     }
 
     #[test]
@@ -1574,18 +1209,12 @@ mod tests {
         let mut m = three_panes_and_another_tab();
         let tab = m.detach_pane("x2").unwrap();
         let p = m.space("p1").unwrap();
-        assert_eq!(
-            p.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["c1", tab.as_str(), "c2"]
-        );
+        assert_eq!(p.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c1", tab.as_str(), "c2"]);
         assert_eq!(pane_order(&m, "c1"), ["x1", "x3"]);
         assert_eq!(pane_order(&m, &tab), ["x2"]);
         assert_eq!(m.active_tab().unwrap().id, tab);
         assert_eq!(m.address_of("x2").as_deref(), Some("t2"));
-        assert!(
-            m.detach_pane("x2").is_err(),
-            "a tab's only pane is a tab already"
-        );
+        assert!(m.detach_pane("x2").is_err(), "a tab's only pane is a tab already");
         // And back: join undoes it.
         m.join_tab(&tab, "x1", crate::layout::Edge::Right).unwrap();
         assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3"]);
@@ -1613,11 +1242,7 @@ mod tests {
             ("x1", "x4", "pane.swap target \"x4\" is in another tab"),
         ];
         for (pane, target, error) in cases {
-            assert_eq!(
-                m.swap_panes(pane, target),
-                Err(error.to_owned()),
-                "{pane} {target}"
-            );
+            assert_eq!(m.swap_panes(pane, target), Err(error.to_owned()), "{pane} {target}");
             assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3"], "{pane} {target}");
             assert_eq!(pane_order(&m, "c2"), ["x4"], "{pane} {target}");
             assert_eq!(m.focused_pane().as_deref(), Some("x1"), "{pane} {target}");
@@ -1628,14 +1253,8 @@ mod tests {
     fn swapping_refuses_a_container_as_pane_or_target() {
         let mut m = three_panes_and_another_tab();
         let container = m.tab("c1").unwrap().root.id.clone();
-        assert_eq!(
-            m.swap_panes(&container, "x1"),
-            Err(format!("no pane {container:?}"))
-        );
-        assert_eq!(
-            m.swap_panes("x1", &container),
-            Err(format!("no target pane {container:?}"))
-        );
+        assert_eq!(m.swap_panes(&container, "x1"), Err(format!("no pane {container:?}")));
+        assert_eq!(m.swap_panes("x1", &container), Err(format!("no target pane {container:?}")));
         assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3"]);
     }
 
@@ -1768,11 +1387,6 @@ mod tests {
         assert!(m.focus_pane("x1"));
         assert_eq!(m.active.as_deref(), Some("p1"));
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
-        assert_eq!(
-            m.active_tab()
-                .map(|c| addresses(c.shown()))
-                .unwrap_or_default(),
-            ["t1"]
-        );
+        assert_eq!(m.active_tab().map(|c| addresses(c.shown())).unwrap_or_default(), ["t1"]);
     }
 }

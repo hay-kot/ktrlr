@@ -4,9 +4,7 @@
 use std::path::{Path, PathBuf};
 
 pub fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -23,8 +21,7 @@ pub fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 /// even when one starts with `}`.
 pub fn test_lines(source: &str) -> Vec<bool> {
     let mut marks = Vec::new();
-    let (mut next_is_test, mut open_until, mut in_raw): (bool, Option<String>, bool) =
-        (false, None, false);
+    let (mut next_is_test, mut open_until, mut in_raw): (bool, Option<String>, bool) = (false, None, false);
     for line in source.lines() {
         let indent = &line[..line.len() - line.trim_start().len()];
         if let Some(close) = &open_until {

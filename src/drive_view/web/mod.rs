@@ -63,23 +63,9 @@ pub struct WebEvents {
 }
 
 /// Makes the surface for `path` of `project`, or None where ktrlr cannot embed a web view.
-pub type WebFactory = fn(
-    backend: &Arc<dyn Backend>,
-    project: &str,
-    path: &str,
-    events: WebEvents,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Box<dyn WebSurface>>;
+pub type WebFactory = fn(backend: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, window: &mut Window, cx: &mut App) -> Option<Box<dyn WebSurface>>;
 
-pub fn create(
-    backend: &Arc<dyn Backend>,
-    project: &str,
-    path: &str,
-    events: WebEvents,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Box<dyn WebSurface>> {
+pub fn create(backend: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, window: &mut Window, cx: &mut App) -> Option<Box<dyn WebSurface>> {
     // Only macOS composites native views into a GPUI window (`NativeView::new` fails elsewhere).
     #[cfg(target_os = "macos")]
     return macos::create(backend.clone(), project, path, events, window, cx);
@@ -98,10 +84,7 @@ pub(crate) mod testing {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use gpui::{
-        AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _,
-        ParentElement as _, Styled as _, Window, div,
-    };
+    use gpui::{AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div};
 
     use super::{Look, WebEvents, WebSurface};
     use crate::drive_view::data::Backend;
@@ -136,11 +119,7 @@ pub(crate) mod testing {
 
     impl Page {
         pub fn new(cx: &mut App) -> Self {
-            Page {
-                focus: cx.focus_handle(),
-                reloads: Rc::default(),
-                covered: Rc::default(),
-            }
+            Page { focus: cx.focus_handle(), reloads: Rc::default(), covered: Rc::default() }
         }
     }
 
@@ -157,30 +136,15 @@ pub(crate) mod testing {
 
         fn element(&self, covered: bool) -> AnyElement {
             self.covered.set(Some(covered));
-            div()
-                .size_full()
-                .track_focus(&self.focus)
-                .into_any_element()
+            div().size_full().track_focus(&self.focus).into_any_element()
         }
 
-        fn snapshot(
-            &self,
-            _: std::path::PathBuf,
-            _: &mut App,
-            done: Box<dyn FnOnce(Result<(), String>)>,
-        ) {
+        fn snapshot(&self, _: std::path::PathBuf, _: &mut App, done: Box<dyn FnOnce(Result<(), String>)>) {
             done(Ok(()));
         }
     }
 
-    pub fn factory(
-        _: &Arc<dyn Backend>,
-        project: &str,
-        path: &str,
-        events: WebEvents,
-        _: &mut Window,
-        cx: &mut App,
-    ) -> Option<Box<dyn WebSurface>> {
+    pub fn factory(_: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, _: &mut Window, cx: &mut App) -> Option<Box<dyn WebSurface>> {
         let page = Page::new(cx);
         MADE.with(|made| {
             made.borrow_mut().push(Made {

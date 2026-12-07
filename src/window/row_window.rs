@@ -54,11 +54,7 @@ pub(super) fn in_view(heights: &[f32], top: f32, viewport: f32) -> InView {
     }
     let start = start.min(end);
     let below = heights[end..].iter().sum();
-    InView {
-        rows: start..end,
-        above,
-        below,
-    }
+    InView { rows: start..end, above, below }
 }
 
 #[cfg(test)]
@@ -69,56 +65,17 @@ mod tests {
     fn only_the_rows_near_the_viewport_are_built_and_the_spacers_keep_the_height() {
         let heights = vec![10.0; 100];
         let at_top = in_view(&heights, 0.0, 50.0);
-        assert_eq!(
-            at_top,
-            InView {
-                rows: 0..10,
-                above: 0.0,
-                below: 900.0
-            }
-        );
+        assert_eq!(at_top, InView { rows: 0..10, above: 0.0, below: 900.0 });
 
         let middle = in_view(&heights, 500.0, 50.0);
-        assert_eq!(
-            middle,
-            InView {
-                rows: 45..60,
-                above: 450.0,
-                below: 400.0
-            }
-        );
-        assert_eq!(
-            middle.above + middle.rows.len() as f32 * 10.0 + middle.below,
-            1000.0
-        );
+        assert_eq!(middle, InView { rows: 45..60, above: 450.0, below: 400.0 });
+        assert_eq!(middle.above + middle.rows.len() as f32 * 10.0 + middle.below, 1000.0);
 
         let bottom = in_view(&heights, 950.0, 50.0);
-        assert_eq!(
-            bottom,
-            InView {
-                rows: 90..100,
-                above: 900.0,
-                below: 0.0
-            }
-        );
+        assert_eq!(bottom, InView { rows: 90..100, above: 900.0, below: 0.0 });
 
-        assert_eq!(
-            in_view(&[], 0.0, 50.0),
-            InView {
-                rows: 0..0,
-                above: 0.0,
-                below: 0.0
-            }
-        );
-        assert_eq!(
-            in_view(&heights, 5000.0, 50.0),
-            InView {
-                rows: 100..100,
-                above: 1000.0,
-                below: 0.0
-            },
-            "past the end: nothing to build, the height kept"
-        );
+        assert_eq!(in_view(&[], 0.0, 50.0), InView { rows: 0..0, above: 0.0, below: 0.0 });
+        assert_eq!(in_view(&heights, 5000.0, 50.0), InView { rows: 100..100, above: 1000.0, below: 0.0 }, "past the end: nothing to build, the height kept");
     }
 
     #[test]
@@ -126,15 +83,7 @@ mod tests {
         let heights = [34.0, 28.0, 28.0, 34.0];
         // A 30 px viewport at 40 px down: the window reaches back to 10 px and on to 100 px.
         assert_eq!(in_view(&heights, 40.0, 30.0).rows, 0..4);
-        assert_eq!(
-            in_view(&heights, 95.0, 10.0).rows,
-            2..4,
-            "the third row ends at 90 px, in the 85 px reach"
-        );
-        assert_eq!(
-            in_view(&heights, 100.0, 10.0).rows,
-            3..4,
-            "and is out of the 90 px reach"
-        );
+        assert_eq!(in_view(&heights, 95.0, 10.0).rows, 2..4, "the third row ends at 90 px, in the 85 px reach");
+        assert_eq!(in_view(&heights, 100.0, 10.0).rows, 3..4, "and is out of the 90 px reach");
     }
 }

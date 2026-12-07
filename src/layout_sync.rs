@@ -1,8 +1,6 @@
 //! Layout clicks live apart from the layout file in layouts/.state/.
 
-use crate::layout::{
-    Align, Background, Content, Edge, Kind, Line, Node, PaneFrame, Size, ThemeChoice,
-};
+use crate::layout::{Align, Background, Content, Edge, Kind, Line, Node, PaneFrame, Size, ThemeChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -80,15 +78,9 @@ fn child_ids(n: &Node) -> Vec<String> {
 
 /// Puts `id` at index `to` among its parent's children (clamped).
 pub fn move_to(root: &mut Node, id: &str, to: usize) -> bool {
-    let Some(parent) = root.parent_of(id).map(|p| p.id.clone()) else {
-        return false;
-    };
-    let Some(children) = root.find_mut(&parent).and_then(Node::children_mut) else {
-        return false;
-    };
-    let Some(at) = children.iter().position(|c| c.id == id) else {
-        return false;
-    };
+    let Some(parent) = root.parent_of(id).map(|p| p.id.clone()) else { return false };
+    let Some(children) = root.find_mut(&parent).and_then(Node::children_mut) else { return false };
+    let Some(at) = children.iter().position(|c| c.id == id) else { return false };
     let node = children.remove(at);
     children.insert(to.min(children.len()), node);
     true
@@ -98,26 +90,15 @@ pub fn move_to(root: &mut Node, id: &str, to: usize) -> bool {
 /// the file since) go last, in their own order.
 fn reorder(n: &mut Node, order: &[String]) {
     if let Some(children) = n.children_mut() {
-        children.sort_by_key(|c| {
-            order
-                .iter()
-                .position(|id| *id == c.id)
-                .unwrap_or(usize::MAX)
-        });
+        children.sort_by_key(|c| order.iter().position(|id| *id == c.id).unwrap_or(usize::MAX));
     }
 }
 
 /// Moves a node to the start or the end of its parent's children.
 pub fn move_to_end(root: &mut Node, id: &str, end: End) {
-    let Some(parent) = root.parent_of(id).map(|p| p.id.clone()) else {
-        return;
-    };
-    let Some(children) = root.find_mut(&parent).and_then(Node::children_mut) else {
-        return;
-    };
-    let Some(at) = children.iter().position(|c| c.id == id) else {
-        return;
-    };
+    let Some(parent) = root.parent_of(id).map(|p| p.id.clone()) else { return };
+    let Some(children) = root.find_mut(&parent).and_then(Node::children_mut) else { return };
+    let Some(at) = children.iter().position(|c| c.id == id) else { return };
     let node = children.remove(at);
     match end {
         End::Start => children.insert(0, node),
@@ -141,9 +122,7 @@ fn pane(n: &Node) -> Option<&PaneFrame> {
 
 fn pane_mut(n: &mut Node) -> Option<&mut PaneFrame> {
     match &mut n.kind {
-        Kind::Block {
-            content: Content::Context { pane, .. },
-        } => pane.as_mut(),
+        Kind::Block { content: Content::Context { pane, .. } } => pane.as_mut(),
         _ => None,
     }
 }
@@ -151,11 +130,7 @@ fn pane_mut(n: &mut Node) -> Option<&mut PaneFrame> {
 impl PaneClick {
     fn of(n: &Node) -> Option<Self> {
         let p = pane(n)?;
-        Some(Self {
-            header_height: p.header.as_ref().and_then(|h| h.height),
-            border: p.border.clone(),
-            focus: p.focus.clone(),
-        })
+        Some(Self { header_height: p.header.as_ref().and_then(|h| h.height), border: p.border.clone(), focus: p.focus.clone() })
     }
 
     fn apply(&self, n: &mut Node) {
@@ -181,16 +156,7 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none()
-            && self.hidden.is_none()
-            && self.collapsed.is_none()
-            && self.auto.is_none()
-            && self.active.is_none()
-            && self.background.is_none()
-            && self.font_size.is_none()
-            && self.pane.is_none()
-            && self.end.is_none()
-            && self.order.is_none()
+        self.size.is_none() && self.hidden.is_none() && self.collapsed.is_none() && self.auto.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
     }
 }
 
@@ -220,11 +186,7 @@ impl State {
 
     /// Drops the clicks on fields `file` changed since they were saved.
     pub fn forget_since_saved(&mut self, file: &Node) {
-        if let Some(then) = self
-            .file
-            .take()
-            .and_then(|v| serde_json::from_value::<Node>(v).ok())
-        {
+        if let Some(then) = self.file.take().and_then(|v| serde_json::from_value::<Node>(v).ok()) {
             self.forget_edited(&then, file);
         }
     }
@@ -266,21 +228,14 @@ impl State {
             let order = child_ids(n);
             let mut file_order = child_ids(f);
             file_order.retain(|id| order.contains(id));
-            if order.len() > 1
-                && order
-                    .iter()
-                    .filter(|id| file_order.contains(id))
-                    .ne(file_order.iter())
-            {
+            if order.len() > 1 && order.iter().filter(|id| file_order.contains(id)).ne(file_order.iter()) {
                 ns.order = Some(order);
             }
             if !ns.is_empty() {
                 s.nodes.insert(n.id.clone(), ns);
             }
             for fl in &n.floating {
-                let Some(ff) = f.floating.iter().find(|x| x.id == fl.id) else {
-                    continue;
-                };
+                let Some(ff) = f.floating.iter().find(|x| x.id == fl.id) else { continue };
                 let fs = FloatState {
                     edge: (fl.edge != ff.edge).then_some(fl.edge),
                     align: (fl.align != ff.align).then_some(fl.align),
@@ -342,9 +297,7 @@ impl State {
             }
         }
         for (id, fs) in &self.floats {
-            let Some(f) = root.find_float_mut(id) else {
-                continue;
-            };
+            let Some(f) = root.find_float_mut(id) else { continue };
             if let Some(e) = fs.edge {
                 f.edge = e;
             }
@@ -368,16 +321,11 @@ impl State {
         let regrouped: Vec<String> = new
             .walk()
             .into_iter()
-            .filter(|n| {
-                old.find(&n.id)
-                    .is_some_and(|o| child_ids(o) != child_ids(n))
-            })
+            .filter(|n| old.find(&n.id).is_some_and(|o| child_ids(o) != child_ids(n)))
             .flat_map(child_ids)
             .collect();
         for (id, ns) in self.nodes.iter_mut() {
-            let (Some(o), Some(n)) = (old.find(id), new.find(id)) else {
-                continue;
-            };
+            let (Some(o), Some(n)) = (old.find(id), new.find(id)) else { continue };
             if regrouped.contains(id) {
                 ns.end = None;
             }
@@ -413,20 +361,10 @@ impl State {
             }
         }
         self.nodes.retain(|_, ns| !ns.is_empty());
-        let floats = |root: &Node| {
-            root.walk()
-                .into_iter()
-                .flat_map(|n| n.floating.clone())
-                .collect::<Vec<_>>()
-        };
+        let floats = |root: &Node| root.walk().into_iter().flat_map(|n| n.floating.clone()).collect::<Vec<_>>();
         let (of, nf) = (floats(old), floats(new));
         for (id, fs) in self.floats.iter_mut() {
-            let (Some(o), Some(n)) = (
-                of.iter().find(|f| &f.id == id),
-                nf.iter().find(|f| &f.id == id),
-            ) else {
-                continue;
-            };
+            let (Some(o), Some(n)) = (of.iter().find(|f| &f.id == id), nf.iter().find(|f| &f.id == id)) else { continue };
             if o.edge != n.edge {
                 fs.edge = None;
             }
@@ -450,9 +388,7 @@ pub fn without_clicks(file: &Node, now: &Node) -> Node {
     let mut out = now.clone();
     let ids: Vec<String> = out.walk().iter().map(|n| n.id.clone()).collect();
     for id in ids {
-        let (Some(f), Some(n)) = (file.find(&id), out.find_mut(&id)) else {
-            continue;
-        };
+        let (Some(f), Some(n)) = (file.find(&id), out.find_mut(&id)) else { continue };
         n.size = f.size;
         n.hidden = f.hidden;
         n.collapsed = f.collapsed;
@@ -531,20 +467,11 @@ mod tests {
             {"id":"work","type":"column","children":[]}]}));
         let mut now = file.clone();
         move_to_end(&mut now, "sidebar", End::End);
-        let ids = |n: &Node| {
-            n.children()
-                .iter()
-                .map(|c| c.id.clone())
-                .collect::<Vec<_>>()
-        };
+        let ids = |n: &Node| n.children().iter().map(|c| c.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&now), ["work", "sidebar"]);
         let clicks = State::between(&file, &now);
         assert_eq!(clicks.nodes["sidebar"].end, Some(End::End));
-        assert_eq!(
-            text_of(&without_clicks(&file, &now)),
-            text_of(&file),
-            "the move is not a structure edit"
-        );
+        assert_eq!(text_of(&without_clicks(&file, &now)), text_of(&file), "the move is not a structure edit");
         let mut again = file.clone();
         clicks.apply(&mut again);
         assert_eq!(ids(&again), ["work", "sidebar"]);
@@ -553,13 +480,7 @@ mod tests {
             {"id":"work","type":"column","children":[]},
             {"id":"sidebar","type":"column","children":[]}]}));
         moved_back.forget_edited(&file, &edited);
-        assert!(
-            moved_back
-                .nodes
-                .get("sidebar")
-                .is_none_or(|ns| ns.end.is_none()),
-            "the file moving it wins"
-        );
+        assert!(moved_back.nodes.get("sidebar").is_none_or(|ns| ns.end.is_none()), "the file moving it wins");
     }
 
     #[test]
@@ -572,15 +493,8 @@ mod tests {
         assert!(move_to(&mut now, "terminals", 0));
         assert_eq!(child_ids(&now), ["terminals", "sessions", "agents"]);
         let clicks = State::between(&file, &now);
-        assert_eq!(
-            clicks.nodes["lists"].order.as_deref(),
-            Some(&["terminals".to_owned(), "sessions".into(), "agents".into()][..])
-        );
-        assert_eq!(
-            text_of(&without_clicks(&file, &now)),
-            text_of(&file),
-            "a move is not a structure edit"
-        );
+        assert_eq!(clicks.nodes["lists"].order.as_deref(), Some(&["terminals".to_owned(), "sessions".into(), "agents".into()][..]));
+        assert_eq!(text_of(&without_clicks(&file, &now)), text_of(&file), "a move is not a structure edit");
         let mut again = file.clone();
         clicks.apply(&mut again);
         assert_eq!(child_ids(&again), ["terminals", "sessions", "agents"]);
@@ -593,28 +507,16 @@ mod tests {
         kept.forget_edited(&file, &file);
         let mut on_grown = grown.clone();
         kept.apply(&mut on_grown);
-        assert_eq!(
-            child_ids(&on_grown),
-            ["terminals", "sessions", "agents", "chats"],
-            "a section the file adds goes last"
-        );
+        assert_eq!(child_ids(&on_grown), ["terminals", "sessions", "agents", "chats"], "a section the file adds goes last");
         let mut forgotten = clicks.clone();
         forgotten.forget_edited(&file, &grown);
-        assert!(
-            forgotten
-                .nodes
-                .get("lists")
-                .is_none_or(|ns| ns.order.is_none()),
-            "the file changing its children wins"
-        );
+        assert!(forgotten.nodes.get("lists").is_none_or(|ns| ns.order.is_none()), "the file changing its children wins");
         assert!(State::between(&file, &file.clone()).nodes.is_empty());
     }
 
     #[test]
     fn a_folded_section_is_a_click() {
-        let file = node(
-            json!({"id":"lists","type":"column","children":[{"id":"terminals","type":"column","children":[]}]}),
-        );
+        let file = node(json!({"id":"lists","type":"column","children":[{"id":"terminals","type":"column","children":[]}]}));
         let mut now = file.clone();
         now.find_mut("terminals").unwrap().collapsed = true;
         let clicks = State::between(&file, &now);
@@ -634,11 +536,7 @@ mod tests {
         now.find_mut("terminals").unwrap().auto = false;
         now.find_mut("agents").unwrap().auto = true;
         let clicks = State::between(&file, &now);
-        assert_eq!(
-            clicks.nodes["terminals"].auto,
-            Some(false),
-            "turning off a shipped auto is saved too"
-        );
+        assert_eq!(clicks.nodes["terminals"].auto, Some(false), "turning off a shipped auto is saved too");
         assert_eq!(clicks.nodes["agents"].auto, Some(true));
         assert_eq!(without_clicks(&file, &now), file);
         let mut again = file.clone();
@@ -649,58 +547,20 @@ mod tests {
         edited.find_mut("terminals").unwrap().auto = false;
         let mut forgotten = clicks.clone();
         forgotten.forget_edited(&file, &edited);
-        assert!(
-            !forgotten.nodes.contains_key("terminals"),
-            "the file now sets it on purpose"
-        );
+        assert!(!forgotten.nodes.contains_key("terminals"), "the file now sets it on purpose");
         assert_eq!(forgotten.nodes["agents"].auto, Some(true));
     }
 
     #[test]
     fn the_sections_someone_reordered_take_the_shipped_order_once_it_changes() {
-        let text = std::fs::read_to_string(format!(
-            "{}/defaults/layouts/code.json",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let shipped = node(serde_json::from_str(&text).unwrap());
         let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(
-            ids(&shipped),
-            [
-                "pinned",
-                "agents",
-                "terminals",
-                "sessions",
-                "spaces",
-                "inbox",
-                "workflows",
-                "tasks",
-                "schedules",
-                "runs",
-                "drive",
-                "chats"
-            ]
-        );
+        assert_eq!(ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
 
         // The order the file had before: Sessions second, Agents after Spaces.
         let mut before = shipped.clone();
-        let old_order = [
-            "pinned",
-            "sessions",
-            "terminals",
-            "spaces",
-            "agents",
-            "inbox",
-            "workflows",
-            "tasks",
-            "schedules",
-            "runs",
-            "drive",
-            "chats",
-        ]
-        .map(String::from)
-        .to_vec();
+        let old_order = ["pinned", "sessions", "terminals", "spaces", "agents", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"].map(String::from).to_vec();
         reorder(before.find_mut("sidebar-lists").unwrap(), &old_order);
         let mut reordered = before.clone();
         assert!(move_to(&mut reordered, "chats", 0));
@@ -711,11 +571,7 @@ mod tests {
         loaded.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         loaded.apply(&mut shown);
-        assert_eq!(
-            ids(&shown),
-            ids(&shipped),
-            "the shipped order wins over the saved one, one time"
-        );
+        assert_eq!(ids(&shown), ids(&shipped), "the shipped order wins over the saved one, one time");
 
         let mut again = State::between(&shipped, &shown);
         again.file = serde_json::to_value(&shipped).ok();
@@ -726,11 +582,7 @@ mod tests {
         moved.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         moved.apply(&mut shown);
-        assert_eq!(
-            ids(&shown).first().map(String::as_str),
-            Some("chats"),
-            "a move made on the new order is kept"
-        );
+        assert_eq!(ids(&shown).first().map(String::as_str), Some("chats"), "a move made on the new order is kept");
         assert!(again.nodes.is_empty());
     }
 
@@ -755,12 +607,7 @@ mod tests {
         let mut shown = file.clone();
         state.apply(&mut shown);
         assert_eq!(shown, now);
-        shown.find_mut("main").unwrap().kind = Kind::Block {
-            content: Content::Mod {
-                name: "other".into(),
-                props: Value::Null,
-            },
-        };
+        shown.find_mut("main").unwrap().kind = Kind::Block { content: Content::Mod { name: "other".into(), props: Value::Null } };
         assert_ne!(without_clicks(&file, &shown), file);
     }
 
@@ -806,156 +653,75 @@ mod tests {
         s.forget_since_saved(&edited);
         let mut shown = edited.clone();
         s.apply(&mut shown);
-        assert_eq!(
-            shown.find("side").unwrap().size,
-            Some(Size::Px { px: 200.0 })
-        );
-        assert_eq!(
-            shown.find("main").unwrap().size,
-            Some(Size::Px { px: 600.0 })
-        );
+        assert_eq!(shown.find("side").unwrap().size, Some(Size::Px { px: 200.0 }));
+        assert_eq!(shown.find("main").unwrap().size, Some(Size::Px { px: 600.0 }));
     }
 
     #[test]
     fn a_saved_size_in_a_locked_column_is_ignored() {
-        let file = node(
-            json!({ "id": "root", "type": "column", "resizable": false, "children": [
+        let file = node(json!({ "id": "root", "type": "column", "resizable": false, "children": [
             { "id": "topbar", "type": "block", "size": { "px": 40 }, "content": { "mod": "page-bar" } },
             { "id": "page", "type": "row", "children": [
                 { "id": "side", "type": "block", "size": { "px": 240 }, "content": { "mod": "spaces" } },
-                { "id": "main", "type": "block", "content": { "tab": "active" } } ] } ] }),
-        );
+                { "id": "main", "type": "block", "content": { "tab": "active" } } ] } ] }));
         let mut s = State::default();
-        s.nodes.insert(
-            "topbar".into(),
-            NodeState {
-                size: Some(Size::Px { px: 90.0 }),
-                ..Default::default()
-            },
-        );
-        s.nodes.insert(
-            "side".into(),
-            NodeState {
-                size: Some(Size::Px { px: 300.0 }),
-                ..Default::default()
-            },
-        );
+        s.nodes.insert("topbar".into(), NodeState { size: Some(Size::Px { px: 90.0 }), ..Default::default() });
+        s.nodes.insert("side".into(), NodeState { size: Some(Size::Px { px: 300.0 }), ..Default::default() });
         let mut shown = file.clone();
         s.apply(&mut shown);
-        assert_eq!(
-            shown.find("topbar").unwrap().size,
-            Some(Size::Px { px: 40.0 })
-        );
-        assert_eq!(
-            shown.find("side").unwrap().size,
-            Some(Size::Px { px: 300.0 })
-        );
+        assert_eq!(shown.find("topbar").unwrap().size, Some(Size::Px { px: 40.0 }));
+        assert_eq!(shown.find("side").unwrap().size, Some(Size::Px { px: 300.0 }));
     }
 
     #[test]
     fn the_code_page_keeps_its_agents_section() {
-        let text = std::fs::read_to_string(format!(
-            "{}/defaults/layouts/code.json",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let root = node(serde_json::from_str(&text).unwrap());
-        let lists = root
-            .find("sidebar-lists")
-            .expect("the Code page's sidebar sections");
-        let agents = lists
-            .children()
-            .iter()
-            .find(|n| n.id == "agents")
-            .expect("an Agents section");
+        let lists = root.find("sidebar-lists").expect("the Code page's sidebar sections");
+        let agents = lists.children().iter().find(|n| n.id == "agents").expect("an Agents section");
         assert!(!agents.hidden);
-        assert!(
-            matches!(agents.content(), Some(Content::Mod { name, props }) if name == "sheet-side" && props["part"] == "agents")
-        );
+        assert!(matches!(agents.content(), Some(Content::Mod { name, props }) if name == "sheet-side" && props["part"] == "agents"));
     }
 
     #[test]
     fn pinned_shows_first_for_someone_who_had_reordered_the_sidebar_sections() {
-        let text = std::fs::read_to_string(format!(
-            "{}/defaults/layouts/code.json",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let shipped = node(serde_json::from_str(&text).unwrap());
         let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(
-            ids(&shipped).first().map(String::as_str),
-            Some("pinned"),
-            "the shipped Code page lists Pinned first"
-        );
+        assert_eq!(ids(&shipped).first().map(String::as_str), Some("pinned"), "the shipped Code page lists Pinned first");
 
         // The file as it was before Pinned, and the person's order saved on it.
         let mut before = shipped.clone();
-        before
-            .find_mut("sidebar-lists")
-            .unwrap()
-            .children_mut()
-            .unwrap()
-            .retain(|c| c.id != "pinned");
+        before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "pinned");
         let mut reordered = before.clone();
         assert!(move_to(&mut reordered, "chats", 0));
         let mut saved = State::between(&before, &reordered);
         saved.file = serde_json::to_value(&before).ok();
-        assert_eq!(
-            saved.nodes["sidebar-lists"]
-                .order
-                .as_deref()
-                .map(<[String]>::len),
-            Some(before.find("sidebar-lists").unwrap().children().len())
-        );
+        assert_eq!(saved.nodes["sidebar-lists"].order.as_deref().map(<[String]>::len), Some(before.find("sidebar-lists").unwrap().children().len()));
 
         let mut loaded = saved.clone();
         loaded.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         loaded.apply(&mut shown);
-        assert_eq!(
-            ids(&shown),
-            ids(&shipped),
-            "the file adding a section wins over the saved order, so Pinned is first"
-        );
+        assert_eq!(ids(&shown), ids(&shipped), "the file adding a section wins over the saved order, so Pinned is first");
 
         let mut unversioned = saved;
         unversioned.file = None;
         let mut shown = shipped.clone();
         unversioned.apply(&mut shown);
-        assert_ne!(
-            ids(&shown).first().map(String::as_str),
-            Some("pinned"),
-            "clicks saved without the file they were made on cannot tell a new section from an old one: it goes after the named ones"
-        );
+        assert_ne!(ids(&shown).first().map(String::as_str), Some("pinned"), "clicks saved without the file they were made on cannot tell a new section from an old one: it goes after the named ones");
     }
 
     #[test]
     fn chats_shows_last_for_someone_who_had_reordered_the_sidebar_sections() {
-        let text = std::fs::read_to_string(format!(
-            "{}/defaults/layouts/code.json",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap();
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let shipped = node(serde_json::from_str(&text).unwrap());
         let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(
-            ids(&shipped).last().map(String::as_str),
-            Some("chats"),
-            "the shipped Code page lists Chats last"
-        );
-        assert!(
-            shipped.find("chats").unwrap().collapsed,
-            "the library starts folded"
-        );
+        assert_eq!(ids(&shipped).last().map(String::as_str), Some("chats"), "the shipped Code page lists Chats last");
+        assert!(shipped.find("chats").unwrap().collapsed, "the library starts folded");
 
         let mut before = shipped.clone();
-        before
-            .find_mut("sidebar-lists")
-            .unwrap()
-            .children_mut()
-            .unwrap()
-            .retain(|c| c.id != "chats");
+        before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "chats");
         let mut reordered = before.clone();
         assert!(move_to(&mut reordered, "agents", 0));
         let mut saved = State::between(&before, &reordered);
@@ -964,21 +730,13 @@ mod tests {
         saved.forget_since_saved(&shipped);
         let mut shown = shipped.clone();
         saved.apply(&mut shown);
-        assert_eq!(
-            ids(&shown),
-            ids(&shipped),
-            "the file adding a section wins over the saved order, so Chats is last"
-        );
+        assert_eq!(ids(&shown), ids(&shipped), "the file adding a section wins over the saved order, so Chats is last");
     }
 
     #[test]
     fn shipped_page_bars_cannot_be_resized() {
         for name in ["code", "tasks", "terminals"] {
-            let text = std::fs::read_to_string(format!(
-                "{}/defaults/layouts/{name}.json",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .unwrap();
+            let text = std::fs::read_to_string(format!("{}/defaults/layouts/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
             let root = node(serde_json::from_str(&text).unwrap());
             assert!(!root.resizable(), "{name}: its top row would drag taller");
         }
@@ -987,22 +745,11 @@ mod tests {
     #[test]
     fn shipped_layouts_name_every_node() {
         fn missing(v: &Value, at: &str, out: &mut Vec<String>) {
-            if v.get("id")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
+            if v.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
                 out.push(at.to_owned());
             }
-            for (k, list) in [
-                ("children", v.get("children")),
-                ("floating", v.get("floating")),
-            ] {
-                for (i, c) in list
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                {
+            for (k, list) in [("children", v.get("children")), ("floating", v.get("floating"))] {
+                for (i, c) in list.and_then(Value::as_array).into_iter().flatten().enumerate() {
                     missing(c, &format!("{at}/{k}[{i}]"), out);
                 }
             }
@@ -1016,11 +763,8 @@ mod tests {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let mut out = vec![];
             missing(&v, "root", &mut out);
-            assert!(
-                out.is_empty(),
-                "{}: nodes without an id: {out:?}",
-                path.display()
-            );
+            assert!(out.is_empty(), "{}: nodes without an id: {out:?}", path.display());
         }
     }
+
 }

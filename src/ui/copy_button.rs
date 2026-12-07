@@ -23,32 +23,13 @@ struct Copied {
 
 /// A copy button for `text`. `key` tells its state apart from the other copy buttons in the window,
 /// and names it for tests: `copy-<key>`, `copy-<key>-copied` while the check shows.
-pub fn copy_button(
-    key: impl Into<SharedString>,
-    text: SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
+pub fn copy_button(key: impl Into<SharedString>, text: SharedString, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let key = key.into();
-    let state = window.use_keyed_state(
-        SharedString::from(format!("copy-state-{key}")),
-        cx,
-        |_, _| Copied::default(),
-    );
+    let state = window.use_keyed_state(SharedString::from(format!("copy-state-{key}")), cx, |_, _| Copied::default());
     let shown = state.read(cx).shown;
-    let selector = if shown {
-        format!("copy-{key}-copied")
-    } else {
-        format!("copy-{key}")
-    };
+    let selector = if shown { format!("copy-{key}-copied") } else { format!("copy-{key}") };
     let glyph = if shown {
-        ui::icon(Icon::Check, 14.0, c("working"))
-            .with_animation(
-                SharedString::from(format!("copy-fade-{key}")),
-                Animation::new(Duration::from_millis(140)),
-                |icon, delta| icon.opacity(delta),
-            )
-            .into_any_element()
+        ui::icon(Icon::Check, 14.0, c("working")).with_animation(SharedString::from(format!("copy-fade-{key}")), Animation::new(Duration::from_millis(140)), |icon, delta| icon.opacity(delta)).into_any_element()
     } else {
         ui::icon(Icon::Copy, 14.0, c("muted")).into_any_element()
     };
@@ -63,10 +44,7 @@ pub fn copy_button(
         .rounded(z(tokens::radius::MD))
         .cursor_pointer()
         .hover(|s| s.bg(c("hover")))
-        .tooltip(move |_, cx| {
-            cx.new(|_| ui::Tip(if shown { "Copied" } else { "Copy" }.into()))
-                .into()
-        })
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip(if shown { "Copied" } else { "Copy" }.into())).into())
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             state.update(cx, |copied, cx| {
@@ -94,12 +72,7 @@ pub fn copy_button(
 pub fn for_code_block(block: &CodeBlock, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     block.code().as_ref().hash(&mut hash);
-    copy_button(
-        format!("{:x}", hash.finish()),
-        SharedString::from(block.code().to_string()),
-        window,
-        cx,
-    )
+    copy_button(format!("{:x}", hash.finish()), SharedString::from(block.code().to_string()), window, cx)
 }
 
 #[cfg(test)]
@@ -111,14 +84,8 @@ mod tests {
     struct Host;
 
     impl Render for Host {
-        fn render(
-            &mut self,
-            window: &mut Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(copy_button("t", "let x = 1;".into(), window, cx))
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().child(copy_button("t", "let x = 1;".into(), window, cx))
         }
     }
 
@@ -129,30 +96,17 @@ mod tests {
         let button = cx.debug_bounds("copy-t").expect("Copy shows");
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(
-            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-            Some("let x = 1;")
-        );
-        assert!(
-            cx.debug_bounds("copy-t-copied").is_some(),
-            "the check shows after the click"
-        );
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("let x = 1;"));
+        assert!(cx.debug_bounds("copy-t-copied").is_some(), "the check shows after the click");
 
         cx.executor().advance_clock(SHOWN / 2);
         cx.simulate_click(button.center(), Modifiers::none());
-        cx.executor()
-            .advance_clock(SHOWN / 2 + std::time::Duration::from_millis(10));
+        cx.executor().advance_clock(SHOWN / 2 + std::time::Duration::from_millis(10));
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("copy-t-copied").is_some(),
-            "a second click keeps the check for its own time"
-        );
+        assert!(cx.debug_bounds("copy-t-copied").is_some(), "a second click keeps the check for its own time");
 
         cx.executor().advance_clock(SHOWN);
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("copy-t-copied").is_none() && cx.debug_bounds("copy-t").is_some(),
-            "Copy comes back"
-        );
+        assert!(cx.debug_bounds("copy-t-copied").is_none() && cx.debug_bounds("copy-t").is_some(), "Copy comes back");
     }
 }

@@ -267,10 +267,7 @@ impl QueryField {
     /// icon and the Filter button on the sidebar icon spec, and `hint` (the
     /// grammar, too long for the short placeholder) in a tooltip.
     pub fn sidebar(self, hint: &str) -> Self {
-        Self {
-            sidebar: true,
-            ..self.hint(hint)
-        }
+        Self { sidebar: true, ..self.hint(hint) }
     }
 
     /// The grammar on hover, so the placeholder can stay a few words that a
@@ -510,22 +507,15 @@ impl QueryField {
         let el = if self.sidebar {
             sidebar_clear(id, empty)
         } else {
-            div()
-                .id(id)
-                .flex_none()
-                .rounded(z(tokens::radius::SM))
-                .hover(|s| s.bg(c("hover")))
-                .child(super::icon(Icon::Close, 12.0, c("dim")))
-                .when(empty, |d| d.opacity(tokens::fade::DISABLED))
-                .when(!empty, |d| d.cursor_pointer())
+            div().id(id).flex_none().rounded(z(tokens::radius::SM)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim"))).when(empty, |d| d.opacity(tokens::fade::DISABLED)).when(!empty, |d| d.cursor_pointer())
         };
         el.when(!empty, |d| {
-            d.on_click(cx.listener(|this, _, window, cx| {
-                this.input.update(cx, |s, cx| s.set_value("", window, cx));
-                this.focus(window, cx);
-                cx.notify();
-            }))
-        })
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.focus(window, cx);
+                    cx.notify();
+                }))
+            })
     }
 }
 
@@ -559,9 +549,7 @@ impl Render for QueryField {
         let completion = self.render_completion(window, cx);
         let hint = self.hint.clone().unwrap_or_default();
         if self.sidebar {
-            return self
-                .render_sidebar(hint, count, open, &text, completion, cx)
-                .into_any_element();
+            return self.render_sidebar(hint, count, open, &text, completion, cx).into_any_element();
         }
         div()
             .flex()
@@ -576,9 +564,7 @@ impl Render for QueryField {
                     .min_w_0()
                     .child(self.anchors.track("search"))
                     .child(self.clear_button(text.is_empty(), cx))
-                    .when(!hint.is_empty(), |d| {
-                        d.tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into())
-                    }),
+                    .when(!hint.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into())),
             )
             .child(button)
             .children(completion)
@@ -601,11 +587,7 @@ impl QueryField {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let on = count > 0;
-        let tip = if on {
-            format!("Filter ({count} on)")
-        } else {
-            "Filter".to_owned()
-        };
+        let tip = if on { format!("Filter ({count} on)") } else { "Filter".to_owned() };
         let button = sidebar_icons::header_frame(SharedString::from(format!("{}-filter", self.id)))
             .when(open, |d| d.bg(c("hover")))
             .child(self.anchors.track("filter"))
@@ -614,28 +596,14 @@ impl QueryField {
             } else {
                 sidebar_icons::button_icon(Icon::Filter, sidebar_icons::HEADER_ICON)
             })
-            .when(on, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(z(3.0))
-                        .right(z(3.0))
-                        .size(z(5.0))
-                        .rounded_full()
-                        .bg(c("accent")),
-                )
-            })
+            .when(on, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
             .tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone().into())).into())
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.toggle_filter(event.position(), window, cx)
             }));
-        let field = sidebar_search(
-            SharedString::from(format!("{}-field", self.id)),
-            &self.input,
-            self.clear_button(text.is_empty(), cx),
-        )
-        .child(self.anchors.track("search"))
-        .tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into());
+        let field = sidebar_search(SharedString::from(format!("{}-field", self.id)), &self.input, self.clear_button(text.is_empty(), cx))
+            .child(self.anchors.track("search"))
+            .tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into());
         div()
             .flex()
             .items_center()
@@ -651,11 +619,7 @@ impl QueryField {
 /// The sidebar filter's field (Hayden, t-jbo4yxiu): no box, the search icon, the text, then `clear`, on the sidebar
 /// icon spec. The Code tabs' scope bar draws it through `QueryField::sidebar`; a plain search such as Drive's uses it
 /// directly, so both read as one field (t-vs8xubmq).
-pub fn sidebar_search(
-    id: SharedString,
-    input: &Entity<InputState>,
-    clear: impl IntoElement,
-) -> Stateful<Div> {
+pub fn sidebar_search(id: SharedString, input: &Entity<InputState>, clear: impl IntoElement) -> Stateful<Div> {
     let selector = id.to_string();
     div()
         .id(id)
@@ -667,24 +631,12 @@ pub fn sidebar_search(
         .flex()
         .items_center()
         .gap(z(6.0))
-        .child(super::icon(
-            Icon::Search,
-            sidebar_icons::HEADER_ICON,
-            c("dim"),
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(z(tokens::text::BODY))
-                .child(gpui_base::input::Input::new(input)),
-        )
+        .child(super::icon(Icon::Search, sidebar_icons::HEADER_ICON, c("dim")))
+        .child(div().flex_1().min_w_0().text_size(z(tokens::text::BODY)).child(gpui_base::input::Input::new(input)))
         .child(clear)
 }
 
 /// The sidebar field's X: faded, not gone, when there is nothing to clear. The click is the caller's.
 pub fn sidebar_clear(id: SharedString, empty: bool) -> Stateful<Div> {
-    sidebar_icons::row_button(id, Icon::Close)
-        .when(empty, |d| d.opacity(tokens::fade::DISABLED))
-        .when(!empty, |d| d.cursor_pointer())
+    sidebar_icons::row_button(id, Icon::Close).when(empty, |d| d.opacity(tokens::fade::DISABLED)).when(!empty, |d| d.cursor_pointer())
 }

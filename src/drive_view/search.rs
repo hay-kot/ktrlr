@@ -11,8 +11,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
-use super::DriveView;
 use super::data::{Found, Hit};
+use super::DriveView;
 use crate::settings::{color as c, z};
 use crate::ui;
 
@@ -41,17 +41,7 @@ impl Search {
                 this.query_changed(window, cx);
             }
         });
-        (
-            Search {
-                input,
-                query: String::new(),
-                results: None,
-                selected: 0,
-                scroll: ScrollHandle::new(),
-                debounce: None,
-            },
-            change,
-        )
+        (Search { input, query: String::new(), results: None, selected: 0, scroll: ScrollHandle::new(), debounce: None }, change)
     }
 
     fn active(&self) -> bool {
@@ -98,8 +88,7 @@ impl DriveView {
         } else {
             self.search.debounce = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(DEBOUNCE).await;
-                this.update_in(cx, |this, window, cx| this.run_search(window, cx))
-                    .ok();
+                this.update_in(cx, |this, window, cx| this.run_search(window, cx)).ok();
             }));
         }
         cx.notify();
@@ -114,32 +103,20 @@ impl DriveView {
 
     /// Asks for the current query's hits in the shown project. A reply for an older query or project is dropped.
     pub(super) fn run_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.project.clone() else {
-            return;
-        };
+        let Some(project) = self.project.clone() else { return };
         if !self.search.active() {
             return;
         }
         let query = self.search.query.clone();
         let (asked_project, asked_query) = (project.clone(), query.clone());
-        self.load(
-            window,
-            cx,
-            move |b| b.search(&project, &query),
-            move |this, result, _, cx| {
-                if this.search.query != asked_query
-                    || this.project.as_deref() != Some(&asked_project)
-                {
-                    return;
-                }
-                this.search.results = Some(result.map_err(|e| e.message().to_owned()));
-                this.search.selected = this
-                    .search
-                    .selected
-                    .min(this.search.hits().len().saturating_sub(1));
-                cx.notify();
-            },
-        );
+        self.load(window, cx, move |b| b.search(&project, &query), move |this, result, _, cx| {
+            if this.search.query != asked_query || this.project.as_deref() != Some(&asked_project) {
+                return;
+            }
+            this.search.results = Some(result.map_err(|e| e.message().to_owned()));
+            this.search.selected = this.search.selected.min(this.search.hits().len().saturating_sub(1));
+            cx.notify();
+        });
     }
 
     pub(super) fn searching(&self) -> bool {
@@ -148,46 +125,21 @@ impl DriveView {
 
     /// Esc: the field empties and the tree comes back.
     pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search
-            .input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search.input.update(cx, |input, cx| input.set_value("", window, cx));
         // `set_value` sends no change event.
         self.query_changed(window, cx);
     }
 
     /// Keys while the field has the keyboard and a query is set. Returns whether the key was taken.
-    pub(super) fn search_key(
-        &mut self,
-        keystroke: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if keystroke.modifiers.modified()
-            || !self.search.active()
-            || !self
-                .search
-                .input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-        {
+    pub(super) fn search_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if keystroke.modifiers.modified() || !self.search.active() || !self.search.input.read(cx).focus_handle(cx).is_focused(window) {
             return false;
         }
         let hits = list_nav::flat(self.search.hits().len());
         match keystroke.key.as_str() {
             key @ ("down" | "up") => {
-                let key = if key == "up" {
-                    NavKey::Up
-                } else {
-                    NavKey::Down
-                };
-                if let Nav::Move(to) = list_nav::step(
-                    Some(self.search.selected),
-                    key,
-                    &hits,
-                    list_nav::PAGE,
-                    Edge::Clamp,
-                ) {
+                let key = if key == "up" { NavKey::Up } else { NavKey::Down };
+                if let Nav::Move(to) = list_nav::step(Some(self.search.selected), key, &hits, list_nav::PAGE, Edge::Clamp) {
                     self.search.selected = to;
                 }
             }
@@ -201,16 +153,9 @@ impl DriveView {
     }
 
     fn open_hit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hit) = self.search.hits().get(index) else {
-            return;
-        };
+        let Some(hit) = self.search.hits().get(index) else { return };
         let path = hit.path.clone();
-        let terms = self
-            .search
-            .query
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
+        let terms = self.search.query.split_whitespace().map(str::to_owned).collect();
         self.find = Some(Find {
             terms,
             path: path.clone(),
@@ -230,28 +175,20 @@ impl DriveView {
 
     #[cfg(test)]
     pub(super) fn painted(&self) -> Option<Vec<Range<usize>>> {
-        self.find
-            .as_ref()
-            .filter(|f| f.applied)
-            .map(|f| f.painted.clone())
+        self.find.as_ref().filter(|f| f.applied).map(|f| f.painted.clone())
     }
 
     /// The field in its fixed row above the tree.
     pub(super) fn render_search_field(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.search
-            .input
-            .update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        self.search.input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         let empty = self.search.input.read(cx).value().is_empty();
-        let clear =
-            ui::query_field::sidebar_clear("drive-search-clear".into(), empty).when(!empty, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
-                    this.search
-                        .input
-                        .update(cx, |s, cx| s.set_value("", window, cx));
-                    window.focus(&this.search.input.read(cx).focus_handle(cx), cx);
-                    cx.notify();
-                }))
-            });
+        let clear = ui::query_field::sidebar_clear("drive-search-clear".into(), empty).when(!empty, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| {
+                this.search.input.update(cx, |s, cx| s.set_value("", window, cx));
+                window.focus(&this.search.input.read(cx).focus_handle(cx), cx);
+                cx.notify();
+            }))
+        });
         // The Code tabs' scope row, field and all (t-vs8xubmq): the section header band, the titles' 16 px inset and a line under it.
         div()
             .flex()
@@ -263,11 +200,7 @@ impl DriveView {
             .bg(c("section_header"))
             .border_b_1()
             .border_color(c("border"))
-            .child(ui::query_field::sidebar_search(
-                "drive-search".into(),
-                &self.search.input,
-                clear,
-            ))
+            .child(ui::query_field::sidebar_search("drive-search".into(), &self.search.input, clear))
             .into_any_element()
     }
 
@@ -275,25 +208,11 @@ impl DriveView {
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
         let found = match &self.search.results {
             None => return ui::empty_hint("Searching…").into_any_element(),
-            Some(Err(e)) => {
-                return ui::failed_note(
-                    "drive-search-failed",
-                    e.clone().into(),
-                    ui::Place::List,
-                    None,
-                );
-            }
+            Some(Err(e)) => return ui::failed_note("drive-search-failed", e.clone().into(), ui::Place::List, None),
             Some(Ok(found)) => found,
         };
         if found.hits.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
-                .child(ui::empty_hint("No documents match"))
-                .when(found.indexing, |d| {
-                    d.child(ui::empty_hint("Still indexing"))
-                })
-                .into_any_element();
+            return div().flex().flex_col().child(ui::empty_hint("No documents match")).when(found.indexing, |d| d.child(ui::empty_hint("Still indexing"))).into_any_element();
         }
         div()
             .id("drive-results")
@@ -302,30 +221,16 @@ impl DriveView {
             .overflow_y_scroll()
             .track_scroll(&self.search.scroll)
             .py(z(4.0))
-            .children(
-                found
-                    .hits
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, hit)| self.render_hit(ix, hit, cx)),
-            )
-            .when(found.indexing, |d| {
-                d.child(ui::empty_hint("Still indexing"))
-            })
+            .children(found.hits.iter().enumerate().map(|(ix, hit)| self.render_hit(ix, hit, cx)))
+            .when(found.indexing, |d| d.child(ui::empty_hint("Still indexing")))
             .into_any_element()
     }
 
     fn render_hit(&self, ix: usize, hit: &Hit, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.search.selected == ix;
         let snippet = hit.snippet.replace(['\n', '\r'], " ");
-        let style = HighlightStyle {
-            background_color: Some(c("search_match")),
-            color: Some(c("foreground")),
-            ..HighlightStyle::default()
-        };
-        let marks = byte_ranges(&snippet, &hit.ranges)
-            .into_iter()
-            .map(|r| (r, style));
+        let style = HighlightStyle { background_color: Some(c("search_match")), color: Some(c("foreground")), ..HighlightStyle::default() };
+        let marks = byte_ranges(&snippet, &hit.ranges).into_iter().map(|r| (r, style));
         let row = div()
             .id(("drive-hit", ix))
             .debug_selector(move || format!("drive-hit-{ix}"))
@@ -345,41 +250,15 @@ impl DriveView {
                     .flex()
                     .items_baseline()
                     .gap(z(8.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.65))
-                            .truncate()
-                            .child(hit.label().to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(z(tokens::text::CAPTION))
-                            .text_color(c("dim"))
-                            .child(hit.path.clone()),
-                    ),
+                    .child(div().flex_none().max_w(relative(0.65)).truncate().child(hit.label().to_owned()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hit.path.clone())),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("muted"))
-                    .child(StyledText::new(snippet).with_highlights(marks)),
-            )
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(StyledText::new(snippet).with_highlights(marks)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.search.selected = ix;
                 this.open_hit(ix, window, cx);
             }));
-        if selected {
-            ui::quiet_selection(row)
-        } else {
-            row
-        }
-        .into_any_element()
+        if selected { ui::quiet_selection(row) } else { row }.into_any_element()
     }
 }
 
@@ -389,11 +268,7 @@ pub(super) fn byte_ranges(text: &str, ranges: &[(usize, usize)]) -> Vec<Range<us
     let mut starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
     starts.push(text.len());
     let at = |chars: usize| starts[chars.min(starts.len() - 1)];
-    ranges
-        .iter()
-        .map(|&(start, end)| at(start)..at(end))
-        .filter(|r| r.start < r.end)
-        .collect()
+    ranges.iter().map(|&(start, end)| at(start)..at(end)).filter(|r| r.start < r.end).collect()
 }
 
 /// Where each of `terms` occurs in `text`, ignoring case, as byte ranges of `text` in order and without overlap.
@@ -413,12 +288,7 @@ pub(super) fn find_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> {
         .iter()
         .map(|t| t.to_lowercase())
         .filter(|t| !t.is_empty())
-        .flat_map(|term| {
-            lowered
-                .match_indices(&term)
-                .map(|(at, m)| origin[at].start..origin[at + m.len() - 1].end)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|term| lowered.match_indices(&term).map(|(at, m)| origin[at].start..origin[at + m.len() - 1].end).collect::<Vec<_>>())
         .collect();
     found.sort_by_key(|r| (r.start, r.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(found.len());
@@ -455,10 +325,7 @@ mod tests {
     fn query_words_are_found_anywhere_ignoring_case_and_overlaps_merge() {
         let text = "Über Café ÜBER cafés";
         let terms = ["über".to_owned(), "caf".to_owned(), "afé".to_owned()];
-        let ranges: Vec<&str> = find_ranges(text, &terms)
-            .into_iter()
-            .map(|r| &text[r])
-            .collect();
+        let ranges: Vec<&str> = find_ranges(text, &terms).into_iter().map(|r| &text[r]).collect();
         assert_eq!(ranges, vec!["Über", "Café", "ÜBER", "café"]);
     }
 }

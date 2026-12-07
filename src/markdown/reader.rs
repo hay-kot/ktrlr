@@ -26,10 +26,7 @@ pub fn publish(reader: Reader, sizes: MarkdownSizes) {
 }
 
 fn published() -> (Reader, MarkdownSizes) {
-    SETTINGS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .unwrap_or_default()
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default()
 }
 
 /// The Drive reader's settings.
@@ -55,10 +52,7 @@ pub fn settings_for(surface: Surface) -> Reader {
         Surface::Conversation => sizes.conversation,
         Surface::Tasks => sizes.tasks,
     };
-    Reader {
-        text_size,
-        ..reader
-    }
+    Reader { text_size, ..reader }
 }
 
 /// The state for a document's Markdown.
@@ -84,19 +78,14 @@ pub struct Options {
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextView {
-    let style = super::typography::style(
-        crate::mods::text_view_style(&gpui_base::Theme::global(cx)),
-        &settings(),
-    );
+    let style = super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &settings());
     let view = TextView::new(state).style(style);
     let view = match options.images {
         Some(images) => view.image_source(move |uri| images(uri)),
         None => view,
     };
     let view = match options.on_select {
-        Some(on_select) => {
-            view.on_selection_change(move |selection, window, cx| on_select(selection, window, cx))
-        }
+        Some(on_select) => view.on_selection_change(move |selection, window, cx| on_select(selection, window, cx)),
         None => view,
     };
     let view = match options.links {
@@ -104,20 +93,14 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
             let tips = wiring.links.clone();
             view.link(super::doc_links::hook(wiring.links.clone()))
                 .on_link_click(wiring.on_click())
-                .link_tooltip(move |url, _, cx| {
-                    cx.new(|_| ui::Tip(super::doc_links::tooltip_text(&tips, url).into()))
-                        .into()
-                })
+                .link_tooltip(move |url, _, cx| cx.new(|_| ui::Tip(super::doc_links::tooltip_text(&tips, url).into())).into())
         }
         None => view,
     };
-    view.scrollable(true)
+    view
+        .scrollable(true)
         .selectable(true)
-        .markdown_extensions(super::fences::extensions(
-            options.column,
-            options.full_screen,
-            super::fences::Density::Full,
-        ))
+        .markdown_extensions(super::fences::extensions(options.column, options.full_screen, super::fences::Density::Full))
         .shared_code_block_highlighter(super::highlight::fences())
         .code_block_actions(ui::copy_button::for_code_block)
 }
@@ -162,62 +145,26 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         .text_color(c("muted"))
         .when(has_rows, |d| {
             let open = open.clone();
-            d.cursor_pointer().on_click(move |_, _, cx| {
-                open.update(cx, |o, cx| {
-                    *o = !*o;
-                    cx.notify();
-                })
-            })
+            d.cursor_pointer().on_click(move |_, _, cx| open.update(cx, |o, cx| {
+                *o = !*o;
+                cx.notify();
+            }))
         })
         // The chevron keeps its place without rows, faded, so the label never moves.
-        .child(
-            ui::icon(
-                if is_open && has_rows {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                12.0,
-                c("dim"),
-            )
-            .into_any_element(),
-        )
-        .child(
-            div()
-                .when(!has_rows, |d| d.opacity(tokens::fade::INACTIVE))
-                .child("Properties"),
-        )
+        .child(ui::icon(if is_open && has_rows { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")).into_any_element())
+        .child(div().when(!has_rows, |d| d.opacity(tokens::fade::INACTIVE)).child("Properties"))
         .child(div().flex_1())
-        .when_some(header.updated.clone(), |d, updated| {
-            d.child(label("Updated")).child(
-                div()
-                    .font_family(crate::settings::get().font_family.clone())
-                    .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("muted"))
-                    .child(updated),
-            )
-        });
+        .when_some(header.updated.clone(), |d, updated| d.child(label("Updated")).child(div().font_family(crate::settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(updated)));
     div()
         .flex()
         .flex_col()
         .pt(z(16.0))
         .pb(z(8.0))
         .child(properties)
-        .when(is_open, |d| {
-            d.children(front_matter(&header.rows).map(|t| t.mt(z(4.0)).mb(z(8.0))))
-        })
+        .when(is_open, |d| d.children(front_matter(&header.rows).map(|t| t.mt(z(4.0)).mb(z(8.0)))))
         .when_some(header.title.clone(), |d, title| {
             let h1 = super::typography::heading_size(1, settings().text_size);
-            d.child(
-                div()
-                    .debug_selector(|| "drive-doc-title".into())
-                    .pt(z(8.0))
-                    .text_size(h1)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(super::typography::HEADING_LINE_HEIGHT))
-                    .text_color(c("foreground"))
-                    .child(title),
-            )
+            d.child(div().debug_selector(|| "drive-doc-title".into()).pt(z(8.0)).text_size(h1).font_weight(FontWeight::SEMIBOLD).line_height(relative(super::typography::HEADING_LINE_HEIGHT)).text_color(c("foreground")).child(title))
         })
         .into_any_element()
 }
@@ -231,17 +178,10 @@ pub fn side_padding(pane: Pixels, column: Pixels, margin: Pixels) -> Pixels {
 /// The document across the whole pane, its text in a centered column `drive.reader.width` wide, so
 /// the scrollbar sits at the pane's edge. `pane` holds the pane's width from the last frame, and
 /// `column` takes the text's width for the diagram cards, and `full_screen` shows one full screen.
-pub fn column(
-    state: &Entity<TextViewState>,
-    pane: Rc<Cell<Pixels>>,
-    options: Options,
-    cx: &App,
-) -> Div {
+pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, options: Options, cx: &App) -> Div {
     let reader = settings();
     let padding = side_padding(pane.get(), z(reader.width), z(28.0));
-    options
-        .column
-        .set((pane.get() - padding * 2.0).max(px(0.0)));
+    options.column.set((pane.get() - padding * 2.0).max(px(0.0)));
     // This frame's bounds, for the wheel listener below: events come after the frame that set them.
     let drawn: Rc<Cell<Bounds<Pixels>>> = Rc::default();
     let measure = canvas(
@@ -289,9 +229,7 @@ fn in_margin(bounds: Bounds<Pixels>, padding: Pixels, at: Point<Pixels>) -> bool
 /// and anything else as compact JSON. Empty values are left out, and front matter that is not a
 /// map (a list, a bare value) gives no rows.
 pub fn front_matter_rows(front_matter: Option<&Value>) -> Vec<(String, String)> {
-    let Some(Value::Object(map)) = front_matter else {
-        return Vec::new();
-    };
+    let Some(Value::Object(map)) = front_matter else { return Vec::new() };
     let mut rows = Vec::new();
     for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "title") {
         push_rows(&mut rows, key.clone(), value);
@@ -311,15 +249,9 @@ fn push_rows(rows: &mut Vec<(String, String)>, key: String, value: &Value) {
             return;
         }
         Value::Array(items) if items.is_empty() => return,
-        Value::Array(items) if items.iter().all(|i| !i.is_object() && !i.is_array()) => items
-            .iter()
-            .map(|i| {
-                i.as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| i.to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
+        Value::Array(items) if items.iter().all(|i| !i.is_object() && !i.is_array()) => {
+            items.iter().map(|i| i.as_str().map(str::to_owned).unwrap_or_else(|| i.to_string())).collect::<Vec<_>>().join(", ")
+        }
         other => other.to_string(),
     };
     rows.push((key, text));
@@ -330,37 +262,13 @@ pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
     if rows.is_empty() {
         return None;
     }
-    let table = div()
-        .flex()
-        .flex_col()
-        .gap(z(4.0))
-        .px(z(12.0))
-        .py(z(8.0))
-        .rounded(z(tokens::radius::LG))
-        .border_1()
-        .border_color(c("border"))
-        .bg(c("chrome"))
-        .text_size(z(tokens::text::BODY))
-        .line_height(relative(1.4));
+    let table = div().flex().flex_col().gap(z(4.0)).px(z(12.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(tokens::text::BODY)).line_height(relative(1.4));
     Some(table.children(rows.iter().map(|(k, v)| {
         div()
             .flex()
             .gap(z(12.0))
-            .child(
-                div()
-                    .flex_none()
-                    .w(z(120.0))
-                    .truncate()
-                    .text_color(c("dim"))
-                    .child(k.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(c("foreground"))
-                    .child(v.clone()),
-            )
+            .child(div().flex_none().w(z(120.0)).truncate().text_color(c("dim")).child(k.clone()))
+            .child(div().flex_1().min_w_0().text_color(c("foreground")).child(v.clone()))
     })))
 }
 
@@ -374,29 +282,15 @@ mod tests {
         let bounds = Bounds::new(point(px(100.0), px(50.0)), size(px(1000.0), px(600.0)));
         let margin = |x: f32, y: f32| super::in_margin(bounds, px(120.0), point(px(x), px(y)));
         assert!(margin(110.0, 300.0) && margin(1090.0, 300.0), "both sides");
-        assert!(
-            margin(219.0, 60.0) && margin(980.0, 640.0),
-            "up to the column's edges, top to bottom"
-        );
-        assert!(
-            !margin(220.0, 300.0) && !margin(600.0, 300.0) && !margin(979.0, 300.0),
-            "the text column is the list's"
-        );
-        assert!(
-            !margin(90.0, 300.0) && !margin(1110.0, 300.0) && !margin(150.0, 700.0),
-            "outside the reader"
-        );
+        assert!(margin(219.0, 60.0) && margin(980.0, 640.0), "up to the column's edges, top to bottom");
+        assert!(!margin(220.0, 300.0) && !margin(600.0, 300.0) && !margin(979.0, 300.0), "the text column is the list's");
+        assert!(!margin(90.0, 300.0) && !margin(1110.0, 300.0) && !margin(150.0, 700.0), "outside the reader");
     }
 
     #[test]
     fn front_matter_reads_as_text_rows_without_the_title() {
-        let rows = super::front_matter_rows(Some(
-            &json!({"title": "T", "status": "draft", "tags": ["drive", "ui"], "hc": null, "n": 3, "empty": "", "none": []}),
-        ));
-        let want: Vec<(String, String)> = [("status", "draft"), ("tags", "drive, ui"), ("n", "3")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let rows = super::front_matter_rows(Some(&json!({"title": "T", "status": "draft", "tags": ["drive", "ui"], "hc": null, "n": 3, "empty": "", "none": []})));
+        let want: Vec<(String, String)> = [("status", "draft"), ("tags", "drive, ui"), ("n", "3")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let mut got = rows.clone();
         got.sort();
         let mut want = want;
@@ -409,42 +303,21 @@ mod tests {
 
     #[test]
     fn nested_front_matter_reads_as_dotted_keys() {
-        let rows = super::front_matter_rows(Some(
-            &json!({"owner": {"name": "ops", "team": {"lead": "a"}}, "updates": [{"date": "x"}]}),
-        ));
-        assert_eq!(
-            rows,
-            vec![
-                ("owner.name".to_owned(), "ops".to_owned()),
-                ("owner.team.lead".to_owned(), "a".to_owned()),
-                ("updates".to_owned(), r#"[{"date":"x"}]"#.to_owned())
-            ]
-        );
+        let rows = super::front_matter_rows(Some(&json!({"owner": {"name": "ops", "team": {"lead": "a"}}, "updates": [{"date": "x"}]})));
+        assert_eq!(rows, vec![("owner.name".to_owned(), "ops".to_owned()), ("owner.team.lead".to_owned(), "a".to_owned()), ("updates".to_owned(), r#"[{"date":"x"}]"#.to_owned())]);
     }
 
     #[test]
     fn the_header_block_round_trips_and_text_centers() {
         use gpui::px;
-        let header = super::Header {
-            title: Some("A `tick` ```".into()),
-            updated: Some("Dec 5".into()),
-            rows: vec![("k".into(), "v\n```".into())],
-        };
+        let header = super::Header { title: Some("A `tick` ```".into()), updated: Some("Dec 5".into()), rows: vec![("k".into(), "v\n```".into())] };
         let doc = super::with_header(&header, "# Body\n");
         let (fence, body) = doc.split_once("\n```\n\n").unwrap();
         assert_eq!(body, "# Body\n");
-        let json = fence
-            .strip_prefix(&format!("```{}\n", super::HEADER_LANG))
-            .unwrap();
+        let json = fence.strip_prefix(&format!("```{}\n", super::HEADER_LANG)).unwrap();
         assert!(!json.contains('\n'));
         assert_eq!(serde_json::from_str::<super::Header>(json).unwrap(), header);
-        assert_eq!(
-            super::side_padding(px(1000.0), px(760.0), px(28.0)),
-            px(120.0)
-        );
-        assert_eq!(
-            super::side_padding(px(500.0), px(760.0), px(28.0)),
-            px(28.0)
-        );
+        assert_eq!(super::side_padding(px(1000.0), px(760.0), px(28.0)), px(120.0));
+        assert_eq!(super::side_padding(px(500.0), px(760.0), px(28.0)), px(28.0));
     }
 }

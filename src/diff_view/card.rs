@@ -45,11 +45,7 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
         .py(z(8.0))
         .rounded(z(tokens::radius::LG))
         .border_1()
-        .border_color(if head.focused {
-            c("focus")
-        } else {
-            c("border")
-        })
+        .border_color(if head.focused { c("focus") } else { c("border") })
         .bg(c("raised"))
         .font_family(crate::settings::get().ui_font_family.clone())
         .text_size(z(tokens::text::FIELD))
@@ -61,13 +57,7 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
                 .gap(z(8.0))
                 .h(z(24.0))
                 .child(head.mark)
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(z(tokens::text::BODY))
-                        .child(head.author),
-                )
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(tokens::text::BODY)).child(head.author))
                 .children(head.severity.map(severity_chip))
                 .when(head.outdated, |d| {
                     d.child(
@@ -84,42 +74,22 @@ pub fn card(head: CardHead, body: AnyElement, actions: Vec<AnyElement>) -> State
                             .child("outdated"),
                     )
                 })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(crate::settings::get().font_family.clone())
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("dim"))
-                        .child(head.lines),
-                )
+                .child(div().flex_1().min_w_0().truncate().font_family(crate::settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(head.lines))
                 .children(actions),
         )
         .child(body)
 }
 
 /// The Dismiss action of a card: an X that keeps its place.
-pub fn dismiss_button(
-    id: impl Into<ElementId>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    ui::icon_button(id, Icon::Close, false)
-        .tooltip(|_, cx| cx.new(|_| ui::Tip("Dismiss".into())).into())
-        .on_click(on_click)
-        .into_any_element()
+pub fn dismiss_button(id: impl Into<ElementId>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    ui::icon_button(id, Icon::Close, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Dismiss".into())).into()).on_click(on_click).into_any_element()
 }
 
 /// An agent's mark from the programs table, or a plain glyph for an agent it does not know.
 pub fn agent_mark(agent: &str) -> AnyElement {
     let program = crate::programs::of(Some(agent).filter(|a| !a.is_empty()), &[]);
     match program["icon"].as_str().filter(|i| !i.is_empty()) {
-        Some(path) => ui::program_mark(
-            path,
-            program["tint"].as_bool().unwrap_or(true),
-            14.0,
-            c("foreground"),
-        ),
+        Some(path) => ui::program_mark(path, program["tint"].as_bool().unwrap_or(true), 14.0, c("foreground")),
         None => ui::icon(Icon::Chat, 14.0, c("dim")).into_any_element(),
     }
 }
@@ -137,15 +107,5 @@ pub fn severity_pill(severity: Severity, text: String) -> Div {
         Severity::Suggestion => tint(c("info")),
         Severity::Note => (c("chip_foreground"), c("chip")),
     };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(z(18.0))
-        .px(z(7.0))
-        .rounded_full()
-        .bg(bg)
-        .text_color(fg)
-        .text_size(z(tokens::text::CAPTION))
-        .child(text)
+    div().flex().flex_none().items_center().h(z(18.0)).px(z(7.0)).rounded_full().bg(bg).text_color(fg).text_size(z(tokens::text::CAPTION)).child(text)
 }

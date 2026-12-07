@@ -24,9 +24,7 @@ pub fn status_mark(status: AgentStatus, size: f32) -> AnyElement {
 
 /// A working spinner, moved in the scene each frame without re-rendering the window.
 pub fn spinner(size: f32, color: Hsla) -> impl IntoElement {
-    glyph(SPINNER, size, color).with_timed_transformation(
-        TimedTransformation::rotation(motion::SPIN, Transformation::default()).with_max_fps(30.0),
-    )
+    glyph(SPINNER, size, color).with_timed_transformation(TimedTransformation::rotation(motion::SPIN, Transformation::default()).with_max_fps(30.0))
 }
 
 fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {

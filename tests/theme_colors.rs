@@ -13,63 +13,21 @@ use source::{files, test_lines};
 
 /// Whole files whose colours are definitions or a deliberate fixed look.
 const ALLOWED_FILES: &[(&str, &str)] = &[
-    (
-        "src/settings.rs",
-        "the theme presets and the tokens derived from them",
-    ),
-    (
-        "defaults/mods/win98",
-        "the Windows 98 look is its own palette on purpose",
-    ),
+    ("src/settings.rs", "the theme presets and the tokens derived from them"),
+    ("defaults/mods/win98", "the Windows 98 look is its own palette on purpose"),
 ];
 
 /// `(file, text on the line, why)`.
 const ALLOWED_LINES: &[(&str, &str, &str)] = &[
-    (
-        "src/vt.rs",
-        "unwrap_or(\"#ff00ff\")",
-        "the loud sentinel for a missing palette key, so the gap shows",
-    ),
-    (
-        "src/programs.rs",
-        "const PALETTE",
-        "a program's identity colour stays the same in every theme",
-    ),
-    (
-        "src/programs.rs",
-        "e.color = Some(\"#ffffff\"",
-        "the glyph on a program's identity tile",
-    ),
-    (
-        "src/ui/icons.rs",
-        "<svg",
-        "SVG masks: black and white are shape, the theme colour is applied when drawn",
-    ),
-    (
-        "src/ui/icons.rs",
-        "<mask",
-        "SVG masks: black and white are shape, the theme colour is applied when drawn",
-    ),
-    (
-        "src/ui/icons.rs",
-        "fill=\"#000\"",
-        "SVG masks: black and white are shape, the theme colour is applied when drawn",
-    ),
-    (
-        "src/ui/button.rs",
-        "let dark = hsla(",
-        "ink_on: the one contrast rule, near-black or white on a fill",
-    ),
-    (
-        "src/ui/button.rs",
-        "{ dark } else { hsla(",
-        "ink_on: the one contrast rule, near-black or white on a fill",
-    ),
-    (
-        "src/window/titlebar.rs",
-        "rgb(0xc42b1c)",
-        "the Windows caption close button's red, an OS convention",
-    ),
+    ("src/vt.rs", "unwrap_or(\"#ff00ff\")", "the loud sentinel for a missing palette key, so the gap shows"),
+    ("src/programs.rs", "const PALETTE", "a program's identity colour stays the same in every theme"),
+    ("src/programs.rs", "e.color = Some(\"#ffffff\"", "the glyph on a program's identity tile"),
+    ("src/ui/icons.rs", "<svg", "SVG masks: black and white are shape, the theme colour is applied when drawn"),
+    ("src/ui/icons.rs", "<mask", "SVG masks: black and white are shape, the theme colour is applied when drawn"),
+    ("src/ui/icons.rs", "fill=\"#000\"", "SVG masks: black and white are shape, the theme colour is applied when drawn"),
+    ("src/ui/button.rs", "let dark = hsla(", "ink_on: the one contrast rule, near-black or white on a fill"),
+    ("src/ui/button.rs", "{ dark } else { hsla(", "ink_on: the one contrast rule, near-black or white on a fill"),
+    ("src/window/titlebar.rs", "rgb(0xc42b1c)", "the Windows caption close button's red, an OS convention"),
 ];
 
 fn literal_colour() -> Regex {
@@ -90,10 +48,7 @@ fn transparent(line: &str) -> String {
 /// The lines of `source` that hold a literal colour outside the allowlist.
 /// Rust test code is skipped: items under `#[cfg(test)]`, and `*_tests.rs`.
 fn literals(file: &str, source: &str) -> Vec<String> {
-    if ALLOWED_FILES
-        .iter()
-        .any(|(allowed, _)| file == *allowed || file.starts_with(&format!("{allowed}/")))
-    {
+    if ALLOWED_FILES.iter().any(|(allowed, _)| file == *allowed || file.starts_with(&format!("{allowed}/"))) {
         return Vec::new();
     }
     let rust = file.ends_with(".rs");
@@ -107,11 +62,7 @@ fn literals(file: &str, source: &str) -> Vec<String> {
         .enumerate()
         .filter(|(n, _)| !tests.get(*n).copied().unwrap_or(false))
         .filter(|(_, line)| re.is_match(&transparent(line)))
-        .filter(|(_, line)| {
-            !ALLOWED_LINES
-                .iter()
-                .any(|(f, text, _)| *f == file && line.contains(text))
-        })
+        .filter(|(_, line)| !ALLOWED_LINES.iter().any(|(f, text, _)| *f == file && line.contains(text)))
         .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
         .collect()
 }
@@ -127,11 +78,7 @@ fn ui_code_and_bundled_mods_use_theme_colours() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             literals(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
@@ -145,44 +92,14 @@ fn ui_code_and_bundled_mods_use_theme_colours() {
 
 #[test]
 fn a_planted_literal_colour_fails_the_guard() {
-    assert_eq!(
-        literals("defaults/mods/x/main.js", r##"div().bg("#1d1f22")"##).len(),
-        1
-    );
-    assert_eq!(
-        literals("src/x.rs", "    .bg(hsla(0.0, 0.0, 0.0, 0.5))").len(),
-        1
-    );
-    assert_eq!(
-        literals("src/x.rs", "    let red: Hsla = rgb(0xc42b1c).into();").len(),
-        1
-    );
-    assert_eq!(
-        literals("src/x.rs", "    .bg(Hsla { a: 0.45, ..Hsla::black() })").len(),
-        1
-    );
+    assert_eq!(literals("defaults/mods/x/main.js", r##"div().bg("#1d1f22")"##).len(), 1);
+    assert_eq!(literals("src/x.rs", "    .bg(hsla(0.0, 0.0, 0.0, 0.5))").len(), 1);
+    assert_eq!(literals("src/x.rs", "    let red: Hsla = rgb(0xc42b1c).into();").len(), 1);
+    assert_eq!(literals("src/x.rs", "    .bg(Hsla { a: 0.45, ..Hsla::black() })").len(), 1);
     assert!(literals("src/x.rs", "    .bg(c(\"scrim\"))").is_empty());
-    assert!(
-        literals(
-            "defaults/mods/x/main.js",
-            r##"el.border_color("#00000000")"##
-        )
-        .is_empty()
-    );
-    assert!(
-        literals(
-            "src/x.rs",
-            "#[cfg(test)]\nfn t() { hsla(0.0, 0.0, 0.0, 1.0); }"
-        )
-        .is_empty()
-    );
-    assert!(
-        literals(
-            "src/x.rs",
-            "#[cfg(test)]\nmod tests {\n    fn t() {\n        hsla(0.0, 0.0, 0.0, 1.0);\n    }\n}"
-        )
-        .is_empty()
-    );
+    assert!(literals("defaults/mods/x/main.js", r##"el.border_color("#00000000")"##).is_empty());
+    assert!(literals("src/x.rs", "#[cfg(test)]\nfn t() { hsla(0.0, 0.0, 0.0, 1.0); }").is_empty());
+    assert!(literals("src/x.rs", "#[cfg(test)]\nmod tests {\n    fn t() {\n        hsla(0.0, 0.0, 0.0, 1.0);\n    }\n}").is_empty());
     assert!(literals("src/x.rs", "#[cfg(test)]\nmod tests {\n    let js = r#\"\nclass A {\n}\n\"#;\n    hsla(0.0, 0.0, 0.0, 1.0);\n}").is_empty(), "a raw string's brace does not end the module");
     assert_eq!(literals("src/x.rs", "#[cfg(test)]\nmod a;\n#[cfg(test)]\nmod tests {\n}\nfn paint() { hsla(0.0, 0.0, 0.0, 1.0); }").len(), 1, "code after a test module is scanned");
     assert!(literals("defaults/mods/win98/kit.js", r##"face: "#c0c0c0","##).is_empty());
@@ -193,26 +110,10 @@ fn a_planted_literal_colour_fails_the_guard() {
 /// that show the same status draw the same colour. Amber that is not a status is `ui::warm()`.
 /// `(file, text on the line, why)`.
 const STATUS_TOKEN_LINES: &[(&str, &str, &str)] = &[
-    (
-        "src/ui/mod.rs",
-        "Tone::Success",
-        "the success tone is the working green; statuses reach it through their tone",
-    ),
-    (
-        "src/ui/mod.rs",
-        "c(\"blocked\")",
-        "ui::warm, the one name for amber that is not a status",
-    ),
-    (
-        "src/ui/copy_button.rs",
-        "Icon::Check",
-        "a copy's tick is success, not an agent status",
-    ),
-    (
-        "src/tasks_view/mod.rs",
-        "Icon::StatusDone",
-        "a task's done icon; tasks have their own status words",
-    ),
+    ("src/ui/mod.rs", "Tone::Success", "the success tone is the working green; statuses reach it through their tone"),
+    ("src/ui/mod.rs", "c(\"blocked\")", "ui::warm, the one name for amber that is not a status"),
+    ("src/ui/copy_button.rs", "Icon::Check", "a copy's tick is success, not an agent status"),
+    ("src/tasks_view/mod.rs", "Icon::StatusDone", "a task's done icon; tasks have their own status words"),
 ];
 
 fn status_token() -> Regex {
@@ -238,11 +139,7 @@ fn status_strays(file: &str, source: &str) -> Vec<String> {
         .enumerate()
         .filter(|(n, _)| !tests.get(*n).copied().unwrap_or(false))
         .filter(|(_, line)| re.is_match(line))
-        .filter(|(_, line)| {
-            !STATUS_TOKEN_LINES
-                .iter()
-                .any(|(f, text, _)| *f == file && line.contains(text))
-        })
+        .filter(|(_, line)| !STATUS_TOKEN_LINES.iter().any(|(f, text, _)| *f == file && line.contains(text)))
         .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
         .collect()
 }
@@ -256,11 +153,7 @@ fn status_colours_come_from_status_rs_and_mods_tint_through_the_scale() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             status_strays(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
@@ -274,112 +167,34 @@ fn status_colours_come_from_status_rs_and_mods_tint_through_the_scale() {
 
 #[test]
 fn a_planted_status_colour_fails_the_guard() {
-    assert_eq!(
-        status_strays("src/x.rs", r#"    .text_color(c("working"))"#).len(),
-        1
-    );
-    assert_eq!(
-        status_strays("src/x.rs", r#"    .bg(c("ci_fail"))"#).len(),
-        1
-    );
+    assert_eq!(status_strays("src/x.rs", r#"    .text_color(c("working"))"#).len(), 1);
+    assert_eq!(status_strays("src/x.rs", r#"    .bg(c("ci_fail"))"#).len(), 1);
     assert!(status_strays("src/x.rs", r#"    .bg(c(status.token()))"#).is_empty());
     assert!(status_strays("src/status.rs", r#"    .bg(c("working"))"#).is_empty());
-    assert_eq!(
-        status_strays("defaults/mods/x/main.js", r#"el.bg(t.blocked + "26")"#).len(),
-        1
-    );
-    assert_eq!(
-        status_strays("defaults/mods/x/main.js", r#"el.bg(t[s.token] + "14")"#).len(),
-        1
-    );
-    assert!(
-        status_strays(
-            "defaults/mods/x/main.js",
-            r#"el.bg(tint(t.blocked, "fill"))"#
-        )
-        .is_empty()
-    );
+    assert_eq!(status_strays("defaults/mods/x/main.js", r#"el.bg(t.blocked + "26")"#).len(), 1);
+    assert_eq!(status_strays("defaults/mods/x/main.js", r#"el.bg(t[s.token] + "14")"#).len(), 1);
+    assert!(status_strays("defaults/mods/x/main.js", r#"el.bg(tint(t.blocked, "fill"))"#).is_empty());
 }
 
 /// Sizes have scales too (`src/ui/tokens.rs`): text, corner radius and fade name a step
 /// (`tokens::text::BODY`, `tokens::radius::MD`, `tokens::fade::DISABLED`), never a number, so the
 /// same thing draws the same size everywhere. `(file, text on the line, why)`.
 const SCALE_LINES: &[(&str, &str, &str)] = &[
-    (
-        "src/setup.rs",
-        "px(22.0)",
-        "the setup window's welcome title is display type, outside the app's chrome",
-    ),
-    (
-        "src/markdown/typography.rs",
-        ".rounded(px(7.0))",
-        "inline code in a document; documents keep their own type (drive typography)",
-    ),
-    (
-        "src/window/session_tree.rs",
-        ".rounded(z(2.0))",
-        "a session's 8 px colour swatch stays nearly square",
-    ),
-    (
-        "src/window/session_tree.rs",
-        ".rounded(z(3.0))",
-        "the age chip's tight corner",
-    ),
-    (
-        "src/markdown/mermaid/card.rs",
-        "danger.opacity(",
-        "a colour's alpha, not an element's fade",
-    ),
-    (
-        "src/flow_view/mod.rs",
-        "c(\"foreground\").opacity(",
-        "a colour's alpha, not an element's fade",
-    ),
-    (
-        "src/run_view.rs",
-        "danger().opacity(",
-        "a colour's alpha, not an element's fade",
-    ),
-    (
-        "src/terminal.rs",
-        ".opacity(",
-        "terminal painting: colours' alpha, not element fades",
-    ),
-    (
-        "src/ui/mod.rs",
-        "c(\"focus\").opacity(",
-        "a colour's alpha, not an element's fade",
-    ),
-    (
-        "src/ui/select.rs",
-        ".text_color(c(\"dim\")).opacity(0.8)",
-        "a menu item's detail line reads quieter than dim",
-    ),
-    (
-        "src/window/floats.rs",
-        ".opacity(0.92)",
-        "a float being dragged shows the page under it",
-    ),
-    (
-        "src/window/pane_drag.rs",
-        ".opacity(",
-        "drag overlays: colours' alpha, not element fades",
-    ),
-    (
-        "src/window.rs",
-        ".hover(|s| s.opacity(0.9))",
-        "a hover lift on the brand mark",
-    ),
-    (
-        "src/setup.rs",
-        ".hover(|s| s.opacity(0.9))",
-        "a hover lift on the setup window's primary button",
-    ),
-    (
-        "src/setup.rs",
-        ".rounded(px(9.0))",
-        "the setup window's 38 px button, off the radius scale (no shell there)",
-    ),
+    ("src/setup.rs", "px(22.0)", "the setup window's welcome title is display type, outside the app's chrome"),
+    ("src/markdown/typography.rs", ".rounded(px(7.0))", "inline code in a document; documents keep their own type (drive typography)"),
+    ("src/window/session_tree.rs", ".rounded(z(2.0))", "a session's 8 px colour swatch stays nearly square"),
+    ("src/window/session_tree.rs", ".rounded(z(3.0))", "the age chip's tight corner"),
+    ("src/markdown/mermaid/card.rs", "danger.opacity(", "a colour's alpha, not an element's fade"),
+    ("src/flow_view/mod.rs", "c(\"foreground\").opacity(", "a colour's alpha, not an element's fade"),
+    ("src/run_view.rs", "danger().opacity(", "a colour's alpha, not an element's fade"),
+    ("src/terminal.rs", ".opacity(", "terminal painting: colours' alpha, not element fades"),
+    ("src/ui/mod.rs", "c(\"focus\").opacity(", "a colour's alpha, not an element's fade"),
+    ("src/ui/select.rs", ".text_color(c(\"dim\")).opacity(0.8)", "a menu item's detail line reads quieter than dim"),
+    ("src/window/floats.rs", ".opacity(0.92)", "a float being dragged shows the page under it"),
+    ("src/window/pane_drag.rs", ".opacity(", "drag overlays: colours' alpha, not element fades"),
+    ("src/window.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the brand mark"),
+    ("src/setup.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the setup window's primary button"),
+    ("src/setup.rs", ".rounded(px(9.0))", "the setup window's 38 px button, off the radius scale (no shell there)"),
 ];
 
 fn scale_literal() -> Regex {
@@ -398,11 +213,7 @@ fn scale_strays(file: &str, source: &str) -> Vec<String> {
         .enumerate()
         .filter(|(n, _)| !tests.get(*n).copied().unwrap_or(false))
         .filter(|(_, line)| re.is_match(line))
-        .filter(|(_, line)| {
-            !SCALE_LINES
-                .iter()
-                .any(|(f, text, _)| *f == file && line.contains(text))
-        })
+        .filter(|(_, line)| !SCALE_LINES.iter().any(|(f, text, _)| *f == file && line.contains(text)))
         .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
         .collect()
 }
@@ -414,12 +225,7 @@ fn mod_text_strays(file: &str, source: &str) -> Vec<String> {
         return Vec::new();
     }
     let re = Regex::new(r"\.text_size\([0-9]+(?:\.[0-9]+)?\)").unwrap();
-    source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| re.is_match(line))
-        .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
-        .collect()
+    source.lines().enumerate().filter(|(_, line)| re.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
 }
 
 /// A shipped mod's corner radius that sits on the scale comes from `shell().radius`. Off-scale corners
@@ -430,12 +236,7 @@ fn mod_radius_strays(file: &str, source: &str) -> Vec<String> {
         return Vec::new();
     }
     let re = Regex::new(r"\.rounded\((?:4|5|6|7|8|10|12)\)").unwrap();
-    source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| re.is_match(line))
-        .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
-        .collect()
+    source.lines().enumerate().filter(|(_, line)| re.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
 }
 
 #[test]
@@ -447,31 +248,13 @@ fn shipped_mods_take_radii_from_the_shell() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             mod_radius_strays(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
-    assert!(
-        found.is_empty(),
-        "a mod names a step from shell().radius (rounded(RADIUS.control)), not a number. Found:\n{}",
-        found.join("\n")
-    );
-    assert_eq!(
-        mod_radius_strays("defaults/mods/x/main.js", "div().rounded(7)").len(),
-        1,
-        "the guard catches a planted radius"
-    );
-    assert!(
-        mod_radius_strays(
-            "defaults/mods/x/main.js",
-            "div().rounded(RADIUS.control).rounded(3)"
-        )
-        .is_empty()
-    );
+    assert!(found.is_empty(), "a mod names a step from shell().radius (rounded(RADIUS.control)), not a number. Found:\n{}", found.join("\n"));
+    assert_eq!(mod_radius_strays("defaults/mods/x/main.js", "div().rounded(7)").len(), 1, "the guard catches a planted radius");
+    assert!(mod_radius_strays("defaults/mods/x/main.js", "div().rounded(RADIUS.control).rounded(3)").is_empty());
 }
 
 #[test]
@@ -483,24 +266,12 @@ fn shipped_mods_take_text_sizes_from_the_shell() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             mod_text_strays(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
-    assert!(
-        found.is_empty(),
-        "a mod names a step from shell().text (text_size(TEXT.body)), not a number. Found:\n{}",
-        found.join("\n")
-    );
-    assert_eq!(
-        mod_text_strays("defaults/mods/x/main.js", "div().text_size(12)").len(),
-        1,
-        "the guard catches a planted size"
-    );
+    assert!(found.is_empty(), "a mod names a step from shell().text (text_size(TEXT.body)), not a number. Found:\n{}", found.join("\n"));
+    assert_eq!(mod_text_strays("defaults/mods/x/main.js", "div().text_size(12)").len(), 1, "the guard catches a planted size");
     assert!(mod_text_strays("defaults/mods/x/main.js", "div().text_size(TEXT.body)").is_empty());
 }
 
@@ -512,11 +283,7 @@ fn text_sizes_radii_and_fades_name_a_step() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             scale_strays(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
@@ -532,23 +299,11 @@ fn text_sizes_radii_and_fades_name_a_step() {
 fn a_planted_size_literal_fails_the_guard() {
     assert_eq!(scale_strays("src/x.rs", "    .text_size(z(12.0))").len(), 1);
     assert_eq!(scale_strays("src/x.rs", "    .rounded(px(6.0))").len(), 1);
-    assert_eq!(
-        scale_strays("src/x.rs", "    .when(off, |d| d.opacity(0.5))").len(),
-        1
-    );
+    assert_eq!(scale_strays("src/x.rs", "    .when(off, |d| d.opacity(0.5))").len(), 1);
     assert!(scale_strays("src/x.rs", "    .text_size(z(tokens::text::BODY))").is_empty());
-    assert!(
-        scale_strays("src/x.rs", "    .opacity(0.0)").is_empty(),
-        "a show or hide toggle is not a fade"
-    );
+    assert!(scale_strays("src/x.rs", "    .opacity(0.0)").is_empty(), "a show or hide toggle is not a fade");
     assert!(scale_strays("src/x.rs", "    .opacity(1.0)").is_empty());
-    assert!(
-        scale_strays(
-            "src/x.rs",
-            "#[cfg(test)]\nmod tests {\n    fn t() { div().text_size(z(12.0)); }\n}"
-        )
-        .is_empty()
-    );
+    assert!(scale_strays("src/x.rs", "#[cfg(test)]\nmod tests {\n    fn t() { div().text_size(z(12.0)); }\n}").is_empty());
 }
 
 /// Needs-you is not an error (`src/status.rs`): an agent that waits is `blocked` amber, something
@@ -577,48 +332,13 @@ fn mods_draw_errors_in_danger_not_amber() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             amber_errors(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
-    assert!(
-        found.is_empty(),
-        "an error or a failure is t.danger; t.blocked is only for what needs you. Found:\n{}",
-        found.join("\n")
-    );
-    assert_eq!(
-        amber_errors(
-            "defaults/frame/settings/main.js",
-            "el.child(div().text_color(t.blocked).child(state.error))"
-        )
-        .len(),
-        1,
-        "the guard catches a planted amber error"
-    );
-    assert_eq!(
-        amber_errors(
-            "defaults/mods/x/main.js",
-            "const colors = { ok: t.ansi2, fail: t.blocked };"
-        )
-        .len(),
-        1
-    );
-    assert!(
-        amber_errors(
-            "defaults/mods/x/main.js",
-            "el.child(div().text_color(t.danger).child(state.error))"
-        )
-        .is_empty()
-    );
-    assert!(
-        amber_errors(
-            "defaults/mods/x/main.js",
-            "el.text_color(t.blocked).tooltip(\"Agents stop when you disconnect.\")"
-        )
-        .is_empty()
-    );
+    assert!(found.is_empty(), "an error or a failure is t.danger; t.blocked is only for what needs you. Found:\n{}", found.join("\n"));
+    assert_eq!(amber_errors("defaults/frame/settings/main.js", "el.child(div().text_color(t.blocked).child(state.error))").len(), 1, "the guard catches a planted amber error");
+    assert_eq!(amber_errors("defaults/mods/x/main.js", "const colors = { ok: t.ansi2, fail: t.blocked };").len(), 1);
+    assert!(amber_errors("defaults/mods/x/main.js", "el.child(div().text_color(t.danger).child(state.error))").is_empty());
+    assert!(amber_errors("defaults/mods/x/main.js", "el.text_color(t.blocked).tooltip(\"Agents stop when you disconnect.\")").is_empty());
 }

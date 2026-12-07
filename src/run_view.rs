@@ -63,14 +63,8 @@ pub fn badge(status: &str) -> (&'static str, Tone) {
 
 /// `kind · machine · started HH:MM:SS · duration`
 pub fn meta_line(run: &Value) -> String {
-    let mut parts = vec![
-        text(run, "kind").to_owned(),
-        text(run, "machine").to_owned(),
-    ];
-    if let Some(started) = run["started_at"]
-        .as_str()
-        .or_else(|| run["created_at"].as_str())
-    {
+    let mut parts = vec![text(run, "kind").to_owned(), text(run, "machine").to_owned()];
+    if let Some(started) = run["started_at"].as_str().or_else(|| run["created_at"].as_str()) {
         parts.push(format!("started {}", time::clock(started)));
         if let Some(took) = time::elapsed(started, run["ended_at"].as_str()) {
             parts.push(took);
@@ -82,11 +76,7 @@ pub fn meta_line(run: &Value) -> String {
 
 /// Every line as text, as Copy log puts it on the clipboard.
 pub fn log_text(lines: &[Value]) -> String {
-    lines
-        .iter()
-        .map(|l| format!("{} {}", time::clock(text(l, "at")), text(l, "text")))
-        .collect::<Vec<_>>()
-        .join("\n")
+    lines.iter().map(|l| format!("{} {}", time::clock(text(l, "at")), text(l, "text"))).collect::<Vec<_>>().join("\n")
 }
 
 impl RunView {
@@ -97,15 +87,7 @@ impl RunView {
             }
             cx.notify();
         });
-        let mut view = RunView {
-            run_id,
-            opened: HashMap::new(),
-            scroll: ScrollHandle::new(),
-            follow: true,
-            error: None,
-            copied: false,
-            _watch: watch,
-        };
+        let mut view = RunView { run_id, opened: HashMap::new(), scroll: ScrollHandle::new(), follow: true, error: None, copied: false, _watch: watch };
         view.catch_up(cx);
         view
     }
@@ -126,13 +108,7 @@ impl RunView {
         cx.spawn(async move |this, cx| {
             let known = daemon::with_runs(|r| r.has_detail(&id));
             if !known {
-                let shown = cx
-                    .background_executor()
-                    .spawn({
-                        let id = id.clone();
-                        async move { daemon::call("run.show", json!({ "run": id })) }
-                    })
-                    .await;
+                let shown = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.show", json!({ "run": id })) } }).await;
                 match shown {
                     Ok(detail) => daemon::update_runs(|r| r.insert(detail)),
                     Err(e) => {
@@ -146,18 +122,7 @@ impl RunView {
             }
             loop {
                 let after = daemon::with_runs(|r| r.last_line(&id)).unwrap_or(0);
-                let page = cx
-                    .background_executor()
-                    .spawn({
-                        let id = id.clone();
-                        async move {
-                            daemon::call(
-                                "run.logs",
-                                json!({ "run": id, "after": after, "limit": PAGE }),
-                            )
-                        }
-                    })
-                    .await;
+                let page = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.logs", json!({ "run": id, "after": after, "limit": PAGE })) } }).await;
                 let page = match page {
                     Ok(page) => page,
                     Err(e) => {
@@ -198,9 +163,7 @@ impl RunView {
     fn step_header(&self, step: &Value, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let idx = step["idx"].as_u64().unwrap_or(0) as u32;
         let status = text(step, "status");
-        let took = step["started_at"]
-            .as_str()
-            .and_then(|s| time::elapsed(s, step["ended_at"].as_str()));
+        let took = step["started_at"].as_str().and_then(|s| time::elapsed(s, step["ended_at"].as_str()));
         div()
             .id(SharedString::from(format!("run-step-{idx}")))
             .debug_selector(move || format!("run-step-{idx}"))
@@ -213,63 +176,21 @@ impl RunView {
             .cursor_pointer()
             .hover(|s| s.bg(c("hover")))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(idx, open, cx)))
-            .child(ui::icon(
-                if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                12.0,
-                c("dim"),
-            ))
+            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")))
             .child(step_status_icon(status))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(z(tokens::text::FIELD))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(text(step, "title").to_owned()),
-            )
-            .when_some(took, |d, took| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("dim"))
-                        .child(took),
-                )
-            })
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(text(step, "title").to_owned()))
+            .when_some(took, |d, took| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(took)))
     }
 
     fn lines_of_step(&self, step: u32, numbered: &[(usize, Value)]) -> impl IntoElement {
-        let own: Vec<&(usize, Value)> = numbered
-            .iter()
-            .filter(|(_, l)| l["step"].as_u64() == Some(u64::from(step)))
-            .collect();
+        let own: Vec<&(usize, Value)> = numbered.iter().filter(|(_, l)| l["step"].as_u64() == Some(u64::from(step))).collect();
         let hidden = own.len().saturating_sub(SHOWN_LINES);
         div()
             .flex()
             .flex_col()
             .pb(z(6.0))
-            .when(hidden > 0, |d| {
-                d.child(
-                    div()
-                        .px(z(20.0))
-                        .py(z(4.0))
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("dim"))
-                        .child(format!(
-                            "{hidden} earlier lines are not drawn. Copy log has all of them."
-                        )),
-                )
-            })
-            .children(
-                own.into_iter()
-                    .skip(hidden)
-                    .map(|(n, line)| log_line(*n, line)),
-            )
+            .when(hidden > 0, |d| d.child(div().px(z(20.0)).py(z(4.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{hidden} earlier lines are not drawn. Copy log has all of them."))))
+            .children(own.into_iter().skip(hidden).map(|(n, line)| log_line(*n, line)))
     }
 }
 
@@ -279,9 +200,7 @@ pub fn step_status_icon(status: &str) -> AnyElement {
     match status {
         RunStatus::Running => ui::status_mark::spinner(size, color).into_any_element(),
         RunStatus::Succeeded => ui::icon(Icon::StatusDone, size, color).into_any_element(),
-        RunStatus::Failed | RunStatus::Cancelled => {
-            ui::icon(Icon::StatusCancelled, size, color).into_any_element()
-        }
+        RunStatus::Failed | RunStatus::Cancelled => ui::icon(Icon::StatusCancelled, size, color).into_any_element(),
         RunStatus::Queued => ui::icon(Icon::StatusOpen, size, color).into_any_element(),
     }
 }
@@ -305,28 +224,9 @@ fn log_line(number: usize, line: &Value) -> impl IntoElement {
         .font_family(mono())
         .text_size(z(tokens::text::BODY))
         .when(stream == "stderr", |d| d.bg(ui::danger().opacity(0.06)))
-        .child(
-            div()
-                .flex_none()
-                .w(z(36.0))
-                .text_right()
-                .text_color(c("dim"))
-                .child(number.to_string()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_color(c("dim"))
-                .child(time::clock(text(line, "at"))),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(tone)
-                .whitespace_normal()
-                .child(text(line, "text").to_owned()),
-        )
+        .child(div().flex_none().w(z(36.0)).text_right().text_color(c("dim")).child(number.to_string()))
+        .child(div().flex_none().text_color(c("dim")).child(time::clock(text(line, "at"))))
+        .child(div().flex_1().min_w_0().text_color(tone).whitespace_normal().child(text(line, "text").to_owned()))
 }
 
 fn action(id: &'static str, label: &'static str, enabled: bool) -> Stateful<Div> {
@@ -342,58 +242,24 @@ fn action(id: &'static str, label: &'static str, enabled: bool) -> Stateful<Div>
         .border_color(c("border"))
         .text_size(z(tokens::text::BODY))
         .text_color(c("foreground"))
-        .when(!enabled, |d| {
-            d.opacity(tokens::fade::DISABLED)
-                .cursor(CursorStyle::OperationNotAllowed)
-        })
+        .when(!enabled, |d| d.opacity(tokens::fade::DISABLED).cursor(CursorStyle::OperationNotAllowed))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
         .child(label)
 }
 
 impl Render for RunView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = div()
-            .id("run-view")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(c("surface"))
-            .text_color(c("foreground"))
-            .font_family(settings::get().ui_font_family.clone());
-        let found = daemon::with_runs(|r| {
-            r.run(&self.run_id).cloned().zip(Some((
-                r.steps(&self.run_id).to_vec(),
-                r.lines_of(&self.run_id),
-            )))
-        });
+        let base = div().id("run-view").size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
+        let found = daemon::with_runs(|r| r.run(&self.run_id).cloned().zip(Some((r.steps(&self.run_id).to_vec(), r.lines_of(&self.run_id)))));
         let Some((run, (steps, lines))) = found else {
-            let load: ui::Load<()> = self
-                .error
-                .clone()
-                .map_or(ui::Load::Loading, |e| ui::Load::Failed(e.into()));
-            return base
-                .children(ui::load_note(
-                    "run-note",
-                    &load,
-                    |_| false,
-                    "",
-                    ui::Place::Pane,
-                ))
-                .into_any_element();
+            let load: ui::Load<()> = self.error.clone().map_or(ui::Load::Loading, |e| ui::Load::Failed(e.into()));
+            return base.children(ui::load_note("run-note", &load, |_| false, "", ui::Place::Pane)).into_any_element();
         };
         let status = text(&run, "status").to_owned();
         let running = matches!(status.as_str(), "running" | "queued");
         let (label, tone) = badge(&status);
-        let numbered: Vec<(usize, Value)> = lines
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(i, l)| (i + 1, l))
-            .collect();
-        let headline = run["error"]
-            .as_str()
-            .filter(|e| !e.is_empty() && status == "failed")
-            .map(str::to_owned);
+        let numbered: Vec<(usize, Value)> = lines.iter().cloned().enumerate().map(|(i, l)| (i + 1, l)).collect();
+        let headline = run["error"].as_str().filter(|e| !e.is_empty() && status == "failed").map(str::to_owned);
 
         let offset = self.scroll.offset().y;
         let max = self.scroll.max_offset().y;
@@ -411,24 +277,12 @@ impl Render for RunView {
             .h(z(ui::shell::BAR))
             .border_b_1()
             .border_color(c("border"))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(z(tokens::text::TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text(&run, "title").to_owned()),
-            )
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).child(text(&run, "title").to_owned()))
             .child(ui::chip(label, None, tone))
             .child(div().flex_1())
             .child({
                 let copy = log_text(&lines);
-                action(
-                    "run-copy",
-                    if self.copied { "Copied" } else { "Copy log" },
-                    !lines.is_empty(),
-                )
-                .when(!lines.is_empty(), |d| {
+                action("run-copy", if self.copied { "Copied" } else { "Copy log" }, !lines.is_empty()).when(!lines.is_empty(), |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                         this.copied = true;
@@ -437,58 +291,24 @@ impl Render for RunView {
                 })
             })
             .child({
-                action("run-cancel", "Cancel", running).when(running, |d| {
-                    d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Cancel)))
-                })
+                action("run-cancel", "Cancel", running).when(running, |d| d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Cancel))))
             })
             .child({
                 let failed = status == "failed";
-                action("run-retry", "Retry", failed).when(failed, |d| {
-                    d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Retry)))
-                })
+                action("run-retry", "Retry", failed).when(failed, |d| d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Retry))))
             });
-        let meta = div()
-            .flex_none()
-            .px(z(20.0))
-            .pt(z(10.0))
-            .text_size(z(tokens::text::BODY))
-            .text_color(c("dim"))
-            .child(meta_line(&run));
+        let meta = div().flex_none().px(z(20.0)).pt(z(10.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(meta_line(&run));
 
         let sections = steps.iter().map(|step| {
             let idx = step["idx"].as_u64().unwrap_or(0) as u32;
-            let open = self
-                .opened
-                .get(&idx)
-                .copied()
-                .unwrap_or_else(|| open_by_default(text(step, "status")));
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .child(self.step_header(step, open, cx))
-                .when(open, |d| d.child(self.lines_of_step(idx, &numbered)))
+            let open = self.opened.get(&idx).copied().unwrap_or_else(|| open_by_default(text(step, "status")));
+            div().flex().flex_col().flex_none().child(self.step_header(step, open, cx)).when(open, |d| d.child(self.lines_of_step(idx, &numbered)))
         });
-        let empty = lines.is_empty().then_some(if running {
-            "Waiting for output..."
-        } else {
-            "This run wrote no output."
-        });
+        let empty = lines.is_empty().then_some(if running { "Waiting for output..." } else { "This run wrote no output." });
 
         base.child(header)
             .child(meta)
-            .when_some(headline, |d, headline| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px(z(20.0))
-                        .pt(z(10.0))
-                        .font_family(mono())
-                        .text_size(z(tokens::text::BODY))
-                        .text_color(ui::danger())
-                        .child(headline),
-                )
-            })
+            .when_some(headline, |d, headline| d.child(div().flex_none().px(z(20.0)).pt(z(10.0)).font_family(mono()).text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(headline)))
             .child(
                 div()
                     .id("run-log")
@@ -501,17 +321,7 @@ impl Render for RunView {
                     .border_color(c("border"))
                     .pb(z(12.0))
                     .children(sections)
-                    .when_some(empty, |d, text| {
-                        d.child(
-                            div()
-                                .debug_selector(|| "run-empty".into())
-                                .px(z(20.0))
-                                .py(z(10.0))
-                                .text_size(z(tokens::text::BODY))
-                                .text_color(c("dim"))
-                                .child(text),
-                        )
-                    }),
+                    .when_some(empty, |d, text| d.child(div().debug_selector(|| "run-empty".into()).px(z(20.0)).py(z(10.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text))),
             )
             .into_any_element()
     }
@@ -538,26 +348,16 @@ mod tests {
     fn the_meta_line_names_kind_machine_start_and_duration() {
         let run = json!({"kind": "session.create", "machine": "local", "started_at": "2026-12-05T10:00:00Z", "ended_at": "2026-12-05T10:00:02.2Z"});
         let line = meta_line(&run);
-        assert!(
-            line.starts_with("session.create \u{b7} local \u{b7} started ")
-                && line.ends_with(" \u{b7} 2.2s"),
-            "{line}"
-        );
+        assert!(line.starts_with("session.create \u{b7} local \u{b7} started ") && line.ends_with(" \u{b7} 2.2s"), "{line}");
     }
 
     #[test]
     fn copy_log_is_every_line_with_its_time() {
-        let lines = [
-            json!({"at": "2026-12-05T10:00:00Z", "text": "one"}),
-            json!({"at": "2026-12-05T10:00:01Z", "text": "two"}),
-        ];
+        let lines = [json!({"at": "2026-12-05T10:00:00Z", "text": "one"}), json!({"at": "2026-12-05T10:00:01Z", "text": "two"})];
         let copied = log_text(&lines);
         let rows: Vec<&str> = copied.lines().collect();
         assert_eq!(rows.len(), 2);
-        assert!(
-            rows[0].ends_with(" one") && rows[1].ends_with(" two"),
-            "{copied}"
-        );
+        assert!(rows[0].ends_with(" one") && rows[1].ends_with(" two"), "{copied}");
     }
 
     #[test]

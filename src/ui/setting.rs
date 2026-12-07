@@ -38,12 +38,7 @@ pub fn card(rows: impl IntoIterator<Item = AnyElement>) -> Div {
         .border_1()
         .border_color(c("border"))
         .bg(c("popover"))
-        .children(rows.into_iter().enumerate().map(|(i, row)| {
-            div()
-                .w_full()
-                .when(i > 0, |d| d.border_t_1().border_color(c("border")))
-                .child(row)
-        }))
+        .children(rows.into_iter().enumerate().map(|(i, row)| div().w_full().when(i > 0, |d| d.border_t_1().border_color(c("border"))).child(row)))
 }
 
 /// One setting: `title` over `about` on the left, `control` at the right edge.
@@ -63,21 +58,8 @@ pub fn row(title: impl IntoElement, about: Option<AnyElement>, control: impl Int
                 .flex_1()
                 .min_w_0()
                 .gap(z(TEXT_GAP))
-                .child(
-                    div()
-                        .text_size(z(tokens::text::FIELD))
-                        .text_color(c("foreground"))
-                        .child(title),
-                )
-                .when_some(about, |d, about| {
-                    d.child(
-                        div()
-                            .text_size(z(tokens::text::BODY))
-                            .line_height(z(ABOUT_LINE))
-                            .text_color(c("muted"))
-                            .child(about),
-                    )
-                }),
+                .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(title))
+                .when_some(about, |d, about| d.child(div().text_size(z(tokens::text::BODY)).line_height(z(ABOUT_LINE)).text_color(c("muted")).child(about))),
         )
         .child(div().flex_none().child(control))
 }

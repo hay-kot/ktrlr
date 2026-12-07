@@ -7,11 +7,11 @@
 //! - a newer generation than this app speaks: update the app.
 //! Then the main window opens.
 
-use crate::mods::Request;
-use crate::settings::{self, color as c};
-use crate::ui::tokens;
 use core_client::compat::Mismatch;
 use core_client::{ConnectError, Core};
+use crate::mods::Request;
+use crate::ui::tokens;
+use crate::settings::{self, color as c};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::path::PathBuf;
@@ -19,12 +19,10 @@ use std::sync::Arc;
 
 const ICON: &[u8] = include_bytes!("../assets/icons/ktrlr.png");
 #[cfg(not(windows))]
-const APP_INSTALL: &str =
-    "curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh";
+const APP_INSTALL: &str = "curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh";
 #[cfg(windows)]
 // ktrlr ships no Windows build yet.
-const APP_INSTALL: &str =
-    "build it from source, https://github.com/hay-kot/ktrlr#build-from-source";
+const APP_INSTALL: &str = "build it from source, https://github.com/hay-kot/ktrlr#build-from-source";
 const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";
 
 /// What's missing before the main window can open.
@@ -56,8 +54,7 @@ mod tests {
     #[test]
     fn structured_core_errors_keep_the_recovery_hint_and_retry() {
         let message = "the core pipe cannot be accessed\n\ntry again without elevation";
-        let error =
-            anyhow::Error::new(core_client::ConnectError(message.into())).context("connecting");
+        let error = anyhow::Error::new(core_client::ConnectError(message.into())).context("connecting");
         assert!(matches!(Need::connection(error), Need::Connect(text) if text == message));
     }
 }
@@ -77,28 +74,14 @@ pub struct Setup {
 
 pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App) {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(620.0), px(460.0)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(crate::build_info::window_title(None).into()),
-            ..Default::default()
-        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(460.0)), cx))),
+        titlebar: Some(TitlebarOptions { title: Some(crate::build_info::window_title(None).into()), ..Default::default() }),
         app_id: Some("ktrlr".into()),
         ..Default::default()
     };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
-    cx.open_window(options, |_, cx| {
-        cx.new(|_| Setup {
-            need,
-            state: State::Ready,
-            requests: Some(requests),
-            icon,
-        })
-    })
-    .expect("cannot open the Ktrlr window");
+    cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
+        .expect("cannot open the Ktrlr window");
     cx.activate(true);
 }
 
@@ -109,16 +92,8 @@ impl Setup {
     }
 
     /// Runs `work` and reconnects off the UI thread, then applies the result once.
-    fn run(
-        &mut self,
-        label: &'static str,
-        work: impl FnOnce() -> Result<(Option<PathBuf>, Option<String>), String> + Send + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(self.state, State::Busy(_)) {
-            return;
-        }
+    fn run(&mut self, label: &'static str, work: impl FnOnce() -> Result<(Option<PathBuf>, Option<String>), String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Busy(_)) { return; }
         self.state = State::Busy(label);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -159,52 +134,26 @@ impl Setup {
     }
 
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run(
-            "Installing herdr-core…",
-            || crate::core_bin::install().map(|bin| (Some(bin), None)),
-            window,
-            cx,
-        );
+        self.run("Installing herdr-core…", || crate::core_bin::install().map(|bin| (Some(bin), None)), window, cx);
     }
 
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run(
-            "Updating herdr-core… your terminals keep running.",
-            || crate::core_bin::update().map(|_| (None, None)),
-            window,
-            cx,
-        );
+        self.run("Updating herdr-core… your terminals keep running.", || crate::core_bin::update().map(|_| (None, None)), window, cx);
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Busy(_)) {
-            return;
-        }
+        if matches!(self.state, State::Busy(_)) { return; }
         self.state = State::Busy("Choosing herdr-core…");
         cx.notify();
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use this herdr-core".into()),
-        });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this herdr-core".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let paths = paths.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.state = State::Ready;
                 cx.notify();
-                let Ok(Ok(Some(paths))) = paths else {
-                    return;
-                };
-                let Some(bin) = paths.into_iter().next() else {
-                    return;
-                };
-                this.run(
-                    "Checking herdr-core…",
-                    move || choose_core(bin).map(|(bin, warning)| (Some(bin), warning)),
-                    window,
-                    cx,
-                );
+                let Ok(Ok(Some(paths))) = paths else { return; };
+                let Some(bin) = paths.into_iter().next() else { return; };
+                this.run("Checking herdr-core…", move || choose_core(bin).map(|(bin, warning)| (Some(bin), warning)), window, cx);
             });
         })
         .detach();
@@ -217,9 +166,7 @@ impl Setup {
             return;
         }
         if !crate::update::relaunch() {
-            self.state = State::Failed(
-                "Cannot restart Ktrlr. Close and reopen it to continue without WSL.".into(),
-            );
+            self.state = State::Failed("Cannot restart Ktrlr. Close and reopen it to continue without WSL.".into());
             cx.notify();
             return;
         }
@@ -273,12 +220,9 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
     if let Some(bin) = bin {
         crate::core_bin::use_core(bin);
     } else if crate::wsl::active().is_some() {
-        let configured = settings::load_connection_choices()
-            .ok()
-            .and_then(|p| p.core);
+        let configured = settings::load_connection_choices().ok().and_then(|p| p.core);
         let bin = crate::core_bin::find(configured.as_deref())
-            .map_err(Need::Connect)?
-            .ok_or(Need::Install)?;
+            .map_err(Need::Connect)?.ok_or(Need::Install)?;
         crate::core_bin::use_core(bin);
     }
     let core = crate::core_bin::connect().map_err(Need::connection)?;
@@ -294,14 +238,9 @@ fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
         crate::core_bin::version(&bin)
     };
     if version.is_none() {
-        return Err(format!(
-            "{} isn't herdr-core (it should answer `--version` with `hc …`)",
-            bin.display()
-        ));
+        return Err(format!("{} isn't herdr-core (it should answer `--version` with `hc …`)", bin.display()));
     }
-    let warning = settings::remember_core(&bin.to_string_lossy())
-        .err()
-        .map(|e| format!("Cannot save settings: {e}"));
+    let warning = settings::remember_core(&bin.to_string_lossy()).err().map(|e| format!("Cannot save settings: {e}"));
     Ok((bin, warning))
 }
 
@@ -316,17 +255,8 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .cursor_pointer()
         .text_size(px(tokens::text::TITLE))
         .font_weight(FontWeight::SEMIBOLD)
-        .when(primary, |d| {
-            d.bg(c("accent"))
-                .text_color(c("accent_foreground"))
-                .hover(|s| s.opacity(0.9))
-        })
-        .when(!primary, |d| {
-            d.border_1()
-                .border_color(c("border"))
-                .text_color(c("foreground"))
-                .hover(|s| s.bg(c("raised")))
-        })
+        .when(primary, |d| d.bg(c("accent")).text_color(c("accent_foreground")).hover(|s| s.opacity(0.9)))
+        .when(!primary, |d| d.border_1().border_color(c("border")).text_color(c("foreground")).hover(|s| s.bg(c("raised"))))
         .child(label)
 }
 
@@ -339,61 +269,24 @@ impl Render for Setup {
             Need::Install => div()
                 .flex()
                 .gap(px(10.0))
-                .child(
-                    button("install", "Install it for me", true).when(!busy, |d| {
-                        d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))
-                    }),
-                )
-                .child(
-                    button("choose", "I have it somewhere…", false).when(!busy, |d| {
-                        d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))
-                    }),
-                )
-                .when(wsl, |d| {
-                    d.child(
-                        button("use-windows", "Continue without WSL", false).when(!busy, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))
-                        }),
-                    )
-                }),
+                .child(button("install", "Install it for me", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.install(w, cx)))))
+                .child(button("choose", "I have it somewhere…", false).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.choose(w, cx)))))
+                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
             Need::Connect(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(button("retry", "Retry", true).when(!busy, |d| {
-                    d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))
-                }))
-                .when(wsl, |d| {
-                    d.child(
-                        button("use-windows", "Continue without WSL", false).when(!busy, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))
-                        }),
-                    )
-                }),
+                .child(button("retry", "Retry", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start(w, cx)))))
+                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
             Need::Fix(Mismatch::Newer { .. }) => div()
                 .flex()
                 .gap(px(10.0))
                 .child(button("quit", "Quit", false).on_click(cx.listener(|_, _, _, cx| cx.quit())))
-                .when(wsl, |d| {
-                    d.child(
-                        button("use-windows", "Continue without WSL", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))),
-                    )
-                }),
+                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).on_click(cx.listener(|this, _, _, cx| this.use_windows(cx))))),
             Need::Fix(_) => div()
                 .flex()
                 .gap(px(10.0))
-                .child(
-                    button("update", "Update herdr-core", true).when(!busy, |d| {
-                        d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))
-                    }),
-                )
-                .when(wsl, |d| {
-                    d.child(
-                        button("use-windows", "Continue without WSL", false).when(!busy, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))
-                        }),
-                    )
-                }),
+                .child(button("update", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
+                .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
         };
         div()
             .size_full()
@@ -414,48 +307,18 @@ impl Render for Setup {
                             .flex()
                             .items_center()
                             .gap(px(14.0))
-                            .child(
-                                img(self.icon.clone())
-                                    .w(px(48.0))
-                                    .h(px(48.0))
-                                    .flex_shrink_0(),
-                            )
+                            .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
                             // Constrain the title to the space beside the icon so long
                             // WSL distro names wrap instead of widening the whole row.
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(22.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            ),
+                            .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
                     )
-                    .child(
-                        div()
-                            .text_size(px(tokens::text::TITLE))
-                            .line_height(px(21.0))
-                            .text_color(c("muted"))
-                            .child(body),
-                    )
+                    .child(div().text_size(px(tokens::text::TITLE)).line_height(px(21.0)).text_color(c("muted")).child(body))
                     .child(actions)
-                    .child(
-                        div()
-                            .text_size(px(tokens::text::BODY))
-                            .line_height(px(19.0))
-                            .text_color(c("dim"))
-                            .child(foot),
-                    )
+                    .child(div().text_size(px(tokens::text::BODY)).line_height(px(19.0)).text_color(c("dim")).child(foot))
                     .child(match &self.state {
                         State::Ready => div(),
-                        State::Busy(what) => div()
-                            .text_size(px(tokens::text::FIELD))
-                            .text_color(c("accent"))
-                            .child(*what),
-                        State::Failed(e) => div()
-                            .text_size(px(tokens::text::FIELD))
-                            .text_color(c("danger"))
-                            .child(e.clone()),
+                        State::Busy(what) => div().text_size(px(tokens::text::FIELD)).text_color(c("accent")).child(*what),
+                        State::Failed(e) => div().text_size(px(tokens::text::FIELD)).text_color(c("danger")).child(e.clone()),
                     }),
             )
     }

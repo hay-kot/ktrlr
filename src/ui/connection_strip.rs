@@ -22,11 +22,7 @@ pub fn line(machine: &str, error: &str) -> String {
 fn label(lines: &[String]) -> Option<String> {
     match lines {
         [] => None,
-        [one] => Some(
-            one.split_once(':')
-                .map_or(one.as_str(), |(head, _)| head)
-                .to_owned(),
-        ),
+        [one] => Some(one.split_once(':').map_or(one.as_str(), |(head, _)| head).to_owned()),
         many => Some(format!("{} machines unreachable", many.len())),
     }
 }
@@ -42,13 +38,7 @@ pub fn strip(id: &'static str, lines: Vec<String>) -> Option<AnyElement> {
 /// under its list, never as a line inserted above it, so an error that comes and goes moves no row.
 pub fn errors(id: &'static str, errors: Vec<String>) -> Option<AnyElement> {
     let label = error_label(&errors)?;
-    Some(band(
-        id,
-        label,
-        errors.join("\n"),
-        super::danger(),
-        super::danger(),
-    ))
+    Some(band(id, label, errors.join("\n"), super::danger(), super::danger()))
 }
 
 fn error_label(errors: &[String]) -> Option<String> {
@@ -87,27 +77,14 @@ mod tests {
     #[test]
     fn the_error_label_shows_one_error_or_counts_several() {
         assert_eq!(error_label(&[]), None);
-        assert_eq!(
-            error_label(&["ssh: timed out".into()]).as_deref(),
-            Some("ssh: timed out"),
-            "an error keeps its words, colon and all"
-        );
-        assert_eq!(
-            error_label(&["a".into(), "b".into()]).as_deref(),
-            Some("2 errors")
-        );
+        assert_eq!(error_label(&["ssh: timed out".into()]).as_deref(), Some("ssh: timed out"), "an error keeps its words, colon and all");
+        assert_eq!(error_label(&["a".into(), "b".into()]).as_deref(), Some("2 errors"));
     }
 
     #[test]
     fn the_label_names_one_machine_or_counts_several() {
         assert_eq!(label(&[]), None);
-        assert_eq!(
-            label(&[line("lab", "ssh: timed out")]).as_deref(),
-            Some("Couldn't connect to lab")
-        );
-        assert_eq!(
-            label(&[line("a", "x"), line("b", "y")]).as_deref(),
-            Some("2 machines unreachable")
-        );
+        assert_eq!(label(&[line("lab", "ssh: timed out")]).as_deref(), Some("Couldn't connect to lab"));
+        assert_eq!(label(&[line("a", "x"), line("b", "y")]).as_deref(), Some("2 machines unreachable"));
     }
 }

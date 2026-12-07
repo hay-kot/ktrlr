@@ -18,9 +18,7 @@ pub struct DaemonCalls;
 
 impl SessionCalls for DaemonCalls {
     fn risk(&self, session: &str) -> Result<Risk, String> {
-        crate::daemon::call("session.risk", json!({ "session": session }))
-            .map(|answer| Risk::from_detail(&answer))
-            .map_err(|e| format!("{e:#}"))
+        crate::daemon::call("session.risk", json!({ "session": session })).map(|answer| Risk::from_detail(&answer)).map_err(|e| format!("{e:#}"))
     }
 
     #[allow(clippy::result_large_err)]

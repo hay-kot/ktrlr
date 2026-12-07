@@ -54,11 +54,7 @@ impl Tasks {
         self.loaded = true;
         self.seqs.insert(machine.to_owned(), seq);
         self.items.retain(|_, item| machine_of(item) != machine);
-        self.items.extend(
-            items
-                .into_iter()
-                .filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))),
-        );
+        self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
         self.bump_comments_of(machine);
     }
 
@@ -104,9 +100,7 @@ impl Tasks {
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
         for mut item in items {
-            let Some(id) = item["id"].as_str().map(str::to_owned) else {
-                continue;
-            };
+            let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
             item["stale"] = json!(true);
             item["as_of"] = json!(as_of);
             self.items.insert(id, item);
@@ -115,10 +109,8 @@ impl Tasks {
 
     /// Drops every task of another machine, for a stream that starts again: its snapshots follow.
     fn forget_remote(&mut self) {
-        self.items
-            .retain(|_, item| machine_of(item) == LOCAL_MACHINE);
-        self.comment_revs
-            .retain(|id, _| pin_key(id).0 == LOCAL_MACHINE);
+        self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
+        self.comment_revs.retain(|id, _| pin_key(id).0 == LOCAL_MACHINE);
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
     }
 
@@ -131,10 +123,7 @@ impl Tasks {
 
 /// The machine a record names. A record without one is this daemon's own: only the hub's own rows can lack it.
 pub(crate) fn machine_of(record: &Value) -> &str {
-    record["machine"]
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .unwrap_or(LOCAL_MACHINE)
+    record["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(LOCAL_MACHINE)
 }
 
 /// The coding sessions of every machine, as the daemon's `sessions` topic sends them. Each machine has its own seq and its own snapshot, so one machine's snapshot or `missed` never touches another's rows.
@@ -159,11 +148,7 @@ impl Sessions {
         self.changes += 1;
         self.seqs.insert(machine.to_owned(), seq);
         self.items.retain(|_, item| machine_of(item) != machine);
-        self.items.extend(
-            items
-                .into_iter()
-                .filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))),
-        );
+        self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
     }
 
     fn apply(&mut self, machine: &str, seq: u64, data: Value) {
@@ -171,18 +156,10 @@ impl Sessions {
             return;
         }
         self.seqs.insert(machine.to_owned(), seq);
-        let Some(id) = data["id"].as_str().map(str::to_owned) else {
-            return;
-        };
+        let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
         self.changes += 1;
-        if matches!(
-            data["state"].as_str(),
-            Some("active" | "stopped" | "creating" | "failed")
-        ) {
-            let was_creating = self
-                .items
-                .get(&id)
-                .is_some_and(|old| old["state"] == "creating");
+        if matches!(data["state"].as_str(), Some("active" | "stopped" | "creating" | "failed")) {
+            let was_creating = self.items.get(&id).is_some_and(|old| old["state"] == "creating");
             if was_creating && data["state"] == "failed" {
                 self.failed_creates.push(id.clone());
             }
@@ -198,9 +175,7 @@ impl Sessions {
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
         for mut item in items {
-            let Some(id) = item["id"].as_str().map(str::to_owned) else {
-                continue;
-            };
+            let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
             item["stale"] = json!(true);
             item["as_of"] = json!(as_of);
             self.items.insert(id, item);
@@ -210,8 +185,7 @@ impl Sessions {
     /// Drops every session of another machine, for a stream that starts again: its snapshots follow.
     fn forget_remote(&mut self) {
         self.changes += 1;
-        self.items
-            .retain(|_, item| machine_of(item) == LOCAL_MACHINE);
+        self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
     }
 
@@ -237,10 +211,7 @@ impl Workspaces {
         self.loaded = true;
         self.seqs.insert(machine.to_owned(), seq);
         self.items.retain(|_, row| machine_of(row) != machine);
-        self.items.extend(
-            rows.into_iter()
-                .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))),
-        );
+        self.items.extend(rows.into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))));
     }
 
     fn apply(&mut self, machine: &str, seq: u64, data: &Value) {
@@ -257,9 +228,7 @@ impl Workspaces {
         self.items.retain(|_, row| machine_of(row) != machine);
         self.seqs.remove(machine);
         for mut row in rows {
-            let Some(id) = row["id"].as_str().map(str::to_owned) else {
-                continue;
-            };
+            let Some(id) = row["id"].as_str().map(str::to_owned) else { continue };
             row["stale"] = json!(true);
             row["as_of"] = json!(as_of);
             self.items.insert(id, row);
@@ -289,10 +258,7 @@ impl Machines {
     fn replace(&mut self, seq: u64, items: Vec<Value>) {
         self.loaded = true;
         self.seq = seq;
-        self.items = items
-            .into_iter()
-            .filter_map(|item| Some((item["name"].as_str()?.to_owned(), item)))
-            .collect();
+        self.items = items.into_iter().filter_map(|item| Some((item["name"].as_str()?.to_owned(), item))).collect();
     }
 
     /// Applies one event. Answers the machine whose link just left `connected`, which is when its sessions come from the hub's copy.
@@ -304,10 +270,7 @@ impl Machines {
         match kind {
             "machine.updated" => {
                 let name = data["name"].as_str()?.to_owned();
-                let was_connected = self
-                    .items
-                    .get(&name)
-                    .is_some_and(|m| m["link"] == "connected");
+                let was_connected = self.items.get(&name).is_some_and(|m| m["link"] == "connected");
                 let left = was_connected && data["link"] != "connected";
                 self.items.insert(name.clone(), data);
                 left.then_some(name)
@@ -367,11 +330,7 @@ pub struct PinEntry {
 impl PinEntry {
     /// The id the app uses for the target: `t7` or `s-1` on this machine, `box/t7` on another.
     pub fn app_id(&self) -> String {
-        if self.machine == LOCAL_MACHINE {
-            self.target.clone()
-        } else {
-            format!("{}/{}", self.machine, self.target)
-        }
+        if self.machine == LOCAL_MACHINE { self.target.clone() } else { format!("{}/{}", self.machine, self.target) }
     }
 
     /// What `pin.add`'s and `pin.move`'s `before` calls this pin: `terminal:box/t7`.
@@ -394,13 +353,7 @@ impl Pins {
         self.seq = seq;
         self.entries = pins
             .iter()
-            .filter_map(|p| {
-                Some(PinEntry {
-                    kind: PinKind::parse(p["kind"].as_str()?)?,
-                    machine: p["machine"].as_str()?.to_owned(),
-                    target: p["target"].as_str()?.to_owned(),
-                })
-            })
+            .filter_map(|p| Some(PinEntry { kind: PinKind::parse(p["kind"].as_str()?)?, machine: p["machine"].as_str()?.to_owned(), target: p["target"].as_str()?.to_owned() }))
             .collect();
     }
 
@@ -408,10 +361,7 @@ impl Pins {
         if seq <= self.seq {
             return;
         }
-        let pins = data["pins"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let pins = data["pins"].as_array().map(Vec::as_slice).unwrap_or_default();
         self.replace(seq, pins);
     }
 
@@ -423,9 +373,7 @@ impl Pins {
     /// Whether the terminal or session with this app id (`t7` or `s-1`, `box/t7` or `box/s-1` on another machine) is pinned.
     pub fn is_pinned(&self, kind: PinKind, id: &str) -> bool {
         let (machine, target) = pin_key(id);
-        self.ordered()
-            .iter()
-            .any(|p| p.kind == kind && p.machine == machine && p.target == target)
+        self.ordered().iter().any(|p| p.kind == kind && p.machine == machine && p.target == target)
     }
 }
 
@@ -440,11 +388,7 @@ pub struct TerminalTags {
 impl TerminalTags {
     /// The address an item of `machine` has in the app: bare on this computer, `box/t7` on box.
     fn app_address(machine: &str, id: &str) -> String {
-        if machine == LOCAL_MACHINE || id.contains('/') {
-            id.to_owned()
-        } else {
-            format!("{machine}/{id}")
-        }
+        if machine == LOCAL_MACHINE || id.contains('/') { id.to_owned() } else { format!("{machine}/{id}") }
     }
 
     fn is_of(machine: &str, address: &str) -> bool {
@@ -485,17 +429,13 @@ impl TerminalTags {
     }
 
     fn forget(&mut self, machine: &str) {
-        self.by_address
-            .retain(|address, _| !Self::is_of(machine, address));
+        self.by_address.retain(|address, _| !Self::is_of(machine, address));
         self.seqs.remove(machine);
     }
 
     /// The terminal's tags; none when it has none or its machine has not said.
     pub fn of(&self, address: &str) -> &[String] {
-        self.by_address
-            .get(address)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        self.by_address.get(address).map(Vec::as_slice).unwrap_or_default()
     }
 }
 
@@ -535,27 +475,13 @@ impl DriveTags {
     }
 
     fn set(&mut self, machine: &str, row: &Value) {
-        let (Some("drive"), Some(id), Some(project)) = (
-            row["kind"].as_str(),
-            row["id"].as_str(),
-            row["project"].as_str(),
-        ) else {
-            return;
-        };
+        let (Some("drive"), Some(id), Some(project)) = (row["kind"].as_str(), row["id"].as_str(), row["project"].as_str()) else { return };
         let tags = crate::session_tags::tags_of(&row["tags"]);
         if tags.is_empty() {
             self.items.remove(id);
         } else {
             let path = row["path"].as_str().unwrap_or_default().to_owned();
-            self.items.insert(
-                id.to_owned(),
-                DriveTagged {
-                    machine: machine.to_owned(),
-                    project: project.to_owned(),
-                    path,
-                    tags,
-                },
-            );
+            self.items.insert(id.to_owned(), DriveTagged { machine: machine.to_owned(), project: project.to_owned(), path, tags });
         }
     }
 
@@ -566,10 +492,7 @@ impl DriveTags {
 
     /// The item's tags; none when it has none or its machine has not said.
     pub fn of(&self, id: &str) -> &[String] {
-        self.items
-            .get(id)
-            .map(|i| i.tags.as_slice())
-            .unwrap_or_default()
+        self.items.get(id).map(|i| i.tags.as_slice()).unwrap_or_default()
     }
 }
 
@@ -601,19 +524,13 @@ impl Runs {
         self.loaded = true;
         self.seqs.insert(machine.to_owned(), seq);
         // A run that ended while the stream was away is not in the snapshot: keep what ended, drop what may be stale.
-        self.items
-            .retain(|_, d| machine_of(&d["run"]) != machine || is_final(&d["run"]["status"]));
-        self.items.extend(
-            items
-                .into_iter()
-                .filter_map(|item| Some((item["run"]["id"].as_str()?.to_owned(), item))),
-        );
+        self.items.retain(|_, d| machine_of(&d["run"]) != machine || is_final(&d["run"]["status"]));
+        self.items.extend(items.into_iter().filter_map(|item| Some((item["run"]["id"].as_str()?.to_owned(), item))));
         self.prune();
     }
 
     fn forget_remote(&mut self) {
-        self.items
-            .retain(|_, d| machine_of(&d["run"]) == LOCAL_MACHINE);
+        self.items.retain(|_, d| machine_of(&d["run"]) == LOCAL_MACHINE);
         self.lines.retain(|run, _| self.items.contains_key(run));
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
     }
@@ -628,9 +545,7 @@ impl Runs {
         match kind {
             // Lines carry their own ids, so the snapshot's seq does not decide them.
             "run.log" => {
-                if let (Some(run), Some(lines)) =
-                    (data["run_id"].as_str(), data["lines"].as_array())
-                {
+                if let (Some(run), Some(lines)) = (data["run_id"].as_str(), data["lines"].as_array()) {
                     self.merge_lines(run, lines.clone());
                 }
             }
@@ -664,20 +579,7 @@ impl Runs {
     }
 
     fn prune(&mut self) {
-        let mut ended: Vec<(String, String)> = self
-            .items
-            .iter()
-            .filter(|(_, d)| is_final(&d["run"]["status"]))
-            .map(|(id, d)| {
-                (
-                    d["run"]["created_at"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    id.clone(),
-                )
-            })
-            .collect();
+        let mut ended: Vec<(String, String)> = self.items.iter().filter(|(_, d)| is_final(&d["run"]["status"])).map(|(id, d)| (d["run"]["created_at"].as_str().unwrap_or_default().to_owned(), id.clone())).collect();
         if ended.len() > KEPT_RUNS {
             ended.sort();
             for (_, id) in ended.drain(..ended.len() - KEPT_RUNS) {
@@ -692,9 +594,7 @@ impl Runs {
     pub fn merge_listed(&mut self, runs: Vec<Value>) {
         for run in runs {
             if let Some(id) = run["id"].as_str().map(str::to_owned) {
-                self.items
-                    .entry(id)
-                    .or_insert_with(|| json!({ "run": run }));
+                self.items.entry(id).or_insert_with(|| json!({ "run": run }));
             }
         }
         self.prune();
@@ -708,10 +608,7 @@ impl Runs {
     /// Every run held, newest first.
     pub fn newest_first(&self) -> Vec<&Value> {
         let mut runs: Vec<&Value> = self.items.values().map(|d| &d["run"]).collect();
-        runs.sort_by(|a, b| {
-            (b["created_at"].as_str(), b["id"].as_str())
-                .cmp(&(a["created_at"].as_str(), a["id"].as_str()))
-        });
+        runs.sort_by(|a, b| (b["created_at"].as_str(), b["id"].as_str()).cmp(&(a["created_at"].as_str(), a["id"].as_str())));
         runs
     }
 
@@ -720,35 +617,22 @@ impl Runs {
     }
 
     pub fn steps(&self, id: &str) -> &[Value] {
-        self.items
-            .get(id)
-            .and_then(|d| d["steps"].as_array())
-            .map_or(&[], Vec::as_slice)
+        self.items.get(id).and_then(|d| d["steps"].as_array()).map_or(&[], Vec::as_slice)
     }
 
     /// The title of the step a run is on: the newest one still running.
     pub fn current_step(&self, id: &str) -> Option<String> {
-        self.steps(id)
-            .iter()
-            .rev()
-            .find(|s| matches!(s["status"].as_str(), Some("running" | "queued")))
-            .and_then(|s| s["title"].as_str())
-            .map(str::to_owned)
+        self.steps(id).iter().rev().find(|s| matches!(s["status"].as_str(), Some("running" | "queued"))).and_then(|s| s["title"].as_str()).map(str::to_owned)
     }
 
     /// The lines held for a run, oldest first.
     pub fn lines_of(&self, id: &str) -> Vec<Value> {
-        self.lines
-            .get(id)
-            .map(|l| l.values().cloned().collect())
-            .unwrap_or_default()
+        self.lines.get(id).map(|l| l.values().cloned().collect()).unwrap_or_default()
     }
 
     /// The last line id held, to ask `run.logs` for what follows.
     pub fn last_line(&self, id: &str) -> Option<i64> {
-        self.lines
-            .get(id)
-            .and_then(|l| l.keys().next_back().copied())
+        self.lines.get(id).and_then(|l| l.keys().next_back().copied())
     }
 }
 
@@ -774,8 +658,7 @@ struct ReviewSummaries {
 
 impl ReviewSummaries {
     fn replace(&mut self, machine: &str, seq: u64, rows: &[Value]) {
-        self.by_session
-            .retain(|session, _| !TerminalTags::is_of(machine, session));
+        self.by_session.retain(|session, _| !TerminalTags::is_of(machine, session));
         self.seqs.insert(machine.to_owned(), seq);
         for row in rows {
             self.set(row);
@@ -791,13 +674,8 @@ impl ReviewSummaries {
     }
 
     fn set(&mut self, row: &Value) {
-        let Some(session) = row["session"].as_str() else {
-            return;
-        };
-        let summary = ReviewSummary {
-            open: row["open"].as_u64().unwrap_or_default() as u32,
-            unseen: row["unseen"].as_bool().unwrap_or_default(),
-        };
+        let Some(session) = row["session"].as_str() else { return };
+        let summary = ReviewSummary { open: row["open"].as_u64().unwrap_or_default() as u32, unseen: row["unseen"].as_bool().unwrap_or_default() };
         if summary == ReviewSummary::default() {
             self.by_session.remove(session);
         } else {
@@ -806,8 +684,7 @@ impl ReviewSummaries {
     }
 
     fn forget(&mut self, machine: &str) {
-        self.by_session
-            .retain(|session, _| !TerminalTags::is_of(machine, session));
+        self.by_session.retain(|session, _| !TerminalTags::is_of(machine, session));
         self.seqs.remove(machine);
     }
 }
@@ -882,21 +759,13 @@ pub struct Conversation {
 impl Conversation {
     /// From a `conversation.show` answer.
     pub fn from_reply(mut reply: Value) -> Self {
-        let items = reply
-            .get_mut("items")
-            .map(Value::take)
-            .and_then(|i| match i {
-                Value::Array(items) => Some(items),
-                _ => None,
-            });
+        let items = reply.get_mut("items").map(Value::take).and_then(|i| match i {
+            Value::Array(items) => Some(items),
+            _ => None,
+        });
         let items = items.unwrap_or_default();
         let revision = next_conversation_revision();
-        Conversation {
-            view: reply,
-            item_revisions: vec![revision; items.len()],
-            items,
-            revision,
-        }
+        Conversation { view: reply, item_revisions: vec![revision; items.len()], items, revision }
     }
 
     fn put(&mut self, item: Value) {
@@ -928,64 +797,18 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared {
-            status: Status {
-                state: "starting",
-                ..Status::default()
-            },
-            reviews: ReviewSummaries::default(),
-            review_changes: HashMap::new(),
-            tasks: Tasks::default(),
-            sessions: Sessions::default(),
-            runs: Runs::default(),
-            workspaces: Workspaces::default(),
-            machines: Machines::default(),
-            pins: Pins::default(),
-            terminal_tags: TerminalTags::default(),
-            drive_tags: DriveTags::default(),
-            inbox_tags: Vec::new(),
-            workflow_tags: Vec::new(),
-            schedule_changes: HashMap::new(),
-            drive_changes: HashMap::new(),
-            drive_comment_changes: HashMap::new(),
-            inbox_changes: 0,
-            memory_changes: 0,
-            daemon_config_changes: 0,
-            diff_changes: HashMap::new(),
-            file_changes: HashMap::new(),
-            drive_moves: VecDeque::new(),
-            drive_move_count: 0,
-            drive_shows: Vec::new(),
-            notification_news: Vec::new(),
-            notification_state: NotificationState::default(),
-            unread_notifications: Vec::new(),
-            config_error: None,
-            config_error_news: None,
-            conversations: HashMap::new(),
-            watchers: Vec::new(),
-        }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
     fn apply_snapshot(&mut self, seq: u64, mut snapshot: Snapshot) {
-        for rows in [
-            &mut snapshot.sessions,
-            &mut snapshot.runs,
-            &mut snapshot.tasks,
-            &mut snapshot.workspaces,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for rows in [&mut snapshot.sessions, &mut snapshot.runs, &mut snapshot.tasks, &mut snapshot.workspaces].into_iter().flatten() {
             rows.iter_mut().for_each(own_ids);
         }
         let machine = snapshot.machine;
-        self.sessions
-            .replace(&machine, seq, snapshot.sessions.unwrap_or_default());
-        self.runs
-            .replace(&machine, seq, snapshot.runs.unwrap_or_default());
-        self.tasks
-            .replace(&machine, seq, snapshot.tasks.unwrap_or_default());
+        self.sessions.replace(&machine, seq, snapshot.sessions.unwrap_or_default());
+        self.runs.replace(&machine, seq, snapshot.runs.unwrap_or_default());
+        self.tasks.replace(&machine, seq, snapshot.tasks.unwrap_or_default());
         // A daemon that predates the topic sends no list: that is not an empty one.
         if let Some(rows) = snapshot.workspaces {
             self.workspaces.replace(&machine, seq, rows);
@@ -1000,36 +823,20 @@ impl Shared {
         }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
-            if let Some(config) = snapshot
-                .config
-                .as_ref()
-                .filter(|c| c["file"] == DAEMON_CONFIG_FILE)
-            {
+            if let Some(config) = snapshot.config.as_ref().filter(|c| c["file"] == DAEMON_CONFIG_FILE) {
                 self.note_config_error(config["error"].as_str());
             }
-            self.machines
-                .replace(seq, snapshot.machines.unwrap_or_default());
+            self.machines.replace(seq, snapshot.machines.unwrap_or_default());
             self.pins.replace(seq, &snapshot.pins.unwrap_or_default());
         }
     }
 
     fn note_drive_moves(&mut self, data: &Value) {
-        let Some(project) = data["project"].as_str() else {
-            return;
-        };
+        let Some(project) = data["project"].as_str() else { return };
         for entry in data["moves"].as_array().into_iter().flatten() {
-            let (Some(from), Some(to)) = (entry["from"].as_str(), entry["to"].as_str()) else {
-                continue;
-            };
+            let (Some(from), Some(to)) = (entry["from"].as_str(), entry["to"].as_str()) else { continue };
             self.drive_move_count += 1;
-            self.drive_moves.push_back((
-                self.drive_move_count,
-                project.to_owned(),
-                Move {
-                    from: from.to_owned(),
-                    to: to.to_owned(),
-                },
-            ));
+            self.drive_moves.push_back((self.drive_move_count, project.to_owned(), Move { from: from.to_owned(), to: to.to_owned() }));
             if self.drive_moves.len() > DRIVE_MOVES_KEPT {
                 self.drive_moves.pop_front();
             }
@@ -1037,33 +844,18 @@ impl Shared {
     }
 
     fn moves_since(&self, cursor: u64) -> (u64, Vec<(String, Move)>) {
-        let moves = self
-            .drive_moves
-            .iter()
-            .filter(|(n, ..)| *n > cursor)
-            .map(|(_, project, m)| (project.clone(), m.clone()))
-            .collect();
+        let moves = self.drive_moves.iter().filter(|(n, ..)| *n > cursor).map(|(_, project, m)| (project.clone(), m.clone())).collect();
         (self.drive_move_count, moves)
     }
 
     /// Applies one event to its machine's records. Answers true when a machine's link left `connected`.
     fn apply_event(&mut self, event: Event) -> bool {
-        let Event {
-            seq,
-            machine,
-            kind,
-            mut data,
-        } = event;
+        let Event { seq, machine, kind, mut data } = event;
         own_ids(&mut data);
         if kind.starts_with("session.") {
             self.sessions.apply(&machine, seq, data);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
-            let Some(conversation) = data["session"]
-                .as_str()
-                .and_then(|session| self.conversations.get_mut(session))
-            else {
-                return false;
-            };
+            let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(session)) else { return false };
             match kind.as_str() {
                 "conversation.item" => conversation.put(data["item"].take()),
                 _ => conversation.set_view(data),
@@ -1086,39 +878,24 @@ impl Shared {
             self.drive_tags.apply(&machine, seq, &data);
             // An open Drive tree shows its rows' tags, so it lists the project again.
             if data["kind"] == "drive" {
-                *self
-                    .drive_changes
-                    .entry(data["project"].as_str().map(str::to_owned))
-                    .or_default() += 1;
+                *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
             }
             // The Inbox and Workflows panels show their items' tags (an inbox's and its folder's), so they read their lists again.
             if matches!(data["kind"].as_str(), Some("inbox" | "folder" | "workflow")) {
                 self.inbox_changes += 1;
             }
         } else if kind == "drive.changed" {
-            *self
-                .drive_changes
-                .entry(data["project"].as_str().map(str::to_owned))
-                .or_default() += 1;
+            *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
             self.note_drive_moves(&data);
         } else if kind == "drive.comments_changed" {
             if let (Some(project), Some(path)) = (data["project"].as_str(), data["path"].as_str()) {
-                *self
-                    .drive_comment_changes
-                    .entry((project.to_owned(), path.to_owned()))
-                    .or_default() += 1;
+                *self.drive_comment_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1;
             }
         } else if kind == "file.changed" {
             if let Some(path) = data["path"].as_str() {
-                *self
-                    .file_changes
-                    .entry((machine.clone(), path.to_owned()))
-                    .or_default() += 1;
+                *self.file_changes.entry((machine.clone(), path.to_owned())).or_default() += 1;
             }
-        } else if kind.starts_with("inbox.")
-            || kind == "workflow.changed"
-            || kind == "action.changed"
-        {
+        } else if kind.starts_with("inbox.") || kind == "workflow.changed" || kind == "action.changed" {
             self.inbox_changes += 1;
         } else if kind.starts_with("memory.") {
             self.memory_changes += 1;
@@ -1127,21 +904,9 @@ impl Shared {
                 *self.diff_changes.entry(session.to_owned()).or_default() += 1;
             }
         } else if kind == "drive.show" {
-            if let (Some(session), Some(project), Some(path)) = (
-                data["session"].as_str(),
-                data["project"].as_str(),
-                data["path"].as_str(),
-            ) {
-                let title = data["title"]
-                    .as_str()
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned);
-                self.drive_shows.push(DriveShow {
-                    session: session.to_owned(),
-                    project: project.to_owned(),
-                    path: path.to_owned(),
-                    title,
-                });
+            if let (Some(session), Some(project), Some(path)) = (data["session"].as_str(), data["project"].as_str(), data["path"].as_str()) {
+                let title = data["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+                self.drive_shows.push(DriveShow { session: session.to_owned(), project: project.to_owned(), path: path.to_owned(), title });
             }
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
@@ -1154,9 +919,7 @@ impl Shared {
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
-            let removed = (kind == "machine.removed")
-                .then(|| data["name"].as_str().map(str::to_owned))
-                .flatten();
+            let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
             if let Some(name) = removed {
                 self.sessions.forget(&name);
@@ -1183,63 +946,27 @@ impl Shared {
 
     /// The event names the workspace by the owning daemon's own machine name ("local"); the key is rebuilt under the machine the event came from, which is how the app names it.
     fn apply_schedule_changed(&mut self, machine: &str, data: &Value) {
-        let Some(key) = data["workspace"]
-            .as_str()
-            .and_then(|id| id.split_once("/workspace/"))
-            .map(|(_, key)| key)
-        else {
-            return;
-        };
-        *self
-            .schedule_changes
-            .entry(format!("{machine}/workspace/{key}"))
-            .or_default() += 1;
+        let Some(key) = data["workspace"].as_str().and_then(|id| id.split_once("/workspace/")).map(|(_, key)| key) else { return };
+        *self.schedule_changes.entry(format!("{machine}/workspace/{key}")).or_default() += 1;
     }
 
     /// Applies the machines of a `task.list` reply that are listed from the hub's copy, under the same rule as `apply_listed`.
     fn apply_listed_tasks(&mut self, reply: &Value) {
-        let rows = reply["tasks"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let rows = reply["tasks"].as_array().map(Vec::as_slice).unwrap_or_default();
         for entry in reply["machines"].as_array().into_iter().flatten() {
-            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else {
-                continue;
-            };
-            if entry["stale"] != true
-                || self
-                    .machines
-                    .items
-                    .get(name)
-                    .is_some_and(|m| m["link"] == "connected")
-            {
+            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else { continue };
+            if entry["stale"] != true || self.machines.items.get(name).is_some_and(|m| m["link"] == "connected") {
                 continue;
             }
-            let mine = rows
-                .iter()
-                .filter(|r| machine_of(r) == name)
-                .cloned()
-                .collect();
-            self.tasks
-                .replace_stale(name, entry["as_of"].as_str(), mine);
+            let mine = rows.iter().filter(|r| machine_of(r) == name).cloned().collect();
+            self.tasks.replace_stale(name, entry["as_of"].as_str(), mine);
         }
     }
 
     /// Holds the runs of a `run.list` reply under what the stream said. A machine the hub listed from its copy (`stale`) marks its rows; one whose link is connected in the store is skipped, as its stream is newer than the reply.
     fn apply_listed_runs(&mut self, reply: &Value) {
-        let stale: Vec<&str> = reply["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| m["stale"] == true)
-            .filter_map(|m| m["name"].as_str())
-            .collect();
-        let connected = |name: &str| {
-            self.machines
-                .items
-                .get(name)
-                .is_some_and(|m| m["link"] == "connected")
-        };
+        let stale: Vec<&str> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["stale"] == true).filter_map(|m| m["name"].as_str()).collect();
+        let connected = |name: &str| self.machines.items.get(name).is_some_and(|m| m["link"] == "connected");
         let rows: Vec<Value> = reply["runs"]
             .as_array()
             .into_iter()
@@ -1261,59 +988,27 @@ impl Shared {
 
     /// Applies the machines of a `workspace.list` reply that are listed from the hub's copy, under the same rule as `apply_listed`.
     fn apply_listed_workspaces(&mut self, reply: &Value) {
-        let rows = reply["workspaces"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let rows = reply["workspaces"].as_array().map(Vec::as_slice).unwrap_or_default();
         for entry in reply["machines"].as_array().into_iter().flatten() {
-            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else {
-                continue;
-            };
-            if entry["stale"] != true
-                || self
-                    .machines
-                    .items
-                    .get(name)
-                    .is_some_and(|m| m["link"] == "connected")
-            {
+            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else { continue };
+            if entry["stale"] != true || self.machines.items.get(name).is_some_and(|m| m["link"] == "connected") {
                 continue;
             }
-            let mine = rows
-                .iter()
-                .filter(|r| machine_of(r) == name)
-                .cloned()
-                .collect();
-            self.workspaces
-                .replace_stale(name, entry["as_of"].as_str(), mine);
+            let mine = rows.iter().filter(|r| machine_of(r) == name).cloned().collect();
+            self.workspaces.replace_stale(name, entry["as_of"].as_str(), mine);
         }
     }
 
     /// Applies the machines of a `session.list` reply that are listed from the hub's copy. A machine whose link is connected in the store is skipped: its snapshot is newer than the reply may be.
     fn apply_listed(&mut self, reply: &Value) {
-        let rows = reply["sessions"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let rows = reply["sessions"].as_array().map(Vec::as_slice).unwrap_or_default();
         for entry in reply["machines"].as_array().into_iter().flatten() {
-            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else {
-                continue;
-            };
-            if entry["stale"] != true
-                || self
-                    .machines
-                    .items
-                    .get(name)
-                    .is_some_and(|m| m["link"] == "connected")
-            {
+            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else { continue };
+            if entry["stale"] != true || self.machines.items.get(name).is_some_and(|m| m["link"] == "connected") {
                 continue;
             }
-            let mine = rows
-                .iter()
-                .filter(|r| machine_of(r) == name)
-                .cloned()
-                .collect();
-            self.sessions
-                .replace_stale(name, entry["as_of"].as_str(), mine);
+            let mine = rows.iter().filter(|r| machine_of(r) == name).cloned().collect();
+            self.sessions.replace_stale(name, entry["as_of"].as_str(), mine);
         }
         self.sessions.loaded = true;
     }
@@ -1325,17 +1020,14 @@ static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared::new
 static CALLS: Mutex<Option<Client>> = Mutex::new(None);
 
 fn shared() -> MutexGuard<'static, Shared> {
-    SHARED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Changes something and wakes every watcher once.
 fn change(f: impl FnOnce(&mut Shared)) {
     let mut s = shared();
     f(&mut s);
-    s.watchers
-        .retain(|w| !matches!(w.try_send(()), Err(async_channel::TrySendError::Closed(_))));
+    s.watchers.retain(|w| !matches!(w.try_send(()), Err(async_channel::TrySendError::Closed(_))));
 }
 
 pub fn status() -> Status {
@@ -1407,10 +1099,7 @@ pub fn push_notification_for_test(row: Value) {
 #[cfg(test)]
 pub fn set_unread_notifications_for_test(rows: Vec<Value>) {
     let mut s = shared();
-    s.notification_state = NotificationState {
-        unread: rows.len() as u64,
-        changed: s.notification_state.changed + 1,
-    };
+    s.notification_state = NotificationState { unread: rows.len() as u64, changed: s.notification_state.changed + 1 };
     s.unread_notifications = rows;
 }
 
@@ -1439,75 +1128,44 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// Reads the workspace state under the lock.
 /// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
 pub fn drive_changes(project: Option<&str>) -> u64 {
-    shared()
-        .drive_changes
-        .get(&project.map(str::to_owned))
-        .copied()
-        .unwrap_or_default()
+    shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
 }
 
 /// How many `drive.comments_changed` events named the document `path` of `project`.
 pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
-    shared()
-        .drive_comment_changes
-        .get(&(project.to_owned(), path.to_owned()))
-        .copied()
-        .unwrap_or_default()
+    shared().drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default()
 }
 
 /// Counts a `drive.comments_changed` without waking the watchers, which belong to views in other tests on other threads.
 #[cfg(test)]
 pub fn count_drive_comment_change_for_test(project: &str, path: &str) {
-    *shared()
-        .drive_comment_changes
-        .entry((project.to_owned(), path.to_owned()))
-        .or_default() += 1;
+    *shared().drive_comment_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1;
 }
 
 /// How many `file.changed` events named the file at `path` on `machine`: a file view reads it again when it moves.
 pub fn file_changes(machine: &str, path: &str) -> u64 {
-    shared()
-        .file_changes
-        .get(&(machine.to_owned(), path.to_owned()))
-        .copied()
-        .unwrap_or_default()
+    shared().file_changes.get(&(machine.to_owned(), path.to_owned())).copied().unwrap_or_default()
 }
 
 /// Counts a `file.changed` without waking the watchers, which belong to views in other tests on other threads.
 #[cfg(test)]
 pub fn count_file_change_for_test(machine: &str, path: &str) {
-    *shared()
-        .file_changes
-        .entry((machine.to_owned(), path.to_owned()))
-        .or_default() += 1;
+    *shared().file_changes.entry((machine.to_owned(), path.to_owned())).or_default() += 1;
 }
 
 /// How many `diff.changed` events named `session`: a diff pane reads again when it moves.
 pub fn diff_changes(session: &str) -> u64 {
-    shared()
-        .diff_changes
-        .get(session)
-        .copied()
-        .unwrap_or_default()
+    shared().diff_changes.get(session).copied().unwrap_or_default()
 }
 
 /// How many `review.changed` events named `session`: a diff pane reads its reviews again when it moves.
 pub fn review_changes(session: &str) -> u64 {
-    shared()
-        .review_changes
-        .get(session)
-        .copied()
-        .unwrap_or_default()
+    shared().review_changes.get(session).copied().unwrap_or_default()
 }
 
 /// What waits in `session`'s reviews; the default when nothing does.
 pub fn review_summary(session: &str) -> ReviewSummary {
-    shared()
-        .reviews
-        .by_session
-        .get(session)
-        .copied()
-        .unwrap_or_default()
+    shared().reviews.by_session.get(session).copied().unwrap_or_default()
 }
 
 /// A document or folder a `drive.changed` event says moved, as project-relative paths.
@@ -1535,10 +1193,7 @@ pub fn drive_moves_since(cursor: u64) -> (u64, Vec<(String, Move)>) {
 /// Counts a `drive.changed` with moves, like `apply_event`, without waking the watchers.
 #[cfg(test)]
 pub fn count_drive_moves_for_test(project: &str, moves: &[(&str, &str)]) {
-    let moves: Vec<Value> = moves
-        .iter()
-        .map(|(from, to)| json!({ "from": from, "to": to }))
-        .collect();
+    let moves: Vec<Value> = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
     shared().note_drive_moves(&json!({ "project": project, "moves": moves }));
 }
 
@@ -1551,10 +1206,7 @@ pub fn count_memory_change_for_test() {
 /// Counts a `drive.changed` without waking the watchers, which belong to views in other tests on other threads.
 #[cfg(test)]
 pub fn count_drive_change_for_test(project: Option<&str>) {
-    *shared()
-        .drive_changes
-        .entry(project.map(str::to_owned))
-        .or_default() += 1;
+    *shared().drive_changes.entry(project.map(str::to_owned)).or_default() += 1;
 }
 
 pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
@@ -1563,11 +1215,7 @@ pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
 
 /// How many times a workspace's schedules changed (a pause, a resume, a fire) since the app started.
 pub fn schedule_changes(workspace: &str) -> u64 {
-    shared()
-        .schedule_changes
-        .get(workspace)
-        .copied()
-        .unwrap_or(0)
+    shared().schedule_changes.get(workspace).copied().unwrap_or(0)
 }
 
 static CONNECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1587,11 +1235,7 @@ pub fn count_connect_for_test() {
 
 /// Whether the store has `machine` with its link up. Unknown machines are not connected.
 pub fn machine_connected(machine: &str) -> bool {
-    shared()
-        .machines
-        .items
-        .get(machine)
-        .is_some_and(|m| m["link"] == "connected")
+    shared().machines.items.get(machine).is_some_and(|m| m["link"] == "connected")
 }
 
 /// Reads the machine state under the lock.
@@ -1634,11 +1278,7 @@ pub fn with_drive_tags<T>(f: impl FnOnce(&DriveTags) -> T) -> T {
 pub fn set_drive_tags_for_test(rows: &[Value]) {
     change(|s| {
         for row in rows {
-            let machine = row["id"]
-                .as_str()
-                .and_then(|id| id.split_once('/'))
-                .map_or(LOCAL_MACHINE, |(m, _)| m)
-                .to_owned();
+            let machine = row["id"].as_str().and_then(|id| id.split_once('/')).map_or(LOCAL_MACHINE, |(m, _)| m).to_owned();
             s.drive_tags.set(&machine, row);
         }
     });
@@ -1649,10 +1289,7 @@ pub fn set_drive_tags_for_test(rows: &[Value]) {
 pub fn set_terminal_tags_for_test(tags: &[(&str, &[&str])]) {
     change(|s| {
         for (address, list) in tags {
-            s.terminal_tags.by_address.insert(
-                (*address).to_owned(),
-                list.iter().map(|t| (*t).to_owned()).collect(),
-            );
+            s.terminal_tags.by_address.insert((*address).to_owned(), list.iter().map(|t| (*t).to_owned()).collect());
         }
     });
 }
@@ -1675,12 +1312,7 @@ pub fn with_conversation<T>(session: &str, f: impl FnOnce(Option<&Conversation>)
 
 /// Holds a session's conversation from a `conversation.show` answer, so its events apply from now on.
 pub fn set_conversation(session: &str, reply: Value) {
-    change(|s| {
-        drop(
-            s.conversations
-                .insert(session.to_owned(), Conversation::from_reply(reply)),
-        )
-    });
+    change(|s| drop(s.conversations.insert(session.to_owned(), Conversation::from_reply(reply))));
 }
 
 /// Changes the view part of a held conversation from an answer without items (`conversation.send`, `.answer`, `.switch`).
@@ -1711,8 +1343,7 @@ pub fn update_runs(f: impl FnOnce(&mut Runs)) {
 #[cfg(test)]
 pub fn runs_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Runs as a running daemon would send them, for window tests.
@@ -1802,10 +1433,7 @@ pub fn watch() -> async_channel::Receiver<()> {
 /// Under test nothing is watched. The daemon state is one per process, so a change one test
 /// makes would wake another test's view from the wrong thread, and the test scheduler refuses
 /// that. A test calls the view's handler itself.
-pub fn watch_view<V: 'static>(
-    cx: &mut gpui::Context<V>,
-    mut on_change: impl FnMut(&mut V, &mut gpui::Context<V>) + 'static,
-) -> gpui::Task<()> {
+pub fn watch_view<V: 'static>(cx: &mut gpui::Context<V>, mut on_change: impl FnMut(&mut V, &mut gpui::Context<V>) + 'static) -> gpui::Task<()> {
     if cfg!(test) {
         return gpui::Task::ready(());
     }
@@ -1820,21 +1448,14 @@ pub fn watch_view<V: 'static>(
 }
 
 /// `watch_view` for a handler that needs the view's window.
-pub fn watch_view_in<V: 'static>(
-    window: &gpui::Window,
-    cx: &mut gpui::Context<V>,
-    mut on_change: impl FnMut(&mut V, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
-) -> gpui::Task<()> {
+pub fn watch_view_in<V: 'static>(window: &gpui::Window, cx: &mut gpui::Context<V>, mut on_change: impl FnMut(&mut V, &mut gpui::Window, &mut gpui::Context<V>) + 'static) -> gpui::Task<()> {
     if cfg!(test) {
         return gpui::Task::ready(());
     }
     let changes = watch();
     cx.spawn_in(window, async move |this, cx| {
         while changes.recv().await.is_ok() {
-            if this
-                .update_in(cx, |view, window, cx| on_change(view, window, cx))
-                .is_err()
-            {
+            if this.update_in(cx, |view, window, cx| on_change(view, window, cx)).is_err() {
                 break;
             }
         }
@@ -1861,11 +1482,7 @@ fn client_name() -> String {
 /// on purpose: it keeps serving `ktrl` and agents.
 fn launcher(ktrl: PathBuf) -> Launcher {
     let launcher = Launcher::new(ktrl);
-    if cfg!(debug_assertions) {
-        launcher.exit_with(std::process::id())
-    } else {
-        launcher
-    }
+    if cfg!(debug_assertions) { launcher.exit_with(std::process::id()) } else { launcher }
 }
 
 pub fn ktrl_path() -> Option<PathBuf> {
@@ -1875,38 +1492,19 @@ pub fn ktrl_path() -> Option<PathBuf> {
 
 /// Starts the supervisor. Call once, at app start.
 pub fn start() {
-    if let Err(e) = std::thread::Builder::new()
-        .name("ktrl-stale".into())
-        .spawn(refresh_stale_loop)
-    {
+    if let Err(e) = std::thread::Builder::new().name("ktrl-stale".into()).spawn(refresh_stale_loop) {
         tracing::warn!("cannot start the offline sessions thread: {e}");
     }
-    if let Err(e) = std::thread::Builder::new()
-        .name("ktrl-notifications".into())
-        .spawn(notification_loop)
-    {
+    if let Err(e) = std::thread::Builder::new().name("ktrl-notifications".into()).spawn(notification_loop) {
         tracing::warn!("cannot start the notifications thread: {e}");
     }
-    if let Err(e) = std::thread::Builder::new()
-        .name("ktrl-daemon".into())
-        .spawn(supervise)
-    {
-        change(|s| {
-            s.status = failed(&RpcError::new(
-                ErrorKind::Internal,
-                format!("cannot start the daemon thread: {e}"),
-            ))
-        });
+    if let Err(e) = std::thread::Builder::new().name("ktrl-daemon".into()).spawn(supervise) {
+        change(|s| s.status = failed(&RpcError::new(ErrorKind::Internal, format!("cannot start the daemon thread: {e}"))));
     }
 }
 
 fn failed(e: &RpcError) -> Status {
-    Status {
-        state: "failed",
-        error: Some(e.message.clone()),
-        hint: Some(e.data.hint.clone()).filter(|h| !h.is_empty()),
-        ..Status::default()
-    }
+    Status { state: "failed", error: Some(e.message.clone()), hint: Some(e.data.hint.clone()).filter(|h| !h.is_empty()), ..Status::default() }
 }
 
 fn supervise() {
@@ -1939,31 +1537,10 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![
-        Topic::Tasks,
-        Topic::Sessions,
-        Topic::Runs,
-        Topic::Machines,
-        Topic::Pins,
-        Topic::Workspaces,
-        Topic::Drive,
-        Topic::Tags,
-        Topic::Reviews,
-        Topic::Config,
-        Topic::Notifications,
-        Topic::Inbox,
-        Topic::Memories,
-    ])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
-        s.status = Status {
-            state: "connected",
-            version: Some(connected.version.clone()),
-            newer: connected.newer(),
-            replaced: connected.replaced.clone(),
-            error: None,
-            hint: None,
-        };
+        s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
         s.sessions.forget_remote();
         s.runs.forget_remote();
@@ -1987,9 +1564,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
                     request_stale_refresh();
                 }
             }
-            Ok(Notice::Missed(missed) | Notice::Snapshot(missed)) => {
-                change(|s| s.apply_snapshot(missed.seq, missed.snapshot))
-            }
+            Ok(Notice::Missed(missed) | Notice::Snapshot(missed)) => change(|s| s.apply_snapshot(missed.seq, missed.snapshot)),
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
                 tracing::info!("ktrl daemon stream ended: {}", e.message);
@@ -2001,16 +1576,14 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
 }
 
 /// Wakes the thread that asks `session.list` for the sessions of machines that are not connected.
-static STALE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
-    LazyLock::new(|| async_channel::bounded(1));
+static STALE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
 
 fn request_stale_refresh() {
     let _ = STALE_REFRESH.0.try_send(());
 }
 
 /// Wakes the thread that reads new notification rows.
-static NOTIFICATION_FETCH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
-    LazyLock::new(|| async_channel::bounded(1));
+static NOTIFICATION_FETCH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
 
 fn request_notification_fetch() {
     let _ = NOTIFICATION_FETCH.0.try_send(());
@@ -2028,11 +1601,7 @@ const UNREAD_ROWS: u32 = 1000;
 fn notification_loop() {
     let mut delivered: Option<i64> = None;
     while NOTIFICATION_FETCH.1.recv_blocking().is_ok() {
-        let limit = if delivered.is_some() {
-            NOTIFICATION_BATCH
-        } else {
-            1
-        };
+        let limit = if delivered.is_some() { NOTIFICATION_BATCH } else { 1 };
         let reply = match call("notification.list", json!({ "limit": limit })) {
             Ok(reply) => reply,
             Err(e) => {
@@ -2040,25 +1609,14 @@ fn notification_loop() {
                 continue;
             }
         };
-        let rows = reply["notifications"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let rows = reply["notifications"].as_array().map(Vec::as_slice).unwrap_or_default();
         let fresh = take_fresh(&mut delivered, rows);
         let unread = reply["unread"].as_u64().unwrap_or(0);
         let unread_rows = if unread == 0 {
             Some(Vec::new())
         } else {
-            match call(
-                "notification.list",
-                json!({ "unread": true, "limit": UNREAD_ROWS }),
-            ) {
-                Ok(reply) => Some(
-                    reply["notifications"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default(),
-                ),
+            match call("notification.list", json!({ "unread": true, "limit": UNREAD_ROWS })) {
+                Ok(reply) => Some(reply["notifications"].as_array().cloned().unwrap_or_default()),
                 Err(e) => {
                     tracing::info!("notification.list unread: {}", e.message);
                     None
@@ -2067,10 +1625,7 @@ fn notification_loop() {
         };
         change(|s| {
             s.notification_news.extend(fresh);
-            s.notification_state = NotificationState {
-                unread,
-                changed: s.notification_state.changed + 1,
-            };
+            s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
             if let Some(rows) = unread_rows {
                 s.unread_notifications = rows;
             }
@@ -2086,11 +1641,7 @@ fn take_fresh(delivered: &mut Option<i64>, rows: &[Value]) -> Vec<Value> {
         *delivered = Some(newest.unwrap_or(0));
         return Vec::new();
     };
-    let mut fresh: Vec<Value> = rows
-        .iter()
-        .filter(|r| r["id"].as_i64().is_some_and(|id| id > mark))
-        .cloned()
-        .collect();
+    let mut fresh: Vec<Value> = rows.iter().filter(|r| r["id"].as_i64().is_some_and(|id| id > mark)).cloned().collect();
     fresh.sort_by_key(|r| r["id"].as_i64());
     if let Some(newest) = newest.filter(|n| *n > mark) {
         *delivered = Some(newest);
@@ -2148,25 +1699,7 @@ pub fn daemon_config_changes() -> u64 {
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.
-const ID_FIELDS: &[&str] = &[
-    "id",
-    "session",
-    "run",
-    "run_id",
-    "review",
-    "parent",
-    "session_id",
-    "task_id",
-    "parent_id",
-    "epic_id",
-    "item_id",
-    "retry_of",
-    "batch_id",
-    "blocker_ids",
-    "deleted",
-    "sessions",
-    "ids",
-];
+const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "review", "parent", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
 
 /// The daemon names this machine's records `local/s-1a2b`, and older daemons send them bare. The app keeps this machine's ids
 /// bare, as its space ids are (a session's space id is its session id), and the daemon takes a bare id as this machine's.
@@ -2197,10 +1730,7 @@ pub fn own_id(id: &str) -> String {
 fn strip_local(field: &mut Value) {
     match field {
         Value::String(id) => {
-            if let Some(rest) = id
-                .strip_prefix("local/")
-                .filter(|rest| !rest.is_empty() && !rest.contains('/'))
-            {
+            if let Some(rest) = id.strip_prefix("local/").filter(|rest| !rest.is_empty() && !rest.contains('/')) {
                 *id = rest.to_owned();
             }
         }
@@ -2211,22 +1741,13 @@ fn strip_local(field: &mut Value) {
 
 /// Calls one daemon method, blocking. Run it off the UI thread.
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
-    let mut slot = CALLS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut slot = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // A kept connection may have died with its daemon: one fresh try.
     for attempt in 0..2 {
         if slot.is_none() {
-            *slot = Some(ktrlr_client::connect_existing(
-                &crate::mods::daemon_paths(),
-                &client_name(),
-            )?);
+            *slot = Some(ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name())?);
         }
-        match slot
-            .as_mut()
-            .expect("connected above")
-            .call(method, params.clone())
-        {
+        match slot.as_mut().expect("connected above").call(method, params.clone()) {
             Err(e) if e.kind() == ErrorKind::Unavailable && attempt == 0 => *slot = None,
             result => {
                 return result.map(|mut reply| {
@@ -2253,37 +1774,15 @@ mod tests {
     fn history_from_before_the_app_started_is_not_news() {
         let row = |id: i64| json!({ "id": id, "kind": "agent" });
         let mut delivered = None;
-        assert!(
-            take_fresh(&mut delivered, &[row(9), row(8), row(7)]).is_empty(),
-            "the first read only marks the end of the history"
-        );
+        assert!(take_fresh(&mut delivered, &[row(9), row(8), row(7)]).is_empty(), "the first read only marks the end of the history");
         assert_eq!(delivered, Some(9));
-        assert!(
-            take_fresh(&mut delivered, &[row(9), row(8)]).is_empty(),
-            "nothing above the mark"
-        );
-        let ids = |rows: Vec<Value>| {
-            rows.iter()
-                .map(|r| r["id"].as_i64().unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            ids(take_fresh(&mut delivered, &[row(11), row(10), row(9)])),
-            [10, 11],
-            "oldest first"
-        );
-        assert_eq!(
-            ids(take_fresh(&mut delivered, &[row(12), row(11)])),
-            [12],
-            "a row is delivered once"
-        );
+        assert!(take_fresh(&mut delivered, &[row(9), row(8)]).is_empty(), "nothing above the mark");
+        let ids = |rows: Vec<Value>| rows.iter().map(|r| r["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(take_fresh(&mut delivered, &[row(11), row(10), row(9)])), [10, 11], "oldest first");
+        assert_eq!(ids(take_fresh(&mut delivered, &[row(12), row(11)])), [12], "a row is delivered once");
         let mut empty = None;
         take_fresh(&mut empty, &[]);
-        assert_eq!(
-            ids(take_fresh(&mut empty, &[row(1)])),
-            [1],
-            "an empty history marks 0, so its first row is news"
-        );
+        assert_eq!(ids(take_fresh(&mut empty, &[row(1)])), [1], "an empty history marks 0, so its first row is news");
     }
 
     #[test]
@@ -2295,54 +1794,29 @@ mod tests {
             "rows": [{"id": "local/s-1", "session": "local/fix/menu"}],
         });
         own_ids(&mut reply);
-        assert_eq!(
-            reply,
-            json!({
-                "id": "t-1", "title": "local/not-an-id", "parent_id": "t-0", "blocker_ids": ["t-2", "box/t-3"],
-                "session_id": "box/s-9", "workspace": "local/workspace/same",
-                "links": {"session_id": "s-1", "retry_of": "r-0"},
-                "rows": [{"id": "s-1", "session": "local/fix/menu"}],
-            })
-        );
+        assert_eq!(reply, json!({
+            "id": "t-1", "title": "local/not-an-id", "parent_id": "t-0", "blocker_ids": ["t-2", "box/t-3"],
+            "session_id": "box/s-9", "workspace": "local/workspace/same",
+            "links": {"session_id": "s-1", "retry_of": "r-0"},
+            "rows": [{"id": "s-1", "session": "local/fix/menu"}],
+        }));
     }
 
     #[test]
     fn a_daemon_that_sends_local_ids_fills_the_same_keys_as_one_that_sends_bare_ids() {
         let mut shared = Shared::new();
         shared.apply_snapshot(1, serde_json::from_value(json!({"machine": "local", "sessions": [{"id": "local/s-1", "machine": "local", "name": "a", "state": "active"}], "tasks": [{"id": "local/t-1", "machine": "local", "session_id": "local/s-1"}], "runs": []})).unwrap());
-        assert!(
-            shared.sessions.items.contains_key("s-1"),
-            "{:?}",
-            shared.sessions.items.keys()
-        );
+        assert!(shared.sessions.items.contains_key("s-1"), "{:?}", shared.sessions.items.keys());
         assert_eq!(shared.tasks.items["t-1"]["session_id"], "s-1");
-        shared.apply_event(Event {
-            seq: 2,
-            machine: "local".into(),
-            kind: "session.updated".into(),
-            data: json!({"id": "local/s-1", "machine": "local", "name": "b", "state": "active"}),
-        });
-        assert_eq!(
-            (
-                shared.sessions.items.len(),
-                shared.sessions.items["s-1"]["name"].as_str()
-            ),
-            (1, Some("b"))
-        );
+        shared.apply_event(Event { seq: 2, machine: "local".into(), kind: "session.updated".into(), data: json!({"id": "local/s-1", "machine": "local", "name": "b", "state": "active"}) });
+        assert_eq!((shared.sessions.items.len(), shared.sessions.items["s-1"]["name"].as_str()), (1, Some("b")));
     }
 
     #[test]
     fn a_review_reply_names_its_comment_as_the_card_does() {
         let mut state = json!({"session": "local/s-1", "open": [{"id": "local/rv-1", "comments": [{"id": "local/rc-1", "review": "local/rv-1"}]}], "replies": [{"id": "local/rc-2", "review": "local/rv-1", "parent": "local/rc-1"}]});
         own_ids(&mut state);
-        assert_eq!(
-            (
-                &state["open"][0]["comments"][0]["id"],
-                &state["replies"][0]["parent"],
-                &state["replies"][0]["review"]
-            ),
-            (&json!("rc-1"), &json!("rc-1"), &json!("rv-1"))
-        );
+        assert_eq!((&state["open"][0]["comments"][0]["id"], &state["replies"][0]["parent"], &state["replies"][0]["review"]), (&json!("rc-1"), &json!("rc-1"), &json!("rv-1")));
     }
 
     #[test]
@@ -2351,70 +1825,32 @@ mod tests {
         tasks.replace(LOCAL_MACHINE, 4, vec![json!({"id": "t-1", "title": "a"})]);
         tasks.apply(LOCAL_MACHINE, 4, "task.created", json!({"id": "t-0"}));
         assert!(!tasks.items.contains_key("t-0"), "seq 4 is in the snapshot");
-        tasks.apply(
-            LOCAL_MACHINE,
-            5,
-            "task.updated",
-            json!({"id": "t-1", "title": "b"}),
-        );
+        tasks.apply(LOCAL_MACHINE, 5, "task.updated", json!({"id": "t-1", "title": "b"}));
         tasks.apply(LOCAL_MACHINE, 6, "task.created", json!({"id": "t-2"}));
-        tasks.apply(
-            LOCAL_MACHINE,
-            7,
-            "task.comment.created",
-            json!({"id": "tc-1", "item_id": "t-2"}),
-        );
+        tasks.apply(LOCAL_MACHINE, 7, "task.comment.created", json!({"id": "tc-1", "item_id": "t-2"}));
         assert_eq!(tasks.items["t-1"]["title"], "b");
         assert!(tasks.items.contains_key("t-2"));
         assert_eq!(tasks.comment_revs["t-2"], 1);
         assert_eq!(tasks.seqs[LOCAL_MACHINE], 7);
         tasks.apply(LOCAL_MACHINE, 8, "task.deleted", json!({"id": "t-2"}));
-        assert!(
-            !tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"),
-            "a deleted task leaves the list"
-        );
+        assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
     }
 
     #[test]
     fn conversation_events_update_only_a_conversation_a_view_read() {
         let mut shared = Shared::new();
-        let item = |seq, id: &str, text: &str| Event {
-            seq,
-            machine: "local".into(),
-            kind: "conversation.item".into(),
-            data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": id, "kind": "assistant", "text": text } }),
-        };
-        assert!(
-            !shared.apply_event(item(1, "m:0", "Hel")),
-            "no view read s-1 yet"
-        );
+        let item = |seq, id: &str, text: &str| Event { seq, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": id, "kind": "assistant", "text": text } }) };
+        assert!(!shared.apply_event(item(1, "m:0", "Hel")), "no view read s-1 yet");
         assert!(shared.conversations.is_empty());
         shared.conversations.insert("s-1".into(), Conversation::from_reply(json!({ "session": "s-1", "view": "conversation", "status": "idle", "items": [{ "id": "u-1", "kind": "user", "text": "hi" }] })));
         shared.apply_event(item(2, "m:0", "Hel"));
         shared.apply_event(item(3, "m:0", "Hello"));
         let changed = json!({ "machine": "local", "session": "local/s-1", "view": "conversation", "status": "working" });
-        shared.apply_event(Event {
-            seq: 4,
-            machine: "local".into(),
-            kind: "conversation.changed".into(),
-            data: changed,
-        });
+        shared.apply_event(Event { seq: 4, machine: "local".into(), kind: "conversation.changed".into(), data: changed });
         let held = &shared.conversations["s-1"];
-        assert_eq!(
-            held.items
-                .iter()
-                .map(|i| i["text"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["hi", "Hello"],
-            "an item with a held id is replaced"
-        );
-        let [first, streamed] = held.item_revisions[..] else {
-            panic!("one revision per item")
-        };
-        assert!(
-            first < streamed && streamed < held.revision,
-            "only the streamed item's revision moved, and the view's change moved the conversation's"
-        );
+        assert_eq!(held.items.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), ["hi", "Hello"], "an item with a held id is replaced");
+        let [first, streamed] = held.item_revisions[..] else { panic!("one revision per item") };
+        assert!(first < streamed && streamed < held.revision, "only the streamed item's revision moved, and the view's change moved the conversation's");
         assert_eq!(held.view["status"], "working");
         assert!(held.view.get("items").is_none());
     }
@@ -2422,243 +1858,96 @@ mod tests {
     #[test]
     fn a_drive_show_event_queues_a_request_and_a_snapshot_does_not() {
         let mut shared = Shared::new();
-        shared.apply_snapshot(
-            1,
-            serde_json::from_value(json!({"machine": "box", "sessions": [], "runs": []})).unwrap(),
-        );
+        shared.apply_snapshot(1, serde_json::from_value(json!({"machine": "box", "sessions": [], "runs": []})).unwrap());
         assert!(shared.drive_shows.is_empty());
         let data = json!({ "machine": "box", "session": "box/s-1", "project": "box/drive/hay-kot/ktrlr", "path": "plans/x.md", "title": "X plan" });
-        shared.apply_event(Event {
-            seq: 2,
-            machine: "box".into(),
-            kind: "drive.show".into(),
-            data,
-        });
-        shared.apply_event(Event {
-            seq: 3,
-            machine: "local".into(),
-            kind: "drive.show".into(),
-            data: json!({ "session": "s-2", "project": "local/drive/p", "path": "a.md" }),
-        });
-        assert_eq!(
-            shared.drive_shows,
-            [
-                DriveShow {
-                    session: "box/s-1".into(),
-                    project: "box/drive/hay-kot/ktrlr".into(),
-                    path: "plans/x.md".into(),
-                    title: Some("X plan".into())
-                },
-                DriveShow {
-                    session: "s-2".into(),
-                    project: "local/drive/p".into(),
-                    path: "a.md".into(),
-                    title: None
-                },
-            ]
-        );
+        shared.apply_event(Event { seq: 2, machine: "box".into(), kind: "drive.show".into(), data });
+        shared.apply_event(Event { seq: 3, machine: "local".into(), kind: "drive.show".into(), data: json!({ "session": "s-2", "project": "local/drive/p", "path": "a.md" }) });
+        assert_eq!(shared.drive_shows, [
+            DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
+            DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
+        ]);
     }
 
     #[test]
     fn review_changed_keeps_a_summary_per_session_and_drops_one_with_nothing_waiting() {
         let mut shared = Shared::new();
-        let changed = |seq, machine: &str, session: &str, open, unseen| Event {
-            seq,
-            machine: machine.into(),
-            kind: "review.changed".into(),
-            data: json!({ "machine": machine, "session": session, "review": null, "open": open, "unseen": unseen }),
-        };
+        let changed = |seq, machine: &str, session: &str, open, unseen| Event { seq, machine: machine.into(), kind: "review.changed".into(), data: json!({ "machine": machine, "session": session, "review": null, "open": open, "unseen": unseen }) };
         shared.apply_event(changed(1, "local", "local/s-1", 2, true));
         shared.apply_event(changed(1, "box", "box/s-1", 1, false));
-        assert_eq!(
-            shared.reviews.by_session.get("s-1"),
-            Some(&ReviewSummary {
-                open: 2,
-                unseen: true
-            })
-        );
-        assert_eq!(
-            shared.reviews.by_session.get("box/s-1"),
-            Some(&ReviewSummary {
-                open: 1,
-                unseen: false
-            }),
-            "the same session id on two machines is two rows"
-        );
+        assert_eq!(shared.reviews.by_session.get("s-1"), Some(&ReviewSummary { open: 2, unseen: true }));
+        assert_eq!(shared.reviews.by_session.get("box/s-1"), Some(&ReviewSummary { open: 1, unseen: false }), "the same session id on two machines is two rows");
         shared.apply_event(changed(2, "local", "local/s-1", 0, false));
         assert!(!shared.reviews.by_session.contains_key("s-1"));
         assert_eq!(shared.review_changes.get("s-1"), Some(&2));
         shared.apply_event(changed(1, "box", "box/s-1", 9, true));
-        assert_eq!(
-            shared.reviews.by_session.get("box/s-1").map(|s| s.open),
-            Some(1),
-            "an event older than the snapshot is ignored"
-        );
+        assert_eq!(shared.reviews.by_session.get("box/s-1").map(|s| s.open), Some(1), "an event older than the snapshot is ignored");
     }
 
     #[test]
     fn a_reviews_snapshot_replaces_only_its_machines_rows() {
         let mut shared = Shared::new();
-        shared.reviews.replace(
-            "local",
-            1,
-            &[json!({ "session": "s-1", "open": 1, "unseen": true })],
-        );
-        shared.reviews.replace(
-            "box",
-            1,
-            &[json!({ "session": "box/s-1", "open": 3, "unseen": false })],
-        );
+        shared.reviews.replace("local", 1, &[json!({ "session": "s-1", "open": 1, "unseen": true })]);
+        shared.reviews.replace("box", 1, &[json!({ "session": "box/s-1", "open": 3, "unseen": false })]);
         shared.reviews.replace("box", 5, &[]);
-        assert_eq!(
-            shared.reviews.by_session.keys().collect::<Vec<_>>(),
-            ["s-1"]
-        );
+        assert_eq!(shared.reviews.by_session.keys().collect::<Vec<_>>(), ["s-1"]);
     }
 
     #[test]
     fn diff_changed_counts_per_session_under_the_apps_id() {
         let mut shared = Shared::new();
-        let changed = |seq, machine: &str, session: &str| Event {
-            seq,
-            machine: machine.into(),
-            kind: "diff.changed".into(),
-            data: json!({ "machine": machine, "session": session, "fingerprint": "f" }),
-        };
+        let changed = |seq, machine: &str, session: &str| Event { seq, machine: machine.into(), kind: "diff.changed".into(), data: json!({ "machine": machine, "session": session, "fingerprint": "f" }) };
         shared.apply_event(changed(1, "local", "local/s-1"));
         shared.apply_event(changed(2, "box", "box/s-1"));
         shared.apply_event(changed(3, "box", "box/s-1"));
-        assert_eq!(
-            (
-                shared.diff_changes.get("s-1"),
-                shared.diff_changes.get("box/s-1")
-            ),
-            (Some(&1), Some(&2)),
-            "the same session id on two machines counts apart"
-        );
+        assert_eq!((shared.diff_changes.get("s-1"), shared.diff_changes.get("box/s-1")), (Some(&1), Some(&2)), "the same session id on two machines counts apart");
     }
 
     #[test]
     fn the_drive_move_log_hands_each_reader_a_move_once_and_keeps_the_last_64() {
         let mut shared = Shared::new();
-        let moved = |seq, project: &str, from: &str, to: &str| Event {
-            seq,
-            machine: "box".into(),
-            kind: "drive.changed".into(),
-            data: json!({ "project": project, "paths": [from, to], "moves": [{ "from": from, "to": to }] }),
-        };
+        let moved = |seq, project: &str, from: &str, to: &str| Event { seq, machine: "box".into(), kind: "drive.changed".into(), data: json!({ "project": project, "paths": [from, to], "moves": [{ "from": from, "to": to }] }) };
         let since = |shared: &Shared, cursor: u64| shared.moves_since(cursor);
-        shared.apply_event(Event {
-            seq: 1,
-            machine: "box".into(),
-            kind: "drive.changed".into(),
-            data: json!({ "project": "box/drive/p", "paths": ["a.md"] }),
-        });
-        assert_eq!(
-            since(&shared, 0),
-            (0, vec![]),
-            "a change with no moves logs nothing"
-        );
+        shared.apply_event(Event { seq: 1, machine: "box".into(), kind: "drive.changed".into(), data: json!({ "project": "box/drive/p", "paths": ["a.md"] }) });
+        assert_eq!(since(&shared, 0), (0, vec![]), "a change with no moves logs nothing");
 
         shared.apply_event(moved(2, "box/drive/p", "a.md", "b.md"));
         shared.apply_event(moved(3, "box/drive/q", "x", "y"));
         let (cursor, first) = since(&shared, 0);
         assert_eq!((cursor, first.len()), (2, 2));
-        assert_eq!(
-            first[0],
-            (
-                "box/drive/p".to_owned(),
-                Move {
-                    from: "a.md".into(),
-                    to: "b.md".into()
-                }
-            )
-        );
-        assert_eq!(
-            since(&shared, cursor),
-            (2, vec![]),
-            "a reader that is up to date sees nothing"
-        );
+        assert_eq!(first[0], ("box/drive/p".to_owned(), Move { from: "a.md".into(), to: "b.md".into() }));
+        assert_eq!(since(&shared, cursor), (2, vec![]), "a reader that is up to date sees nothing");
         shared.apply_event(moved(4, "box/drive/p", "b.md", "c.md"));
-        assert_eq!(
-            since(&shared, cursor).1.len(),
-            1,
-            "a reader sees only what came after its cursor"
-        );
+        assert_eq!(since(&shared, cursor).1.len(), 1, "a reader sees only what came after its cursor");
 
         for n in 0..100 {
-            shared.apply_event(moved(
-                10 + n,
-                "box/drive/p",
-                &format!("f{n}"),
-                &format!("g{n}"),
-            ));
+            shared.apply_event(moved(10 + n, "box/drive/p", &format!("f{n}"), &format!("g{n}")));
         }
         assert_eq!(shared.drive_moves.len(), 64);
         let (cursor, all) = since(&shared, 0);
-        assert_eq!(
-            (cursor, all.len(), all[0].1.from.as_str()),
-            (103, 64, "f36"),
-            "the oldest entries drop and the count keeps going"
-        );
+        assert_eq!((cursor, all.len(), all[0].1.from.as_str()), (103, 64, "f36"), "the oldest entries drop and the count keeps going");
     }
 
     #[test]
     fn a_schedule_changed_event_counts_under_the_workspace_of_the_machine_it_came_from() {
         let mut shared = Shared::new();
-        let event = |seq, machine: &str| Event {
-            seq,
-            machine: machine.into(),
-            kind: "schedule.changed".into(),
-            data: json!({ "machine": "local", "workspace": "local/workspace/ops", "schedule": "nightly" }),
-        };
+        let event = |seq, machine: &str| Event { seq, machine: machine.into(), kind: "schedule.changed".into(), data: json!({ "machine": "local", "workspace": "local/workspace/ops", "schedule": "nightly" }) };
         shared.apply_event(event(1, "local"));
         shared.apply_event(event(2, "box"));
         shared.apply_event(event(3, "box"));
-        assert_eq!(
-            (
-                shared.schedule_changes["local/workspace/ops"],
-                shared.schedule_changes["box/workspace/ops"]
-            ),
-            (1, 2)
-        );
+        assert_eq!((shared.schedule_changes["local/workspace/ops"], shared.schedule_changes["box/workspace/ops"]), (1, 2));
     }
 
     #[test]
     fn terminal_tags_follow_each_machine_by_app_address() {
         let mut tags = TerminalTags::default();
-        tags.replace(
-            "local",
-            2,
-            &[json!({"kind": "terminal", "id": "t1", "tags": ["hack"]})],
-        );
-        tags.replace(
-            "box",
-            7,
-            &[
-                json!({"kind": "terminal", "id": "box/t1", "tags": ["gpu"]}),
-                json!({"kind": "session", "id": "box/s-1", "tags": ["x"]}),
-            ],
-        );
-        assert_eq!(
-            (tags.of("t1"), tags.of("box/t1"), tags.of("box/s-1")),
-            (&["hack".to_string()][..], &["gpu".to_string()][..], &[][..])
-        );
-        tags.apply(
-            "local",
-            2,
-            &json!({"kind": "terminal", "id": "t1", "tags": []}),
-        );
+        tags.replace("local", 2, &[json!({"kind": "terminal", "id": "t1", "tags": ["hack"]})]);
+        tags.replace("box", 7, &[json!({"kind": "terminal", "id": "box/t1", "tags": ["gpu"]}), json!({"kind": "session", "id": "box/s-1", "tags": ["x"]})]);
+        assert_eq!((tags.of("t1"), tags.of("box/t1"), tags.of("box/s-1")), (&["hack".to_string()][..], &["gpu".to_string()][..], &[][..]));
+        tags.apply("local", 2, &json!({"kind": "terminal", "id": "t1", "tags": []}));
         assert_eq!(tags.of("t1"), ["hack"], "seq 2 is in the snapshot");
-        tags.apply(
-            "local",
-            3,
-            &json!({"kind": "terminal", "id": "t1", "tags": []}),
-        );
-        assert!(
-            tags.of("t1").is_empty(),
-            "an ended or untagged terminal has no tags"
-        );
+        tags.apply("local", 3, &json!({"kind": "terminal", "id": "t1", "tags": []}));
+        assert!(tags.of("t1").is_empty(), "an ended or untagged terminal has no tags");
         tags.forget("box");
         assert!(tags.of("box/t1").is_empty());
     }
@@ -2667,49 +1956,13 @@ mod tests {
     fn drive_tags_follow_each_machine_and_ignore_other_kinds() {
         let row = |id: &str, project: &str, path: &str, tags: &[&str]| json!({"kind": "drive", "id": id, "project": project, "path": path, "tags": tags});
         let mut tags = DriveTags::default();
-        tags.replace(
-            "local",
-            2,
-            &[
-                row(
-                    "local/drive/shared/a.md",
-                    "local/drive/shared",
-                    "a.md",
-                    &["x"],
-                ),
-                json!({"kind": "terminal", "id": "t1", "tags": ["x"]}),
-            ],
-        );
-        tags.replace(
-            "box",
-            5,
-            &[row("box/drive/shared", "box/drive/shared", "", &["y"])],
-        );
+        tags.replace("local", 2, &[row("local/drive/shared/a.md", "local/drive/shared", "a.md", &["x"]), json!({"kind": "terminal", "id": "t1", "tags": ["x"]})]);
+        tags.replace("box", 5, &[row("box/drive/shared", "box/drive/shared", "", &["y"])]);
         assert_eq!(tags.items.len(), 2, "a terminal row is not a Drive item");
-        assert_eq!(
-            tags.items["box/drive/shared"],
-            DriveTagged {
-                machine: "box".into(),
-                project: "box/drive/shared".into(),
-                path: String::new(),
-                tags: vec!["y".into()]
-            }
-        );
-        tags.apply(
-            "local",
-            2,
-            &row("local/drive/shared/a.md", "local/drive/shared", "a.md", &[]),
-        );
-        assert_eq!(
-            tags.of("local/drive/shared/a.md"),
-            ["x"],
-            "seq 2 is in the snapshot"
-        );
-        tags.apply(
-            "local",
-            3,
-            &row("local/drive/shared/a.md", "local/drive/shared", "a.md", &[]),
-        );
+        assert_eq!(tags.items["box/drive/shared"], DriveTagged { machine: "box".into(), project: "box/drive/shared".into(), path: String::new(), tags: vec!["y".into()] });
+        tags.apply("local", 2, &row("local/drive/shared/a.md", "local/drive/shared", "a.md", &[]));
+        assert_eq!(tags.of("local/drive/shared/a.md"), ["x"], "seq 2 is in the snapshot");
+        tags.apply("local", 3, &row("local/drive/shared/a.md", "local/drive/shared", "a.md", &[]));
         assert!(tags.of("local/drive/shared/a.md").is_empty());
         tags.forget("box");
         assert!(tags.items.is_empty());
@@ -2719,58 +1972,25 @@ mod tests {
     fn pins_follow_the_daemon_by_machine_and_address() {
         let mut pins = Pins::default();
         let pin = |machine: &str, kind: &str, target: &str| json!({"machine": machine, "kind": kind, "target": target, "pinned_at": "x"});
-        pins.replace(
-            3,
-            &[
-                pin("local", "terminal", "t1"),
-                pin("box", "session", "s-9"),
-                pin("box", "terminal", "t7"),
-                pin("local", "folder", "x"),
-            ],
-        );
+        pins.replace(3, &[pin("local", "terminal", "t1"), pin("box", "session", "s-9"), pin("box", "terminal", "t7"), pin("local", "folder", "x")]);
         let (terminal, session) = (PinKind::Terminal, PinKind::Session);
-        assert!(
-            pins.is_pinned(terminal, "t1")
-                && pins.is_pinned(terminal, "box/t7")
-                && pins.is_pinned(session, "box/s-9")
-        );
-        assert!(
-            !pins.is_pinned(terminal, "box/t1") && !pins.is_pinned(terminal, "t7"),
-            "the same address on another machine is another terminal"
-        );
-        assert!(
-            !pins.is_pinned(session, "t1") && !pins.is_pinned(terminal, "box/s-9"),
-            "a terminal and a session are different pins"
-        );
+        assert!(pins.is_pinned(terminal, "t1") && pins.is_pinned(terminal, "box/t7") && pins.is_pinned(session, "box/s-9"));
+        assert!(!pins.is_pinned(terminal, "box/t1") && !pins.is_pinned(terminal, "t7"), "the same address on another machine is another terminal");
+        assert!(!pins.is_pinned(session, "t1") && !pins.is_pinned(terminal, "box/s-9"), "a terminal and a session are different pins");
         let order: Vec<&str> = pins.ordered().iter().map(|p| p.target.as_str()).collect();
-        assert_eq!(
-            order,
-            ["t1", "s-9", "t7"],
-            "the list keeps its order and drops a kind it does not know"
-        );
+        assert_eq!(order, ["t1", "s-9", "t7"], "the list keeps its order and drops a kind it does not know");
         pins.apply(3, &json!({"pins": []}));
         assert!(pins.is_pinned(terminal, "t1"), "seq 3 is in the snapshot");
         pins.apply(4, &json!({"pins": [pin("box", "terminal", "t7")]}));
-        assert!(
-            !pins.is_pinned(terminal, "t1") && pins.is_pinned(terminal, "box/t7"),
-            "an event carries the whole list"
-        );
-        assert_eq!(
-            (pin_key("t1"), pin_key("box/t7")),
-            (("local", "t1"), ("box", "t7"))
-        );
+        assert!(!pins.is_pinned(terminal, "t1") && pins.is_pinned(terminal, "box/t7"), "an event carries the whole list");
+        assert_eq!((pin_key("t1"), pin_key("box/t7")), (("local", "t1"), ("box", "t7")));
     }
 
     #[test]
     fn a_missed_snapshot_replaces_everything_and_refreshes_comments() {
         let mut tasks = Tasks::default();
         tasks.replace(LOCAL_MACHINE, 1, vec![json!({"id": "t-1"})]);
-        tasks.apply(
-            LOCAL_MACHINE,
-            2,
-            "task.comment.created",
-            json!({"item_id": "t-1"}),
-        );
+        tasks.apply(LOCAL_MACHINE, 2, "task.comment.created", json!({"item_id": "t-1"}));
         tasks.replace(LOCAL_MACHINE, 9, vec![json!({"id": "t-3"})]);
         assert_eq!(tasks.items.keys().collect::<Vec<_>>(), ["t-3"]);
         assert_eq!(tasks.comment_revs["t-1"], 2);
@@ -2781,51 +2001,23 @@ mod tests {
     #[test]
     fn sessions_follow_events_and_leave_when_no_longer_active() {
         let mut sessions = Sessions::default();
-        sessions.replace(
-            LOCAL_MACHINE,
-            3,
-            vec![json!({"id": "s-1", "state": "active"})],
-        );
+        sessions.replace(LOCAL_MACHINE, 3, vec![json!({"id": "s-1", "state": "active"})]);
         sessions.apply(LOCAL_MACHINE, 3, json!({"id": "s-0", "state": "active"}));
-        assert!(
-            !sessions.items.contains_key("s-0"),
-            "seq 3 is in the snapshot"
-        );
-        sessions.apply(
-            LOCAL_MACHINE,
-            4,
-            json!({"id": "s-2", "state": "active", "name": "b"}),
-        );
+        assert!(!sessions.items.contains_key("s-0"), "seq 3 is in the snapshot");
+        sessions.apply(LOCAL_MACHINE, 4, json!({"id": "s-2", "state": "active", "name": "b"}));
         sessions.apply(LOCAL_MACHINE, 5, json!({"id": "s-1", "state": "recycled"}));
         assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-2"]);
         assert_eq!(sessions.items["s-2"]["name"], "b");
-        sessions.apply(
-            LOCAL_MACHINE,
-            6,
-            json!({"id": "s-2", "state": "stopped", "name": "b"}),
-        );
-        assert_eq!(
-            sessions.items["s-2"]["state"], "stopped",
-            "a stopped session stays in the tree"
-        );
+        sessions.apply(LOCAL_MACHINE, 6, json!({"id": "s-2", "state": "stopped", "name": "b"}));
+        assert_eq!(sessions.items["s-2"]["state"], "stopped", "a stopped session stays in the tree");
         sessions.apply(LOCAL_MACHINE, 7, json!({"id": "s-2"}));
-        assert!(
-            sessions.items.is_empty(),
-            "session.deleted carries only the id"
-        );
+        assert!(sessions.items.is_empty(), "session.deleted carries only the id");
         sessions.apply(LOCAL_MACHINE, 8, json!({"id": "s-3", "state": "creating"}));
         sessions.apply(LOCAL_MACHINE, 9, json!({"id": "s-4", "state": "failed"}));
-        assert!(
-            sessions.failed_creates.is_empty(),
-            "a session first seen failed is not a create that failed"
-        );
+        assert!(sessions.failed_creates.is_empty(), "a session first seen failed is not a create that failed");
         sessions.apply(LOCAL_MACHINE, 10, json!({"id": "s-3", "state": "failed"}));
         assert_eq!(std::mem::take(&mut sessions.failed_creates), ["s-3"]);
-        assert_eq!(
-            sessions.items.keys().collect::<Vec<_>>(),
-            ["s-3", "s-4"],
-            "creating and failed sessions hold their names too"
-        );
+        assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-3", "s-4"], "creating and failed sessions hold their names too");
     }
 
     #[test]
@@ -2834,158 +2026,59 @@ mod tests {
         let detail = |status: &str, step: &str| json!({"run": {"id": "r-1", "status": status, "created_at": "2026-12-05T00:00:00Z"}, "steps": [{"idx": 0, "title": step, "status": "running"}]});
         runs.replace(LOCAL_MACHINE, 5, vec![detail("running", "Clone")]);
         assert_eq!(runs.current_step("r-1").as_deref(), Some("Clone"));
-        runs.apply(
-            LOCAL_MACHINE,
-            5,
-            "run.updated",
-            detail("running", "Add worktree"),
-        );
-        assert_eq!(
-            runs.current_step("r-1").as_deref(),
-            Some("Clone"),
-            "seq 5 is in the snapshot"
-        );
-        runs.apply(
-            LOCAL_MACHINE,
-            6,
-            "run.updated",
-            detail("running", "Add worktree"),
-        );
+        runs.apply(LOCAL_MACHINE, 5, "run.updated", detail("running", "Add worktree"));
+        assert_eq!(runs.current_step("r-1").as_deref(), Some("Clone"), "seq 5 is in the snapshot");
+        runs.apply(LOCAL_MACHINE, 6, "run.updated", detail("running", "Add worktree"));
         assert_eq!(runs.current_step("r-1").as_deref(), Some("Add worktree"));
 
         let line = |id: i64| json!({"id": id, "text": format!("l{id}")});
-        runs.apply(
-            LOCAL_MACHINE,
-            7,
-            "run.log",
-            json!({"run_id": "r-1", "lines": [line(3), line(4)]}),
-        );
+        runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(3), line(4)]}));
         runs.merge_lines("r-1", vec![line(1), line(2), line(3)]);
-        runs.apply(
-            LOCAL_MACHINE,
-            7,
-            "run.log",
-            json!({"run_id": "r-1", "lines": [line(4), line(5)]}),
-        );
-        let ids: Vec<i64> = runs
-            .lines_of("r-1")
-            .iter()
-            .map(|l| l["id"].as_i64().unwrap())
-            .collect();
-        assert_eq!(
-            ids,
-            [1, 2, 3, 4, 5],
-            "a catch-up and the events overlap without doubling or reordering"
-        );
+        runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(4), line(5)]}));
+        let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
         assert_eq!(runs.last_line("r-1"), Some(5));
     }
 
     #[test]
     fn a_daemon_json_error_in_the_snapshot_is_news_once() {
         let mut s = Shared::new();
-        let snapshot = |error: Value| {
-            serde_json::from_value::<Snapshot>(
-                json!({"machine": "local", "config": {"file": "daemon.json", "error": error}}),
-            )
-            .unwrap()
-        };
+        let snapshot = |error: Value| serde_json::from_value::<Snapshot>(json!({"machine": "local", "config": {"file": "daemon.json", "error": error}})).unwrap();
         s.apply_snapshot(1, snapshot(json!("bad")));
-        assert_eq!(
-            s.config_error_news.take().as_deref(),
-            Some("bad"),
-            "an error at start toasts"
-        );
+        assert_eq!(s.config_error_news.take().as_deref(), Some("bad"), "an error at start toasts");
         s.apply_snapshot(2, snapshot(json!("bad")));
-        assert_eq!(
-            s.config_error_news, None,
-            "a reconnect that repeats it does not"
-        );
+        assert_eq!(s.config_error_news, None, "a reconnect that repeats it does not");
         s.apply_snapshot(3, snapshot(Value::Null));
-        assert_eq!(
-            (s.config_error.as_deref(), s.config_error_news.as_deref()),
-            (None, None)
-        );
+        assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None));
     }
 
     #[test]
     fn only_a_daemon_json_event_is_a_config_error_and_inbox_events_are_counted() {
         let mut s = Shared::new();
-        let event = |seq: u64, kind: &str, data: Value| Event {
-            seq,
-            machine: LOCAL_MACHINE.into(),
-            kind: kind.into(),
-            data,
-        };
-        s.apply_event(event(
-            1,
-            "config.invalid",
-            json!({"file": "workflows/work.yaml", "error": "bad wire"}),
-        ));
-        assert_eq!(
-            (s.config_error.as_deref(), s.config_error_news.as_deref()),
-            (None, None),
-            "a workflow's error is for the inbox panel, not a toast"
-        );
-        s.apply_event(event(
-            2,
-            "config.invalid",
-            json!({"file": "daemon.json", "error": "bad"}),
-        ));
+        let event = |seq: u64, kind: &str, data: Value| Event { seq, machine: LOCAL_MACHINE.into(), kind: kind.into(), data };
+        s.apply_event(event(1, "config.invalid", json!({"file": "workflows/work.yaml", "error": "bad wire"})));
+        assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None), "a workflow's error is for the inbox panel, not a toast");
+        s.apply_event(event(2, "config.invalid", json!({"file": "daemon.json", "error": "bad"})));
         assert_eq!(s.config_error_news.take().as_deref(), Some("bad"));
-        s.apply_event(event(
-            3,
-            "config.changed",
-            json!({"file": "workflows/work.yaml", "error": null}),
-        ));
-        assert_eq!(
-            s.config_error.as_deref(),
-            Some("bad"),
-            "a good workflow does not clear the daemon.json error"
-        );
+        s.apply_event(event(3, "config.changed", json!({"file": "workflows/work.yaml", "error": null})));
+        assert_eq!(s.config_error.as_deref(), Some("bad"), "a good workflow does not clear the daemon.json error");
         assert_eq!(s.inbox_changes, 0);
         s.apply_event(event(4, "inbox.changed", json!({"inbox": "local/in-mine"})));
         s.apply_event(event(5, "workflow.changed", json!({"workflow": "work"})));
         assert_eq!(s.inbox_changes, 2);
-        s.apply_event(event(
-            6,
-            "tag.changed",
-            json!({"kind": "terminal", "id": "t7", "tags": ["x"]}),
-        ));
+        s.apply_event(event(6, "tag.changed", json!({"kind": "terminal", "id": "t7", "tags": ["x"]})));
         assert_eq!(s.inbox_changes, 2, "a terminal's tags are not the panel's");
-        s.apply_event(event(
-            7,
-            "tag.changed",
-            json!({"kind": "inbox", "id": "local/in-mine", "tags": ["work"]}),
-        ));
-        s.apply_event(event(
-            8,
-            "tag.changed",
-            json!({"kind": "folder", "id": "local/fo-prs", "tags": []}),
-        ));
-        assert_eq!(
-            s.inbox_changes, 4,
-            "an inbox's or a folder's tags change what the panel shows"
-        );
-        s.apply_event(event(
-            9,
-            "tag.changed",
-            json!({"kind": "workflow", "id": "local/wf-a", "tags": ["x"]}),
-        ));
-        assert_eq!(
-            s.inbox_changes, 5,
-            "a workflow's tags change what the Workflows panel shows"
-        );
+        s.apply_event(event(7, "tag.changed", json!({"kind": "inbox", "id": "local/in-mine", "tags": ["work"]})));
+        s.apply_event(event(8, "tag.changed", json!({"kind": "folder", "id": "local/fo-prs", "tags": []})));
+        assert_eq!(s.inbox_changes, 4, "an inbox's or a folder's tags change what the panel shows");
+        s.apply_event(event(9, "tag.changed", json!({"kind": "workflow", "id": "local/wf-a", "tags": ["x"]})));
+        assert_eq!(s.inbox_changes, 5, "a workflow's tags change what the Workflows panel shows");
     }
 
     #[test]
     fn memory_events_of_every_machine_are_counted() {
         let mut s = Shared::new();
-        let event = |seq: u64, machine: &str, kind: &str| Event {
-            seq,
-            machine: machine.into(),
-            kind: kind.into(),
-            data: json!({"id": format!("{machine}/mem-1a2b3c4d")}),
-        };
+        let event = |seq: u64, machine: &str, kind: &str| Event { seq, machine: machine.into(), kind: kind.into(), data: json!({"id": format!("{machine}/mem-1a2b3c4d")}) };
         s.apply_event(event(1, LOCAL_MACHINE, "memory.created"));
         s.apply_event(event(1, "box", "memory.updated"));
         s.apply_event(event(2, "box", "memory.deleted"));
@@ -3003,91 +2096,44 @@ mod tests {
     }
 
     #[test]
-    fn runs_of_an_offline_machine_are_marked_stale_and_a_connected_machines_stale_rows_are_skipped()
-    {
+    fn runs_of_an_offline_machine_are_marked_stale_and_a_connected_machines_stale_rows_are_skipped() {
         let mut s = Shared::new();
         let reply = |name: &str| json!({"runs": [{"id": "box/r-1", "machine": "box", "status": "failed"}], "machines": [{"name": name, "state": "offline", "stale": true}]});
-        s.machines
-            .replace(1, vec![json!({"name": "box", "link": "offline"})]);
+        s.machines.replace(1, vec![json!({"name": "box", "link": "offline"})]);
         s.apply_listed_runs(&reply("box"));
         assert_eq!(s.runs.run("box/r-1").unwrap()["stale"], json!(true));
 
         let mut s = Shared::new();
-        s.machines
-            .replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
         s.apply_listed_runs(&reply("box"));
-        assert!(
-            s.runs.items.is_empty(),
-            "the link came back while the list was on its way"
-        );
+        assert!(s.runs.items.is_empty(), "the link came back while the list was on its way");
     }
 
     #[test]
     fn a_missed_snapshot_keeps_the_runs_that_ended_and_drops_the_stale_ones() {
         let mut runs = Runs::default();
-        let detail =
-            |id: &str, status: &str| json!({"run": {"id": id, "status": status}, "steps": []});
-        runs.replace(
-            LOCAL_MACHINE,
-            1,
-            vec![detail("r-a", "running"), detail("r-b", "running")],
-        );
+        let detail = |id: &str, status: &str| json!({"run": {"id": id, "status": status}, "steps": []});
+        runs.replace(LOCAL_MACHINE, 1, vec![detail("r-a", "running"), detail("r-b", "running")]);
         runs.apply(LOCAL_MACHINE, 2, "run.updated", detail("r-a", "failed"));
         runs.replace(LOCAL_MACHINE, 9, vec![detail("r-c", "running")]);
-        assert_eq!(
-            runs.items.keys().collect::<Vec<_>>(),
-            ["r-a", "r-c"],
-            "r-b may have ended unseen, so it goes"
-        );
+        assert_eq!(runs.items.keys().collect::<Vec<_>>(), ["r-a", "r-c"], "r-b may have ended unseen, so it goes");
     }
 
     #[test]
     fn machines_follow_the_snapshot_and_the_events() {
         let mut machines = Machines::default();
-        machines.replace(
-            4,
-            vec![
-                json!({"name": "box", "link": "connecting"}),
-                json!({"name": "vps", "link": "offline"}),
-            ],
-        );
+        machines.replace(4, vec![json!({"name": "box", "link": "connecting"}), json!({"name": "vps", "link": "offline"})]);
         assert!(machines.loaded);
-        machines.apply(
-            4,
-            "machine.updated",
-            json!({"name": "box", "link": "connected"}),
-        );
-        assert_eq!(
-            machines.items["box"]["link"], "connecting",
-            "seq 4 is in the snapshot"
-        );
-        machines.apply(
-            5,
-            "machine.updated",
-            json!({"name": "box", "link": "connected"}),
-        );
-        machines.apply(
-            6,
-            "machine.updated",
-            json!({"name": "pi", "link": "needs_login"}),
-        );
+        machines.apply(4, "machine.updated", json!({"name": "box", "link": "connected"}));
+        assert_eq!(machines.items["box"]["link"], "connecting", "seq 4 is in the snapshot");
+        machines.apply(5, "machine.updated", json!({"name": "box", "link": "connected"}));
+        machines.apply(6, "machine.updated", json!({"name": "pi", "link": "needs_login"}));
         assert_eq!(machines.items["box"]["link"], "connected");
-        assert_eq!(
-            machines
-                .list()
-                .iter()
-                .map(|m| m["name"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["box", "pi", "vps"]
-        );
+        assert_eq!(machines.list().iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), ["box", "pi", "vps"]);
         machines.apply(7, "machine.removed", json!({"name": "vps"}));
         assert!(!machines.items.contains_key("vps"));
         machines.replace(12, vec![json!({"name": "vps", "link": "connected"})]);
-        assert_eq!(
-            machines.items.keys().collect::<Vec<_>>(),
-            ["vps"],
-            "a missed snapshot replaces the list"
-        );
+        assert_eq!(machines.items.keys().collect::<Vec<_>>(), ["vps"], "a missed snapshot replaces the list");
         assert_eq!(machines.seq, 12);
     }
 
@@ -3107,21 +2153,11 @@ mod tests {
     }
 
     fn snapshot(machine: &str, sessions: Vec<Value>, runs: Vec<Value>) -> Snapshot {
-        Snapshot {
-            machine: machine.into(),
-            sessions: Some(sessions),
-            runs: Some(runs),
-            ..Snapshot::default()
-        }
+        Snapshot { machine: machine.into(), sessions: Some(sessions), runs: Some(runs), ..Snapshot::default() }
     }
 
     fn event(machine: &str, seq: u64, kind: &str, data: Value) -> Event {
-        Event {
-            seq,
-            machine: machine.into(),
-            kind: kind.into(),
-            data,
-        }
+        Event { seq, machine: machine.into(), kind: kind.into(), data }
     }
 
     fn ids(shared: &Shared) -> Vec<&str> {
@@ -3131,88 +2167,31 @@ mod tests {
     #[test]
     fn the_same_name_on_two_machines_stays_two_rows() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            1,
-            snapshot(
-                "local",
-                vec![session("s-1a2b", "local", "fix menu")],
-                vec![],
-            ),
-        );
-        s.apply_snapshot(
-            1,
-            snapshot(
-                "box",
-                vec![session("box/s-1a2b", "box", "fix menu")],
-                vec![],
-            ),
-        );
+        s.apply_snapshot(1, snapshot("local", vec![session("s-1a2b", "local", "fix menu")], vec![]));
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1a2b", "box", "fix menu")], vec![]));
         assert_eq!(ids(&s), ["box/s-1a2b", "s-1a2b"]);
     }
 
     #[test]
     fn a_snapshot_of_box_replaces_only_the_rows_of_box() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            5,
-            snapshot(
-                "local",
-                vec![session("s-1", "local", "a")],
-                vec![run("r-1", "local", "running")],
-            ),
-        );
-        s.apply_snapshot(
-            3,
-            snapshot(
-                "box",
-                vec![
-                    session("box/s-1", "box", "a"),
-                    session("box/s-2", "box", "b"),
-                ],
-                vec![run("box/r-1", "box", "running")],
-            ),
-        );
-        s.apply_snapshot(
-            9,
-            snapshot("box", vec![session("box/s-3", "box", "c")], vec![]),
-        );
+        s.apply_snapshot(5, snapshot("local", vec![session("s-1", "local", "a")], vec![run("r-1", "local", "running")]));
+        s.apply_snapshot(3, snapshot("box", vec![session("box/s-1", "box", "a"), session("box/s-2", "box", "b")], vec![run("box/r-1", "box", "running")]));
+        s.apply_snapshot(9, snapshot("box", vec![session("box/s-3", "box", "c")], vec![]));
         assert_eq!(ids(&s), ["box/s-3", "s-1"]);
-        assert_eq!(
-            s.runs.items.keys().collect::<Vec<_>>(),
-            ["r-1"],
-            "box's running run is dropped, local's stays"
-        );
-        assert_eq!(
-            s.sessions.seqs["local"], 5,
-            "each machine counts its own seq"
-        );
+        assert_eq!(s.runs.items.keys().collect::<Vec<_>>(), ["r-1"], "box's running run is dropped, local's stays");
+        assert_eq!(s.sessions.seqs["local"], 5, "each machine counts its own seq");
         assert_eq!(s.sessions.seqs["box"], 9);
     }
 
     #[test]
     fn a_missed_for_box_leaves_local_alone() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            5,
-            Snapshot {
-                tasks: Some(vec![task("t-1", "local")]),
-                ..snapshot("local", vec![session("s-1", "local", "a")], vec![])
-            },
-        );
-        s.apply_snapshot(
-            2,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![session("box/s-1", "box", "a")], vec![])
-            },
-        );
+        s.apply_snapshot(5, Snapshot { tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![session("s-1", "local", "a")], vec![]) });
+        s.apply_snapshot(2, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![session("box/s-1", "box", "a")], vec![]) });
         s.apply_snapshot(40, snapshot("box", vec![], vec![]));
         assert_eq!(ids(&s), ["s-1"]);
-        assert_eq!(
-            s.tasks.items.keys().collect::<Vec<_>>(),
-            ["t-1"],
-            "box's snapshot without tasks empties box only"
-        );
+        assert_eq!(s.tasks.items.keys().collect::<Vec<_>>(), ["t-1"], "box's snapshot without tasks empties box only");
         assert_eq!(s.tasks.seqs["local"], 5, "each machine counts its own seq");
         assert_eq!(s.tasks.seqs["box"], 40);
     }
@@ -3222,37 +2201,13 @@ mod tests {
         let mut s = Shared::new();
         s.apply_snapshot(10, snapshot("local", vec![], vec![]));
         s.apply_snapshot(2, snapshot("box", vec![], vec![]));
-        s.apply_event(event(
-            "box",
-            3,
-            "session.created",
-            session("box/s-1", "box", "a"),
-        ));
-        s.apply_event(event(
-            "box",
-            2,
-            "session.created",
-            session("box/s-9", "box", "old"),
-        ));
-        s.apply_event(event(
-            "local",
-            11,
-            "session.created",
-            session("s-1", "local", "a"),
-        ));
-        assert_eq!(
-            ids(&s),
-            ["box/s-1", "s-1"],
-            "box's seq 3 is below local's 10 and still applies; its seq 2 is in the snapshot"
-        );
+        s.apply_event(event("box", 3, "session.created", session("box/s-1", "box", "a")));
+        s.apply_event(event("box", 2, "session.created", session("box/s-9", "box", "old")));
+        s.apply_event(event("local", 11, "session.created", session("s-1", "local", "a")));
+        assert_eq!(ids(&s), ["box/s-1", "s-1"], "box's seq 3 is below local's 10 and still applies; its seq 2 is in the snapshot");
         s.apply_event(event("box", 4, "session.deleted", json!({"id": "box/s-1"})));
         assert_eq!(ids(&s), ["s-1"]);
-        s.apply_event(event(
-            "box",
-            5,
-            "run.created",
-            run("box/r-1", "box", "running"),
-        ));
+        s.apply_event(event("box", 5, "run.created", run("box/r-1", "box", "running")));
         assert!(s.runs.items.contains_key("box/r-1"));
     }
 
@@ -3267,20 +2222,8 @@ mod tests {
     #[test]
     fn the_same_task_id_on_two_machines_stays_two_rows() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("t-1a2b", "local")]),
-                ..snapshot("local", vec![], vec![])
-            },
-        );
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1a2b", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("t-1a2b", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1a2b", "box")]), ..snapshot("box", vec![], vec![]) });
         assert_eq!(task_ids(&s), ["box/t-1a2b", "t-1a2b"]);
     }
 
@@ -3288,27 +2231,12 @@ mod tests {
     fn task_events_apply_to_their_machine_by_that_machines_seq() {
         let mut s = Shared::new();
         s.apply_snapshot(10, snapshot("local", vec![], vec![]));
-        s.apply_snapshot(
-            2,
-            Snapshot {
-                tasks: Some(vec![]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
+        s.apply_snapshot(2, Snapshot { tasks: Some(vec![]), ..snapshot("box", vec![], vec![]) });
         s.apply_event(event("box", 3, "task.created", task("box/t-9", "box")));
         s.apply_event(event("box", 2, "task.created", task("box/t-old", "box")));
         s.apply_event(event("local", 11, "task.created", task("t-1", "local")));
-        assert_eq!(
-            task_ids(&s),
-            ["box/t-9", "t-1"],
-            "box's seq 3 is below local's 10 and still applies; its seq 2 is in the snapshot"
-        );
-        s.apply_event(event(
-            "box",
-            4,
-            "task.comment.created",
-            json!({"id": "tc-1", "item_id": "box/t-9"}),
-        ));
+        assert_eq!(task_ids(&s), ["box/t-9", "t-1"], "box's seq 3 is below local's 10 and still applies; its seq 2 is in the snapshot");
+        s.apply_event(event("box", 4, "task.comment.created", json!({"id": "tc-1", "item_id": "box/t-9"})));
         assert_eq!(s.tasks.comment_revs["box/t-9"], 1);
         s.apply_event(event("box", 5, "task.deleted", json!({"id": "box/t-9"})));
         assert_eq!(task_ids(&s), ["t-1"]);
@@ -3319,127 +2247,45 @@ mod tests {
     fn machine_events_of_another_machine_are_skipped() {
         let mut s = Shared::new();
         s.apply_snapshot(1, snapshot("local", vec![], vec![]));
-        s.apply_event(event(
-            "box",
-            3,
-            "machine.updated",
-            json!({"name": "far", "link": "connected"}),
-        ));
+        s.apply_event(event("box", 3, "machine.updated", json!({"name": "far", "link": "connected"})));
         assert!(s.machines.items.is_empty());
     }
 
     #[test]
     fn a_missed_for_box_refreshes_only_boxs_comments() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("t-1", "local")]),
-                ..snapshot("local", vec![], vec![])
-            },
-        );
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
-        s.apply_event(event(
-            "local",
-            2,
-            "task.comment.created",
-            json!({"item_id": "t-1"}),
-        ));
-        s.apply_event(event(
-            "box",
-            2,
-            "task.comment.created",
-            json!({"item_id": "box/t-1"}),
-        ));
-        s.apply_snapshot(
-            9,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
-        assert_eq!(
-            (s.tasks.comment_revs["t-1"], s.tasks.comment_revs["box/t-1"]),
-            (1, 2)
-        );
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        s.apply_event(event("local", 2, "task.comment.created", json!({"item_id": "t-1"})));
+        s.apply_event(event("box", 2, "task.comment.created", json!({"item_id": "box/t-1"})));
+        s.apply_snapshot(9, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert_eq!((s.tasks.comment_revs["t-1"], s.tasks.comment_revs["box/t-1"]), (1, 2));
     }
 
     #[test]
     fn a_machine_that_goes_offline_keeps_its_tasks_from_the_hubs_copy_until_its_snapshot() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                machines: Some(vec![json!({"name": "box", "link": "connected"})]),
-                tasks: Some(vec![task("t-1", "local")]),
-                ..snapshot("local", vec![], vec![])
-            },
-        );
-        s.apply_snapshot(
-            4,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
-        assert!(s.apply_event(event(
-            "local",
-            2,
-            "machine.updated",
-            json!({"name": "box", "link": "offline"})
-        )));
+        s.apply_snapshot(1, Snapshot { machines: Some(vec![json!({"name": "box", "link": "connected"})]), tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(4, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert!(s.apply_event(event("local", 2, "machine.updated", json!({"name": "box", "link": "offline"}))));
         let reply = json!({
             "tasks": [task("t-1", "local"), {"id": "box/t-2", "machine": "box", "title": "cached", "status": "open", "stale": true}],
             "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "as_of": "2026-12-05T10:00:00Z", "stale": true}],
         });
         s.apply_listed_tasks(&reply);
-        assert_eq!(
-            task_ids(&s),
-            ["box/t-2", "t-1"],
-            "the hub's copy replaces box's rows"
-        );
+        assert_eq!(task_ids(&s), ["box/t-2", "t-1"], "the hub's copy replaces box's rows");
         let row = &s.tasks.items["box/t-2"];
-        assert_eq!(
-            (row["stale"].clone(), row["as_of"].clone()),
-            (json!(true), json!("2026-12-05T10:00:00Z"))
-        );
-        assert_eq!(
-            s.tasks.items["t-1"].get("stale"),
-            None,
-            "this machine's rows are not marked"
-        );
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("box/t-2", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
-        assert_eq!(
-            s.tasks.items["box/t-2"].get("stale"),
-            None,
-            "the snapshot replaces the copy"
-        );
+        assert_eq!((row["stale"].clone(), row["as_of"].clone()), (json!(true), json!("2026-12-05T10:00:00Z")));
+        assert_eq!(s.tasks.items["t-1"].get("stale"), None, "this machine's rows are not marked");
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-2", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert_eq!(s.tasks.items["box/t-2"].get("stale"), None, "the snapshot replaces the copy");
     }
 
     #[test]
     fn a_task_list_that_arrives_after_the_link_came_back_does_not_bring_stale_rows_back() {
         let mut s = Shared::new();
-        s.machines
-            .replace(1, vec![json!({"name": "box", "link": "connected"})]);
-        s.apply_snapshot(
-            4,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(4, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
         s.apply_listed_tasks(&json!({"tasks": [{"id": "box/t-2", "machine": "box", "stale": true}], "machines": [{"name": "box", "state": "offline", "stale": true}]}));
         assert_eq!(task_ids(&s), ["box/t-1"]);
     }
@@ -3447,38 +2293,14 @@ mod tests {
     #[test]
     fn removing_a_machine_drops_its_tasks_and_a_restarted_stream_drops_every_remote_task() {
         let mut s = Shared::new();
-        s.machines
-            .replace(1, vec![json!({"name": "box", "link": "connected"})]);
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("t-1", "local")]),
-                ..snapshot("local", vec![], vec![])
-            },
-        );
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
-        s.apply_event(event(
-            "box",
-            2,
-            "task.comment.created",
-            json!({"item_id": "box/t-1"}),
-        ));
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        s.apply_event(event("box", 2, "task.comment.created", json!({"item_id": "box/t-1"})));
         s.tasks.forget_remote();
         assert_eq!(task_ids(&s), ["t-1"]);
         assert!(s.tasks.comment_revs.is_empty() && !s.tasks.seqs.contains_key("box"));
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                tasks: Some(vec![task("box/t-1", "box")]),
-                ..snapshot("box", vec![], vec![])
-            },
-        );
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
         s.apply_event(event("local", 2, "machine.removed", json!({"name": "box"})));
         assert_eq!(task_ids(&s), ["t-1"]);
     }
@@ -3486,61 +2308,26 @@ mod tests {
     #[test]
     fn a_machine_that_goes_offline_is_listed_from_the_hubs_copy_until_its_snapshot() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            1,
-            Snapshot {
-                machines: Some(vec![json!({"name": "box", "link": "connected"})]),
-                ..snapshot("local", vec![session("s-1", "local", "a")], vec![])
-            },
-        );
-        s.apply_snapshot(
-            4,
-            snapshot("box", vec![session("box/s-1", "box", "a")], vec![]),
-        );
-        assert!(
-            s.apply_event(event(
-                "local",
-                2,
-                "machine.updated",
-                json!({"name": "box", "link": "offline"})
-            )),
-            "the link left connected"
-        );
+        s.apply_snapshot(1, Snapshot { machines: Some(vec![json!({"name": "box", "link": "connected"})]), ..snapshot("local", vec![session("s-1", "local", "a")], vec![]) });
+        s.apply_snapshot(4, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        assert!(s.apply_event(event("local", 2, "machine.updated", json!({"name": "box", "link": "offline"}))), "the link left connected");
         let reply = json!({
             "sessions": [session("s-1", "local", "a"), {"id": "box/s-1", "machine": "box", "name": "a", "state": "active", "stale": true}],
             "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "as_of": "2026-12-05T10:00:00Z", "stale": true}],
         });
         s.apply_listed(&reply);
         let row = &s.sessions.items["box/s-1"];
-        assert_eq!(
-            (row["stale"].clone(), row["as_of"].clone()),
-            (json!(true), json!("2026-12-05T10:00:00Z"))
-        );
-        assert_eq!(
-            s.sessions.items["s-1"].get("stale"),
-            None,
-            "this machine's rows are not marked"
-        );
-        s.apply_snapshot(
-            1,
-            snapshot("box", vec![session("box/s-1", "box", "a")], vec![]),
-        );
-        assert_eq!(
-            s.sessions.items["box/s-1"].get("stale"),
-            None,
-            "the snapshot replaces the copy"
-        );
+        assert_eq!((row["stale"].clone(), row["as_of"].clone()), (json!(true), json!("2026-12-05T10:00:00Z")));
+        assert_eq!(s.sessions.items["s-1"].get("stale"), None, "this machine's rows are not marked");
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        assert_eq!(s.sessions.items["box/s-1"].get("stale"), None, "the snapshot replaces the copy");
     }
 
     #[test]
     fn a_list_that_arrives_after_the_link_came_back_does_not_bring_stale_rows_back() {
         let mut s = Shared::new();
-        s.machines
-            .replace(1, vec![json!({"name": "box", "link": "connected"})]);
-        s.apply_snapshot(
-            4,
-            snapshot("box", vec![session("box/s-1", "box", "live")], vec![]),
-        );
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(4, snapshot("box", vec![session("box/s-1", "box", "live")], vec![]));
         s.apply_listed(&json!({"sessions": [{"id": "box/s-2", "machine": "box", "name": "old", "state": "active", "stale": true}], "machines": [{"name": "box", "state": "offline", "stale": true}]}));
         assert_eq!(ids(&s), ["box/s-1"]);
     }
@@ -3548,28 +2335,14 @@ mod tests {
     #[test]
     fn removing_a_machine_drops_its_rows_and_a_restarted_stream_drops_every_remote_row() {
         let mut s = Shared::new();
-        s.apply_snapshot(
-            1,
-            snapshot("local", vec![session("s-1", "local", "a")], vec![]),
-        );
-        s.machines
-            .replace(1, vec![json!({"name": "box", "link": "connected"})]);
-        s.apply_snapshot(
-            1,
-            snapshot(
-                "box",
-                vec![session("box/s-1", "box", "a")],
-                vec![run("box/r-1", "box", "failed")],
-            ),
-        );
+        s.apply_snapshot(1, snapshot("local", vec![session("s-1", "local", "a")], vec![]));
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![run("box/r-1", "box", "failed")]));
         s.sessions.forget_remote();
         s.runs.forget_remote();
         assert_eq!(ids(&s), ["s-1"]);
         assert!(s.runs.items.is_empty());
-        s.apply_snapshot(
-            1,
-            snapshot("box", vec![session("box/s-1", "box", "a")], vec![]),
-        );
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
         s.apply_event(event("local", 2, "machine.removed", json!({"name": "box"})));
         assert_eq!(ids(&s), ["s-1"]);
     }
@@ -3577,14 +2350,8 @@ mod tests {
     #[test]
     fn a_view_reads_again_when_its_counter_moved_or_its_last_read_failed() {
         let mut seen = 3;
-        assert!(
-            !read_again(&mut seen, 3, false),
-            "nothing moved, nothing failed"
-        );
-        assert!(
-            read_again(&mut seen, 3, true),
-            "a failed read tries again on any news"
-        );
+        assert!(!read_again(&mut seen, 3, false), "nothing moved, nothing failed");
+        assert!(read_again(&mut seen, 3, true), "a failed read tries again on any news");
         assert!(read_again(&mut seen, 4, false));
         assert_eq!(seen, 4, "the view caught up");
         assert!(!read_again(&mut seen, 4, false));

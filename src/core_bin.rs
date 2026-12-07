@@ -20,26 +20,19 @@ static BIN: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 pub fn install_cli_link() {
-    if let Err(e) = std::thread::Builder::new()
-        .name("cli-link".into())
-        .spawn(|| {
-            let result = std::env::current_exe()
-                .and_then(|exe| cli_link::ensure(&crate::mods::home(), &exe));
-            if let Err(e) = result {
-                tracing::warn!("cannot install ktrlr CLI link: {e}");
-            }
-        })
-    {
+    if let Err(e) = std::thread::Builder::new().name("cli-link".into()).spawn(|| {
+        let result = std::env::current_exe().and_then(|exe| cli_link::ensure(&crate::mods::home(), &exe));
+        if let Err(e) = result {
+            tracing::warn!("cannot install ktrlr CLI link: {e}");
+        }
+    }) {
         tracing::warn!("cannot start ktrlr CLI setup: {e}");
     }
 }
 
 /// The core the app runs (`hc` until one is found).
 pub fn path() -> PathBuf {
-    BIN.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("hc"))
+    BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_else(|| PathBuf::from("hc"))
 }
 
 /// A command that runs the active `herdr-core` (on the host or inside WSL).
@@ -59,9 +52,7 @@ const WSL_HELLO_TIMEOUT: Duration = Duration::from_secs(45);
 /// Connects to the active core, starting it if needed.
 pub fn connect() -> anyhow::Result<std::sync::Arc<core_client::Core>> {
     let distro = crate::wsl::active();
-    let options = core_client::ConnectOptions {
-        hello_timeout: distro.as_ref().map(|_| WSL_HELLO_TIMEOUT),
-    };
+    let options = core_client::ConnectOptions { hello_timeout: distro.as_ref().map(|_| WSL_HELLO_TIMEOUT) };
     match core_client::Core::connect(command(), options) {
         Ok(core) => {
             crate::wsl::keep_awake(true);
@@ -91,82 +82,42 @@ pub fn use_core(bin: PathBuf) {
             unsafe { std::env::set_var("PATH", joined) };
         }
     }
-    *BIN.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bin);
+    *BIN.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bin);
 }
 
 /// PATH where `hc` finds `bin`, or None if it already does. The folder goes
 /// just before the first entry that may hold another `hc`, so NixOS keeps
 /// /run/wrappers/bin ahead of it.
-fn path_for_core(
-    path: &std::ffi::OsStr,
-    bin: &Path,
-    hc_names: &[String],
-) -> Option<std::ffi::OsString> {
+fn path_for_core(path: &std::ffi::OsStr, bin: &Path, hc_names: &[String]) -> Option<std::ffi::OsString> {
     let dir = bin.parent()?;
-    let dirs: Vec<PathBuf> = if path.is_empty() {
-        Vec::new()
-    } else {
-        std::env::split_paths(path).collect()
-    };
+    let dirs: Vec<PathBuf> = if path.is_empty() { Vec::new() } else { std::env::split_paths(path).collect() };
     // Relative entries (``, `.`) are another folder in each pane: assume an `hc` there.
     // Shells pick different names, so another folder is ours only if every `hc` in it is the core.
-    let hcs_in = |d: &Path| {
-        hc_names
-            .iter()
-            .map(|name| d.join(name))
-            .filter(|hc| hc.is_file())
-            .collect::<Vec<_>>()
-    };
-    let stop = dirs
-        .iter()
-        .position(|d| d.is_relative() || !hcs_in(d).is_empty());
+    let hcs_in = |d: &Path| hc_names.iter().map(|name| d.join(name)).filter(|hc| hc.is_file()).collect::<Vec<_>>();
+    let stop = dirs.iter().position(|d| d.is_relative() || !hcs_in(d).is_empty());
     if let Some(d) = stop.map(|i| &dirs[i])
         && d.is_absolute()
-        && (d == dir
-            || bin.canonicalize().is_ok_and(|core| {
-                hcs_in(d)
-                    .iter()
-                    .all(|hc| hc.canonicalize().is_ok_and(|hc| hc == core))
-            }))
+        && (d == dir || bin.canonicalize().is_ok_and(|core| hcs_in(d).iter().all(|hc| hc.canonicalize().is_ok_and(|hc| hc == core))))
     {
         return None;
     }
     let (before, after) = dirs.split_at(stop.unwrap_or(0));
     let others = |d: &&PathBuf| *d != dir;
-    let dirs = before
-        .iter()
-        .filter(others)
-        .map(PathBuf::as_path)
-        .chain([dir])
-        .chain(after.iter().filter(others).map(PathBuf::as_path));
+    let dirs = before.iter().filter(others).map(PathBuf::as_path).chain([dir]).chain(after.iter().filter(others).map(PathBuf::as_path));
     std::env::join_paths(dirs).ok()
 }
 
 /// The file names a shell runs for `hc`.
 fn hc_names() -> Vec<String> {
-    if cfg!(windows) {
-        pathext_names(&std::env::var("PATHEXT").unwrap_or_default())
-    } else {
-        vec!["hc".into()]
-    }
+    if cfg!(windows) { pathext_names(&std::env::var("PATHEXT").unwrap_or_default()) } else { vec!["hc".into()] }
 }
 
 /// Windows shells try each PATHEXT extension, and PowerShell also runs
 /// `.ps1` scripts, so an earlier `hc.cmd` or `hc.ps1` wins over our `hc.exe`.
 fn pathext_names(pathext: &str) -> Vec<String> {
-    let pathext = if pathext.trim().is_empty() {
-        ".COM;.EXE;.BAT;.CMD"
-    } else {
-        pathext
-    };
-    let exts = pathext
-        .split(';')
-        .map(str::trim)
-        .filter(|ext| !ext.is_empty());
-    exts.chain([".ps1"])
-        .map(|ext| format!("hc{}", ext.to_ascii_lowercase()))
-        .collect()
+    let pathext = if pathext.trim().is_empty() { ".COM;.EXE;.BAT;.CMD" } else { pathext };
+    let exts = pathext.split(';').map(str::trim).filter(|ext| !ext.is_empty());
+    exts.chain([".ps1"]).map(|ext| format!("hc{}", ext.to_ascii_lowercase())).collect()
 }
 
 /// Finder and Dock launches don't inherit the person's shell PATH.
@@ -177,25 +128,15 @@ pub fn fill_path() {
     }
     let home = crate::mods::home();
     let current = std::env::var_os("PATH").unwrap_or_default();
-    if let Some(path) = merged_path(
-        login_shell_path().as_deref(),
-        &usual_dirs(&home)[..3],
-        &current,
-    ) {
+    if let Some(path) = merged_path(login_shell_path().as_deref(), &usual_dirs(&home)[..3], &current) {
         // SAFETY: called at startup, before other threads read the environment.
         unsafe { std::env::set_var("PATH", path) };
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn merged_path(
-    login: Option<&std::ffi::OsStr>,
-    usual: &[PathBuf],
-    current: &std::ffi::OsStr,
-) -> Option<std::ffi::OsString> {
-    let mut dirs: Vec<PathBuf> = login
-        .map(|path| dirs_on(path).collect())
-        .unwrap_or_default();
+fn merged_path(login: Option<&std::ffi::OsStr>, usual: &[PathBuf], current: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = login.map(|path| dirs_on(path).collect()).unwrap_or_default();
     dirs.extend_from_slice(usual);
     dirs.extend(dirs_on(current));
     let mut seen = std::collections::HashSet::new();
@@ -208,12 +149,7 @@ pub fn version(bin: &Path) -> Option<String> {
     if crate::wsl::active().is_some() {
         return crate::wsl::version(bin).ok().flatten();
     }
-    let out = crate::spawn::command(bin)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let out = crate::spawn::command(bin).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (out.status.success() && text.starts_with("hc ")).then_some(text)
 }
@@ -228,26 +164,13 @@ pub fn find(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
 
 fn find_host(configured: Option<&str>) -> Option<PathBuf> {
     let home = crate::mods::home();
-    let pick = |candidates: Vec<PathBuf>| {
-        candidates
-            .into_iter()
-            .filter(|c| c.is_file())
-            .find(|c| version(c).is_some())
-    };
-    if let Some(found) = pick(
-        configured
-            .map(|c| vec![expand(c, &home)])
-            .unwrap_or_default(),
-    ) {
+    let pick = |candidates: Vec<PathBuf>| candidates.into_iter().filter(|c| c.is_file()).find(|c| version(c).is_some());
+    if let Some(found) = pick(configured.map(|c| vec![expand(c, &home)]).unwrap_or_default()) {
         return Some(found);
     }
     // Tests: KTRLR_CORE_DIRS replaces every place Ktrlr would look.
     if let Some(dirs) = std::env::var_os("KTRLR_CORE_DIRS") {
-        return pick(
-            std::env::split_paths(&dirs)
-                .flat_map(|d| names(&d))
-                .collect(),
-        );
+        return pick(std::env::split_paths(&dirs).flat_map(|d| names(&d)).collect());
     }
     pick(names(&pinned_dir(&home)).into())
 }
@@ -272,10 +195,7 @@ fn expand(p: &str, home: &Path) -> PathBuf {
 
 fn names(dir: &Path) -> [PathBuf; 2] {
     let exe = std::env::consts::EXE_SUFFIX;
-    [
-        dir.join(format!("herdr-core{exe}")),
-        dir.join(format!("hc{exe}")),
-    ]
+    [dir.join(format!("herdr-core{exe}")), dir.join(format!("hc{exe}"))]
 }
 
 fn dirs_on(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
@@ -285,9 +205,7 @@ fn dirs_on(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
 /// Where people install tools: the first three also go on the app's PATH.
 fn usual_dirs(home: &Path) -> Vec<PathBuf> {
     if cfg!(windows) {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Local"));
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
         return vec![local.join("Programs/herdr-core"), home.join(".cargo/bin")];
     }
     vec![
@@ -340,8 +258,7 @@ static LOGIN_ENV_STARTED: std::sync::Once = std::sync::Once::new();
 pub fn start_login_env() {
     LOGIN_ENV_STARTED.call_once(|| {
         std::thread::spawn(|| {
-            let shell =
-                (!cfg!(windows) && crate::wsl::active().is_none()).then(|| crate::window::shell());
+            let shell = (!cfg!(windows) && crate::wsl::active().is_none()).then(|| crate::window::shell());
             let env = shell.and_then(|shell| {
                 let login = cfg!(target_os = "macos");
                 let found = capture_env(Path::new(&shell), login, Duration::from_secs(5));
@@ -398,21 +315,14 @@ fn capture_env(shell: &Path, login: bool, limit: Duration) -> Result<Env, String
         if std::time::Instant::now() > deadline {
             // The shell leads its own session (detached_command): end what its rc files started too.
             #[cfg(unix)]
-            unsafe {
-                libc::killpg(child.id() as i32, libc::SIGKILL)
-            };
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "{} took longer than {} s to start",
-                shell.display(),
-                limit.as_secs()
-            ));
+            return Err(format!("{} took longer than {} s to start", shell.display(), limit.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    env_answer(&read.join().unwrap_or_default())
-        .ok_or_else(|| format!("{} did not print its environment", shell.display()))
+    env_answer(&read.join().unwrap_or_default()).ok_or_else(|| format!("{} did not print its environment", shell.display()))
 }
 
 /// The variables inside the probe's frame. A chatty rc file prints around it; the
@@ -422,8 +332,7 @@ fn env_answer(out: &[u8]) -> Option<Env> {
     const CLOSE: &[u8] = b"]ktrlr-env";
     let start = out.windows(OPEN.len()).position(|w| w == OPEN)? + OPEN.len();
     let end = out.windows(CLOSE.len()).rposition(|w| w == CLOSE)?;
-    let vars: Env = out
-        .get(start..end)?
+    let vars: Env = out.get(start..end)?
         .split(|b| *b == 0)
         .filter_map(|entry| {
             let eq = entry.iter().position(|b| *b == b'=').filter(|i| *i > 0)?;
@@ -490,11 +399,7 @@ struct CoreDownload {
 
 /// The release target name core's manifests use, e.g. `macos-aarch64`.
 fn release_target() -> String {
-    let os = if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        std::env::consts::OS
-    };
+    let os = if cfg!(target_os = "macos") { "macos" } else { std::env::consts::OS };
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
@@ -507,35 +412,16 @@ fn install_pinned(releases: &str, root: &Path, version: &str) -> Result<PathBuf,
 
 /// `install_pinned` with `runs` in place of `version`, so a test can check the unpack and the links without an
 /// executable that answers `hc X`, which a Windows test cannot write as a script.
-fn install_pinned_checked(
-    releases: &str,
-    root: &Path,
-    version: &str,
-    runs: impl Fn(&Path) -> Option<String>,
-) -> Result<PathBuf, String> {
+fn install_pinned_checked(releases: &str, root: &Path, version: &str, runs: impl Fn(&Path) -> Option<String>) -> Result<PathBuf, String> {
     let dest = root.join("core").join(version);
-    let binary = if cfg!(target_os = "macos") {
-        dest.join("Herdr Core.app/Contents/MacOS/herdr-core")
-    } else {
-        dest.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX))
-    };
+    let binary = if cfg!(target_os = "macos") { dest.join("Herdr Core.app/Contents/MacOS/herdr-core") } else { dest.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX)) };
     if runs(&binary).is_none() {
-        let manifest =
-            crate::update::curl_text(&format!("{releases}/core/{version}/manifest.json"))?;
-        let manifest: CoreManifest =
-            serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
+        let manifest = crate::update::curl_text(&format!("{releases}/core/{version}/manifest.json"))?;
+        let manifest: CoreManifest = serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
         let target = release_target();
-        let download = manifest
-            .targets
-            .get(&target)
-            .ok_or_else(|| format!("core {version} has no build for {target}"))?;
+        let download = manifest.targets.get(&target).ok_or_else(|| format!("core {version} has no build for {target}"))?;
         unpack_core(download, &root.join("core"), &dest, releases == RELEASES)?;
-        runs(&binary).ok_or_else(|| {
-            format!(
-                "core {version} was unpacked, but {} doesn't run",
-                binary.display()
-            )
-        })?;
+        runs(&binary).ok_or_else(|| format!("core {version} was unpacked, but {} doesn't run", binary.display()))?;
     }
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
@@ -548,27 +434,13 @@ fn install_pinned_checked(
     Ok(bin.join(format!("hc{}", std::env::consts::EXE_SUFFIX)))
 }
 
-fn unpack_core(
-    download: &CoreDownload,
-    core_dir: &Path,
-    dest: &Path,
-    official: bool,
-) -> Result<(), String> {
+fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: bool) -> Result<(), String> {
     let work = core_dir.join(format!(".download-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let result = (|| {
-        let archive = work.join(if cfg!(windows) {
-            "core.zip"
-        } else {
-            "core.tar.gz"
-        });
-        crate::update::run(
-            crate::spawn::command("curl")
-                .args(["-fsSL", "--max-time", "600", "-o"])
-                .arg(&archive)
-                .arg(&download.url),
-        )?;
+        let archive = work.join(if cfg!(windows) { "core.zip" } else { "core.tar.gz" });
+        crate::update::run(crate::spawn::command("curl").args(["-fsSL", "--max-time", "600", "-o"]).arg(&archive).arg(&download.url))?;
         let bytes = std::fs::read(&archive).map_err(|e| e.to_string())?;
         if crate::update::sha256(&bytes) != download.sha256.to_ascii_lowercase() {
             return Err("the core download is damaged (checksum mismatch)".to_owned());
@@ -578,43 +450,20 @@ fn unpack_core(
         if cfg!(windows) {
             // The Windows release is a flat zip: herdr-core.exe with the conpty/ it loads beside it. Windows' own
             // bsdtar reads zip; a Git Bash tar earlier on PATH does not.
-            let tar = std::env::var_os("SystemRoot")
-                .map(|root| PathBuf::from(root).join("System32/tar.exe"))
-                .unwrap_or_else(|| "tar".into());
-            crate::update::run(
-                crate::spawn::command(tar)
-                    .arg("-xf")
-                    .arg(&archive)
-                    .arg("-C")
-                    .arg(&unpacked),
-            )?;
+            let tar = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32/tar.exe")).unwrap_or_else(|| "tar".into());
+            crate::update::run(crate::spawn::command(tar).arg("-xf").arg(&archive).arg("-C").arg(&unpacked))?;
             if !unpacked.join("herdr-core.exe").is_file() {
                 return Err("core release has no herdr-core.exe".to_owned());
             }
         } else {
-            crate::update::run(
-                crate::spawn::command("tar")
-                    .arg("-xzf")
-                    .arg(&archive)
-                    .arg("-C")
-                    .arg(&work),
-            )?;
-            let part = if cfg!(target_os = "macos") {
-                "Herdr Core.app"
-            } else {
-                "herdr-core"
-            };
-            std::fs::rename(work.join(part), unpacked.join(part))
-                .map_err(|e| format!("core release has no {part}: {e}"))?;
+            crate::update::run(crate::spawn::command("tar").arg("-xzf").arg(&archive).arg("-C").arg(&work))?;
+            let part = if cfg!(target_os = "macos") { "Herdr Core.app" } else { "herdr-core" };
+            std::fs::rename(work.join(part), unpacked.join(part)).map_err(|e| format!("core release has no {part}: {e}"))?;
         }
         #[cfg(target_os = "macos")]
         if official {
-            crate::update::run(
-                Command::new("/usr/bin/codesign")
-                    .args(["--verify", "--strict", "-R", CORE_SIGNATURE])
-                    .arg(unpacked.join("Herdr Core.app")),
-            )
-            .map_err(|e| format!("not a signed herdr-core release: {e}"))?;
+            crate::update::run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "-R", CORE_SIGNATURE]).arg(unpacked.join("Herdr Core.app")))
+                .map_err(|e| format!("not a signed herdr-core release: {e}"))?;
         }
         #[cfg(not(target_os = "macos"))]
         let _ = official;
@@ -635,8 +484,7 @@ const CORE_SIGNATURE: &str = "=identifier \"dev.herdr.core\" and anchor apple ge
 fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
     let staged = link.with_extension("new");
     let _ = std::fs::remove_file(&staged);
-    std::os::unix::fs::symlink(target, &staged)
-        .map_err(|e| format!("{}: {e}", staged.display()))?;
+    std::os::unix::fs::symlink(target, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     std::fs::rename(&staged, link).map_err(|e| format!("{}: {e}", link.display()))
 }
 
@@ -682,11 +530,7 @@ pub fn update() -> Result<String, String> {
         return update_to(Some(pinned_version()));
     }
     install()?;
-    let out = command()
-        .args(["server", "restart", "--json"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot restart the core: {e}"))?;
+    let out = command().args(["server", "restart", "--json"]).stdin(Stdio::null()).output().map_err(|e| format!("cannot restart the core: {e}"))?;
     if !out.status.success() {
         return Err(core_error(&out.stderr));
     }
@@ -700,35 +544,19 @@ fn update_to(at_least: Option<&str>) -> Result<String, String> {
     if let Some(v) = at_least {
         cmd.args(["--version", v]);
     }
-    let out = cmd
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run hc update: {e}"))?;
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run hc update: {e}"))?;
     let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     if out.status.success() {
-        return Ok(reply
-            .get("now")
-            .and_then(|v| v.as_str())
-            .unwrap_or("the latest")
-            .to_owned());
+        return Ok(reply.get("now").and_then(|v| v.as_str()).unwrap_or("the latest").to_owned());
     }
     Err(core_error(&out.stderr))
 }
 
 fn core_error(stderr: &[u8]) -> String {
     let err: serde_json::Value = serde_json::from_slice(stderr).unwrap_or_default();
-    let message = err
-        .pointer("/error/message")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let hint = err
-        .pointer("/error/hint")
-        .and_then(|v| v.as_str())
-        .map(|h| format!(" ({h})"))
-        .unwrap_or_default();
-    message
-        .map(|m| m + &hint)
-        .unwrap_or_else(|| String::from_utf8_lossy(stderr).trim().to_owned())
+    let message = err.pointer("/error/message").and_then(|v| v.as_str()).map(str::to_owned);
+    let hint = err.pointer("/error/hint").and_then(|v| v.as_str()).map(|h| format!(" ({h})")).unwrap_or_default();
+    message.map(|m| m + &hint).unwrap_or_else(|| String::from_utf8_lossy(stderr).trim().to_owned())
 }
 
 #[cfg(test)]
@@ -739,22 +567,9 @@ mod tests {
     fn a_shell_environment_is_the_variables_inside_the_frame() {
         let out = b"motd\nktrlr-env[PATH=/a:/b\0X=1=2\0EMPTY=\0PWD=/x\0SHLVL=2\0_=/usr/bin/env\0noequals\0=bad\0]ktrlr-env\n";
         let env = env_answer(out).unwrap();
-        let pairs: Vec<(String, String)> = env
-            .iter()
-            .map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into()))
-            .collect();
-        assert_eq!(
-            pairs,
-            [
-                ("PATH".into(), "/a:/b".into()),
-                ("X".into(), "1=2".into()),
-                ("EMPTY".into(), "".into())
-            ]
-        );
-        assert!(
-            env_answer(b"ktrlr-env[X=1\0]ktrlr-env").is_none(),
-            "no PATH: not a real answer"
-        );
+        let pairs: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into())).collect();
+        assert_eq!(pairs, [("PATH".into(), "/a:/b".into()), ("X".into(), "1=2".into()), ("EMPTY".into(), "".into())]);
+        assert!(env_answer(b"ktrlr-env[X=1\0]ktrlr-env").is_none(), "no PATH: not a real answer");
         assert!(env_answer(b"Error: nu::parser").is_none());
     }
 
@@ -770,24 +585,15 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p
         };
-        let chatty = shell(
-            "chatty",
-            "echo 'Last login: today'; export KTRLR_FROM_RC=yes; exec /bin/sh -c \"$2\"",
-        );
+        let chatty = shell("chatty", "echo 'Last login: today'; export KTRLR_FROM_RC=yes; exec /bin/sh -c \"$2\"");
         let env = capture_env(&chatty, true, Duration::from_secs(5)).unwrap();
-        assert!(
-            env.iter().any(|(k, v)| k == "KTRLR_FROM_RC" && v == "yes"),
-            "{env:?}"
-        );
+        assert!(env.iter().any(|(k, v)| k == "KTRLR_FROM_RC" && v == "yes"), "{env:?}");
         assert!(env.iter().any(|(k, _)| k == "PATH"));
 
         let started = std::time::Instant::now();
         let hangs = shell("hangs", "sleep 30");
         assert!(capture_env(&hangs, true, Duration::from_millis(300)).is_err());
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a hanging shell is given up on"
-        );
+        assert!(started.elapsed() < Duration::from_secs(5), "a hanging shell is given up on");
 
         assert!(capture_env(&shell("fails", "exit 1"), true, Duration::from_secs(5)).is_err());
         assert!(capture_env(&dir.join("missing"), true, Duration::from_secs(5)).is_err());
@@ -796,28 +602,12 @@ mod tests {
 
     #[test]
     fn a_login_shell_answer_is_the_path_inside_the_frame() {
-        for path in [
-            "/opt/homebrew/bin:/usr/bin::/bin",
-            ".:/custom/agents/bin:/usr/bin",
-            "~/bin:/opt/$x/bin:bin",
-            ":/usr/bin:",
-            ":",
-        ] {
+        for path in ["/opt/homebrew/bin:/usr/bin::/bin", ".:/custom/agents/bin:/usr/bin", "~/bin:/opt/$x/bin:bin", ":/usr/bin:", ":"] {
             let framed = format!("Welcome!\nktrlr-path[{path}]ktrlr-path\nbye\n");
-            assert_eq!(
-                login_path_answer(&framed).as_deref(),
-                Some(std::ffi::OsStr::new(path)),
-                "{path:?}"
-            );
+            assert_eq!(login_path_answer(&framed).as_deref(), Some(std::ffi::OsStr::new(path)), "{path:?}");
         }
         // What nushell answers, a shell that printed nothing, and an unexpanded PATH.
-        for garbage in [
-            "Error: nu::parser::missing_flag_param",
-            "",
-            "/usr/bin:/bin",
-            "ktrlr-path[]ktrlr-path",
-            "ktrlr-path[$PATH]ktrlr-path",
-        ] {
+        for garbage in ["Error: nu::parser::missing_flag_param", "", "/usr/bin:/bin", "ktrlr-path[]ktrlr-path", "ktrlr-path[$PATH]ktrlr-path"] {
             assert_eq!(login_path_answer(garbage), None, "{garbage:?}");
         }
     }
@@ -835,28 +625,15 @@ mod tests {
             hc
         };
         if std::env::var_os(CHILD).is_none() {
-            let root =
-                std::env::temp_dir().join(format!("ktrlr-pinned-core-{}", std::process::id()));
+            let root = std::env::temp_dir().join(format!("ktrlr-pinned-core-{}", std::process::id()));
             let on_path = root.join("path");
             fake_hc(&on_path);
             let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "core_bin::tests::only_the_pinned_folder_counts_not_path",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("PATH", format!("{}:/usr/bin:/bin", on_path.display()))
-                .env_remove("KTRLR_CORE_DIRS")
-                .output()
-                .unwrap();
+                .args(["--exact", "core_bin::tests::only_the_pinned_folder_counts_not_path", "--nocapture"])
+                .env(CHILD, "1").env("PATH", format!("{}:/usr/bin:/bin", on_path.display()))
+                .env_remove("KTRLR_CORE_DIRS").output().unwrap();
             std::fs::remove_dir_all(&root).unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
         assert_eq!(find_host(None), None, "an hc on PATH must not be used");
@@ -870,20 +647,9 @@ mod tests {
         const CHILD: &str = "KTRLR_TEST_RESELECT_CORE";
         if std::env::var_os(CHILD).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "core_bin::tests::setup_can_replace_an_unusable_core_before_reconnecting",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+                .args(["--exact", "core_bin::tests::setup_can_replace_an_unusable_core_before_reconnecting", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
         use std::os::unix::fs::PermissionsExt;
@@ -909,51 +675,24 @@ mod tests {
 
     #[test]
     fn startup_path_keeps_shell_order_and_falls_back_to_usual_dirs() {
-        let usual = [
-            PathBuf::from("/home/test/.local/bin"),
-            PathBuf::from("/opt/homebrew/bin"),
-        ];
+        let usual = [PathBuf::from("/home/test/.local/bin"), PathBuf::from("/opt/homebrew/bin")];
         let current = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
         let login = std::env::join_paths(["/custom/bin", "/opt/homebrew/bin", "/usr/bin"]).unwrap();
         let merged = merged_path(Some(&login), &usual, &current).unwrap();
-        assert_eq!(
-            std::env::split_paths(&merged).collect::<Vec<_>>(),
-            [
-                "/custom/bin",
-                "/opt/homebrew/bin",
-                "/usr/bin",
-                "/home/test/.local/bin",
-                "/bin"
-            ]
-            .map(PathBuf::from)
-        );
+        assert_eq!(std::env::split_paths(&merged).collect::<Vec<_>>(), ["/custom/bin", "/opt/homebrew/bin", "/usr/bin", "/home/test/.local/bin", "/bin"].map(PathBuf::from));
         let fallback = merged_path(None, &usual, &current).unwrap();
-        assert_eq!(
-            std::env::split_paths(&fallback).collect::<Vec<_>>(),
-            [
-                "/home/test/.local/bin",
-                "/opt/homebrew/bin",
-                "/usr/bin",
-                "/bin"
-            ]
-            .map(PathBuf::from)
-        );
+        assert_eq!(std::env::split_paths(&fallback).collect::<Vec<_>>(), ["/home/test/.local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     }
 
     #[cfg(unix)]
     #[test]
     fn pinned_core_unpacks_into_its_own_folder_and_links_hc() {
         use std::os::unix::fs::PermissionsExt;
-        let root =
-            std::env::temp_dir().join(format!("ktrlr-pinned-install-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-pinned-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let release = |version: &str, sha_override: Option<&str>| {
             let stage = root.join(format!("stage-{version}"));
-            let part = if cfg!(target_os = "macos") {
-                "Herdr Core.app/Contents/MacOS"
-            } else {
-                "."
-            };
+            let part = if cfg!(target_os = "macos") { "Herdr Core.app/Contents/MacOS" } else { "." };
             std::fs::create_dir_all(stage.join(part)).unwrap();
             let core = stage.join(part).join("herdr-core");
             std::fs::write(&core, format!("#!/bin/sh\necho hc {version}\n")).unwrap();
@@ -961,25 +700,9 @@ mod tests {
             let dir = root.join("releases/core").join(version);
             std::fs::create_dir_all(&dir).unwrap();
             let tarball = dir.join("core.tar.gz");
-            let top = if cfg!(target_os = "macos") {
-                "Herdr Core.app"
-            } else {
-                "herdr-core"
-            };
-            assert!(
-                Command::new("tar")
-                    .arg("-czf")
-                    .arg(&tarball)
-                    .arg("-C")
-                    .arg(&stage)
-                    .arg(top)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            let sha = sha_override
-                .map(str::to_owned)
-                .unwrap_or_else(|| crate::update::sha256(&std::fs::read(&tarball).unwrap()));
+            let top = if cfg!(target_os = "macos") { "Herdr Core.app" } else { "herdr-core" };
+            assert!(Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&stage).arg(top).status().unwrap().success());
+            let sha = sha_override.map(str::to_owned).unwrap_or_else(|| crate::update::sha256(&std::fs::read(&tarball).unwrap()));
             let manifest = serde_json::json!({"version": version, "targets": {release_target(): {"url": format!("file://{}", tarball.display()), "sha256": sha}}});
             std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         };
@@ -990,15 +713,8 @@ mod tests {
         let hc = install_pinned(&releases, &home, "9.9.9").unwrap();
         assert_eq!(hc, home.join("bin/hc"));
         assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"));
-        assert_eq!(
-            version(&home.join("bin/herdr-core")).as_deref(),
-            Some("hc 9.9.9")
-        );
-        assert!(
-            std::fs::read_link(&hc)
-                .unwrap()
-                .starts_with(home.join("core/9.9.9"))
-        );
+        assert_eq!(version(&home.join("bin/herdr-core")).as_deref(), Some("hc 9.9.9"));
+        assert!(std::fs::read_link(&hc).unwrap().starts_with(home.join("core/9.9.9")));
 
         // An unpacked version needs no download.
         std::fs::remove_dir_all(root.join("releases/core/9.9.9")).unwrap();
@@ -1008,11 +724,7 @@ mod tests {
         let err = install_pinned(&releases, &home, "9.9.8").unwrap_err();
         assert!(err.contains("checksum"), "{err}");
         assert!(!home.join("core/9.9.8").exists());
-        assert_eq!(
-            version(&hc).as_deref(),
-            Some("hc 9.9.9"),
-            "a failed install keeps the working core"
-        );
+        assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"), "a failed install keeps the working core");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1022,12 +734,9 @@ mod tests {
     #[ignore = "downloads the pinned herdr-core release"]
     fn the_pinned_core_release_installs_and_runs() {
         let kept = std::env::var_os("KTRLR_CORE_INSTALL_ROOT").map(PathBuf::from);
-        let root = kept.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("ktrlr-real-core-{}", std::process::id()))
-        });
+        let root = kept.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("ktrlr-real-core-{}", std::process::id())));
         let hc = install_pinned(RELEASES, &root, pinned_version()).unwrap();
-        let said =
-            version(&hc).unwrap_or_else(|| panic!("{} does not answer --version", hc.display()));
+        let said = version(&hc).unwrap_or_else(|| panic!("{} does not answer --version", hc.display()));
         assert!(said.contains(pinned_version()), "{said}");
         if kept.is_none() {
             std::fs::remove_dir_all(root).unwrap();
@@ -1039,14 +748,9 @@ mod tests {
     fn pinned_core_unpacks_the_windows_zip_and_copies_hc_and_conpty_into_bin() {
         let root = std::env::temp_dir().join(format!("ktrlr-pinned-zip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let file_url =
-            |path: &Path| format!("file:///{}", path.display().to_string().replace('\\', "/"));
+        let file_url = |path: &Path| format!("file:///{}", path.display().to_string().replace('\\', "/"));
         // The fake core is a text file: this checks the unpack and the copies, the CI smoke step runs the real core.
-        let says = |bin: &Path| {
-            std::fs::read_to_string(bin)
-                .ok()
-                .filter(|text| text.starts_with("hc "))
-        };
+        let says = |bin: &Path| std::fs::read_to_string(bin).ok().filter(|text| text.starts_with("hc "));
         let release = |version: &str, sha_override: Option<&str>| {
             let stage = root.join(format!("stage-{version}"));
             std::fs::create_dir_all(stage.join("conpty")).unwrap();
@@ -1055,33 +759,16 @@ mod tests {
             let dir = root.join("releases/core").join(version);
             std::fs::create_dir_all(&dir).unwrap();
             let zip = dir.join("core.zip");
-            let tar =
-                PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
-            assert!(
-                Command::new(tar)
-                    .arg("-a")
-                    .arg("-cf")
-                    .arg(&zip)
-                    .arg("-C")
-                    .arg(&stage)
-                    .args(["herdr-core.exe", "conpty"])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            let sha = sha_override
-                .map(str::to_owned)
-                .unwrap_or_else(|| crate::update::sha256(&std::fs::read(&zip).unwrap()));
+            let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
+            assert!(Command::new(tar).arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&stage).args(["herdr-core.exe", "conpty"]).status().unwrap().success());
+            let sha = sha_override.map(str::to_owned).unwrap_or_else(|| crate::update::sha256(&std::fs::read(&zip).unwrap()));
             let manifest = serde_json::json!({"version": version, "targets": {release_target(): {"url": file_url(&zip), "sha256": sha}}});
             std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
         };
         let releases = file_url(&root.join("releases"));
         let home = root.join("ktrlr");
         let in_bin = || {
-            let mut names: Vec<String> = std::fs::read_dir(home.join("bin"))
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
+            let mut names: Vec<String> = std::fs::read_dir(home.join("bin")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
             names.sort();
             names
         };
@@ -1090,41 +777,21 @@ mod tests {
         let hc = install_pinned_checked(&releases, &home, "9.9.9", says).unwrap();
         assert_eq!(hc, home.join("bin/hc.exe"));
         assert_eq!(says(&hc).as_deref(), Some("hc 9.9.9"));
-        assert_eq!(
-            says(&home.join("bin/herdr-core.exe")).as_deref(),
-            Some("hc 9.9.9")
-        );
-        assert_eq!(
-            std::fs::read_to_string(home.join("bin/conpty/conpty.dll")).unwrap(),
-            "9.9.9"
-        );
+        assert_eq!(says(&home.join("bin/herdr-core.exe")).as_deref(), Some("hc 9.9.9"));
+        assert_eq!(std::fs::read_to_string(home.join("bin/conpty/conpty.dll")).unwrap(), "9.9.9");
         assert_eq!(in_bin(), ["conpty", "hc.exe", "herdr-core.exe"]);
 
         release("9.9.10", None);
-        assert_eq!(
-            install_pinned_checked(&releases, &home, "9.9.10", says).unwrap(),
-            hc
-        );
+        assert_eq!(install_pinned_checked(&releases, &home, "9.9.10", says).unwrap(), hc);
         assert_eq!(says(&hc).as_deref(), Some("hc 9.9.10"));
-        assert_eq!(
-            std::fs::read_to_string(home.join("bin/conpty/conpty.dll")).unwrap(),
-            "9.9.10"
-        );
-        assert_eq!(
-            in_bin(),
-            ["conpty", "hc.exe", "herdr-core.exe"],
-            "an upgrade leaves no staged or moved-aside copies"
-        );
+        assert_eq!(std::fs::read_to_string(home.join("bin/conpty/conpty.dll")).unwrap(), "9.9.10");
+        assert_eq!(in_bin(), ["conpty", "hc.exe", "herdr-core.exe"], "an upgrade leaves no staged or moved-aside copies");
 
         release("9.9.8", Some("0000"));
         let err = install_pinned_checked(&releases, &home, "9.9.8", says).unwrap_err();
         assert!(err.contains("checksum"), "{err}");
         assert!(!home.join("core/9.9.8").exists());
-        assert_eq!(
-            says(&hc).as_deref(),
-            Some("hc 9.9.10"),
-            "a failed install keeps the working core"
-        );
+        assert_eq!(says(&hc).as_deref(), Some("hc 9.9.10"), "a failed install keeps the working core");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1142,102 +809,48 @@ mod tests {
 
     /// Folders under a fresh temp root, each holding the named (empty) programs.
     fn bin_dirs(test: &str, dirs: &[(&str, &[&str])]) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("ktrlr-core-path-{test}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-core-path-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (dir, programs) in dirs {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             for program in *programs {
-                std::fs::write(
-                    root.join(dir)
-                        .join(format!("{program}{}", std::env::consts::EXE_SUFFIX)),
-                    "",
-                )
-                .unwrap();
+                std::fs::write(root.join(dir).join(format!("{program}{}", std::env::consts::EXE_SUFFIX)), "").unwrap();
             }
         }
         root
     }
 
     fn path_of(root: &Path, dirs: &[&str]) -> std::ffi::OsString {
-        std::env::join_paths(dirs.iter().map(|d| {
-            if d.is_empty() {
-                PathBuf::new()
-            } else {
-                root.join(d)
-            }
-        }))
-        .unwrap()
+        std::env::join_paths(dirs.iter().map(|d| if d.is_empty() { PathBuf::new() } else { root.join(d) })).unwrap()
     }
 
     fn core_in(root: &Path, dir: &str) -> PathBuf {
-        root.join(dir)
-            .join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX))
+        root.join(dir).join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX))
     }
 
     #[test]
     fn path_stays_when_the_core_is_already_first() {
-        let root = bin_dirs(
-            "first",
-            &[("core", &["herdr-core", "hc"]), ("wrappers", &["sudo"])],
-        );
-        assert_eq!(
-            path_for_core(
-                &path_of(&root, &["core", "wrappers"]),
-                &core_in(&root, "core"),
-                &hc_names()
-            ),
-            None
-        );
+        let root = bin_dirs("first", &[("core", &["herdr-core", "hc"]), ("wrappers", &["sudo"])]);
+        assert_eq!(path_for_core(&path_of(&root, &["core", "wrappers"]), &core_in(&root, "core"), &hc_names()), None);
     }
 
     #[test]
     fn path_keeps_nixos_wrappers_ahead_of_the_core() {
-        let root = bin_dirs(
-            "nixos",
-            &[
-                ("wrappers", &["sudo"]),
-                ("sw", &["herdr-core", "hc", "sudo"]),
-            ],
-        );
-        assert_eq!(
-            path_for_core(
-                &path_of(&root, &["wrappers", "sw"]),
-                &core_in(&root, "sw"),
-                &hc_names()
-            ),
-            None
-        );
+        let root = bin_dirs("nixos", &[("wrappers", &["sudo"]), ("sw", &["herdr-core", "hc", "sudo"])]);
+        assert_eq!(path_for_core(&path_of(&root, &["wrappers", "sw"]), &core_in(&root, "sw"), &hc_names()), None);
     }
 
     #[test]
     fn path_moves_the_core_just_ahead_of_another_hc() {
-        let root = bin_dirs(
-            "shadow",
-            &[
-                ("wrappers", &["sudo"]),
-                ("wm", &["hc"]),
-                ("core", &["herdr-core", "hc"]),
-            ],
-        );
-        let path = path_for_core(
-            &path_of(&root, &["wrappers", "wm", "core"]),
-            &core_in(&root, "core"),
-            &hc_names(),
-        );
+        let root = bin_dirs("shadow", &[("wrappers", &["sudo"]), ("wm", &["hc"]), ("core", &["herdr-core", "hc"])]);
+        let path = path_for_core(&path_of(&root, &["wrappers", "wm", "core"]), &core_in(&root, "core"), &hc_names());
         assert_eq!(path, Some(path_of(&root, &["wrappers", "core", "wm"])));
     }
 
     #[test]
     fn windows_counts_every_pathext_hc_and_powershell_scripts() {
-        assert_eq!(
-            pathext_names(".COM;.EXE;.BAT;.CMD;.PY"),
-            ["hc.com", "hc.exe", "hc.bat", "hc.cmd", "hc.py", "hc.ps1"]
-        );
-        assert_eq!(
-            pathext_names(""),
-            ["hc.com", "hc.exe", "hc.bat", "hc.cmd", "hc.ps1"]
-        );
+        assert_eq!(pathext_names(".COM;.EXE;.BAT;.CMD;.PY"), ["hc.com", "hc.exe", "hc.bat", "hc.cmd", "hc.py", "hc.ps1"]);
+        assert_eq!(pathext_names(""), ["hc.com", "hc.exe", "hc.bat", "hc.cmd", "hc.ps1"]);
     }
 
     #[test]
@@ -1245,11 +858,7 @@ mod tests {
         let root = bin_dirs("ps1", &[("tools", &[]), ("core", &["herdr-core"])]);
         std::fs::write(root.join("tools/hc.ps1"), "").unwrap();
         std::fs::write(root.join("core/hc.exe"), "").unwrap();
-        let path = path_for_core(
-            &path_of(&root, &["tools", "core"]),
-            &core_in(&root, "core"),
-            &pathext_names(""),
-        );
+        let path = path_for_core(&path_of(&root, &["tools", "core"]), &core_in(&root, "core"), &pathext_names(""));
         assert_eq!(path, Some(path_of(&root, &["core", "tools"])));
     }
 
@@ -1258,14 +867,7 @@ mod tests {
     fn path_stays_when_an_earlier_hc_is_the_same_core() {
         let root = bin_dirs("link", &[("core", &["herdr-core"]), ("links", &[])]);
         std::os::unix::fs::symlink(core_in(&root, "core"), root.join("links/hc")).unwrap();
-        assert_eq!(
-            path_for_core(
-                &path_of(&root, &["links", "core"]),
-                &core_in(&root, "core"),
-                &hc_names()
-            ),
-            None
-        );
+        assert_eq!(path_for_core(&path_of(&root, &["links", "core"]), &core_in(&root, "core"), &hc_names()), None);
     }
 
     /// cmd may run the linked `hc.exe` while PowerShell runs the other `hc.ps1`.
@@ -1275,63 +877,32 @@ mod tests {
         let root = bin_dirs("mixed", &[("core", &["herdr-core"]), ("links", &[])]);
         std::os::unix::fs::symlink(core_in(&root, "core"), root.join("links/hc.exe")).unwrap();
         let path = path_of(&root, &["links", "core"]);
-        assert_eq!(
-            path_for_core(&path, &core_in(&root, "core"), &pathext_names("")),
-            None
-        );
+        assert_eq!(path_for_core(&path, &core_in(&root, "core"), &pathext_names("")), None);
         std::fs::write(root.join("links/hc.ps1"), "").unwrap();
-        assert_eq!(
-            path_for_core(&path, &core_in(&root, "core"), &pathext_names("")),
-            Some(path_of(&root, &["core", "links"]))
-        );
+        assert_eq!(path_for_core(&path, &core_in(&root, "core"), &pathext_names("")), Some(path_of(&root, &["core", "links"])));
     }
 
     /// `""` and `tools` are a different folder in each pane, so either may hold another `hc`.
     #[test]
     fn path_moves_the_core_ahead_of_relative_entries_and_keeps_them() {
-        let root = bin_dirs(
-            "relative",
-            &[("wrappers", &["sudo"]), ("core", &["herdr-core", "hc"])],
-        );
+        let root = bin_dirs("relative", &[("wrappers", &["sudo"]), ("core", &["herdr-core", "hc"])]);
         let path_with = |dirs: [&Path; 4]| std::env::join_paths(dirs).unwrap();
         let (wrappers, core) = (root.join("wrappers"), root.join("core"));
-        let path = path_for_core(
-            &path_with([&wrappers, "".as_ref(), "tools".as_ref(), &core]),
-            &core_in(&root, "core"),
-            &hc_names(),
-        );
-        assert_eq!(
-            path,
-            Some(path_with([&wrappers, &core, "".as_ref(), "tools".as_ref()]))
-        );
+        let path = path_for_core(&path_with([&wrappers, "".as_ref(), "tools".as_ref(), &core]), &core_in(&root, "core"), &hc_names());
+        assert_eq!(path, Some(path_with([&wrappers, &core, "".as_ref(), "tools".as_ref()])));
     }
 
     #[test]
     fn path_gets_a_missing_core_first() {
-        let root = bin_dirs(
-            "missing",
-            &[
-                ("wrappers", &["sudo"]),
-                ("other", &[]),
-                ("core", &["herdr-core", "hc"]),
-            ],
-        );
-        let path = path_for_core(
-            &path_of(&root, &["wrappers", "other"]),
-            &core_in(&root, "core"),
-            &hc_names(),
-        );
+        let root = bin_dirs("missing", &[("wrappers", &["sudo"]), ("other", &[]), ("core", &["herdr-core", "hc"])]);
+        let path = path_for_core(&path_of(&root, &["wrappers", "other"]), &core_in(&root, "core"), &hc_names());
         assert_eq!(path, Some(path_of(&root, &["core", "wrappers", "other"])));
     }
 
     #[test]
     fn path_is_just_the_core_when_empty() {
         let root = bin_dirs("empty", &[("core", &["herdr-core", "hc"])]);
-        let path = path_for_core(
-            std::ffi::OsStr::new(""),
-            &core_in(&root, "core"),
-            &hc_names(),
-        );
+        let path = path_for_core(std::ffi::OsStr::new(""), &core_in(&root, "core"), &hc_names());
         assert_eq!(path, Some(root.join("core").into_os_string()));
     }
 }

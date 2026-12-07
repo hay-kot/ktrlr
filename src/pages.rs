@@ -84,10 +84,7 @@ const SUCCESSORS: &[(&str, &str)] = &[("chats", "code")];
 
 /// The kind that replaced `kind`, if it is retired.
 pub fn successor(kind: &str) -> Option<&'static str> {
-    SUCCESSORS
-        .iter()
-        .find(|(old, _)| *old == kind)
-        .map(|(_, new)| *new)
+    SUCCESSORS.iter().find(|(old, _)| *old == kind).map(|(_, new)| *new)
 }
 
 impl Tabs {
@@ -100,11 +97,7 @@ impl Tabs {
             if kinds.iter().any(|k| k.layout == *old) {
                 continue;
             }
-            let mut has_new = self
-                .open
-                .iter()
-                .chain(self.parked.iter().map(|p| &p.tab))
-                .any(|t| t.kind == *new);
+            let mut has_new = self.open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.kind == *new);
             let was_active = self.active_tab().is_some_and(|t| t.kind == *old);
             let mut keep = |tab: &mut Tab| {
                 if tab.kind != *old {
@@ -112,11 +105,7 @@ impl Tabs {
                 }
                 let first = !has_new;
                 if first {
-                    *tab = Tab {
-                        id: (*new).to_owned(),
-                        kind: (*new).to_owned(),
-                        ..Tab::default()
-                    };
+                    *tab = Tab { id: (*new).to_owned(), kind: (*new).to_owned(), ..Tab::default() };
                     has_new = true;
                 }
                 first
@@ -124,11 +113,7 @@ impl Tabs {
             self.open.retain_mut(&mut keep);
             self.parked.retain_mut(|p| keep(&mut p.tab));
             if was_active {
-                self.active = self
-                    .open
-                    .iter()
-                    .find(|t| t.kind == *new)
-                    .map(|t| t.id.clone());
+                self.active = self.open.iter().find(|t| t.kind == *new).map(|t| t.id.clone());
             }
         }
     }
@@ -159,20 +144,12 @@ impl Tabs {
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab {
-                id: self.new_id_among(&open, first),
-                kind: first.layout.clone(),
-                ..Tab::default()
-            });
+            open.push(Tab { id: self.new_id_among(&open, first), kind: first.layout.clone(), ..Tab::default() });
         }
         if open != self.open {
             self.open = open;
         }
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|a| self.open.iter().any(|t| &t.id == a))
-        {
+        if !self.active.as_ref().is_some_and(|a| self.open.iter().any(|t| &t.id == a)) {
             self.active = self.open.first().map(|t| t.id.clone());
         }
     }
@@ -186,29 +163,13 @@ impl Tabs {
         if kind.single {
             return kind.layout.clone();
         }
-        let taken = |id: &str| {
-            open.iter()
-                .chain(self.parked.iter().map(|p| &p.tab))
-                .any(|t| t.id == id)
-        };
-        (1..)
-            .map(|n| format!("{}-{n}", kind.layout))
-            .find(|id| !taken(id))
-            .expect("unbounded")
+        let taken = |id: &str| open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.id == id);
+        (1..).map(|n| format!("{}-{n}", kind.layout)).find(|id| !taken(id)).expect("unbounded")
     }
 
     /// Moves a tab to `index` (0 = first), or `by` places, wrapping.
-    pub fn move_tab(
-        &mut self,
-        id: &str,
-        index: Option<usize>,
-        by: Option<i64>,
-    ) -> Result<(), String> {
-        let at = self
-            .open
-            .iter()
-            .position(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+    pub fn move_tab(&mut self, id: &str, index: Option<usize>, by: Option<i64>) -> Result<(), String> {
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         let n = self.open.len() as i64;
         let to = match (index, by) {
             (Some(i), _) => i.min(self.open.len() - 1),
@@ -222,11 +183,7 @@ impl Tabs {
 
     /// Sets a tab's query; an empty one shows everything.
     pub fn set_query(&mut self, id: &str, query: &str) -> Result<(), String> {
-        let tab = self
-            .open
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         let query = query.trim();
         tab.query = (!query.is_empty()).then(|| query.to_owned());
         Ok(())
@@ -234,11 +191,7 @@ impl Tabs {
 
     /// Sets a Tasks tab's list or board.
     pub fn set_mode(&mut self, id: &str, mode: &str) -> Result<(), String> {
-        let tab = self
-            .open
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         tab.mode = (mode == "board").then(|| mode.to_owned());
         Ok(())
     }
@@ -246,22 +199,12 @@ impl Tabs {
     /// A copy of a tab (its name, view, query and mode) right after it, shown. A single
     /// kind has one tab, so it has no copy.
     pub fn duplicate(&mut self, id: &str, kinds: &[Kind]) -> Result<String, String> {
-        let at = self
-            .open
-            .iter()
-            .position(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
-        let k = kinds
-            .iter()
-            .find(|k| k.layout == self.open[at].kind)
-            .ok_or("its page kind is gone")?;
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        let k = kinds.iter().find(|k| k.layout == self.open[at].kind).ok_or("its page kind is gone")?;
         if k.single {
             return Err(format!("{} has one tab only", k.title));
         }
-        let copy = Tab {
-            id: self.new_id(k),
-            ..self.open[at].clone()
-        };
+        let copy = Tab { id: self.new_id(k), ..self.open[at].clone() };
         let new = copy.id.clone();
         self.open.insert(at + 1, copy);
         self.active = Some(new.clone());
@@ -270,20 +213,14 @@ impl Tabs {
 
     /// Names a tab; an empty name gives it back its kind's title.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), String> {
-        let tab = self
-            .open
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         let name = name.trim();
         tab.name = (!name.is_empty()).then(|| name.to_owned());
         Ok(())
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
-        self.active
-            .as_ref()
-            .and_then(|a| self.open.iter().find(|t| &t.id == a))
+        self.active.as_ref().and_then(|a| self.open.iter().find(|t| &t.id == a))
     }
 
     pub fn get(&self, id: &str) -> Option<&Tab> {
@@ -296,11 +233,7 @@ impl Tabs {
         let k = kinds.iter().find(|k| k.layout == kind)?;
         let id = self.new_id(k);
         if self.get(&id).is_none() {
-            self.open.push(Tab {
-                id: id.clone(),
-                kind: kind.to_owned(),
-                ..Tab::default()
-            });
+            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), ..Tab::default() });
         }
         self.active = Some(id.clone());
         Some(id)
@@ -325,75 +258,35 @@ impl Tabs {
     /// closed one was active: the one to its left, as browsers do, or Code
     /// when it was the last.
     pub fn close(&mut self, id: &str, kinds: &[Kind]) -> Result<Option<String>, String> {
-        let at = self
-            .open
-            .iter()
-            .position(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         self.open.remove(at);
         let was_active = self.active.as_deref() == Some(id);
         if was_active {
-            self.active = self
-                .open
-                .get(at.saturating_sub(1))
-                .or(self.open.first())
-                .map(|t| t.id.clone());
+            self.active = self.open.get(at.saturating_sub(1)).or(self.open.first()).map(|t| t.id.clone());
         }
         self.sync(kinds);
         Ok(was_active.then(|| self.active.clone()).flatten())
     }
 
     /// Opens a new tab of a view's kind showing that view, after the active tab's kind's last tab.
-    pub fn open_view(
-        &mut self,
-        kind: &str,
-        view: &crate::views::View,
-        kinds: &[Kind],
-    ) -> Result<String, String> {
-        let k = kinds
-            .iter()
-            .find(|k| k.layout == kind)
-            .ok_or_else(|| format!("no page kind {kind:?} is on"))?;
+    pub fn open_view(&mut self, kind: &str, view: &crate::views::View, kinds: &[Kind]) -> Result<String, String> {
+        let k = kinds.iter().find(|k| k.layout == kind).ok_or_else(|| format!("no page kind {kind:?} is on"))?;
         if k.single {
             return Err(format!("{} has one tab only", k.title));
         }
         let id = self.new_id(k);
-        let at = self
-            .open
-            .iter()
-            .rposition(|t| t.kind == kind)
-            .map_or(self.open.len(), |i| i + 1);
+        let at = self.open.iter().rposition(|t| t.kind == kind).map_or(self.open.len(), |i| i + 1);
         let query = (!view.query.is_empty()).then(|| view.query.clone());
-        self.open.insert(
-            at,
-            Tab {
-                id: id.clone(),
-                kind: kind.to_owned(),
-                view: Some(view.id.clone()),
-                query,
-                mode: view.mode.clone(),
-                ..Tab::default()
-            },
-        );
+        self.open.insert(at, Tab { id: id.clone(), kind: kind.to_owned(), view: Some(view.id.clone()), query, mode: view.mode.clone(), ..Tab::default() });
         self.active = Some(id.clone());
         Ok(id)
     }
 
     /// A saved view changed from `before` to `after`: each tab on it that still showed `before`
     /// shows `after`. A tab whose query someone edited keeps its own.
-    pub fn follow_view(
-        &mut self,
-        kind: &str,
-        before: &crate::views::View,
-        after: &crate::views::View,
-    ) {
-        for t in self
-            .open
-            .iter_mut()
-            .chain(self.parked.iter_mut().map(|p| &mut p.tab))
-        {
-            if t.kind == kind && t.view.as_deref() == Some(before.id.as_str()) && !edited(t, before)
-            {
+    pub fn follow_view(&mut self, kind: &str, before: &crate::views::View, after: &crate::views::View) {
+        for t in self.open.iter_mut().chain(self.parked.iter_mut().map(|p| &mut p.tab)) {
+            if t.kind == kind && t.view.as_deref() == Some(before.id.as_str()) && !edited(t, before) {
                 t.query = (!after.query.is_empty()).then(|| after.query.clone());
                 t.mode = after.mode.clone();
             }
@@ -402,11 +295,7 @@ impl Tabs {
 
     /// A view was deleted: its tabs keep their query and lose the label.
     pub fn forget_view(&mut self, kind: &str, id: &str) {
-        for t in self
-            .open
-            .iter_mut()
-            .chain(self.parked.iter_mut().map(|p| &mut p.tab))
-        {
+        for t in self.open.iter_mut().chain(self.parked.iter_mut().map(|p| &mut p.tab)) {
             if t.kind == kind && t.view.as_deref() == Some(id) {
                 t.view = None;
             }
@@ -414,16 +303,8 @@ impl Tabs {
     }
 
     /// Puts a view in a tab: its query and board, and its label. None: everything, no view.
-    pub fn apply_view(
-        &mut self,
-        id: &str,
-        view: Option<&crate::views::View>,
-    ) -> Result<(), String> {
-        let tab = self
-            .open
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+    pub fn apply_view(&mut self, id: &str, view: Option<&crate::views::View>) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         tab.view = view.map(|v| v.id.clone());
         tab.query = view.map(|v| v.query.clone()).filter(|q| !q.is_empty());
         tab.mode = view.and_then(|v| v.mode.clone());
@@ -432,11 +313,7 @@ impl Tabs {
 
     /// Marks a tab as showing a view (after Save as).
     pub fn set_view(&mut self, id: &str, view: Option<&str>) -> Result<(), String> {
-        let tab = self
-            .open
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or_else(|| format!("no page {id:?}"))?;
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         tab.view = view.map(str::to_owned);
         Ok(())
     }
@@ -478,19 +355,14 @@ pub fn edited(tab: &Tab, view: &crate::views::View) -> bool {
 
 /// The page kinds offered now (features.rs `pages` over the layouts there are).
 pub fn kinds() -> Vec<Kind> {
-    crate::features::pages(&crate::window::layout_names(), crate::window::layout_page)
-        .iter()
-        .filter_map(Kind::from_value)
-        .collect()
+    crate::features::pages(&crate::window::layout_names(), crate::window::layout_page).iter().filter_map(Kind::from_value).collect()
 }
 
 const KEY: &str = "page.tabs";
 
 /// The tabs as saved, fitted to `kinds`.
 pub fn load(kinds: &[Kind]) -> Tabs {
-    let mut tabs: Tabs = crate::mods::shared(KEY)
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
+    let mut tabs: Tabs = crate::mods::shared(KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     tabs.retire_kinds(kinds);
     tabs.sync(kinds);
     tabs
@@ -510,13 +382,7 @@ mod tests {
 
     fn kind(layout: &str, single: bool) -> Kind {
         let title = layout[..1].to_uppercase() + &layout[1..];
-        Kind {
-            layout: layout.into(),
-            title,
-            icon: layout.into(),
-            single,
-            feature: None,
-        }
+        Kind { layout: layout.into(), title, icon: layout.into(), single, feature: None }
     }
 
     fn ids(t: &Tabs) -> Vec<&str> {
@@ -531,12 +397,7 @@ mod tests {
         t.open("tasks", &k);
         t.open("tasks", &k);
         t.rename("tasks-2", "  Review  ").unwrap();
-        let titles = |t: &Tabs| {
-            t.shown(&k)
-                .iter()
-                .map(|v| v["title"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
+        let titles = |t: &Tabs| t.shown(&k).iter().map(|v| v["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(titles(&t), ["Code", "Tasks", "Review"]);
         // Saved with the tabs, so it survives a restart.
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
@@ -559,24 +420,11 @@ mod tests {
         assert_eq!(ids(&t), ["code", "tasks-1", copy.as_str()]);
         assert_eq!(t.active.as_deref(), Some(copy.as_str()));
         let shown = t.shown(&k);
-        assert_eq!(
-            (
-                shown[2]["title"].as_str(),
-                shown[2]["query"].as_str(),
-                shown[2]["mode"].as_str()
-            ),
-            (Some("Box"), Some("machine:box"), Some("board"))
-        );
+        assert_eq!((shown[2]["title"].as_str(), shown[2]["query"].as_str(), shown[2]["mode"].as_str()), (Some("Box"), Some("machine:box"), Some("board")));
         t.set_query(&copy, "").unwrap();
         t.set_mode(&copy, "list").unwrap();
-        assert!(
-            t.shown(&k)[2]["query"].is_null() && t.shown(&k)[2]["mode"].is_null(),
-            "empty and list are the defaults, saved as nothing"
-        );
-        assert!(
-            t.duplicate("code", &k).is_err(),
-            "a single kind has one tab"
-        );
+        assert!(t.shown(&k)[2]["query"].is_null() && t.shown(&k)[2]["mode"].is_null(), "empty and list are the defaults, saved as nothing");
+        assert!(t.duplicate("code", &k).is_err(), "a single kind has one tab");
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!(back, t);
     }
@@ -586,19 +434,11 @@ mod tests {
     fn a_tab_saved_with_a_filter_keeps_it_as_its_query() {
         let old: Tabs = serde_json::from_value(json!({"open": [{"id": "code", "kind": "code", "filter": "tag:watched"}], "active": "code"})).unwrap();
         assert_eq!(old.open[0].query.as_deref(), Some("tag:watched"));
-        assert!(
-            serde_json::to_value(&old).unwrap()["open"][0]
-                .get("filter")
-                .is_none()
-        );
+        assert!(serde_json::to_value(&old).unwrap()["open"][0].get("filter").is_none());
     }
 
     fn kinds() -> [Kind; 3] {
-        [
-            kind("code", true),
-            kind("tasks", false),
-            kind("inbox", true),
-        ]
+        [kind("code", true), kind("tasks", false), kind("inbox", true)]
     }
 
     #[test]
@@ -611,17 +451,9 @@ mod tests {
         assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-1"));
         assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-2"));
         assert_eq!(t.open("inbox", &kinds).as_deref(), Some("inbox"));
-        assert_eq!(
-            t.open("inbox", &kinds).as_deref(),
-            Some("inbox"),
-            "a single kind shows its one tab"
-        );
+        assert_eq!(t.open("inbox", &kinds).as_deref(), Some("inbox"), "a single kind shows its one tab");
         assert_eq!(ids(&t), ["code", "tasks-1", "tasks-2", "inbox"]);
-        let titles: Vec<String> = t
-            .shown(&kinds)
-            .iter()
-            .map(|p| p["title"].as_str().unwrap().to_owned())
-            .collect();
+        let titles: Vec<String> = t.shown(&kinds).iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect();
         assert_eq!(titles, ["Code", "Tasks", "Tasks 2", "Inbox"]);
         assert_eq!(t.open("board", &kinds), None, "a kind that isn't offered");
     }
@@ -633,32 +465,16 @@ mod tests {
         t.sync(&kinds);
         t.open("tasks", &kinds);
         t.open("tasks", &kinds);
-        assert_eq!(
-            t.close("tasks-2", &kinds).unwrap().as_deref(),
-            Some("tasks-1"),
-            "closing goes left"
-        );
+        assert_eq!(t.close("tasks-2", &kinds).unwrap().as_deref(), Some("tasks-1"), "closing goes left");
         t.active = Some("tasks-1".into());
-        assert_eq!(
-            t.close("code", &kinds).unwrap(),
-            None,
-            "Code closes, and the shown tab stays"
-        );
+        assert_eq!(t.close("code", &kinds).unwrap(), None, "Code closes, and the shown tab stays");
         assert_eq!(ids(&t), ["tasks-1"]);
-        assert_eq!(
-            t.close("tasks-1", &kinds).unwrap().as_deref(),
-            Some("code"),
-            "the last one leaves Code"
-        );
+        assert_eq!(t.close("tasks-1", &kinds).unwrap().as_deref(), Some("code"), "the last one leaves Code");
         assert_eq!(ids(&t), ["code"]);
         assert_eq!(t.close("code", &kinds).unwrap().as_deref(), Some("code"));
         assert_eq!(ids(&t), ["code"]);
         assert!(t.close("nope", &kinds).is_err());
-        assert_eq!(
-            t.open("tasks", &kinds).as_deref(),
-            Some("tasks-1"),
-            "ids are reused once free"
-        );
+        assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-1"), "ids are reused once free");
     }
 
     fn saved(v: Value) -> Tabs {
@@ -668,39 +484,20 @@ mod tests {
     #[test]
     fn a_saved_chats_tab_becomes_code_or_goes_when_code_is_open() {
         let offered = [kind("code", false), kind("tasks", false)];
-        let mut only = saved(
-            json!({"open": [{"id": "chats", "kind": "chats", "query": "x"}, {"id": "tasks-1", "kind": "tasks"}], "active": "chats"}),
-        );
+        let mut only = saved(json!({"open": [{"id": "chats", "kind": "chats", "query": "x"}, {"id": "tasks-1", "kind": "tasks"}], "active": "chats"}));
         only.retire_kinds(&offered);
         only.sync(&offered);
-        assert_eq!(
-            ids(&only),
-            ["code", "tasks-1"],
-            "the chats tab turns into Code where it stood"
-        );
+        assert_eq!(ids(&only), ["code", "tasks-1"], "the chats tab turns into Code where it stood");
         assert_eq!(only.active.as_deref(), Some("code"));
-        assert_eq!(
-            only.get("code").unwrap().query,
-            None,
-            "its filter was the chats tree's, not Code's"
-        );
+        assert_eq!(only.get("code").unwrap().query, None, "its filter was the chats tree's, not Code's");
 
-        let mut both = saved(
-            json!({"open": [{"id": "chats", "kind": "chats"}, {"id": "code-1", "kind": "code", "query": "keep"}], "active": "chats",
-            "parked": [{"at": 1, "tab": {"id": "chats-2", "kind": "chats"}}]}),
-        );
+        let mut both = saved(json!({"open": [{"id": "chats", "kind": "chats"}, {"id": "code-1", "kind": "code", "query": "keep"}], "active": "chats",
+            "parked": [{"at": 1, "tab": {"id": "chats-2", "kind": "chats"}}]}));
         both.retire_kinds(&offered);
         both.sync(&offered);
-        assert_eq!(
-            ids(&both),
-            ["code-1"],
-            "one Code tab, the one that was already open"
-        );
+        assert_eq!(ids(&both), ["code-1"], "one Code tab, the one that was already open");
         assert_eq!(both.active.as_deref(), Some("code-1"));
-        assert!(
-            both.parked.is_empty(),
-            "nothing waits for a kind that is gone"
-        );
+        assert!(both.parked.is_empty(), "nothing waits for a kind that is gone");
     }
 
     #[test]
@@ -721,11 +518,7 @@ mod tests {
     #[test]
     fn a_kind_that_goes_away_parks_its_tabs_and_they_come_back_in_place_after_a_save() {
         let all = kinds();
-        let without_tasks: Vec<Kind> = all
-            .iter()
-            .filter(|k| k.layout != "tasks")
-            .cloned()
-            .collect();
+        let without_tasks: Vec<Kind> = all.iter().filter(|k| k.layout != "tasks").cloned().collect();
         let mut t = Tabs::default();
         t.sync(&all);
         t.open("tasks", &all);
@@ -737,27 +530,15 @@ mod tests {
         assert_eq!(ids(&t), ["code", "inbox"], "the tab leaves the bar");
         assert_eq!(t.active.as_deref(), Some("code"), "and is not shown");
         assert!(t.shown(&without_tasks).iter().all(|p| p["id"] != "tasks-1"));
-        assert_eq!(
-            t.open("tasks", &without_tasks),
-            None,
-            "its kind cannot open meanwhile"
-        );
+        assert_eq!(t.open("tasks", &without_tasks), None, "its kind cannot open meanwhile");
 
         // Every page command saves; the parked tab must be in what is saved.
         let mut loaded: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         loaded.sync(&without_tasks);
         assert_eq!(ids(&loaded), ["code", "inbox"]);
         loaded.sync(&all);
-        assert_eq!(
-            ids(&loaded),
-            ["code", "tasks-1", "inbox"],
-            "it comes back where it was"
-        );
-        assert_eq!(
-            loaded.get("tasks-1").and_then(|t| t.name.as_deref()),
-            Some("Watched"),
-            "with its name"
-        );
+        assert_eq!(ids(&loaded), ["code", "tasks-1", "inbox"], "it comes back where it was");
+        assert_eq!(loaded.get("tasks-1").and_then(|t| t.name.as_deref()), Some("Watched"), "with its name");
         assert!(loaded.parked.is_empty());
     }
 
@@ -773,20 +554,12 @@ mod tests {
         t.close("code", only_code).unwrap();
         assert_eq!(ids(&t), ["code"], "the bar never ends empty");
         t.sync(&all);
-        assert_eq!(
-            t.open("tasks", &all).as_deref(),
-            Some("tasks-2"),
-            "tasks-1 is back, so a new one takes the next id"
-        );
+        assert_eq!(t.open("tasks", &all).as_deref(), Some("tasks-2"), "tasks-1 is back, so a new one takes the next id");
         assert_eq!(ids(&t), ["code", "tasks-1", "tasks-2"]);
         t.close("tasks-1", &all).unwrap();
         t.sync(only_code);
         t.sync(&all);
-        assert_eq!(
-            ids(&t),
-            ["code", "tasks-2"],
-            "a closed tab does not come back"
-        );
+        assert_eq!(ids(&t), ["code", "tasks-2"], "a closed tab does not come back");
     }
 
     #[test]
@@ -801,19 +574,11 @@ mod tests {
         t.move_tab("code", None, Some(-1)).unwrap();
         assert_eq!(ids(&t), ["code", "tasks-1", "inbox"]);
         t.move_tab("code", None, Some(-1)).unwrap();
-        assert_eq!(
-            ids(&t),
-            ["tasks-1", "inbox", "code"],
-            "left from the first wraps to the end"
-        );
+        assert_eq!(ids(&t), ["tasks-1", "inbox", "code"], "left from the first wraps to the end");
         let saved: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         let mut loaded = saved;
         loaded.sync(&kinds);
-        assert_eq!(
-            ids(&loaded),
-            ["tasks-1", "inbox", "code"],
-            "a reload keeps the open tabs and their order"
-        );
+        assert_eq!(ids(&loaded), ["tasks-1", "inbox", "code"], "a reload keeps the open tabs and their order");
         assert!(t.move_tab("nope", Some(0), None).is_err());
     }
 
@@ -822,21 +587,13 @@ mod tests {
         let kinds = kinds();
         let mut t = Tabs::default();
         t.sync(&kinds);
-        assert_eq!(
-            t.show_kind("tasks", &kinds).as_deref(),
-            Some("tasks-1"),
-            "opens one when none is open"
-        );
+        assert_eq!(t.show_kind("tasks", &kinds).as_deref(), Some("tasks-1"), "opens one when none is open");
         t.open("tasks", &kinds);
         assert_eq!(t.show_kind("tasks", &kinds).as_deref(), Some("tasks-2"));
         t.active = Some("code".into());
         assert_eq!(t.show_kind("tasks", &kinds).as_deref(), Some("tasks-1"));
         t.close("code", &kinds).unwrap();
-        assert_eq!(
-            t.show_kind("code", &kinds).as_deref(),
-            Some("code"),
-            "a go-to-page key opens a closed page"
-        );
+        assert_eq!(t.show_kind("code", &kinds).as_deref(), Some("code"), "a go-to-page key opens a closed page");
         assert_eq!(ids(&t).last(), Some(&"code"));
     }
 }

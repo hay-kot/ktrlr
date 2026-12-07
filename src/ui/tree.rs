@@ -40,40 +40,16 @@ pub struct Tree {
 }
 
 /// Drive's and the diff pane's file trees.
-pub const FILES: Tree = Tree {
-    left: 10.0,
-    right: 10.0,
-    folds: true,
-    gap_above: 0.0,
-    part_gap: 6.0,
-    leaf_height: ROW_HEIGHT,
-    connectors: false,
-};
+pub const FILES: Tree = Tree { left: 10.0, right: 10.0, folds: true, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
 
 /// A flat list in a dialog's bordered box (Drive's Send to agent): one inset on both sides, so a row's text, its
 /// trailing columns and the section labels line up with the box's edge.
-pub const LIST: Tree = Tree {
-    left: 12.0,
-    right: 12.0,
-    folds: false,
-    gap_above: 0.0,
-    part_gap: 6.0,
-    leaf_height: ROW_HEIGHT,
-    connectors: false,
-};
+pub const LIST: Tree = Tree { left: 12.0, right: 12.0, folds: false, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
 
 /// A session-like tree in a sidebar section: sessions, chats, terminals, agents, tasks, schedules, inboxes and
 /// workflows (Hayden, t-gyu0xfaq). Rows are 4 px apart and inset 14 px, a terminal is a 28 px leaf under an L
 /// connector, and no tree draws indent guides. Its levels do not fold.
-pub const SESSIONS: Tree = Tree {
-    left: 14.0,
-    right: 12.0,
-    folds: false,
-    gap_above: 4.0,
-    part_gap: 8.0,
-    leaf_height: 28.0,
-    connectors: true,
-};
+pub const SESSIONS: Tree = Tree { left: 14.0, right: 12.0, folds: false, gap_above: 4.0, part_gap: 8.0, leaf_height: 28.0, connectors: true };
 
 /// The column a connector is drawn in: the L's vertical starts under a session name's first letter and the
 /// leaf's icon follows it.
@@ -83,28 +59,9 @@ impl Tree {
     /// A row: the depth's indent and guides, a fold chevron where the tree folds (`fold` is a folder's
     /// open state, `None` a leaf), the icon (`file_tree::row_icon` or a mark of the same size) and the
     /// label, which truncates. Callers add the row's id, hover, selection and trailing parts.
-    pub fn row(
-        &self,
-        depth: usize,
-        fold: Option<bool>,
-        row_icon: impl IntoElement,
-        label: impl IntoElement,
-    ) -> Div {
+    pub fn row(&self, depth: usize, fold: Option<bool>, row_icon: impl IntoElement, label: impl IntoElement) -> Div {
         let chevron = self.folds.then(|| {
-            div()
-                .flex_none()
-                .w(z(sidebar_icons::CHEVRON))
-                .when_some(fold, |d, open| {
-                    d.child(icon(
-                        if open {
-                            Icon::ChevronDown
-                        } else {
-                            Icon::ChevronRight
-                        },
-                        sidebar_icons::CHEVRON,
-                        c("dim"),
-                    ))
-                })
+            div().flex_none().w(z(sidebar_icons::CHEVRON)).when_some(fold, |d, open| d.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim"))))
         });
         div()
             .relative()
@@ -157,11 +114,7 @@ impl Tree {
     /// The x of level `level`'s guide: the middle of that level's first column, so the line hangs from
     /// the folder's chevron (or icon) above its children.
     pub fn guide_x(&self, level: usize) -> f32 {
-        let lead = if self.folds {
-            sidebar_icons::CHEVRON
-        } else {
-            sidebar_icons::ROW_ICON
-        };
+        let lead = if self.folds { sidebar_icons::CHEVRON } else { sidebar_icons::ROW_ICON };
         (self.indent(level) + lead / 2.0).floor()
     }
 
@@ -175,40 +128,15 @@ impl Tree {
             .w(z(STEM))
             .h_full()
             .flex_none()
-            .child(
-                div()
-                    .absolute()
-                    .left(z(4.0))
-                    .top_0()
-                    .w(px(1.0))
-                    .when(last, |d| d.h(relative(0.5)))
-                    .when(!last, |d| d.h_full())
-                    .bg(line),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(z(4.0))
-                    .top(relative(0.5))
-                    .w(z(8.0))
-                    .h(px(1.0))
-                    .bg(line),
-            )
+            .child(div().absolute().left(z(4.0)).top_0().w(px(1.0)).when(last, |d| d.h(relative(0.5))).when(!last, |d| d.h_full()).bg(line))
+            .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line))
     }
 
     /// The guides a row at `depth` draws: one per level above it, the row's full height. A tree with
     /// connectors draws none.
     pub fn guides(&self, depth: usize) -> impl Iterator<Item = Div> + use<> {
         let tree = *self;
-        (0..if self.connectors { 0 } else { depth }).map(move |level| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(z(tree.guide_x(level)))
-                .w(px(1.0))
-                .bg(c("guide"))
-        })
+        (0..if self.connectors { 0 } else { depth }).map(move |level| div().absolute().top_0().bottom_0().left(z(tree.guide_x(level))).w(px(1.0)).bg(c("guide")))
     }
 }
 
@@ -220,19 +148,9 @@ mod tests {
     fn guides_hang_between_parent_and_child(tree: Tree, lead: f32) {
         for level in 0..6 {
             let x = tree.guide_x(level);
-            assert!(
-                x > tree.indent(level) && x < tree.indent(level) + lead,
-                "level {level}'s guide sits inside its folder's first column"
-            );
-            assert!(
-                x + 1.0 < tree.indent(level + 1),
-                "level {level}'s guide stays left of its children's first column"
-            );
-            assert_eq!(
-                tree.guide_x(level + 1) - x,
-                STEP,
-                "guides step with the indent"
-            );
+            assert!(x > tree.indent(level) && x < tree.indent(level) + lead, "level {level}'s guide sits inside its folder's first column");
+            assert!(x + 1.0 < tree.indent(level + 1), "level {level}'s guide stays left of its children's first column");
+            assert_eq!(tree.guide_x(level + 1) - x, STEP, "guides step with the indent");
         }
     }
 
@@ -250,17 +168,7 @@ mod tests {
     #[test]
     fn a_sessions_tree_draws_connectors_and_no_guides() {
         assert_eq!(SESSIONS.guides(3).count(), 0);
-        assert_eq!(
-            (
-                SESSIONS.indent(0),
-                SESSIONS.box_step(),
-                SESSIONS.leaf_height()
-            ),
-            (14.0, 34.0, 28.0)
-        );
-        assert_eq!(
-            (FILES.box_step(), FILES.leaf_height()),
-            (super::ROW_HEIGHT, super::ROW_HEIGHT)
-        );
+        assert_eq!((SESSIONS.indent(0), SESSIONS.box_step(), SESSIONS.leaf_height()), (14.0, 34.0, 28.0));
+        assert_eq!((FILES.box_step(), FILES.leaf_height()), (super::ROW_HEIGHT, super::ROW_HEIGHT));
     }
 }

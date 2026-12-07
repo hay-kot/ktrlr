@@ -16,17 +16,11 @@ pub struct Command {
 }
 
 const fn req(name: &'static str) -> Arg {
-    Arg {
-        name,
-        required: true,
-    }
+    Arg { name, required: true }
 }
 
 const fn opt(name: &'static str) -> Arg {
-    Arg {
-        name,
-        required: false,
-    }
+    Arg { name, required: false }
 }
 
 const fn cmd(name: &'static str, args: &'static [Arg], about: &'static str) -> Command {
@@ -35,1058 +29,221 @@ const fn cmd(name: &'static str, args: &'static [Arg], about: &'static str) -> C
 
 pub const COMMANDS: &[Command] = &[
     // What exists.
-    cmd(
-        "space.new",
-        &[
-            opt("name"),
-            opt("folder"),
-            opt("tab"),
-            opt("argv"),
-            opt("task"),
-            opt("machine"),
-            opt("focus"),
-        ],
-        "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).",
-    ),
-    cmd(
-        "session.new",
-        &[opt("repo"), opt("machine"), opt("kind"), opt("workspace")],
-        "Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, owner/repo, or a remote) preselects the repository, and machine the machine (default: this computer). Without them, a Code tab's filter gives its first machine: and repo:. kind chat opens the dialog on its Chats segment, which starts a chat instead: a workspace (an id from `ktrl workspace list`, which also sets the machine), a name, a prompt and Pin.",
-    ),
-    cmd(
-        "chat.new",
-        &[req("workspace")],
-        "Start a chat in an agent workspace at once, with no dialog: workspace is an id from `ktrl workspace list` (like `local/workspace/homelab`, or `box/workspace/gtm` on another machine, which is where the chat runs). The chat is named after the workspace, with a number when that name is taken, and its space is shown when it is ready. session.new with kind chat opens the dialog instead, to name it, write a prompt or pin it.",
-    ),
-    cmd(
-        "space.close",
-        &[opt("id"), opt("confirmed")],
-        "Close a space and end its terminals (asks first unless confirmed).",
-    ),
-    cmd(
-        "session.color",
-        &[opt("id"), opt("color")],
-        "Mark a session (default: the shown one) with a color: a theme token such as ansi6, or #rrggbb; empty clears it. A daemon session keeps it with the session.",
-    ),
-    cmd(
-        "sound.set",
-        &[opt("path")],
-        "Choose the one sound every notification plays: path is a sound file (.wav .aiff .aif .mp3 .m4a .caf). It is copied into the app home's sounds/ folder, so it survives the original moving, and settings.json `sounds.file` and `sounds.enabled: true` are written. macOS plays all of them; Linux needs ffplay or mpv for mp3 and m4a (paplay and pw-play play wav and aiff); Windows plays wav and mp3. A file that cannot play falls back to Ktrlr's sound and Settings says why. Without path (or null) it goes back to Ktrlr's own sounds and deletes the copy.",
-    ),
-    cmd(
-        "sound.preview",
-        &[],
-        "Play the notification sound once: the chosen file, or Ktrlr's own. Nothing when sounds are off.",
-    ),
-    cmd(
-        "session.notify",
-        &[opt("id"), req("mode")],
-        "Set how a session notifies you (default: the shown one): default (the Notifications settings), always (a desktop notification also while Ktrlr is in front, unless you look at it) or mute (nothing is delivered; the history keeps the rows). A daemon session keeps the mode with the session.",
-    ),
-    cmd(
-        "session.dismiss_setup",
-        &[opt("id")],
-        "Dismiss the \"setup failed\" note of an active session whose setup commands failed (default: the shown one). The session keeps the run it dismissed in its props (ktrlr.setup_seen), so the note stays gone in every window, and a later run's failure shows again. A click on the note opens the log and dismisses it too.",
-    ),
-    cmd(
-        "session.edit",
-        &[opt("id")],
-        "Open Edit for a daemon session or chat (default: the shown one): its name and its tags in one dialog, saved as one session.update. space.rename with no name opens it for a daemon session too.",
-    ),
-    cmd(
-        "terminal.edit",
-        &[opt("pane"), opt("terminal")],
-        "Open Edit for a terminal (by pane or terminal address; default: the focused one): its name (empty: the automatic one) and its tags, which live on the daemon of the terminal's machine (tag.edit) and end with the terminal.",
-    ),
-    cmd(
-        "task.edit",
-        &[req("id")],
-        "Open Edit for a task or epic: its title and its tags in one dialog, saved as one task.update.",
-    ),
-    cmd(
-        "session.tags",
-        &[opt("id"), opt("tags")],
-        "Set a daemon session's tags (default: the shown one): tags is a list or a comma-separated string, and the session ends up with exactly those (the daemon's session.update add_tags and remove_tags are the diff). With no tags, open Edit (session.edit).",
-    ),
-    cmd(
-        "session.stop",
-        &[opt("id")],
-        "Stop a daemon session (default: the shown one): its terminals end, and its checkout, name and record stay. It stays in the sessions tree, dimmed, until session.start brings its agent and shells back.",
-    ),
-    cmd(
-        "session.start",
-        &[opt("id")],
-        "Start a stopped daemon session (default: the shown one) again: its agent and shells run in the same checkout. The first prompt is not kept.",
-    ),
-    cmd(
-        "session.open",
-        &[opt("id"), opt("terminal")],
-        "Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again.",
-    ),
-    cmd(
-        "session.tasks",
-        &[opt("id")],
-        "Show a daemon session's (default: the shown one) tasks inside it: the session's tab with a Tasks pane, else a new one, filtered to its repository, or for a chat to the tasks assigned to it.",
-    ),
-    cmd(
-        "session.recycle",
-        &[opt("id"), opt("force")],
-        "End a daemon session (default: the shown one) and free its checkout for the next session; a worktree session's worktree and branch are removed. A checkout with uncommitted or unpushed work is refused with that work listed: a person sees a dialog, a script an error, and force true goes on anyway.",
-    ),
-    cmd(
-        "session.delete",
-        &[opt("id"), opt("force")],
-        "Delete a daemon session (default: the shown one): end its terminals, remove the checkout the daemon made (a folder given by path is only forgotten) and drop the record. A person sees the risk dialog first; work at risk is refused as in session.recycle unless force true.",
-    ),
-    cmd(
-        "machine.remove",
-        &[req("machine"), opt("confirmed")],
-        "Remove a machine the daemon links to: it closes the link and herdr-core forgets the machine. Terminals and data on the machine stay there. A person confirms first unless confirmed is true. Other machine changes are the daemon's machine.* ops.",
-    ),
-    cmd(
-        "diff.open",
-        &[opt("session")],
-        "Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a changed-files rail, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed).",
-    ),
-    cmd(
-        "conversation.switch",
-        &[opt("pane"), opt("session"), opt("view"), opt("force")],
-        "Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent is refused unless force is true, which stops its turn; from the pane's Terminal View button the app asks first.",
-    ),
-    cmd(
-        "file.edit",
-        &[
-            opt("session"),
-            opt("path"),
-            opt("workflow"),
-            opt("line"),
-            opt("pane"),
-        ],
-        "Open a file of a session's checkout (session and path, relative to it, as diff.changes names it), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.",
-    ),
-    cmd(
-        "diff.target",
-        &[opt("base"), opt("against"), opt("commit"), opt("pane")],
-        "Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab.",
-    ),
-    cmd(
-        "diff.next_file",
-        &[opt("pane")],
-        "In a diff pane, scroll to the next file (in an isolated diff, show the next file).",
-    ),
-    cmd(
-        "diff.prev_file",
-        &[opt("pane")],
-        "In a diff pane, scroll to the previous file (in an isolated diff, show the previous file).",
-    ),
-    cmd(
-        "diff.next_hunk",
-        &[opt("pane")],
-        "In a diff pane, scroll to the next hunk, across files.",
-    ),
-    cmd(
-        "diff.prev_hunk",
-        &[opt("pane")],
-        "In a diff pane, scroll to the previous hunk, across files.",
-    ),
-    cmd(
-        "diff.prev_commit",
-        &[opt("pane")],
-        "In a diff pane, show the commit before the one shown (older); from any other target, the branch's newest commit.",
-    ),
-    cmd(
-        "diff.next_commit",
-        &[opt("pane")],
-        "In a diff pane, show the commit after the one shown (newer); from any other target, the branch's newest commit.",
-    ),
-    cmd(
-        "diff.isolate",
-        &[opt("pane")],
-        "In a diff pane, show only the file at the top, or every file again.",
-    ),
-    cmd(
-        "diff.fold",
-        &[opt("pane")],
-        "In a diff pane, fold or unfold the file at the top to its header.",
-    ),
-    cmd(
-        "diff.rail",
-        &[opt("pane")],
-        "In a diff pane, hide or show the changed-files rail.",
-    ),
-    cmd(
-        "diff.split",
-        &[opt("pane")],
-        "In a diff pane, show the old and new sides side by side, or in one column again. The pane keeps it with the tab.",
-    ),
-    cmd(
-        "diff.viewed",
-        &[opt("pane")],
-        "In a diff pane, mark the file at the top viewed (it folds, and the next file not viewed comes up) or clear its mark. The mark is the session's (review.viewed) and stops counting once the file's diff changes.",
-    ),
-    cmd(
-        "diff.hide_viewed",
-        &[opt("pane")],
-        "In a diff pane, leave viewed files out of the stream and the rail, or show them again. The pane keeps it with the tab.",
-    ),
-    cmd(
-        "diff.overview",
-        &[opt("pane")],
-        "In a diff pane, open or close the Overview page: what is compared with Walk, the files, each open agent review with its summary and Dismiss all, and every comment in order (a click opens it in the diff). While a walk is on, it replies to the walk's comment. Answers `overview`.",
-    ),
-    cmd(
-        "diff.walk",
-        &[opt("pane")],
-        "In a diff pane, start a walk through the open agent comments in the rail's file order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`.",
-    ),
-    cmd(
-        "diff.next_comment",
-        &[opt("pane")],
-        "In a diff pane, go to the next comment of the walk. Nothing happens outside a walk.",
-    ),
-    cmd(
-        "diff.prev_comment",
-        &[opt("pane")],
-        "In a diff pane, go to the previous comment of the walk. Nothing happens outside a walk.",
-    ),
-    cmd(
-        "diff.dismiss",
-        &[opt("pane")],
-        "In a diff pane, dismiss the walk's comment and move on to the next. It needs a walk; a card's own X dismisses any comment.",
-    ),
-    cmd(
-        "diff.stop_walk",
-        &[opt("pane")],
-        "In a diff pane, close the Overview page when it shows, else end the walk and leave the comments as they are.",
-    ),
-    cmd(
-        "diff.comment",
-        &[
-            opt("kind"),
-            opt("path"),
-            opt("line"),
-            opt("end_line"),
-            opt("side"),
-            opt("text"),
-            opt("pane"),
-        ],
-        "In a diff pane, open a comment box for your own comment (a draft the agent gets with Send). Default: lines, on the rows you dragged over, else the row at the top of the view; path and line (end_line, side additions or deletions) name the rows from a script. kind file comments on a file (path, default the file at the top); for the changes as a whole, send with a note. With text it saves at once instead of leaving the box open; Cmd+Enter (Ctrl+Enter) saves and Escape cancels the open box. It answers `composer` (lines, file, reply or edit; null when none is open) and `draft` (your comments so far).",
-    ),
-    cmd(
-        "diff.note",
-        &[opt("path"), opt("text"), opt("pane")],
-        "In a diff pane, open a box for a comment on a whole file (default: the file at the top); with text it saves at once.",
-    ),
-    cmd(
-        "diff.reply",
-        &[opt("comment"), opt("text"), opt("pane")],
-        "In a diff pane, open a reply box under an open agent comment (default: the walk's comment; r does this during a walk). The reply goes out under that comment with Send. With text it saves at once.",
-    ),
-    cmd(
-        "diff.send",
-        &[
-            opt("note"),
-            opt("to"),
-            opt("terminal"),
-            opt("open"),
-            opt("pane"),
-        ],
-        "In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), terminal another terminal of this session. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to) and open note the box for a note, as their clicks do, instead of sending.",
-    ),
-    cmd(
-        "diff.search",
-        &[opt("query"), opt("step"), opt("pane")],
-        "In a diff pane, put the keyboard in the search field. With query, search the shown rows for it (case-insensitive unless it has a capital) and go to the first match; step 1 or -1 goes to the next or previous match. It answers the match count and which one is shown. Escape in the field clears it.",
-    ),
-    cmd(
-        "run.open",
-        &[req("id")],
-        "Open a run (a background command the daemon ran, such as a session's create) as a tab: its steps with status and duration, and its log, live while it runs. A tab that shows the run already is shown instead. The id is a session's `run_id`, or `ktrl run list`'s.",
-    ),
-    cmd(
-        "workspace.open",
-        &[req("id")],
-        "Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only.",
-    ),
-    cmd(
-        "workspace.new",
-        &[opt("machine"), opt("existing")],
-        "Open a tab that makes an agent workspace on a machine (default: local; the form's Machine picker changes it): a folder name, name, command, MCP servers, skill packages and context. With existing true the tab registers a folder that already has an agent-workspace.yaml (its path on that machine) instead. Both end in the editor on the new workspace.",
-    ),
-    cmd(
-        "workspace.edit",
-        &[req("id")],
-        "Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tags in one dialog. Its tags count for its chats and schedules on a Code page. The Edit... entry of a workspace row's menu in the Chats section does the same.",
-    ),
-    cmd(
-        "drive.edit",
-        &[req("id")],
-        "Open Edit for a Drive document or folder (`local/drive/hay-kot/ktrlr/plans/a.md`; the project id alone is the project folder): its tags. A tagged item shows on a Code page whose filter it passes, in the Drive section. Edit tags... in a Drive row's menu or the Drive section does the same.",
-    ),
-    cmd(
-        "run.edit",
-        &[req("id")],
-        "Open Edit for a run (`r-1a2b3c4d`, `box/r-1a2b3c4d`): its tags. A run also counts its session's tags on a Code page. The Edit tags... entry of a row's menu in the Runs section does the same.",
-    ),
-    cmd(
-        "schedule.edit",
-        &[req("id")],
-        "Open Edit for a workspace's schedule (`local/workspace/homelab#daily`): its name and its own tags in one dialog. The Edit... entry of a row's menu in the Schedules section does the same.",
-    ),
-    cmd(
-        "workspace.delete",
-        &[req("id"), opt("confirmed")],
-        "Delete an agent workspace and its chats: the folder moves to the Trash of its machine. An external workspace is only unregistered. A person confirms first unless confirmed is true; without it an agent's call fails and says what it would delete. Its editor tabs close.",
-    ),
-    cmd(
-        "run.retry",
-        &[req("id")],
-        "Start an ended run again (a failed session create repeats itself on the same session) and open the run it starts. It is a new run, linked to this one.",
-    ),
-    cmd(
-        "drive.open",
-        &[
-            opt("project"),
-            opt("path"),
-            opt("pick"),
-            opt("memories"),
-            opt("memory"),
-        ],
-        "Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, read-only), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.",
-    ),
-    cmd(
-        "drive.snapshot",
-        &[opt("pane"), req("out")],
-        "Write a PNG of the page an HTML document shows in a Drive pane. pane is a pane id (default: the first Drive pane on screen that shows an HTML document); out is an absolute path ending in .png. It answers { snapshot: out } once the file is written, or fails with \"no HTML document on screen\". Only macOS shows HTML as a page. A web view is a hole in the window's own frame (`ktrlr shot`, `just shot`), so this is the only way to see what a page draws; the pane's chrome and overlays are not in it.",
-    ),
-    cmd(
-        "drive.diagrams",
-        &[opt("pane"), opt("out")],
-        "Report the Mermaid fences of the Markdown document in a Drive pane, in order. pane is a pane id (default: the first Drive pane on screen that shows a Markdown document). It answers { diagrams: [{ index, line, state, width?, height?, error?, error_line? }] }: state is ready (width and height are the diagram's own size in px), pending (still rendering: ask again) or failed (error is Mermaid's message, error_line the 1-based line inside the fence when it names one). out (an absolute folder) also writes diagram-<index>.svg for each ready one: the SVG the card draws. Fails with \"no Markdown document on screen\".",
-    ),
-    cmd(
-        "drive.diagram",
-        &[opt("pane"), req("index")],
-        "Show the index-th Mermaid diagram (from 0, as drive.diagrams numbers them) of the Markdown document in a Drive pane full screen, in a modal overlay at 94% of the window with the card's zoom and pan controls. pane is a pane id (default: the first Drive pane on screen that shows a Markdown document). It answers { overlay: id }; opening it again replaces it, and Escape or overlay.close closes it. Fails with \"no diagram <index>\" or \"no Markdown document on screen\". The overlay keeps the diagram's text from when it opened and does not follow later edits.",
-    ),
-    cmd(
-        "drive.mkdir",
-        &[opt("pane"), opt("project"), opt("path"), opt("in")],
-        "Make a folder in a Drive project, and every missing folder above it. path is the folder, like plans/new, relative to the project; project defaults to the one the Drive view shows (an id from drive.projects), and pane to the first Drive view on screen (a pane id, or page for the Drive page). It answers { project, path, created } with each folder made, or the daemon's refusal: a name that is empty, hidden (starts with a dot) or has .., a path that exists already, a file in the way. A person's call with no path opens the New folder dialog inside folder `in` (default: the top of the project); an agent's call without path fails. A project on a machine that is offline fails and says nothing changed.",
-    ),
-    cmd(
-        "drive.rename",
-        &[opt("pane"), opt("project"), opt("path"), opt("name")],
-        "Rename a document or folder of a Drive project, in the folder it is in. path defaults to the open document, and name is the new name alone, with no slash and no leading dot. A document keeps its kind: a name without its extension gets it (b becomes b.md), and a name with the other kind's extension is refused. Answers { project, from, to, kind, moved }; a rename to the same name has moved false and changes nothing. The open document follows in every pane and window that shows it. A person's call with no name opens the Rename dialog; an agent's call without name fails. It does not move between folders.",
-    ),
-    cmd(
-        "drive.move",
-        &[opt("pane"), opt("project"), opt("path"), opt("to")],
-        "Move a document or folder of a Drive project to another folder, or to a new path. path defaults to the open document, and to is its new path in the same project, including its name, like plans/old/a.md; missing folders above it are made. A document keeps its kind: a name without its extension gets it. Answers { project, from, to, kind, moved }; a move onto its own path has moved false and changes nothing. A folder cannot move into itself, nothing is overwritten, and the project folder cannot move. The open document follows in every pane and window that shows it. A person's call with no to opens the Move to dialog; an agent's call without to fails. Use drive.rename to change only the name.",
-    ),
-    cmd(
-        "drive.comment",
-        &[
-            opt("pane"),
-            opt("project"),
-            opt("path"),
-            opt("text"),
-            opt("quote"),
-        ],
-        "Comment on a Markdown document in a Drive pane: the comment is added to the document's draft, kept on the document's machine, and shows in the reader's comments column. It is on quote when given (text that occurs in the document's Markdown), else on the text selected in the reader, else on the whole document. text is the comment. path defaults to the open document and must be it; the document must be Markdown. Answers { project, path, comments: [{ id, text, quote }] } with every comment of the draft. A person's call with no text opens the composer on the selection (or quote) and answers { asked }; an agent's call without text fails. Read the comments with ktrl drive comments.",
-    ),
-    cmd(
-        "drive.send_comments",
-        &[
-            opt("pane"),
-            opt("project"),
-            opt("path"),
-            opt("session"),
-            opt("note"),
-        ],
-        "Send the draft comments on a Markdown document in a Drive pane to an agent: they are typed into the session's agent as a Document Feedback message, with each comment's quote, and the draft is marked sent. path defaults to the open document and must be it. session is a session or chat id from the sessions list, on any machine (box/s-1a2b); an agent that waits on a prompt is refused. note is a comment on the whole document, typed first and not kept in the draft. Answers { project, path, session, sent }. A person's call with no session opens the Send comments dialog and answers { asked: \"session\" }; an agent's call without session fails. With no comments in the draft it fails.",
-    ),
-    cmd(
-        "drive.delete",
-        &[opt("pane"), opt("project"), opt("path"), opt("confirmed")],
-        "Delete a document or an empty folder of a Drive project for good: there is no trash. path defaults to the open document. A folder that holds anything is refused, and so is the project folder itself. Answers { project, path, kind }. A person confirms first unless confirmed is true; an agent's call deletes at once. A pane that was opened for the document closes with it, and any other pane clears it.",
-    ),
-    cmd(
-        "drive.reveal",
-        &[opt("pane"), opt("project"), opt("path")],
-        "Show a Drive item in the system's file manager (selected in Finder on macOS, its folder elsewhere). path defaults to the open document, else the project folder. Answers { path } with the absolute path. Only the computer you sit at has the file: a project on another machine fails with \"On <machine>\".",
-    ),
-    cmd(
-        "drive.copy_path",
-        &[opt("pane"), opt("project"), opt("path")],
-        "Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer.",
-    ),
-    cmd(
-        "drive.send",
-        &[opt("pane"), opt("project"), opt("path"), opt("session")],
-        "Send an agent a line that points at a Drive document: \"Read <absolute path>\", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with \"The document is on <machine>\"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: \"session\" }; an agent's call without session fails.",
-    ),
-    cmd(
-        "runs.open",
-        &[opt("id"), opt("session")],
-        "Show the Runs page: every run the daemon has, newest first, with a status and a kind filter and the selected run's steps and log beside the list. id selects that run (the filters clear so it shows); session narrows the list to the runs of that session. Cancel and Retry in the page act on the selected run.",
-    ),
-    cmd(
-        "inbox.open",
-        &[opt("inbox")],
-        "Open an inbox as a tab: the inbox view with its items newest first under Today, Yesterday, This week and Older, and the selected item's details. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.",
-    ),
-    cmd(
-        "workflow.open",
-        &[req("workflow")],
-        "Open a workflow as a tab: the workflow view, a graph of the workflow's nodes (sources, scripts, deliver nodes) and the wires between them. Drag the canvas to pan, scroll with Cmd (Ctrl off macOS) held or use the +/- buttons to zoom, and Fit shows the whole graph. workflow is `<machine>/<id>` (`ktrl workflow list`), or a bare `<id>` for this machine. A tab that shows the workflow already is shown instead. A click on a row of the Workflows panel does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "workflow.new",
-        &[opt("machine"), opt("title")],
-        "Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one) and open it as `workflow.open` does. title names it (default: \"New workflow\"). A person's call without machine or title, on an app that knows other machines, opens a dialog with a name field and a machine picker (this computer first; a machine that is not connected is listed faded); with only this computer it makes the workflow at once. The + button of the Workflows section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "workflow.panel",
-        &[opt("pane")],
-        "In a workflow tab (default: the focused one, else the only one), show or hide the descriptions panel so the graph takes the whole width. Every workflow tab shares the choice, and it is kept across restarts. Replies {shown}. The tab's panel button and B do the same.",
-    ),
-    cmd(
-        "workflow.delete",
-        &[req("workflow"), opt("confirmed")],
-        "Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it delivered stay in their inboxes, and its tabs close. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Workflows section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.new",
-        &[opt("title"), opt("machine"), opt("folder")],
-        "Make an inbox (`inbox.create` of the daemon) on machine (default: this one; the folder's machine when folder is given) with title, in folder (`<machine>/<id>`, default none). A person's call without title opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs title. The + button of the Inbox section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.move",
-        &[req("inbox"), opt("folder")],
-        "Move an inbox into a folder (`inbox.update` of the daemon): folder is `<machine>/<id>` of a folder on the inbox's machine, or an empty text for no folder. A person's call without folder opens a menu of that machine's folders and No folder; an agent's call needs folder. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.delete",
-        &[req("inbox"), opt("confirmed"), opt("force")],
-        "Delete an inbox (`inbox.delete` of the daemon) with its memberships, seen mark and tags, and close its tabs. inbox is `<machine>/<id>` or a bare `<id>` for this machine. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person then sees a second confirm that deletes anyway, an agent's call fails with the daemon's words unless force is true. A person confirms first unless confirmed is true. A row's menu in the Inbox section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox_folder.new",
-        &[opt("name"), opt("machine")],
-        "Make an inbox folder (`inbox_folder.create` of the daemon) named name on machine (default: this one). A person's call without name opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs name. The folder button of the Inbox section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox_folder.delete",
-        &[req("folder"), opt("confirmed")],
-        "Delete an inbox folder (`inbox_folder.delete` of the daemon): its inboxes stay, with no folder, and its tags go. folder is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Inbox section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.refresh",
-        &[opt("inbox"), opt("workflow")],
-        "Poll the workflow sources now (`workflow.refresh` of the daemon): the sources of the workflows that deliver to inbox (`<machine>/<id>`), or those of workflow (`<machine>/<id>`), or without either the focused inbox tab's inbox (the `r` key), else every workflow on every machine that answers. It answers at once; the items come in as the poll finishes. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.archive",
-        &[opt("item"), opt("archived")],
-        "Archive an inbox item, or bring it back: it leaves the inbox's open list for its Archived group (`inbox_item.archive` of the daemon). item is `<machine>/i-xxxx` as `ktrl inbox item list` shows it (default: the selected item of the focused inbox tab); archived false unarchives (default: the opposite of what the item is now). The `e` key in an inbox tab does the same. It answers at once. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.action",
-        &[req("item"), req("action")],
-        "Run an item action of this machine's `actions.yml` on an inbox item (`action.run` of the daemon, as a run): item is `<machine>/i-xxxx`, action the action's id as `ktrl action list` shows it. An action with inputs, or one that starts a session, opens a dialog for its inputs and machine first; any other runs at once. A refused or failed start raises a toast. The entries of an item's ⋮ menu do the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "session.action",
-        &[req("session"), req("action")],
-        "Run a session or status bar action of `actions.yml` on a session (`action.run` of the daemon, as a run): it runs on the session's machine, with that machine's `actions.yml`, in the session's folder. session is the session's id (`box/s-xxxx` for one on another machine), action the action's id. An action with inputs opens a dialog first; any other runs at once. A refused or failed start raises a toast. The session row menu's action entries and the status bar's action buttons do the same.",
-    ),
-    cmd(
-        "inbox.start_session",
-        &[opt("item")],
-        "Open the New Session dialog for an inbox item: on the item's machine, with its repository, the head branch of a pull request, a name from its title and a first prompt that carries its title, link and a summary of its body. The session records the item it came from (`source_item`), and the item's detail lists it. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab). A person's call only: an agent calls `session.create` with source_item, and branch for a pull request's head. The `s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.send",
-        &[opt("item"), opt("session")],
-        "Send an inbox item to a running session or chat: types its title, link and a summary of its body into the agent with enter pressed (`session.send`), never forced, so an agent waiting on a prompt refuses. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab); session is a session or chat id from the sessions list (box/s-1a2b on another machine). A person's call without session opens the Send to session dialog, which lists the running sessions and chats of every machine; an agent's call needs session. Answers { item, session } once the agent has the text. The `shift-s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.next",
-        &[opt("pane")],
-        "In an inbox tab, select the next item of the open list as the rows show it (after a search and the sort), and scroll to it. With nothing selected it takes the first. It stops at the last. The `j` and down keys do it.",
-    ),
-    cmd(
-        "inbox.prev",
-        &[opt("pane")],
-        "In an inbox tab, select the previous item of the open list. It stops at the first. The `k` and up keys do it.",
-    ),
-    cmd(
-        "inbox.open_url",
-        &[opt("pane")],
-        "In an inbox tab, open the selected item's link in the browser. The `o` and Enter keys do it.",
-    ),
-    cmd(
-        "inbox.seen",
-        &[opt("inbox"), opt("pane")],
-        "Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<id>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once.",
-    ),
-    cmd(
-        "inbox.search",
-        &[opt("query"), opt("pane")],
-        "In an inbox tab, put the keyboard in the search box, or with query set the search: `author:octo repo:acme/app kind:pr state:open tag:work is:unread` (`tag:` matches the tags of the item's inbox, its folder and its repository), `-` negates, a comma lists values, and other words match the title or `repo#num`. It filters the loaded open and archived items; the tab keeps it. The `/` key does it.",
-    ),
-    cmd(
-        "inbox.sort",
-        &[opt("order"), opt("pane")],
-        "In an inbox tab, order the open list: order is newest (default), oldest or unread (newest first, unread ahead of read inside each day divider). Without order it goes to the next one. The tab keeps it.",
-    ),
-    cmd(
-        "inbox.details",
-        &[opt("show"), opt("pane")],
-        "In an inbox tab, show or hide the detail pane: show true or false, without it the pane flips. Hidden, the list takes the whole tab. The tab keeps it. The `p` key does it.",
-    ),
-    cmd(
-        "inbox.escape",
-        &[opt("pane")],
-        "In an inbox tab, clear the search; with no search, clear the selection. The Esc key does it.",
-    ),
-    cmd(
-        "inbox.edit",
-        &[req("id"), opt("kind")],
-        "Open Edit for an inbox or a folder: its name and its tags in one dialog. The name goes to `inbox.update` or `inbox_folder.update` and the tags to `tag.edit`, on the daemon of the record's machine. kind is inbox (the default) or folder; id is `<machine>/<id>` as `inbox.list` shows it (`local/in-xxxxxxxx`, `local/fo-xxxxxxxx`), or a bare id for this machine. The Edit... entry of the Inbox panel's row menu does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "workflow.edit",
-        &[req("workflow")],
-        "Open Edit for a workflow: its title in one dialog (workflows have no tags yet), saved with `workflow.rename` of the daemon: the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. The Edit... entry of a row's menu in the Workflows section does the same. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.go",
-        &[],
-        "Go to the inbox from any page: show the Code page, swap its sidebar to the Inbox and Workflows sections, and show the inbox tab of the inbox selected in the panel (else the first), opening one when none is open. The `cmd-shift-i` key (`ctrl-shift-i` off macOS) does it. Needs the inbox feature.",
-    ),
-    cmd(
-        "inbox.panel",
-        &[opt("show")],
-        "Swap the Code sidebar between its sessions sections and the Inbox and Workflows sections alone. show is inbox or sessions; without it the sidebar flips. The tab keeps the sections it had and gets them back. Needs the inbox feature.",
-    ),
-    cmd(
-        "run.cancel",
-        &[req("id")],
-        "Cancel a run that has not ended: its process is stopped. A creating session whose run is cancelled becomes failed, and can be retried or deleted.",
-    ),
-    cmd(
-        "agent.notify",
-        &[req("terminal"), req("mode")],
-        "Set how one agent notifies you, by terminal address: default (its session's mode), always or mute. It wins over its session's mode.",
-    ),
-    cmd(
-        "space.rename",
-        &[opt("id"), opt("name")],
-        "Rename a space (asks the person when no name; an empty name: called after where its first terminal is again).",
-    ),
-    cmd(
-        "space.move",
-        &[req("id"), req("index")],
-        "Move a space to a position (1 = first).",
-    ),
-    cmd(
-        "tab.new",
-        &[
-            opt("name"),
-            opt("space"),
-            opt("machine"),
-            opt("folder"),
-            opt("argv"),
-            opt("launcher"),
-            opt("task"),
-            opt("mod"),
-            opt("view"),
-            opt("props"),
-            opt("focus"),
-        ],
-        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several).",
-    ),
-    cmd(
-        "tab.close",
-        &[opt("id"), opt("confirmed")],
-        "Close a tab and end its terminals.",
-    ),
-    cmd(
-        "tab.rename",
-        &[opt("id"), opt("name")],
-        "Rename a tab (asks the person when no name; an empty name: called by its number again).",
-    ),
-    cmd(
-        "tab.move",
-        &[opt("id"), opt("index"), opt("by")],
-        "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping.",
-    ),
-    cmd(
-        "tab.join",
-        &[req("id"), req("target"), opt("edge")],
-        "Move a whole tab into another tab of its space: its split tree goes beside the target pane, on edge (left, right, top or bottom; default right), and the emptied tab closes. The terminals keep running.",
-    ),
-    cmd(
-        "tab.drag",
-        &[req("id")],
-        "Hand a tab dragged out of a tab bar to the window while the button is held: dropped on another tab's pane edge, it joins that tab (tab.join). The shown tab hands the screen to its neighbor while it is in hand, and comes back when it lands nowhere. For tab bar mods.",
-    ),
-    cmd(
-        "pane.split",
-        &[
-            req("direction"),
-            opt("pane"),
-            opt("argv"),
-            opt("launcher"),
-            opt("mod"),
-            opt("view"),
-            opt("props"),
-        ],
-        "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal (with argv: an agent, in a shell that stays, as in tab.new; with launcher: a launcher from settings.json), or with a mod (`mod`, its `props`) or a view (`view`: tasks, ...; `props` as in tab.new) beside it.",
-    ),
-    cmd(
-        "pane.close",
-        &[opt("pane")],
-        "Close a pane and end its terminal.",
-    ),
-    cmd(
-        "launcher.open",
-        &[req("id")],
-        "Open a launcher from settings.json `launchers` in a popup terminal, in the focused terminal's folder and on its machine; it closes when the program ends. One popup per launcher: called again, it hides the popup and keeps the program (or ends it with \"persist\": false), then shows the same one. Each launcher is also the command launcher.<id>.",
-    ),
-    cmd(
-        "terminal.open",
-        &[opt("argv"), opt("folder"), opt("place"), opt("name")],
-        "Start a terminal: as a new tab (place \"tab\", default), or \"right\"/\"down\" of the focused pane.",
-    ),
-    cmd(
-        "terminal.keep",
-        &[req("terminal"), opt("place")],
-        "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\".",
-    ),
-    cmd(
-        "terminal.park",
-        &[req("terminal")],
-        "Take a terminal's pane away and disable core keep; it keeps running (a sub-agent shows under its parent again).",
-    ),
-    cmd(
-        "terminal.right_click",
-        &[req("to"), opt("terminal")],
-        "Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: \"program\" or \"menu\" (Ktrlr's, the default). Shift+right-click is always the menu.",
-    ),
-    cmd(
-        "pin.add",
-        &[opt("terminal"), opt("session"), opt("before")],
-        "Pin a terminal (an address such as t7 or box/t7) or a session or chat (an id such as s-1 or box/s-1) to the Pinned list, at the end or before the pin named by before (`terminal:box/t7` or `session:s-1`). Pinning a pinned target changes nothing. The daemon keeps pins, so every Ktrlr client of it shows them.",
-    ),
-    cmd(
-        "pin.remove",
-        &[opt("terminal"), opt("session")],
-        "Unpin a terminal or a session or chat. It works for a pin whose target is gone.",
-    ),
-    cmd(
-        "pin.move",
-        &[opt("terminal"), opt("session"), opt("before")],
-        "Move a pin to the end of the Pinned list, or before the pin named by before (`terminal:box/t7` or `session:s-1`).",
-    ),
-    cmd(
-        "terminal.kill",
-        &[req("terminal")],
-        "End a terminal and its sub-agents. Spare branches whose first sub-agent has a pane or a ktrlr.space label. Core still applies parent-lifetime rules.",
-    ),
+    cmd("space.new", &[opt("name"), opt("folder"), opt("tab"), opt("argv"), opt("task"), opt("machine"), opt("focus")],
+        "Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown)."),
+    cmd("session.new", &[opt("repo"), opt("machine"), opt("kind"), opt("workspace")],
+        "Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, owner/repo, or a remote) preselects the repository, and machine the machine (default: this computer). Without them, a Code tab's filter gives its first machine: and repo:. kind chat opens the dialog on its Chats segment, which starts a chat instead: a workspace (an id from `ktrl workspace list`, which also sets the machine), a name, a prompt and Pin."),
+    cmd("chat.new", &[req("workspace")],
+        "Start a chat in an agent workspace at once, with no dialog: workspace is an id from `ktrl workspace list` (like `local/workspace/homelab`, or `box/workspace/gtm` on another machine, which is where the chat runs). The chat is named after the workspace, with a number when that name is taken, and its space is shown when it is ready. session.new with kind chat opens the dialog instead, to name it, write a prompt or pin it."),
+    cmd("space.close", &[opt("id"), opt("confirmed")], "Close a space and end its terminals (asks first unless confirmed)."),
+    cmd("session.color", &[opt("id"), opt("color")], "Mark a session (default: the shown one) with a color: a theme token such as ansi6, or #rrggbb; empty clears it. A daemon session keeps it with the session."),
+    cmd("sound.set", &[opt("path")],
+        "Choose the one sound every notification plays: path is a sound file (.wav .aiff .aif .mp3 .m4a .caf). It is copied into the app home's sounds/ folder, so it survives the original moving, and settings.json `sounds.file` and `sounds.enabled: true` are written. macOS plays all of them; Linux needs ffplay or mpv for mp3 and m4a (paplay and pw-play play wav and aiff); Windows plays wav and mp3. A file that cannot play falls back to Ktrlr's sound and Settings says why. Without path (or null) it goes back to Ktrlr's own sounds and deletes the copy."),
+    cmd("sound.preview", &[], "Play the notification sound once: the chosen file, or Ktrlr's own. Nothing when sounds are off."),
+    cmd("session.notify", &[opt("id"), req("mode")], "Set how a session notifies you (default: the shown one): default (the Notifications settings), always (a desktop notification also while Ktrlr is in front, unless you look at it) or mute (nothing is delivered; the history keeps the rows). A daemon session keeps the mode with the session."),
+    cmd("session.dismiss_setup", &[opt("id")], "Dismiss the \"setup failed\" note of an active session whose setup commands failed (default: the shown one). The session keeps the run it dismissed in its props (ktrlr.setup_seen), so the note stays gone in every window, and a later run's failure shows again. A click on the note opens the log and dismisses it too."),
+    cmd("session.edit", &[opt("id")], "Open Edit for a daemon session or chat (default: the shown one): its name and its tags in one dialog, saved as one session.update. space.rename with no name opens it for a daemon session too."),
+    cmd("terminal.edit", &[opt("pane"), opt("terminal")], "Open Edit for a terminal (by pane or terminal address; default: the focused one): its name (empty: the automatic one) and its tags, which live on the daemon of the terminal's machine (tag.edit) and end with the terminal."),
+    cmd("task.edit", &[req("id")], "Open Edit for a task or epic: its title and its tags in one dialog, saved as one task.update."),
+    cmd("session.tags", &[opt("id"), opt("tags")], "Set a daemon session's tags (default: the shown one): tags is a list or a comma-separated string, and the session ends up with exactly those (the daemon's session.update add_tags and remove_tags are the diff). With no tags, open Edit (session.edit)."),
+    cmd("session.stop", &[opt("id")], "Stop a daemon session (default: the shown one): its terminals end, and its checkout, name and record stay. It stays in the sessions tree, dimmed, until session.start brings its agent and shells back."),
+    cmd("session.start", &[opt("id")], "Start a stopped daemon session (default: the shown one) again: its agent and shells run in the same checkout. The first prompt is not kept."),
+    cmd("session.open", &[opt("id"), opt("terminal")], "Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again."),
+    cmd("session.tasks", &[opt("id")], "Show a daemon session's (default: the shown one) tasks inside it: the session's tab with a Tasks pane, else a new one, filtered to its repository, or for a chat to the tasks assigned to it."),
+    cmd("session.recycle", &[opt("id"), opt("force")], "End a daemon session (default: the shown one) and free its checkout for the next session; a worktree session's worktree and branch are removed. A checkout with uncommitted or unpushed work is refused with that work listed: a person sees a dialog, a script an error, and force true goes on anyway."),
+    cmd("session.delete", &[opt("id"), opt("force")], "Delete a daemon session (default: the shown one): end its terminals, remove the checkout the daemon made (a folder given by path is only forgotten) and drop the record. A person sees the risk dialog first; work at risk is refused as in session.recycle unless force true."),
+    cmd("machine.remove", &[req("machine"), opt("confirmed")], "Remove a machine the daemon links to: it closes the link and herdr-core forgets the machine. Terminals and data on the machine stay there. A person confirms first unless confirmed is true. Other machine changes are the daemon's machine.* ops."),
+    cmd("diff.open", &[opt("session")], "Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a changed-files rail, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed)."),
+    cmd("conversation.switch", &[opt("pane"), opt("session"), opt("view"), opt("force")], "Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent is refused unless force is true, which stops its turn; from the pane's Terminal View button the app asks first."),
+    cmd("file.edit", &[opt("session"), opt("path"), opt("workflow"), opt("line"), opt("pane")], "Open a file of a session's checkout (session and path, relative to it, as diff.changes names it), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused."),
+    cmd("diff.target", &[opt("base"), opt("against"), opt("commit"), opt("pane")], "Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab."),
+    cmd("diff.next_file", &[opt("pane")], "In a diff pane, scroll to the next file (in an isolated diff, show the next file)."),
+    cmd("diff.prev_file", &[opt("pane")], "In a diff pane, scroll to the previous file (in an isolated diff, show the previous file)."),
+    cmd("diff.next_hunk", &[opt("pane")], "In a diff pane, scroll to the next hunk, across files."),
+    cmd("diff.prev_hunk", &[opt("pane")], "In a diff pane, scroll to the previous hunk, across files."),
+    cmd("diff.prev_commit", &[opt("pane")], "In a diff pane, show the commit before the one shown (older); from any other target, the branch's newest commit."),
+    cmd("diff.next_commit", &[opt("pane")], "In a diff pane, show the commit after the one shown (newer); from any other target, the branch's newest commit."),
+    cmd("diff.isolate", &[opt("pane")], "In a diff pane, show only the file at the top, or every file again."),
+    cmd("diff.fold", &[opt("pane")], "In a diff pane, fold or unfold the file at the top to its header."),
+    cmd("diff.rail", &[opt("pane")], "In a diff pane, hide or show the changed-files rail."),
+    cmd("diff.split", &[opt("pane")], "In a diff pane, show the old and new sides side by side, or in one column again. The pane keeps it with the tab."),
+    cmd("diff.viewed", &[opt("pane")], "In a diff pane, mark the file at the top viewed (it folds, and the next file not viewed comes up) or clear its mark. The mark is the session's (review.viewed) and stops counting once the file's diff changes."),
+    cmd("diff.hide_viewed", &[opt("pane")], "In a diff pane, leave viewed files out of the stream and the rail, or show them again. The pane keeps it with the tab."),
+    cmd("diff.overview", &[opt("pane")], "In a diff pane, open or close the Overview page: what is compared with Walk, the files, each open agent review with its summary and Dismiss all, and every comment in order (a click opens it in the diff). While a walk is on, it replies to the walk's comment. Answers `overview`."),
+    cmd("diff.walk", &[opt("pane")], "In a diff pane, start a walk through the open agent comments in the rail's file order, a file's own comment first, then by line. It needs the Branch comparison, where the cards are drawn. While it runs, n and p (diff.next_comment, diff.prev_comment) move between comments and scroll each into view, d dismisses the current one and moves on, and escape stops. The bar shows `comment 3 of 10`."),
+    cmd("diff.next_comment", &[opt("pane")], "In a diff pane, go to the next comment of the walk. Nothing happens outside a walk."),
+    cmd("diff.prev_comment", &[opt("pane")], "In a diff pane, go to the previous comment of the walk. Nothing happens outside a walk."),
+    cmd("diff.dismiss", &[opt("pane")], "In a diff pane, dismiss the walk's comment and move on to the next. It needs a walk; a card's own X dismisses any comment."),
+    cmd("diff.stop_walk", &[opt("pane")], "In a diff pane, close the Overview page when it shows, else end the walk and leave the comments as they are."),
+    cmd("diff.comment", &[opt("kind"), opt("path"), opt("line"), opt("end_line"), opt("side"), opt("text"), opt("pane")], "In a diff pane, open a comment box for your own comment (a draft the agent gets with Send). Default: lines, on the rows you dragged over, else the row at the top of the view; path and line (end_line, side additions or deletions) name the rows from a script. kind file comments on a file (path, default the file at the top); for the changes as a whole, send with a note. With text it saves at once instead of leaving the box open; Cmd+Enter (Ctrl+Enter) saves and Escape cancels the open box. It answers `composer` (lines, file, reply or edit; null when none is open) and `draft` (your comments so far)."),
+    cmd("diff.note", &[opt("path"), opt("text"), opt("pane")], "In a diff pane, open a box for a comment on a whole file (default: the file at the top); with text it saves at once."),
+    cmd("diff.reply", &[opt("comment"), opt("text"), opt("pane")], "In a diff pane, open a reply box under an open agent comment (default: the walk's comment; r does this during a walk). The reply goes out under that comment with Send. With text it saves at once."),
+    cmd("diff.send", &[opt("note"), opt("to"), opt("terminal"), opt("open"), opt("pane")], "In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), terminal another terminal of this session. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to) and open note the box for a note, as their clicks do, instead of sending."),
+    cmd("diff.search", &[opt("query"), opt("step"), opt("pane")], "In a diff pane, put the keyboard in the search field. With query, search the shown rows for it (case-insensitive unless it has a capital) and go to the first match; step 1 or -1 goes to the next or previous match. It answers the match count and which one is shown. Escape in the field clears it."),
+    cmd("run.open", &[req("id")], "Open a run (a background command the daemon ran, such as a session's create) as a tab: its steps with status and duration, and its log, live while it runs. A tab that shows the run already is shown instead. The id is a session's `run_id`, or `ktrl run list`'s."),
+    cmd("workspace.open", &[req("id")], "Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only."),
+    cmd("workspace.new", &[opt("machine"), opt("existing")], "Open a tab that makes an agent workspace on a machine (default: local; the form's Machine picker changes it): a folder name, name, command, MCP servers, skill packages and context. With existing true the tab registers a folder that already has an agent-workspace.yaml (its path on that machine) instead. Both end in the editor on the new workspace."),
+    cmd("workspace.edit", &[req("id")], "Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tags in one dialog. Its tags count for its chats and schedules on a Code page. The Edit... entry of a workspace row's menu in the Chats section does the same."),
+    cmd("drive.edit", &[req("id")], "Open Edit for a Drive document or folder (`local/drive/hay-kot/ktrlr/plans/a.md`; the project id alone is the project folder): its tags. A tagged item shows on a Code page whose filter it passes, in the Drive section. Edit tags... in a Drive row's menu or the Drive section does the same."),
+    cmd("run.edit", &[req("id")], "Open Edit for a run (`r-1a2b3c4d`, `box/r-1a2b3c4d`): its tags. A run also counts its session's tags on a Code page. The Edit tags... entry of a row's menu in the Runs section does the same."),
+    cmd("schedule.edit", &[req("id")], "Open Edit for a workspace's schedule (`local/workspace/homelab#daily`): its name and its own tags in one dialog. The Edit... entry of a row's menu in the Schedules section does the same."),
+    cmd("workspace.delete", &[req("id"), opt("confirmed")], "Delete an agent workspace and its chats: the folder moves to the Trash of its machine. An external workspace is only unregistered. A person confirms first unless confirmed is true; without it an agent's call fails and says what it would delete. Its editor tabs close."),
+    cmd("run.retry", &[req("id")], "Start an ended run again (a failed session create repeats itself on the same session) and open the run it starts. It is a new run, linked to this one."),
+    cmd("drive.open", &[opt("project"), opt("path"), opt("pick"), opt("memories"), opt("memory")], "Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, read-only), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts."),
+    cmd("drive.snapshot", &[opt("pane"), req("out")], "Write a PNG of the page an HTML document shows in a Drive pane. pane is a pane id (default: the first Drive pane on screen that shows an HTML document); out is an absolute path ending in .png. It answers { snapshot: out } once the file is written, or fails with \"no HTML document on screen\". Only macOS shows HTML as a page. A web view is a hole in the window's own frame (`ktrlr shot`, `just shot`), so this is the only way to see what a page draws; the pane's chrome and overlays are not in it."),
+    cmd("drive.diagrams", &[opt("pane"), opt("out")], "Report the Mermaid fences of the Markdown document in a Drive pane, in order. pane is a pane id (default: the first Drive pane on screen that shows a Markdown document). It answers { diagrams: [{ index, line, state, width?, height?, error?, error_line? }] }: state is ready (width and height are the diagram's own size in px), pending (still rendering: ask again) or failed (error is Mermaid's message, error_line the 1-based line inside the fence when it names one). out (an absolute folder) also writes diagram-<index>.svg for each ready one: the SVG the card draws. Fails with \"no Markdown document on screen\"."),
+    cmd("drive.diagram", &[opt("pane"), req("index")], "Show the index-th Mermaid diagram (from 0, as drive.diagrams numbers them) of the Markdown document in a Drive pane full screen, in a modal overlay at 94% of the window with the card's zoom and pan controls. pane is a pane id (default: the first Drive pane on screen that shows a Markdown document). It answers { overlay: id }; opening it again replaces it, and Escape or overlay.close closes it. Fails with \"no diagram <index>\" or \"no Markdown document on screen\". The overlay keeps the diagram's text from when it opened and does not follow later edits."),
+    cmd("drive.mkdir", &[opt("pane"), opt("project"), opt("path"), opt("in")], "Make a folder in a Drive project, and every missing folder above it. path is the folder, like plans/new, relative to the project; project defaults to the one the Drive view shows (an id from drive.projects), and pane to the first Drive view on screen (a pane id, or page for the Drive page). It answers { project, path, created } with each folder made, or the daemon's refusal: a name that is empty, hidden (starts with a dot) or has .., a path that exists already, a file in the way. A person's call with no path opens the New folder dialog inside folder `in` (default: the top of the project); an agent's call without path fails. A project on a machine that is offline fails and says nothing changed."),
+    cmd("drive.rename", &[opt("pane"), opt("project"), opt("path"), opt("name")], "Rename a document or folder of a Drive project, in the folder it is in. path defaults to the open document, and name is the new name alone, with no slash and no leading dot. A document keeps its kind: a name without its extension gets it (b becomes b.md), and a name with the other kind's extension is refused. Answers { project, from, to, kind, moved }; a rename to the same name has moved false and changes nothing. The open document follows in every pane and window that shows it. A person's call with no name opens the Rename dialog; an agent's call without name fails. It does not move between folders."),
+    cmd("drive.move", &[opt("pane"), opt("project"), opt("path"), opt("to")], "Move a document or folder of a Drive project to another folder, or to a new path. path defaults to the open document, and to is its new path in the same project, including its name, like plans/old/a.md; missing folders above it are made. A document keeps its kind: a name without its extension gets it. Answers { project, from, to, kind, moved }; a move onto its own path has moved false and changes nothing. A folder cannot move into itself, nothing is overwritten, and the project folder cannot move. The open document follows in every pane and window that shows it. A person's call with no to opens the Move to dialog; an agent's call without to fails. Use drive.rename to change only the name."),
+    cmd("drive.comment", &[opt("pane"), opt("project"), opt("path"), opt("text"), opt("quote")], "Comment on a Markdown document in a Drive pane: the comment is added to the document's draft, kept on the document's machine, and shows in the reader's comments column. It is on quote when given (text that occurs in the document's Markdown), else on the text selected in the reader, else on the whole document. text is the comment. path defaults to the open document and must be it; the document must be Markdown. Answers { project, path, comments: [{ id, text, quote }] } with every comment of the draft. A person's call with no text opens the composer on the selection (or quote) and answers { asked }; an agent's call without text fails. Read the comments with ktrl drive comments."),
+    cmd("drive.send_comments", &[opt("pane"), opt("project"), opt("path"), opt("session"), opt("note")], "Send the draft comments on a Markdown document in a Drive pane to an agent: they are typed into the session's agent as a Document Feedback message, with each comment's quote, and the draft is marked sent. path defaults to the open document and must be it. session is a session or chat id from the sessions list, on any machine (box/s-1a2b); an agent that waits on a prompt is refused. note is a comment on the whole document, typed first and not kept in the draft. Answers { project, path, session, sent }. A person's call with no session opens the Send comments dialog and answers { asked: \"session\" }; an agent's call without session fails. With no comments in the draft it fails."),
+    cmd("drive.delete", &[opt("pane"), opt("project"), opt("path"), opt("confirmed")], "Delete a document or an empty folder of a Drive project for good: there is no trash. path defaults to the open document. A folder that holds anything is refused, and so is the project folder itself. Answers { project, path, kind }. A person confirms first unless confirmed is true; an agent's call deletes at once. A pane that was opened for the document closes with it, and any other pane clears it."),
+    cmd("drive.reveal", &[opt("pane"), opt("project"), opt("path")], "Show a Drive item in the system's file manager (selected in Finder on macOS, its folder elsewhere). path defaults to the open document, else the project folder. Answers { path } with the absolute path. Only the computer you sit at has the file: a project on another machine fails with \"On <machine>\"."),
+    cmd("drive.copy_path", &[opt("pane"), opt("project"), opt("path")], "Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer."),
+    cmd("drive.send", &[opt("pane"), opt("project"), opt("path"), opt("session")], "Send an agent a line that points at a Drive document: \"Read <absolute path>\", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with \"The document is on <machine>\"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: \"session\" }; an agent's call without session fails."),
+    cmd("runs.open", &[opt("id"), opt("session")], "Show the Runs page: every run the daemon has, newest first, with a status and a kind filter and the selected run's steps and log beside the list. id selects that run (the filters clear so it shows); session narrows the list to the runs of that session. Cancel and Retry in the page act on the selected run."),
+    cmd("inbox.open", &[opt("inbox")], "Open an inbox as a tab: the inbox view with its items newest first under Today, Yesterday, This week and Older, and the selected item's details. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature."),
+    cmd("workflow.open", &[req("workflow")], "Open a workflow as a tab: the workflow view, a graph of the workflow's nodes (sources, scripts, deliver nodes) and the wires between them. Drag the canvas to pan, scroll with Cmd (Ctrl off macOS) held or use the +/- buttons to zoom, and Fit shows the whole graph. workflow is `<machine>/<id>` (`ktrl workflow list`), or a bare `<id>` for this machine. A tab that shows the workflow already is shown instead. A click on a row of the Workflows panel does the same. Needs the inbox feature."),
+    cmd("workflow.new", &[opt("machine"), opt("title")], "Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one) and open it as `workflow.open` does. title names it (default: \"New workflow\"). A person's call without machine or title, on an app that knows other machines, opens a dialog with a name field and a machine picker (this computer first; a machine that is not connected is listed faded); with only this computer it makes the workflow at once. The + button of the Workflows section does the same. Needs the inbox feature."),
+    cmd("workflow.panel", &[opt("pane")], "In a workflow tab (default: the focused one, else the only one), show or hide the descriptions panel so the graph takes the whole width. Every workflow tab shares the choice, and it is kept across restarts. Replies {shown}. The tab's panel button and B do the same."),
+    cmd("workflow.delete", &[req("workflow"), opt("confirmed")], "Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it delivered stay in their inboxes, and its tabs close. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Workflows section does the same. Needs the inbox feature."),
+    cmd("inbox.new", &[opt("title"), opt("machine"), opt("folder")], "Make an inbox (`inbox.create` of the daemon) on machine (default: this one; the folder's machine when folder is given) with title, in folder (`<machine>/<id>`, default none). A person's call without title opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs title. The + button of the Inbox section does the same. Needs the inbox feature."),
+    cmd("inbox.move", &[req("inbox"), opt("folder")], "Move an inbox into a folder (`inbox.update` of the daemon): folder is `<machine>/<id>` of a folder on the inbox's machine, or an empty text for no folder. A person's call without folder opens a menu of that machine's folders and No folder; an agent's call needs folder. Needs the inbox feature."),
+    cmd("inbox.delete", &[req("inbox"), opt("confirmed"), opt("force")], "Delete an inbox (`inbox.delete` of the daemon) with its memberships, seen mark and tags, and close its tabs. inbox is `<machine>/<id>` or a bare `<id>` for this machine. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person then sees a second confirm that deletes anyway, an agent's call fails with the daemon's words unless force is true. A person confirms first unless confirmed is true. A row's menu in the Inbox section does the same. Needs the inbox feature."),
+    cmd("inbox_folder.new", &[opt("name"), opt("machine")], "Make an inbox folder (`inbox_folder.create` of the daemon) named name on machine (default: this one). A person's call without name opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs name. The folder button of the Inbox section does the same. Needs the inbox feature."),
+    cmd("inbox_folder.delete", &[req("folder"), opt("confirmed")], "Delete an inbox folder (`inbox_folder.delete` of the daemon): its inboxes stay, with no folder, and its tags go. folder is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Inbox section does the same. Needs the inbox feature."),
+    cmd("inbox.refresh", &[opt("inbox"), opt("workflow")], "Poll the workflow sources now (`workflow.refresh` of the daemon): the sources of the workflows that deliver to inbox (`<machine>/<id>`), or those of workflow (`<machine>/<id>`), or without either the focused inbox tab's inbox (the `r` key), else every workflow on every machine that answers. It answers at once; the items come in as the poll finishes. Needs the inbox feature."),
+    cmd("inbox.archive", &[opt("item"), opt("archived")], "Archive an inbox item, or bring it back: it leaves the inbox's open list for its Archived group (`inbox_item.archive` of the daemon). item is `<machine>/i-xxxx` as `ktrl inbox item list` shows it (default: the selected item of the focused inbox tab); archived false unarchives (default: the opposite of what the item is now). The `e` key in an inbox tab does the same. It answers at once. Needs the inbox feature."),
+    cmd("inbox.action", &[req("item"), req("action")], "Run an item action of this machine's `actions.yml` on an inbox item (`action.run` of the daemon, as a run): item is `<machine>/i-xxxx`, action the action's id as `ktrl action list` shows it. An action with inputs, or one that starts a session, opens a dialog for its inputs and machine first; any other runs at once. A refused or failed start raises a toast. The entries of an item's ⋮ menu do the same. Needs the inbox feature."),
+    cmd("session.action", &[req("session"), req("action")], "Run a session or status bar action of `actions.yml` on a session (`action.run` of the daemon, as a run): it runs on the session's machine, with that machine's `actions.yml`, in the session's folder. session is the session's id (`box/s-xxxx` for one on another machine), action the action's id. An action with inputs opens a dialog first; any other runs at once. A refused or failed start raises a toast. The session row menu's action entries and the status bar's action buttons do the same."),
+    cmd("inbox.start_session", &[opt("item")], "Open the New Session dialog for an inbox item: on the item's machine, with its repository, the head branch of a pull request, a name from its title and a first prompt that carries its title, link and a summary of its body. The session records the item it came from (`source_item`), and the item's detail lists it. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab). A person's call only: an agent calls `session.create` with source_item, and branch for a pull request's head. The `s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature."),
+    cmd("inbox.send", &[opt("item"), opt("session")], "Send an inbox item to a running session or chat: types its title, link and a summary of its body into the agent with enter pressed (`session.send`), never forced, so an agent waiting on a prompt refuses. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab); session is a session or chat id from the sessions list (box/s-1a2b on another machine). A person's call without session opens the Send to session dialog, which lists the running sessions and chats of every machine; an agent's call needs session. Answers { item, session } once the agent has the text. The `shift-s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature."),
+    cmd("inbox.next", &[opt("pane")], "In an inbox tab, select the next item of the open list as the rows show it (after a search and the sort), and scroll to it. With nothing selected it takes the first. It stops at the last. The `j` and down keys do it."),
+    cmd("inbox.prev", &[opt("pane")], "In an inbox tab, select the previous item of the open list. It stops at the first. The `k` and up keys do it."),
+    cmd("inbox.open_url", &[opt("pane")], "In an inbox tab, open the selected item's link in the browser. The `o` and Enter keys do it."),
+    cmd("inbox.seen", &[opt("inbox"), opt("pane")], "Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<id>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once."),
+    cmd("inbox.search", &[opt("query"), opt("pane")], "In an inbox tab, put the keyboard in the search box, or with query set the search: `author:octo repo:acme/app kind:pr state:open tag:work is:unread` (`tag:` matches the tags of the item's inbox, its folder and its repository), `-` negates, a comma lists values, and other words match the title or `repo#num`. It filters the loaded open and archived items; the tab keeps it. The `/` key does it."),
+    cmd("inbox.sort", &[opt("order"), opt("pane")], "In an inbox tab, order the open list: order is newest (default), oldest or unread (newest first, unread ahead of read inside each day divider). Without order it goes to the next one. The tab keeps it."),
+    cmd("inbox.details", &[opt("show"), opt("pane")], "In an inbox tab, show or hide the detail pane: show true or false, without it the pane flips. Hidden, the list takes the whole tab. The tab keeps it. The `p` key does it."),
+    cmd("inbox.escape", &[opt("pane")], "In an inbox tab, clear the search; with no search, clear the selection. The Esc key does it."),
+    cmd("inbox.edit", &[req("id"), opt("kind")], "Open Edit for an inbox or a folder: its name and its tags in one dialog. The name goes to `inbox.update` or `inbox_folder.update` and the tags to `tag.edit`, on the daemon of the record's machine. kind is inbox (the default) or folder; id is `<machine>/<id>` as `inbox.list` shows it (`local/in-xxxxxxxx`, `local/fo-xxxxxxxx`), or a bare id for this machine. The Edit... entry of the Inbox panel's row menu does the same. Needs the inbox feature."),
+    cmd("workflow.edit", &[req("workflow")], "Open Edit for a workflow: its title in one dialog (workflows have no tags yet), saved with `workflow.rename` of the daemon: the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. The Edit... entry of a row's menu in the Workflows section does the same. Needs the inbox feature."),
+    cmd("inbox.go", &[], "Go to the inbox from any page: show the Code page, swap its sidebar to the Inbox and Workflows sections, and show the inbox tab of the inbox selected in the panel (else the first), opening one when none is open. The `cmd-shift-i` key (`ctrl-shift-i` off macOS) does it. Needs the inbox feature."),
+    cmd("inbox.panel", &[opt("show")], "Swap the Code sidebar between its sessions sections and the Inbox and Workflows sections alone. show is inbox or sessions; without it the sidebar flips. The tab keeps the sections it had and gets them back. Needs the inbox feature."),
+    cmd("run.cancel", &[req("id")], "Cancel a run that has not ended: its process is stopped. A creating session whose run is cancelled becomes failed, and can be retried or deleted."),
+    cmd("agent.notify", &[req("terminal"), req("mode")], "Set how one agent notifies you, by terminal address: default (its session's mode), always or mute. It wins over its session's mode."),
+    cmd("space.rename", &[opt("id"), opt("name")], "Rename a space (asks the person when no name; an empty name: called after where its first terminal is again)."),
+    cmd("space.move", &[req("id"), req("index")], "Move a space to a position (1 = first)."),
+    cmd("tab.new", &[opt("name"), opt("space"), opt("machine"), opt("folder"), opt("argv"), opt("launcher"), opt("task"), opt("mod"), opt("view"), opt("props"), opt("focus")],
+        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several)."),
+    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
+    cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
+    cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
+    cmd("tab.join", &[req("id"), req("target"), opt("edge")], "Move a whole tab into another tab of its space: its split tree goes beside the target pane, on edge (left, right, top or bottom; default right), and the emptied tab closes. The terminals keep running."),
+    cmd("tab.drag", &[req("id")], "Hand a tab dragged out of a tab bar to the window while the button is held: dropped on another tab's pane edge, it joins that tab (tab.join). The shown tab hands the screen to its neighbor while it is in hand, and comes back when it lands nowhere. For tab bar mods."),
+    cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("launcher"), opt("mod"), opt("view"), opt("props")], "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal (with argv: an agent, in a shell that stays, as in tab.new; with launcher: a launcher from settings.json), or with a mod (`mod`, its `props`) or a view (`view`: tasks, ...; `props` as in tab.new) beside it."),
+    cmd("pane.close", &[opt("pane")], "Close a pane and end its terminal."),
+    cmd("launcher.open", &[req("id")], "Open a launcher from settings.json `launchers` in a popup terminal, in the focused terminal's folder and on its machine; it closes when the program ends. One popup per launcher: called again, it hides the popup and keeps the program (or ends it with \"persist\": false), then shows the same one. Each launcher is also the command launcher.<id>."),
+    cmd("terminal.open", &[opt("argv"), opt("folder"), opt("place"), opt("name")], "Start a terminal: as a new tab (place \"tab\", default), or \"right\"/\"down\" of the focused pane."),
+    cmd("terminal.keep", &[req("terminal"), opt("place")], "Give a running terminal without a pane (a sub-agent) a pane: a new tab, or \"right\"/\"down\"."),
+    cmd("terminal.park", &[req("terminal")], "Take a terminal's pane away and disable core keep; it keeps running (a sub-agent shows under its parent again)."),
+    cmd("terminal.right_click", &[req("to"), opt("terminal")], "Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: \"program\" or \"menu\" (Ktrlr's, the default). Shift+right-click is always the menu."),
+    cmd("pin.add", &[opt("terminal"), opt("session"), opt("before")], "Pin a terminal (an address such as t7 or box/t7) or a session or chat (an id such as s-1 or box/s-1) to the Pinned list, at the end or before the pin named by before (`terminal:box/t7` or `session:s-1`). Pinning a pinned target changes nothing. The daemon keeps pins, so every Ktrlr client of it shows them."),
+    cmd("pin.remove", &[opt("terminal"), opt("session")], "Unpin a terminal or a session or chat. It works for a pin whose target is gone."),
+    cmd("pin.move", &[opt("terminal"), opt("session"), opt("before")], "Move a pin to the end of the Pinned list, or before the pin named by before (`terminal:box/t7` or `session:s-1`)."),
+    cmd("terminal.kill", &[req("terminal")], "End a terminal and its sub-agents. Spare branches whose first sub-agent has a pane or a ktrlr.space label. Core still applies parent-lifetime rules."),
     // What you see.
-    cmd(
-        "space.select",
-        &[opt("index"), opt("id")],
-        "Show a space (by position or id).",
-    ),
+    cmd("space.select", &[opt("index"), opt("id")], "Show a space (by position or id)."),
     cmd("space.next", &[], "Show the next space."),
     cmd("space.prev", &[], "Show the previous space."),
-    cmd(
-        "tab.select",
-        &[opt("index"), opt("id")],
-        "Show a tab (by position in the space, or id).",
-    ),
-    cmd(
-        "tab.settle",
-        &[opt("id")],
-        "Put a tab away on this screen (default: the shown one): out of the lists, still running. It comes back when shown or when an agent in it needs you.",
-    ),
-    cmd(
-        "tab.unsettle",
-        &[opt("id")],
-        "Bring a settled tab back to the lists.",
-    ),
+    cmd("tab.select", &[opt("index"), opt("id")], "Show a tab (by position in the space, or id)."),
+    cmd("tab.settle", &[opt("id")], "Put a tab away on this screen (default: the shown one): out of the lists, still running. It comes back when shown or when an agent in it needs you."),
+    cmd("tab.unsettle", &[opt("id")], "Bring a settled tab back to the lists."),
     cmd("tab.next", &[], "Show the next tab."),
     cmd("tab.prev", &[], "Show the previous tab."),
-    cmd(
-        "pane.zoom",
-        &[opt("pane")],
-        "Show only this pane of its tab, or all again.",
-    ),
-    cmd(
-        "pane.rename",
-        &[opt("pane"), opt("name")],
-        "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again).",
-    ),
-    cmd(
-        "pane.focus",
-        &[opt("pane"), opt("terminal")],
-        "Focus a pane (or the pane showing a terminal).",
-    ),
-    cmd(
-        "pane.go",
-        &[req("direction")],
-        "Focus the pane or focusable mod to the \"left\", \"right\", \"up\" or \"down\".",
-    ),
-    cmd(
-        "pane.resize",
-        &[req("direction"), opt("pane"), opt("px")],
-        "Move the border of a pane (default: the focused one) \"left\", \"right\", \"up\" or \"down\" by px (default 40), like dragging the divider.",
-    ),
-    cmd(
-        "pane.swap",
-        &[opt("direction"), opt("pane"), opt("target")],
-        "Swap a pane (default: the focused one) with its neighbor in a direction, or with another pane of its tab (target). Give exactly one of direction or target.",
-    ),
-    cmd(
-        "pane.detach",
-        &[opt("pane")],
-        "Take a pane (default: the focused one) out of its split into a tab of its own, right after its tab. The terminal keeps running.",
-    ),
-    cmd(
-        "terminal.peek",
-        &[req("terminal")],
-        "Peek at a running terminal over the tab, with keep-as-tab and close controls.",
-    ),
-    cmd(
-        "terminal.show",
-        &[opt("terminal"), opt("pane")],
-        "Show a terminal in a pane for now, in place of its own (no terminal: back).",
-    ),
-    cmd(
-        "terminal.select_all",
-        &[opt("terminal")],
-        "Select a terminal's whole screen and scrollback (default: the focused one), ready to copy. On the alternate screen, select only that screen.",
-    ),
-    cmd(
-        "terminal.select",
-        &[opt("terminal"), opt("at"), opt("to"), opt("mode")],
-        "Start a terminal selection (default: the focused one), replacing the old selection. at defaults to \"cursor\" or takes {row, col}: zero-based cells, rows from the top of the history including the active screen. mode is \"cell\" (default), \"word\" or \"line\" (like double/triple click). With to: {row, col}, the endpoints are exact and the view follows to. Line mode with to selects whole screen rows. Mods read the inclusive endpoints from focused().selection or terminals(); selection.end is the moving end.",
-    ),
-    cmd(
-        "terminal.adjust_selection",
-        &[opt("terminal"), req("direction")],
-        "Move the selection's moving end: left, right, up, down, page_up, page_down, home, end, line_start or line_end. The view follows the moving end. Fails if there is no selection. Defaults to the focused terminal.",
-    ),
-    cmd(
-        "terminal.clear_selection",
-        &[opt("terminal")],
-        "Clear a terminal's selection (default: the focused one).",
-    ),
-    cmd(
-        "terminal.copy",
-        &[],
-        "Copy the focused terminal's selection. With nothing selected, that key goes to the program.",
-    ),
-    cmd(
-        "terminal.scroll",
-        &[opt("lines"), opt("pages"), opt("to"), opt("terminal")],
-        "Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: \"top\" (oldest history) or \"bottom\" (the live screen). This scrolls Ktrlr's view, not the program.",
-    ),
-    cmd(
-        "terminal.send_key",
-        &[req("keys"), opt("terminal")],
-        "Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the focused one). It uses the program's current keyboard mode and goes through the same connection as typing. The terminal must have a view.",
-    ),
-    cmd(
-        "terminal.paste",
-        &[],
-        "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it).",
-    ),
-    cmd(
-        "terminal.paste_image",
-        &[],
-        "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal.",
-    ),
-    cmd(
-        "terminal.search",
-        &[],
-        "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal.",
-    ),
-    cmd(
-        "sessions.focus",
-        &[],
-        "Move the keyboard to the sessions tree in the sidebar: arrows move and open or close, Enter opens a session or terminal, Escape goes back.",
-    ),
-    cmd(
-        "agent.focus",
-        &[req("terminal")],
-        "Show an agent (sub-agents too).",
-    ),
-    cmd(
-        "sessions.sort",
-        &[opt("by")],
-        "Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu.",
-    ),
-    cmd(
-        "nav.back",
-        &[],
-        "Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history.",
-    ),
-    cmd(
-        "nav.forward",
-        &[],
-        "Go forward again after nav.back (mouse forward button too).",
-    ),
-    cmd(
-        "agent.next",
-        &[],
-        "Show the next agent, in the order the agents list shows them.",
-    ),
+    cmd("pane.zoom", &[opt("pane")], "Show only this pane of its tab, or all again."),
+    cmd("pane.rename", &[opt("pane"), opt("name")], "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again)."),
+    cmd("pane.focus", &[opt("pane"), opt("terminal")], "Focus a pane (or the pane showing a terminal)."),
+    cmd("pane.go", &[req("direction")], "Focus the pane or focusable mod to the \"left\", \"right\", \"up\" or \"down\"."),
+    cmd("pane.resize", &[req("direction"), opt("pane"), opt("px")], "Move the border of a pane (default: the focused one) \"left\", \"right\", \"up\" or \"down\" by px (default 40), like dragging the divider."),
+    cmd("pane.swap", &[opt("direction"), opt("pane"), opt("target")], "Swap a pane (default: the focused one) with its neighbor in a direction, or with another pane of its tab (target). Give exactly one of direction or target."),
+    cmd("pane.detach", &[opt("pane")], "Take a pane (default: the focused one) out of its split into a tab of its own, right after its tab. The terminal keeps running."),
+    cmd("terminal.peek", &[req("terminal")], "Peek at a running terminal over the tab, with keep-as-tab and close controls."),
+    cmd("terminal.show", &[opt("terminal"), opt("pane")], "Show a terminal in a pane for now, in place of its own (no terminal: back)."),
+    cmd("terminal.select_all", &[opt("terminal")], "Select a terminal's whole screen and scrollback (default: the focused one), ready to copy. On the alternate screen, select only that screen."),
+    cmd("terminal.select", &[opt("terminal"), opt("at"), opt("to"), opt("mode")], "Start a terminal selection (default: the focused one), replacing the old selection. at defaults to \"cursor\" or takes {row, col}: zero-based cells, rows from the top of the history including the active screen. mode is \"cell\" (default), \"word\" or \"line\" (like double/triple click). With to: {row, col}, the endpoints are exact and the view follows to. Line mode with to selects whole screen rows. Mods read the inclusive endpoints from focused().selection or terminals(); selection.end is the moving end."),
+    cmd("terminal.adjust_selection", &[opt("terminal"), req("direction")], "Move the selection's moving end: left, right, up, down, page_up, page_down, home, end, line_start or line_end. The view follows the moving end. Fails if there is no selection. Defaults to the focused terminal."),
+    cmd("terminal.clear_selection", &[opt("terminal")], "Clear a terminal's selection (default: the focused one)."),
+    cmd("terminal.copy", &[], "Copy the focused terminal's selection. With nothing selected, that key goes to the program."),
+    cmd("terminal.scroll", &[opt("lines"), opt("pages"), opt("to"), opt("terminal")], "Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: \"top\" (oldest history) or \"bottom\" (the live screen). This scrolls Ktrlr's view, not the program."),
+    cmd("terminal.send_key", &[req("keys"), opt("terminal")], "Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the focused one). It uses the program's current keyboard mode and goes through the same connection as typing. The terminal must have a view."),
+    cmd("terminal.paste", &[], "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it)."),
+    cmd("terminal.paste_image", &[], "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal."),
+    cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
+    cmd("sessions.focus", &[], "Move the keyboard to the sessions tree in the sidebar: arrows move and open or close, Enter opens a session or terminal, Escape goes back."),
+    cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
+    cmd("sessions.sort", &[opt("by")], "Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu."),
+    cmd("nav.back", &[], "Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history."),
+    cmd("nav.forward", &[], "Go forward again after nav.back (mouse forward button too)."),
+    cmd("agent.next", &[], "Show the next agent, in the order the agents list shows them."),
     cmd("agent.prev", &[], "Show the previous agent."),
-    cmd(
-        "agent.select",
-        &[req("index")],
-        "Show an agent by position (1 = first), in the same navigation order as `agent.next`.",
-    ),
-    cmd(
-        "layout.switch",
-        &[opt("name")],
-        "Show a layout (layouts/<name>.json), or the next one.",
-    ),
-    cmd(
-        "layout.clone",
-        &[req("name"), opt("as")],
-        "Duplicate and show a layout, using the requested destination or the next available copy name.",
-    ),
-    cmd(
-        "mod.clone",
-        &[req("name"), opt("as")],
-        "Duplicate a mod as <name>-copy (or as).",
-    ),
-    cmd(
-        "layout.set",
-        &[req("layout")],
-        "Replace a personal layout tree; shipped layouts accept only click/look fields (not structure).",
-    ),
+    cmd("agent.select", &[req("index")], "Show an agent by position (1 = first), in the same navigation order as `agent.next`."),
+    cmd("layout.switch", &[opt("name")], "Show a layout (layouts/<name>.json), or the next one."),
+    cmd("layout.clone", &[req("name"), opt("as")], "Duplicate and show a layout, using the requested destination or the next available copy name."),
+    cmd("mod.clone", &[req("name"), opt("as")], "Duplicate a mod as <name>-copy (or as)."),
+    cmd("layout.set", &[req("layout")], "Replace a personal layout tree; shipped layouts accept only click/look fields (not structure)."),
     cmd("layout.toggle", &[req("id")], "Hide or show a layout node."),
     cmd("layout.show", &[req("id")], "Show a layout node."),
     cmd("layout.hide", &[req("id")], "Hide a layout node."),
-    cmd(
-        "layout.flip",
-        &[req("id")],
-        "Move a layout node to the other end of its row or column (a sidebar to the other side). Kept per layout, like a resize.",
-    ),
-    cmd(
-        "layout.auto",
-        &[req("id"), opt("auto")],
-        "Set a sidebar section's height to follow its rows (auto) up to a share of the sidebar, or keep the height it has now; without auto it flips. Dragging a section's divider turns it off. Kept per layout, like a resize.",
-    ),
-    cmd(
-        "layout.collapse",
-        &[req("id"), opt("collapsed")],
-        "Fold a layout node to its header row, or unfold it (a sidebar section); without collapsed it flips. Kept per layout, like a resize.",
-    ),
-    cmd(
-        "layout.move",
-        &[req("id"), req("to")],
-        "Put a layout node at index to among its row's or column's children (sidebar sections in another order). Kept per layout, like a resize.",
-    ),
-    cmd(
-        "layout.resize",
-        &[req("id"), opt("px"), opt("weight")],
-        "Size a layout node.",
-    ),
-    cmd(
-        "layout.select",
-        &[req("stack"), req("child")],
-        "Show one child of a stack.",
-    ),
-    cmd(
-        "layout.reset",
-        &[opt("name")],
-        "Reset a shipped layout and its clicks (the old file is kept aside).",
-    ),
-    cmd(
-        "mod.open",
-        &[req("name")],
-        "Toggle a mod as the overlay its mod.json describes; calling again closes it. A popup whose mod shows in a slot (a page-bar pill) opens from that slot.",
-    ),
-    cmd(
-        "overlay.close",
-        &[opt("id")],
-        "Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.",
-    ),
+    cmd("layout.flip", &[req("id")], "Move a layout node to the other end of its row or column (a sidebar to the other side). Kept per layout, like a resize."),
+    cmd("layout.auto", &[req("id"), opt("auto")], "Set a sidebar section's height to follow its rows (auto) up to a share of the sidebar, or keep the height it has now; without auto it flips. Dragging a section's divider turns it off. Kept per layout, like a resize."),
+    cmd("layout.collapse", &[req("id"), opt("collapsed")], "Fold a layout node to its header row, or unfold it (a sidebar section); without collapsed it flips. Kept per layout, like a resize."),
+    cmd("layout.move", &[req("id"), req("to")], "Put a layout node at index to among its row's or column's children (sidebar sections in another order). Kept per layout, like a resize."),
+    cmd("layout.resize", &[req("id"), opt("px"), opt("weight")], "Size a layout node."),
+    cmd("layout.select", &[req("stack"), req("child")], "Show one child of a stack."),
+    cmd("layout.reset", &[opt("name")], "Reset a shipped layout and its clicks (the old file is kept aside)."),
+    cmd("mod.open", &[req("name")], "Toggle a mod as the overlay its mod.json describes; calling again closes it. A popup whose mod shows in a slot (a page-bar pill) opens from that slot."),
+    cmd("overlay.close", &[opt("id")], "Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),
     cmd("app.welcome", &[], "Show the welcome again."),
-    cmd(
-        "app.whats_new",
-        &[],
-        "Show what this release brought (it opens once by itself after an update).",
-    ),
-    cmd(
-        "app.palette",
-        &[opt("scope")],
-        "Toggle the command palette: every command and place by name, with its key; calling again closes it. scope opens it on one: all, goto, actions, mods or keys.",
-    ),
-    cmd(
-        "app.settings",
-        &[opt("section")],
-        "Open Settings (default: setup). Sections are setup, look, features, machines, alerts, updates, privacy, and keyboard (macOS only).",
-    ),
-    cmd(
-        "feature.set",
-        &[req("id"), req("enabled")],
-        "Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.",
-    ),
-    cmd(
-        "page.open",
-        &[req("kind"), opt("new")],
-        "Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the + menu).",
-    ),
-    cmd(
-        "page.select",
-        &[req("id")],
-        "Show the page tab with this id (pages()).",
-    ),
-    cmd(
-        "page.move",
-        &[opt("id"), opt("index"), opt("by")],
-        "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping.",
-    ),
-    cmd(
-        "page.rename",
-        &[opt("id"), req("name")],
-        "Rename a page tab (default: the shown one). An empty name gives it back its page's own name.",
-    ),
-    cmd(
-        "page.filter",
-        &[opt("id"), opt("filter")],
-        "Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (a session's active, stopped, creating, failed; a run's running, failed), kind: (session, chat, terminal, inbox, workflow, task, schedule, run, drive), - to negate, other words match an item's name. A qualifier an item's kind lacks (a chat's repo:, an inbox's status:) lets it through. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard.",
-    ),
-    cmd(
-        "page.scope",
-        &[opt("id"), opt("machine")],
-        "Scope a Code tab (default: the shown one) to one machine (local: this computer), or to every machine without machine: it swaps the machine: terms of the tab's filter and keeps the rest. New sessions, terminals, chats and launchers then start on that machine; with every machine, on this computer. The sidebar's machine picker runs it.",
-    ),
-    cmd(
-        "page.duplicate",
-        &[opt("id")],
-        "Open a copy of a page tab (default: the shown one), with its name, view and query, right after it.",
-    ),
-    cmd(
-        "link.open",
-        &[req("url")],
-        "Open a ktrlr://file/<machine>/<path> link: the file at that absolute path of the machine (local: this computer), read through its daemon, in a Drive reader tab of the active session. Markdown and HTML show as in Drive, other text read-only. A tab that shows the file already comes forward instead. The system opens ktrlr: links a browser or another app hands it the same way.",
-    ),
-    cmd(
-        "url.open",
-        &[req("url")],
-        "Open an http or https address in the system browser. Anything else is refused. A toast for a workflow notification runs it on a click.",
-    ),
-    cmd(
-        "view.list",
-        &[opt("kind")],
-        "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?}.",
-    ),
-    cmd(
-        "view.open",
-        &[req("kind"), req("id")],
-        "Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board), and show it. The tab is titled after the view until someone renames it.",
-    ),
-    cmd(
-        "view.apply",
-        &[opt("id"), opt("view")],
-        "Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again.",
-    ),
-    cmd(
-        "view.menu",
-        &[opt("id")],
-        "Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab.",
-    ),
-    cmd(
-        "view.save",
-        &[opt("id"), opt("name"), opt("new")],
-        "Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.",
-    ),
-    cmd(
-        "view.icon",
-        &[opt("id"), opt("icon")],
-        "Set the icon on the tabs of a page tab's view (default: the shown tab): one of code, chats, inbox, tasks, board, drive, terminal, runs, flow, diff, conversation; null puts the page's own back. A tab with no view saves one first. From a menu, no icon opens the picker.",
-    ),
-    cmd(
-        "view.delete",
-        &[req("kind"), req("id")],
-        "Delete a saved view. Its tabs stay open with their queries and go back to their page's own title.",
-    ),
-    cmd(
-        "page.close",
-        &[req("id")],
-        "Close a page tab. Any page closes; closing the last one leaves Code.",
-    ),
-    cmd(
-        "tasks.open",
-        &[opt("id"), opt("view"), opt("query")],
-        "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it.",
-    ),
-    cmd(
-        "tasks.delete",
-        &[req("id"), opt("confirmed")],
-        "Delete a task, its comments and its blocker links. A person confirms first unless confirmed is true; a task with tasks under it is refused.",
-    ),
-    cmd(
-        "tasks.filter",
-        &[opt("field"), opt("open")],
-        "Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, repo, tag) when given; open false closes it. F does the same in the view.",
-    ),
-    cmd(
-        "tasks.detail",
-        &[opt("open")],
-        "Close the shown tasks view's detail panel, or reopen it on the task it closed on. open true or false sets it; without it the panel flips. Esc and the panel's X close it too.",
-    ),
-    cmd(
-        "feature.used",
-        &[req("id")],
-        "Say an agent used a feature: when it is off, the person is offered to turn it on (once per run).",
-    ),
-    cmd(
-        "app.check_updates",
-        &[],
-        "Look for a newer Ktrlr release now.",
-    ),
-    cmd(
-        "app.update_core",
-        &[],
-        "Bring herdr-core to the version this Ktrlr pins; terminals keep running.",
-    ),
-    cmd(
-        "app.reset",
-        &[],
-        "The escape hatch: set the shown layout and keys aside, back to the default screen.",
-    ),
-    cmd(
-        "app.theme",
-        &[req("name")],
-        "Use a theme (a preset or themes/<name>.json) for the half of its lightness: a light theme shows while the appearance is light, a dark one while it is dark (settings.json appearance).",
-    ),
+    cmd("app.whats_new", &[], "Show what this release brought (it opens once by itself after an update)."),
+    cmd("app.palette", &[opt("scope")], "Toggle the command palette: every command and place by name, with its key; calling again closes it. scope opens it on one: all, goto, actions, mods or keys."),
+    cmd("app.settings", &[opt("section")], "Open Settings (default: setup). Sections are setup, look, features, machines, alerts, updates, privacy, and keyboard (macOS only)."),
+    cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once."),
+    cmd("page.open", &[req("kind"), opt("new")], "Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the + menu)."),
+    cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
+    cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
+    cmd("page.rename", &[opt("id"), req("name")], "Rename a page tab (default: the shown one). An empty name gives it back its page's own name."),
+    cmd("page.filter", &[opt("id"), opt("filter")], "Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (a session's active, stopped, creating, failed; a run's running, failed), kind: (session, chat, terminal, inbox, workflow, task, schedule, run, drive), - to negate, other words match an item's name. A qualifier an item's kind lacks (a chat's repo:, an inbox's status:) lets it through. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard."),
+    cmd("page.scope", &[opt("id"), opt("machine")], "Scope a Code tab (default: the shown one) to one machine (local: this computer), or to every machine without machine: it swaps the machine: terms of the tab's filter and keeps the rest. New sessions, terminals, chats and launchers then start on that machine; with every machine, on this computer. The sidebar's machine picker runs it."),
+    cmd("page.duplicate", &[opt("id")], "Open a copy of a page tab (default: the shown one), with its name, view and query, right after it."),
+    cmd("link.open", &[req("url")], "Open a ktrlr://file/<machine>/<path> link: the file at that absolute path of the machine (local: this computer), read through its daemon, in a Drive reader tab of the active session. Markdown and HTML show as in Drive, other text read-only. A tab that shows the file already comes forward instead. The system opens ktrlr: links a browser or another app hands it the same way."),
+    cmd("url.open", &[req("url")], "Open an http or https address in the system browser. Anything else is refused. A toast for a workflow notification runs it on a click."),
+    cmd("view.list", &[opt("kind")], "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?}."),
+    cmd("view.open", &[req("kind"), req("id")], "Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board), and show it. The tab is titled after the view until someone renames it."),
+    cmd("view.apply", &[opt("id"), opt("view")], "Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again."),
+    cmd("view.menu", &[opt("id")], "Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab."),
+    cmd("view.save", &[opt("id"), opt("name"), opt("new")], "Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}."),
+    cmd("view.icon", &[opt("id"), opt("icon")], "Set the icon on the tabs of a page tab's view (default: the shown tab): one of code, chats, inbox, tasks, board, drive, terminal, runs, flow, diff, conversation; null puts the page's own back. A tab with no view saves one first. From a menu, no icon opens the picker."),
+    cmd("view.delete", &[req("kind"), req("id")], "Delete a saved view. Its tabs stay open with their queries and go back to their page's own title."),
+    cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
+    cmd("tasks.open", &[opt("id"), opt("view"), opt("query")], "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it."),
+    cmd("tasks.delete", &[req("id"), opt("confirmed")], "Delete a task, its comments and its blocker links. A person confirms first unless confirmed is true; a task with tasks under it is refused."),
+    cmd("tasks.filter", &[opt("field"), opt("open")], "Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, repo, tag) when given; open false closes it. F does the same in the view."),
+    cmd("tasks.detail", &[opt("open")], "Close the shown tasks view's detail panel, or reopen it on the task it closed on. open true or false sets it; without it the panel flips. Esc and the panel's X close it too."),
+    cmd("feature.used", &[req("id")], "Say an agent used a feature: when it is off, the person is offered to turn it on (once per run)."),
+    cmd("app.check_updates", &[], "Look for a newer Ktrlr release now."),
+    cmd("app.update_core", &[], "Bring herdr-core to the version this Ktrlr pins; terminals keep running."),
+    cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
+    cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json) for the half of its lightness: a light theme shows while the appearance is light, a dark one while it is dark (settings.json appearance)."),
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),
     cmd("app.zoom_reset", &[], "Back to normal size."),
     cmd("app.copy", &[req("text")], "Copy text to the clipboard."),
-    cmd(
-        "app.update",
-        &[],
-        "Restart into the update Ktrlr downloaded (your terminals keep running).",
-    ),
-    cmd(
-        "app.restart",
-        &[],
-        "Restart Ktrlr without requiring a downloaded update (your terminals keep running).",
-    ),
+    cmd("app.update", &[], "Restart into the update Ktrlr downloaded (your terminals keep running)."),
+    cmd("app.restart", &[], "Restart Ktrlr without requiring a downloaded update (your terminals keep running)."),
     cmd("app.quit", &[], "Quit (macOS)."),
     cmd("app.hide", &[], "Hide the app (macOS)."),
     cmd("app.hide_others", &[], "Hide other apps (macOS)."),
@@ -1106,10 +263,7 @@ pub fn shorthand(c: &Command, value: &str) -> Value {
     let has = |name: &str| c.args.iter().any(|a| a.name == name);
     let index = value.parse::<u64>().ok().filter(|_| has("index"));
     // A signed step ("tab.move:-1" in keys.json) moves by places.
-    let by = value
-        .strip_prefix(['-', '+'])
-        .and(value.parse::<i64>().ok())
-        .filter(|_| has("by"));
+    let by = value.strip_prefix(['-', '+']).and(value.parse::<i64>().ok()).filter(|_| has("by"));
     match (index, c.args.first()) {
         _ if by.is_some() => json!({ "by": by }),
         (Some(i), _) => json!({ "index": i }),
@@ -1121,76 +275,37 @@ pub fn shorthand(c: &Command, value: &str) -> Value {
 /// Reject misspelled arguments before a command can use its current-target default.
 /// Null is the argument-free form used by keys and mods.
 pub fn validate_args(c: &Command, args: &Value) -> Result<(), String> {
-    let valid = if c.args.is_empty() {
-        "none".into()
-    } else {
-        c.args.iter().map(|a| a.name).collect::<Vec<_>>().join(", ")
-    };
+    let valid = if c.args.is_empty() { "none".into() } else { c.args.iter().map(|a| a.name).collect::<Vec<_>>().join(", ") };
     match args {
         Value::Null => Ok(()),
         Value::Object(args) => {
-            let unknown: Vec<_> = args
-                .keys()
-                .filter(|key| !c.args.iter().any(|a| a.name == key.as_str()))
-                .map(String::as_str)
-                .collect();
+            let unknown: Vec<_> = args.keys().filter(|key| !c.args.iter().any(|a| a.name == key.as_str())).map(String::as_str).collect();
             if !unknown.is_empty() {
-                return Err(format!(
-                    "{}: unknown argument(s): {}; valid arguments: {valid}",
-                    c.name,
-                    unknown.join(", ")
-                ));
+                return Err(format!("{}: unknown argument(s): {}; valid arguments: {valid}", c.name, unknown.join(", ")));
             }
             for (key, value) in args {
-                if matches!(
-                    key.as_str(),
-                    "id" | "pane" | "space" | "terminal" | "target"
-                ) && !value.is_string()
-                    && !value.is_null()
-                {
-                    return Err(format!(
-                        "{}: argument {key} must be a string (or null to omit it)",
-                        c.name
-                    ));
+                if matches!(key.as_str(), "id" | "pane" | "space" | "terminal" | "target") && !value.is_string() && !value.is_null() {
+                    return Err(format!("{}: argument {key} must be a string (or null to omit it)", c.name));
                 }
             }
             Ok(())
         }
-        _ => Err(format!(
-            "{}: arguments must be an object; valid arguments: {valid}",
-            c.name
-        )),
+        _ => Err(format!("{}: arguments must be an object; valid arguments: {valid}", c.name)),
     }
 }
 
 /// The first required argument that's missing (an empty string counts as missing).
 pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
-    c.args
-        .iter()
-        .filter(|a| a.required)
-        .map(|a| a.name)
-        .find(|k| match args.get(k) {
-            None | Some(Value::Null) => true,
-            Some(Value::String(s)) => s.trim().is_empty(),
-            _ => false,
-        })
+    c.args.iter().filter(|a| a.required).map(|a| a.name).find(|k| match args.get(k) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        _ => false,
+    })
 }
 
 /// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's or file.edit's daemon call.
 pub fn replies_later(name: &str) -> bool {
-    matches!(
-        name,
-        "drive.snapshot"
-            | "drive.mkdir"
-            | "drive.rename"
-            | "drive.move"
-            | "drive.delete"
-            | "drive.send"
-            | "drive.comment"
-            | "drive.send_comments"
-            | "file.edit"
-            | "inbox.send"
-    )
+    matches!(name, "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" | "drive.send_comments" | "file.edit" | "inbox.send")
 }
 
 /// The list as data, for `ktrlr commands` and mods.
@@ -1199,11 +314,7 @@ pub fn listing() -> Value {
         COMMANDS
             .iter()
             .map(|c| {
-                let args: Vec<Value> = c
-                    .args
-                    .iter()
-                    .map(|a| json!({ "name": a.name, "required": a.required }))
-                    .collect();
+                let args: Vec<Value> = c.args.iter().map(|a| json!({ "name": a.name, "required": a.required })).collect();
                 json!({ "name": c.name, "args": args, "about": c.about })
             })
             .collect(),
@@ -1218,15 +329,8 @@ mod tests {
     #[test]
     fn the_guide_names_every_command() {
         let guide = include_str!("../defaults/AGENTS.md");
-        let missing: Vec<&str> = COMMANDS
-            .iter()
-            .map(|c| c.name)
-            .filter(|n| !guide.contains(&format!("`{n}")))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "defaults/AGENTS.md (## Commands) doesn't name: {missing:?}"
-        );
+        let missing: Vec<&str> = COMMANDS.iter().map(|c| c.name).filter(|n| !guide.contains(&format!("`{n}"))).collect();
+        assert!(missing.is_empty(), "defaults/AGENTS.md (## Commands) doesn't name: {missing:?}");
     }
 
     #[test]
@@ -1239,32 +343,18 @@ mod tests {
             assert!(validate_args(c, &Value::Null).is_ok());
             assert!(validate_args(c, &json!({})).is_ok());
             assert!(validate_args(c, &json!(["target"])).is_err());
-            let args: serde_json::Map<String, Value> = c
-                .args
-                .iter()
-                .map(|a| (a.name.into(), json!("target")))
-                .collect();
+            let args: serde_json::Map<String, Value> = c.args.iter().map(|a| (a.name.into(), json!("target"))).collect();
             assert!(validate_args(c, &Value::Object(args)).is_ok());
         }
         let close = find("space.close").unwrap();
-        assert_eq!(
-            validate_args(close, &json!({"space": "X", "confirmed": true})),
-            Err("space.close: unknown argument(s): space; valid arguments: id, confirmed".into())
-        );
+        assert_eq!(validate_args(close, &json!({"space": "X", "confirmed": true})),
+            Err("space.close: unknown argument(s): space; valid arguments: id, confirmed".into()));
         assert!(validate_args(close, &json!({"id": "X", "confirmed": true})).is_ok());
     }
 
     #[test]
     fn malformed_targets_cannot_fall_back_to_the_current_work() {
-        for (name, arg) in [
-            ("tab.close", "id"),
-            ("pane.close", "pane"),
-            ("space.close", "id"),
-            ("tab.new", "space"),
-            ("terminal.show", "terminal"),
-            ("pane.swap", "pane"),
-            ("pane.swap", "target"),
-        ] {
+        for (name, arg) in [("tab.close", "id"), ("pane.close", "pane"), ("space.close", "id"), ("tab.new", "space"), ("terminal.show", "terminal"), ("pane.swap", "pane"), ("pane.swap", "target")] {
             let c = find(name).unwrap();
             for value in [json!(123), json!(false), json!([]), json!({"id": "target"})] {
                 let error = validate_args(c, &json!({arg: value})).unwrap_err();
@@ -1283,23 +373,11 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), COMMANDS.len());
-        assert_eq!(
-            shorthand(find("tab.select").unwrap(), "3"),
-            json!({ "index": 3 })
-        );
-        assert_eq!(
-            shorthand(find("agent.select").unwrap(), "3"),
-            json!({ "index": 3 })
-        );
-        assert_eq!(
-            shorthand(find("pane.split").unwrap(), "right"),
-            json!({ "direction": "right" })
-        );
+        assert_eq!(shorthand(find("tab.select").unwrap(), "3"), json!({ "index": 3 }));
+        assert_eq!(shorthand(find("agent.select").unwrap(), "3"), json!({ "index": 3 }));
+        assert_eq!(shorthand(find("pane.split").unwrap(), "right"), json!({ "direction": "right" }));
         let move_ = find("space.move").unwrap();
-        assert_eq!(
-            missing(move_, &json!({ "id": " ", "index": 1 })),
-            Some("id")
-        );
+        assert_eq!(missing(move_, &json!({ "id": " ", "index": 1 })), Some("id"));
         assert_eq!(missing(move_, &json!({ "id": "sp1", "index": 1 })), None);
         // Names are optional: none is Ktrlr's automatic one.
         assert_eq!(missing(find("space.new").unwrap(), &json!({})), None);

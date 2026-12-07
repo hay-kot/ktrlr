@@ -39,13 +39,7 @@ pub enum Place {
 
 /// The note a view shows instead of its content, or `None` when there is content to show.
 /// `empty` is what an empty answer says ("No runs yet").
-pub fn load_note<T>(
-    id: impl Into<ElementId>,
-    load: &Load<T>,
-    is_empty: impl FnOnce(&T) -> bool,
-    empty: &str,
-    place: Place,
-) -> Option<AnyElement> {
+pub fn load_note<T>(id: impl Into<ElementId>, load: &Load<T>, is_empty: impl FnOnce(&T) -> bool, empty: &str, place: Place) -> Option<AnyElement> {
     let note = match load {
         Load::Ready(value) if !is_empty(value) => return None,
         Load::Ready(_) => Note::Empty(empty.to_owned().into()),
@@ -80,16 +74,9 @@ impl Note {
 /// A failed load's note, with `retry` (a button that loads again) under it when the view has one.
 /// In a pane it is "Couldn't load" over the error; in a list one line in the row's box, the error on
 /// hover, so a long one never wraps the list.
-pub fn failed_note(
-    id: impl Into<ElementId>,
-    error: SharedString,
-    place: Place,
-    retry: Option<AnyElement>,
-) -> AnyElement {
+pub fn failed_note(id: impl Into<ElementId>, error: SharedString, place: Place, retry: Option<AnyElement>) -> AnyElement {
     match place {
-        Place::Pane => empty_state(FAILED, Some(error))
-            .children(retry)
-            .into_any_element(),
+        Place::Pane => empty_state(FAILED, Some(error)).children(retry).into_any_element(),
         Place::List => div()
             .flex()
             .flex_col()
@@ -99,19 +86,12 @@ pub fn failed_note(
             .child(
                 div()
                     .id(id.into())
-                    .child(
-                        empty_hint(format!("{FAILED}."))
-                            .text_color(c("danger"))
-                            .whitespace_nowrap()
-                            .truncate(),
-                    )
+                    .child(empty_hint(format!("{FAILED}.")).text_color(c("danger")).whitespace_nowrap().truncate())
                     .tooltip(move |_, cx| cx.new(|_| Tip(error.clone())).into())
                     .max_w_full()
                     .min_w(z(0.0)),
             )
-            .when_some(retry, |d, retry| {
-                d.child(div().pl(z(14.0)).pt(z(4.0)).child(retry))
-            })
+            .when_some(retry, |d, retry| d.child(div().pl(z(14.0)).pt(z(4.0)).child(retry)))
             .into_any_element(),
     }
 }
@@ -123,10 +103,7 @@ mod tests {
     #[test]
     fn a_reply_becomes_ready_or_failed() {
         assert_eq!(Load::from_result::<String>(Ok(3)), Load::Ready(3));
-        assert_eq!(
-            Load::<u8>::from_result(Err("socket closed")),
-            Load::Failed("socket closed".into())
-        );
+        assert_eq!(Load::<u8>::from_result(Err("socket closed")), Load::Failed("socket closed".into()));
         assert_eq!(Load::<u8>::default(), Load::Loading);
     }
 }

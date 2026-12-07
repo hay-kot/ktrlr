@@ -31,18 +31,11 @@ impl Links {
     }
 
     pub fn set(&self, answers: impl IntoIterator<Item = (String, Option<Target>)>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(answers);
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(answers);
     }
 
     fn get(&self, url: &str) -> Option<Option<Target>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(url)
-            .cloned()
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
     }
 }
 
@@ -54,17 +47,11 @@ pub fn wiki_url(name: &str) -> String {
 /// Whether the reader asks the daemon about `url`: a wikilink, or a link with no scheme that is
 /// not a bare fragment or an absolute path.
 fn is_document_link(url: &str) -> bool {
-    url.starts_with(WIKI)
-        || !(url.is_empty() || url.starts_with('#') || url.starts_with('/') || has_scheme(url))
+    url.starts_with(WIKI) || !(url.is_empty() || url.starts_with('#') || url.starts_with('/') || has_scheme(url))
 }
 
 fn has_scheme(url: &str) -> bool {
-    url.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "+-.".contains(ch))
-    })
+    url.split_once(':').is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|ch| ch.is_ascii_alphanumeric() || "+-.".contains(ch)))
 }
 
 /// The wikilink targets and relative link targets in a document, each once, for `drive.resolve`.
@@ -97,10 +84,7 @@ pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
             Some(inner) => inner.split('>').next().unwrap_or_default(),
             None => raw.split_whitespace().next().unwrap_or_default(),
         };
-        if is_document_link(target)
-            && !target.starts_with(WIKI)
-            && !paths.iter().any(|p| p == target)
-        {
+        if is_document_link(target) && !target.starts_with(WIKI) && !paths.iter().any(|p| p == target) {
             paths.push(target.to_owned());
         }
         rest = &after[close..];
@@ -111,15 +95,7 @@ pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
 /// How a link that points at no document draws: the quiet ink with a wavy underline, as a
 /// spelling mistake does. GPUI underlines are solid or wavy, so there is no dashed one.
 fn broken() -> HighlightStyle {
-    HighlightStyle {
-        color: Some(c("dim")),
-        underline: Some(UnderlineStyle {
-            thickness: px(1.0),
-            color: Some(c("dim")),
-            wavy: true,
-        }),
-        ..Default::default()
-    }
+    HighlightStyle { color: Some(c("dim")), underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(c("dim")), wavy: true }), ..Default::default() }
 }
 
 /// The link hook: a document link that points nowhere draws as broken; every other link as it is.
@@ -173,10 +149,7 @@ pub struct Wiring {
 }
 
 impl Wiring {
-    pub fn on_click(
-        &self,
-    ) -> impl Fn(&SharedString, &gpui::ClickEvent, &mut Window, &mut App) + Send + Sync + 'static
-    {
+    pub fn on_click(&self) -> impl Fn(&SharedString, &gpui::ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let (links, open) = (self.links.clone(), self.open.clone());
         move |url, _, window, cx| match click(&links, url) {
             Click::Open(target) => open(target.project, target.path, window, cx),
@@ -191,10 +164,7 @@ mod tests {
     use super::*;
 
     fn target(path: &str) -> Option<Target> {
-        Some(Target {
-            project: "local/drive/shared".into(),
-            path: path.into(),
-        })
+        Some(Target { project: "local/drive/shared".into(), path: path.into() })
     }
 
     #[test]
@@ -212,14 +182,7 @@ mod tests {
         for url in ["wiki:x", "b.md", "../a.md#s", "notes/c.html"] {
             assert!(is_document_link(url), "{url}");
         }
-        for url in [
-            "https://example.com",
-            "mailto:a@b.c",
-            "file:///x",
-            "#top",
-            "/abs",
-            "",
-        ] {
+        for url in ["https://example.com", "mailto:a@b.c", "file:///x", "#top", "/abs", ""] {
             assert!(!is_document_link(url), "{url}");
         }
     }
@@ -227,29 +190,15 @@ mod tests {
     #[test]
     fn a_link_that_points_nowhere_draws_broken_and_clicks_do_nothing() {
         let links = Links::default();
-        links.set([
-            (wiki_url("gone"), None),
-            (wiki_url("here"), target("plans/here.md")),
-            ("../x.md".to_owned(), None),
-        ]);
+        links.set([(wiki_url("gone"), None), (wiki_url("here"), target("plans/here.md")), ("../x.md".to_owned(), None)]);
         assert_eq!(click(&links, "wiki:gone"), Click::Nothing);
-        assert_eq!(
-            click(&links, "wiki:here"),
-            Click::Open(target("plans/here.md").unwrap())
-        );
-        assert_eq!(
-            click(&links, "wiki:asking"),
-            Click::Nothing,
-            "not answered yet"
-        );
+        assert_eq!(click(&links, "wiki:here"), Click::Open(target("plans/here.md").unwrap()));
+        assert_eq!(click(&links, "wiki:asking"), Click::Nothing, "not answered yet");
         assert_eq!(click(&links, "https://example.com"), Click::System);
         assert_eq!(tooltip_text(&links, "wiki:gone"), "No doc named gone");
         assert_eq!(tooltip_text(&links, "../x.md"), "No file at ../x.md");
         assert_eq!(tooltip_text(&links, "wiki:here"), "plans/here.md");
-        assert_eq!(
-            tooltip_text(&links, "https://example.com"),
-            "https://example.com"
-        );
+        assert_eq!(tooltip_text(&links, "https://example.com"), "https://example.com");
     }
 
     #[gpui::test]
@@ -259,20 +208,9 @@ mod tests {
         let hook = hook(links);
         cx.update(|cx| {
             let broken = hook(&Link::new("wiki:gone"), cx).expect("still a link");
-            assert!(
-                broken
-                    .highlight
-                    .is_some_and(|h| h.underline.is_some_and(|u| u.wavy)),
-                "drawn broken"
-            );
+            assert!(broken.highlight.is_some_and(|h| h.underline.is_some_and(|u| u.wavy)), "drawn broken");
             for url in ["wiki:here", "wiki:asking", "https://example.com"] {
-                assert!(
-                    hook(&Link::new(url), cx)
-                        .expect("a link")
-                        .highlight
-                        .is_none(),
-                    "{url} draws as a link"
-                );
+                assert!(hook(&Link::new(url), cx).expect("a link").highlight.is_none(), "{url} draws as a link");
             }
         });
     }

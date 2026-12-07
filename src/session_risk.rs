@@ -7,9 +7,9 @@
 use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use std::time::Duration;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
-use std::time::Duration;
 
 use crate::settings::{self, color as c, z};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, form::error_band};
@@ -89,21 +89,10 @@ pub struct Section {
 
 impl Risk {
     pub fn from_detail(detail: &Value) -> Risk {
-        let lines = |key: &str| {
-            detail[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        };
+        let lines = |key: &str| detail[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         Risk {
             owned: detail["owned"].as_bool(),
-            branch: detail["branch"]
-                .as_str()
-                .filter(|b| !b.is_empty())
-                .map(str::to_owned),
+            branch: detail["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned),
             dirty: lines("dirty"),
             unpushed: lines("unpushed"),
             reason: detail["reason"].as_str().map(str::to_owned),
@@ -117,17 +106,11 @@ impl Risk {
 
     /// The lists to show: only those with something in them.
     pub fn sections(&self) -> Vec<Section> {
-        [
-            ("Changed files", &self.dirty),
-            ("Unpushed commits", &self.unpushed),
-        ]
-        .into_iter()
-        .filter(|(_, lines)| !lines.is_empty())
-        .map(|(title, lines)| Section {
-            title: format!("{title} ({})", lines.len()),
-            lines: lines.clone(),
-        })
-        .collect()
+        [("Changed files", &self.dirty), ("Unpushed commits", &self.unpushed)]
+            .into_iter()
+            .filter(|(_, lines)| !lines.is_empty())
+            .map(|(title, lines)| Section { title: format!("{title} ({})", lines.len()), lines: lines.clone() })
+            .collect()
     }
 }
 
@@ -170,12 +153,7 @@ impl SessionRisk {
         Self::with_state(lifecycle, session, RiskState::Loading, cx)
     }
 
-    fn with_state(
-        lifecycle: Lifecycle,
-        session: String,
-        state: RiskState,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn with_state(lifecycle: Lifecycle, session: String, state: RiskState, cx: &mut Context<Self>) -> Self {
         let weak = cx.entity().downgrade();
         // The window's other key handlers must not see Esc or Enter while this is open.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
@@ -185,14 +163,7 @@ impl SessionRisk {
                 cx.stop_propagation();
             }
         });
-        SessionRisk {
-            lifecycle,
-            session,
-            owned: true,
-            state,
-            focus: cx.focus_handle(),
-            _keys: keys,
-        }
+        SessionRisk { lifecycle, session, owned: true, state, focus: cx.focus_handle(), _keys: keys }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -252,13 +223,7 @@ impl SessionRisk {
                     .size(z(14.0))
                     .flex_none()
                     .text_color(c("dim"))
-                    .with_timed_transformation(
-                        TimedTransformation::rotation(
-                            Duration::from_millis(900),
-                            Transformation::default(),
-                        )
-                        .with_max_fps(30.0),
-                    ),
+                    .with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.0)),
             )
             .child("Checking for unsaved work\u{2026}")
     }
@@ -268,18 +233,11 @@ impl SessionRisk {
             return div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("A chat has no checkout. Its workspace folder is kept, only the session is forgotten.");
         }
         let line = match (self.lifecycle, self.owned) {
-            (Lifecycle::Delete, false) => {
-                "No uncommitted or unpushed work. Its folder is kept, only the session is forgotten."
-            }
-            (Lifecycle::Delete, true) => {
-                "No uncommitted or unpushed work. Its checkout is removed."
-            }
+            (Lifecycle::Delete, false) => "No uncommitted or unpushed work. Its folder is kept, only the session is forgotten.",
+            (Lifecycle::Delete, true) => "No uncommitted or unpushed work. Its checkout is removed.",
             (Lifecycle::Recycle, _) => "No uncommitted or unpushed work.",
         };
-        div()
-            .text_size(z(tokens::text::BODY))
-            .text_color(c("muted"))
-            .child(line)
+        div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(line)
     }
 
     fn list(section: &Section, id: usize) -> Div {
@@ -288,12 +246,7 @@ impl SessionRisk {
             .flex()
             .flex_col()
             .gap(z(6.0))
-            .child(
-                div()
-                    .text_size(z(tokens::text::BODY))
-                    .text_color(c("muted"))
-                    .child(section.title.clone()),
-            )
+            .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(section.title.clone()))
             .child(
                 div()
                     .id(SharedString::from(format!("session-risk-list-{id}")))
@@ -308,12 +261,7 @@ impl SessionRisk {
                     .font_family(mono)
                     .text_size(z(tokens::text::BODY))
                     .text_color(c("foreground"))
-                    .children(
-                        section
-                            .lines
-                            .iter()
-                            .map(|line| div().py(z(1.0)).whitespace_nowrap().child(line.clone())),
-                    ),
+                    .children(section.lines.iter().map(|line| div().py(z(1.0)).whitespace_nowrap().child(line.clone()))),
             )
     }
 }
@@ -330,38 +278,16 @@ impl Render for SessionRisk {
             _ => None,
         };
         // Both end the session's terminals and can drop its checkout.
-        let mut dialog = Dialog::new("session-risk-panel", lifecycle.title(), Icon::Ban)
-            .danger(true)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(z(6.0))
-                    .child(
-                        div()
-                            .text_size(z(tokens::text::FIELD))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c("foreground"))
-                            .child(self.session.clone()),
-                    )
-                    .when_some(branch, |d, branch| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(z(6.0))
-                                .text_size(z(tokens::text::BODY))
-                                .text_color(c("muted"))
-                                .child("Branch")
-                                .child(
-                                    div()
-                                        .font_family(settings::get().font_family.clone())
-                                        .text_color(c("foreground"))
-                                        .child(branch),
-                                ),
-                        )
-                    }),
-            );
+        let mut dialog = Dialog::new("session-risk-panel", lifecycle.title(), Icon::Ban).danger(true).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(z(6.0))
+                .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(self.session.clone()))
+                .when_some(branch, |d, branch| {
+                    d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Branch").child(div().font_family(settings::get().font_family.clone()).text_color(c("foreground")).child(branch)))
+                }),
+        );
         let mut at_risk = false;
         let mut error = None;
         match &self.state {
@@ -378,40 +304,20 @@ impl Render for SessionRisk {
                 }
             }
         }
-        div()
-            .id("session-risk")
-            .absolute()
-            .inset_0()
-            .track_focus(&self.focus)
-            .child(
-                dialog
-                    .error(error.map(|message| {
-                        error_band(
-                            message,
-                            Some("The check failed. Cancel and try again.".into()),
-                        )
-                    }))
-                    .actions(
-                        Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))),
-                        Button::new(
-                            "session-risk-confirm",
-                            lifecycle.confirm_label(at_risk),
-                            ButtonKind::Primary,
-                        )
+        div().id("session-risk").absolute().inset_0().track_focus(&self.focus).child(
+            dialog
+                .error(error.map(|message| error_band(message, Some("The check failed. Cancel and try again.".into()))))
+                .actions(
+                    Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))),
+                    Button::new("session-risk-confirm", lifecycle.confirm_label(at_risk), ButtonKind::Primary)
                         .kbd("\u{21b5}")
                         .disabled(!self.can_confirm())
-                        .on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.answer(SessionRiskEvent::Confirm, cx)
-                            }),
-                        ),
-                    )
-                    .on_dismiss(move |_, cx| {
-                        weak.update(cx, |_, cx| cx.emit(SessionRiskEvent::Cancel))
-                            .ok();
-                    }),
-            )
+                        .on_click(cx.listener(|this, _, _, cx| this.answer(SessionRiskEvent::Confirm, cx))),
+                )
+                .on_dismiss(move |_, cx| {
+                    weak.update(cx, |_, cx| cx.emit(SessionRiskEvent::Cancel)).ok();
+                }),
+        )
     }
 }
 
@@ -426,44 +332,22 @@ fn key_answer(key: &str, modifiers: &Modifiers) -> Option<SessionRiskEvent> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{
-        ErrorKind, Lifecycle, Risk, RpcError, Section, SessionRiskEvent, key_answer, risk_of,
-    };
+    use super::{ErrorKind, Lifecycle, Risk, RpcError, Section, SessionRiskEvent, key_answer, risk_of};
     use serde_json::json;
 
     #[test]
     fn esc_cancels_and_enter_takes_the_primary_action() {
-        assert_eq!(
-            key_answer("escape", &gpui::Modifiers::default()),
-            Some(SessionRiskEvent::Cancel)
-        );
-        assert_eq!(
-            key_answer("enter", &gpui::Modifiers::default()),
-            Some(SessionRiskEvent::Confirm)
-        );
-        assert_eq!(
-            key_answer(
-                "enter",
-                &gpui::Modifiers {
-                    control: true,
-                    ..Default::default()
-                }
-            ),
-            None
-        );
+        assert_eq!(key_answer("escape", &gpui::Modifiers::default()), Some(SessionRiskEvent::Cancel));
+        assert_eq!(key_answer("enter", &gpui::Modifiers::default()), Some(SessionRiskEvent::Confirm));
+        assert_eq!(key_answer("enter", &gpui::Modifiers { control: true, ..Default::default() }), None);
         assert_eq!(key_answer("a", &gpui::Modifiers::default()), None);
     }
 
     #[test]
     fn a_chats_answer_is_nothing_at_risk_with_its_reason() {
-        let risk = Risk::from_detail(
-            &json!({ "session": "c-1", "owned": false, "branch": null, "dirty": [], "unpushed": [], "reason": "a chat has no checkout" }),
-        );
+        let risk = Risk::from_detail(&json!({ "session": "c-1", "owned": false, "branch": null, "dirty": [], "unpushed": [], "reason": "a chat has no checkout" }));
         assert!(risk.is_empty());
-        assert_eq!(
-            (risk.owned, risk.reason.as_deref()),
-            (Some(false), Some("a chat has no checkout"))
-        );
+        assert_eq!((risk.owned, risk.reason.as_deref()), (Some(false), Some("a chat has no checkout")));
     }
 
     #[test]
@@ -479,42 +363,23 @@ mod tests {
     #[test]
     fn only_a_conflict_with_detail_opens_the_dialog() {
         assert!(risk_of(&RpcError::new(ErrorKind::Conflict, "not stopped")).is_none());
-        assert!(
-            risk_of(
-                &RpcError::new(ErrorKind::NotFound, "no session").detail(json!({ "dirty": ["x"] }))
-            )
-            .is_none()
-        );
+        assert!(risk_of(&RpcError::new(ErrorKind::NotFound, "no session").detail(json!({ "dirty": ["x"] }))).is_none());
     }
 
     #[test]
     fn sections_list_only_what_is_at_risk_with_counts() {
         let risk = Risk::from_detail(&json!({ "branch": null, "dirty": ["?? a"], "unpushed": [] }));
         assert_eq!(risk.branch, None);
-        assert_eq!(
-            risk.sections(),
-            [Section {
-                title: "Changed files (1)".into(),
-                lines: vec!["?? a".into()]
-            }]
-        );
-        let both = Risk::from_detail(
-            &json!({ "branch": "b", "dirty": ["?? a", "?? b"], "unpushed": ["abc msg"] }),
-        );
+        assert_eq!(risk.sections(), [Section { title: "Changed files (1)".into(), lines: vec!["?? a".into()] }]);
+        let both = Risk::from_detail(&json!({ "branch": "b", "dirty": ["?? a", "?? b"], "unpushed": ["abc msg"] }));
         let titles: Vec<_> = both.sections().into_iter().map(|s| s.title).collect();
         assert_eq!(titles, ["Changed files (2)", "Unpushed commits (1)"]);
     }
 
     #[test]
     fn the_dialog_belongs_to_recycle_and_delete_only() {
-        assert_eq!(
-            Lifecycle::from_command("session.recycle"),
-            Some(Lifecycle::Recycle)
-        );
-        assert_eq!(
-            Lifecycle::from_command("session.delete"),
-            Some(Lifecycle::Delete)
-        );
+        assert_eq!(Lifecycle::from_command("session.recycle"), Some(Lifecycle::Recycle));
+        assert_eq!(Lifecycle::from_command("session.delete"), Some(Lifecycle::Delete));
         assert_eq!(Lifecycle::from_command("session.stop"), None);
         assert_eq!(Lifecycle::Delete.command(), "session.delete");
     }

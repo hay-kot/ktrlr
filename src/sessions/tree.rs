@@ -10,17 +10,11 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeId {
     Machine(Option<String>),
-    Repo {
-        machine: Option<String>,
-        repo: Option<String>,
-    },
+    Repo { machine: Option<String>, repo: Option<String> },
     /// A workspace in the Chats tree: its qualified id (`box/workspace/homelab`), which names the machine.
     Workspace(String),
     Session(String),
-    Terminal {
-        session: String,
-        pane: String,
-    },
+    Terminal { session: String, pane: String },
     /// A heading of another grouping (`Order::Tag`): `tag\0<name>`, `tag\0` for none.
     Group(String),
     /// A pin the app cannot place, by its `kind:id` key.
@@ -116,9 +110,7 @@ impl NodeId {
         let m = |machine: &Option<String>| machine.clone().unwrap_or_default();
         match self {
             NodeId::Machine(machine) => format!("m\0{}", m(machine)),
-            NodeId::Repo { machine, repo } => {
-                format!("r\0{}\0{}", m(machine), repo.clone().unwrap_or_default())
-            }
+            NodeId::Repo { machine, repo } => format!("r\0{}\0{}", m(machine), repo.clone().unwrap_or_default()),
             NodeId::Workspace(id) => format!("w\0{id}"),
             NodeId::Session(id) => format!("s\0{id}"),
             NodeId::Terminal { pane, .. } => format!("t\0{pane}"),
@@ -195,10 +187,7 @@ fn workspace_label(id: &str) -> String {
 
 fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> Row {
     Row {
-        id: NodeId::Terminal {
-            session: s.id.clone(),
-            pane: t.pane.clone(),
-        },
+        id: NodeId::Terminal { session: s.id.clone(), pane: t.pane.clone() },
         depth,
         label: t.label.clone(),
         status: t.status,
@@ -250,27 +239,13 @@ const RECENT_SECS: i64 = 7 * DAY_SECS;
 
 /// The workspace's fold of chats past `RECENT_SECS`. Its count stays when open, so the row reads the same either way.
 fn older_row(id: NodeId, chats: &[&Session], depth: usize, open: bool) -> Row {
-    let mut row = heading_row(
-        id,
-        format!("{} older", chats.len()),
-        depth,
-        chats,
-        open,
-        None,
-    );
+    let mut row = heading_row(id, format!("{} older", chats.len()), depth, chats, open, None);
     row.status = None;
     row
 }
 
 /// A machine or workspace heading over `members`.
-fn heading_row(
-    id: NodeId,
-    label: String,
-    depth: usize,
-    members: &[&Session],
-    open: bool,
-    offline: Option<Offline>,
-) -> Row {
+fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], open: bool, offline: Option<Offline>) -> Row {
     Row {
         label,
         status: rollup(members.iter().map(|s| s.status())),
@@ -318,25 +293,16 @@ pub enum Action {
 
 impl TreeState {
     pub fn new(order: Order) -> Self {
-        TreeState {
-            order,
-            ..TreeState::default()
-        }
+        TreeState { order, ..TreeState::default() }
     }
 
     /// A tree whose rows start folded: the Pinned section, where a session is a shortcut and its terminals are one click further.
     pub fn folded() -> Self {
-        TreeState {
-            folded: true,
-            ..TreeState::default()
-        }
+        TreeState { folded: true, ..TreeState::default() }
     }
 
     fn is_expanded(&self, id: &NodeId) -> bool {
-        self.overrides
-            .get(&id.key())
-            .copied()
-            .unwrap_or(!self.folded)
+        self.overrides.get(&id.key()).copied().unwrap_or(!self.folded)
     }
 
     pub fn toggle(&mut self, row: &Row) {
@@ -351,11 +317,7 @@ impl TreeState {
             Order::Repo => self.repo_rows(sessions),
             Order::Priority => {
                 let mut list: Vec<&Session> = sessions.iter().collect();
-                list.sort_by(|a, b| {
-                    crate::model::priority(b.status())
-                        .cmp(&crate::model::priority(a.status()))
-                        .then_with(|| natural(&a.name, &b.name))
-                });
+                list.sort_by(|a, b| crate::model::priority(b.status()).cmp(&crate::model::priority(a.status())).then_with(|| natural(&a.name, &b.name)));
                 let mut rows = Vec::new();
                 for s in list {
                     self.session_rows(s, 0, &mut rows);
@@ -367,13 +329,7 @@ impl TreeState {
                 for s in sessions {
                     machines.entry(s.machine.clone()).or_default().push(s);
                 }
-                let groups = machines.into_iter().map(|(m, list)| {
-                    (
-                        NodeId::Machine(m.clone()),
-                        m.unwrap_or_else(|| "This computer".into()),
-                        list,
-                    )
-                });
+                let groups = machines.into_iter().map(|(m, list)| (NodeId::Machine(m.clone()), m.unwrap_or_else(|| "This computer".into()), list));
                 self.grouped(groups.collect())
             }
             Order::Tag => {
@@ -381,21 +337,13 @@ impl TreeState {
                 let mut tags: BTreeMap<(bool, String), (String, Vec<&Session>)> = BTreeMap::new();
                 for s in sessions {
                     if s.tags.is_empty() {
-                        tags.entry((true, String::new()))
-                            .or_insert_with(|| ("No tag".into(), Vec::new()))
-                            .1
-                            .push(s);
+                        tags.entry((true, String::new())).or_insert_with(|| ("No tag".into(), Vec::new())).1.push(s);
                     }
                     for t in &s.tags {
-                        tags.entry((false, t.to_lowercase()))
-                            .or_insert_with(|| (t.clone(), Vec::new()))
-                            .1
-                            .push(s);
+                        tags.entry((false, t.to_lowercase())).or_insert_with(|| (t.clone(), Vec::new())).1.push(s);
                     }
                 }
-                let groups = tags.into_iter().map(|((_, key), (label, list))| {
-                    (NodeId::Group(format!("tag\0{key}")), label, list)
-                });
+                let groups = tags.into_iter().map(|((_, key), (label, list))| (NodeId::Group(format!("tag\0{key}")), label, list));
                 self.grouped(groups.collect())
             }
         }
@@ -404,12 +352,7 @@ impl TreeState {
     /// The Chats library: machine (only when something is on another machine) > workspace > chat > terminal.
     /// A workspace with no chat has no row. A stopped chat not touched for `RECENT_SECS` before `now`
     /// (Unix seconds) folds into the workspace's "N older" row, which opens in place.
-    pub fn workspace_rows(
-        &self,
-        chats: &[Session],
-        workspaces: &[Workspace],
-        now: i64,
-    ) -> Vec<Row> {
+    pub fn workspace_rows(&self, chats: &[Session], workspaces: &[Workspace], now: i64) -> Vec<Row> {
         struct Group<'a> {
             label: String,
             offline: Option<Offline>,
@@ -417,27 +360,12 @@ impl TreeState {
         }
         let mut machines: BTreeMap<Option<String>, BTreeMap<String, Group>> = BTreeMap::new();
         for w in workspaces {
-            machines.entry(w.machine.clone()).or_default().insert(
-                w.id.clone(),
-                Group {
-                    label: w.name.clone(),
-                    offline: w.offline.clone(),
-                    chats: Vec::new(),
-                },
-            );
+            machines.entry(w.machine.clone()).or_default().insert(w.id.clone(), Group { label: w.name.clone(), offline: w.offline.clone(), chats: Vec::new() });
         }
         for chat in chats {
             let id = chat.workspace.clone().unwrap_or_default();
             // A chat whose workspace left the list (deleted, or its machine unreachable) keeps its row under the workspace's name.
-            let group = machines
-                .entry(chat.machine.clone())
-                .or_default()
-                .entry(id.clone())
-                .or_insert_with(|| Group {
-                    label: workspace_label(&id),
-                    offline: None,
-                    chats: Vec::new(),
-                });
+            let group = machines.entry(chat.machine.clone()).or_default().entry(id.clone()).or_insert_with(|| Group { label: workspace_label(&id), offline: None, chats: Vec::new() });
             group.chats.push(chat);
         }
         machines.retain(|_, groups| {
@@ -445,36 +373,16 @@ impl TreeState {
             !groups.is_empty()
         });
         let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
-        let all_offline = |chats: &[&Session]| {
-            chats
-                .iter()
-                .map(|s| s.offline.clone())
-                .collect::<Option<Vec<_>>>()
-                .and_then(|o| o.into_iter().next())
-        };
+        let all_offline = |chats: &[&Session]| chats.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
         let mut rows = Vec::new();
         for (machine, groups) in machines {
             let mut depth = 0;
             if by_machine {
                 let id = NodeId::Machine(machine.clone());
                 let open = self.is_expanded(&id);
-                let members: Vec<&Session> = groups
-                    .values()
-                    .flat_map(|g| g.chats.iter().copied())
-                    .collect();
-                let offline = groups
-                    .values()
-                    .map(|g| g.offline.clone().or_else(|| all_offline(&g.chats)))
-                    .collect::<Option<Vec<_>>>()
-                    .and_then(|o| o.into_iter().next());
-                rows.push(heading_row(
-                    id,
-                    machine.clone().unwrap_or_else(|| "This computer".into()),
-                    depth,
-                    &members,
-                    open,
-                    offline,
-                ));
+                let members: Vec<&Session> = groups.values().flat_map(|g| g.chats.iter().copied()).collect();
+                let offline = groups.values().map(|g| g.offline.clone().or_else(|| all_offline(&g.chats))).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
+                rows.push(heading_row(id, machine.clone().unwrap_or_else(|| "This computer".into()), depth, &members, open, offline));
                 if !open {
                     continue;
                 }
@@ -484,22 +392,12 @@ impl TreeState {
             groups.sort_by(|(_, a), (_, b)| natural(&a.label, &b.label));
             for (id, mut group) in groups {
                 group.chats.sort_by(|a, b| natural(&a.name, &b.name));
-                let (recent, older): (Vec<&Session>, Vec<&Session>) =
-                    group.chats.iter().partition(|s| {
-                        !s.stopped || s.updated_at.is_none_or(|at| now - at <= RECENT_SECS)
-                    });
+                let (recent, older): (Vec<&Session>, Vec<&Session>) = group.chats.iter().partition(|s| !s.stopped || s.updated_at.is_none_or(|at| now - at <= RECENT_SECS));
                 let older_id = NodeId::Group(format!("older\0{id}"));
                 let id = NodeId::Workspace(id);
                 let open = self.is_expanded(&id);
                 let offline = group.offline.clone().or_else(|| all_offline(&group.chats));
-                rows.push(heading_row(
-                    id,
-                    group.label.clone(),
-                    depth,
-                    &group.chats,
-                    open,
-                    offline,
-                ));
+                rows.push(heading_row(id, group.label.clone(), depth, &group.chats, open, offline));
                 if !open {
                     continue;
                 }
@@ -509,11 +407,7 @@ impl TreeState {
                 if older.is_empty() {
                     continue;
                 }
-                let older_open = self
-                    .overrides
-                    .get(&older_id.key())
-                    .copied()
-                    .unwrap_or(false);
+                let older_open = self.overrides.get(&older_id.key()).copied().unwrap_or(false);
                 rows.push(older_row(older_id, &older, depth + 1, older_open));
                 if older_open {
                     for chat in older {
@@ -544,11 +438,7 @@ impl TreeState {
                 tags: Vec::new(),
                 stopped: false,
                 note: None,
-                offline: list
-                    .iter()
-                    .map(|s| s.offline.clone())
-                    .collect::<Option<Vec<_>>>()
-                    .and_then(|o| o.into_iter().next()),
+                offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                 machine: None,
                 missing: false,
                 scheduled: false,
@@ -566,21 +456,10 @@ impl TreeState {
     }
 
     fn repo_rows(&self, sessions: &[Session]) -> Vec<Row> {
-        let mut machines: BTreeMap<
-            Option<String>,
-            BTreeMap<Option<(String, String)>, Vec<&Session>>,
-        > = BTreeMap::new();
+        let mut machines: BTreeMap<Option<String>, BTreeMap<Option<(String, String)>, Vec<&Session>>> = BTreeMap::new();
         for s in sessions {
-            let repo = s
-                .repo
-                .as_ref()
-                .map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
-            machines
-                .entry(s.machine.clone())
-                .or_default()
-                .entry(repo)
-                .or_default()
-                .push(s);
+            let repo = s.repo.as_ref().map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
+            machines.entry(s.machine.clone()).or_default().entry(repo).or_default().push(s);
         }
         // A machine heading shows as soon as any session is on another machine, so one box's rows are never mistaken for this computer's.
         let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
@@ -604,10 +483,7 @@ impl TreeState {
                     tags: Vec::new(),
                     stopped: false,
                     note: None,
-                    offline: all()
-                        .map(|s| s.offline.clone())
-                        .collect::<Option<Vec<_>>>()
-                        .and_then(|o| o.into_iter().next()),
+                    offline: all().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                     machine: None,
                     missing: false,
                     scheduled: false,
@@ -621,17 +497,11 @@ impl TreeState {
                 depth += 1;
             }
             // Repos A-Z, folders outside git last, under "Other folders".
-            let (other, mut repos): (Vec<_>, Vec<_>) =
-                repos.into_iter().partition(|(r, _)| r.is_none());
+            let (other, mut repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(r, _)| r.is_none());
             repos.sort_by(|(a, _), (b, _)| natural(&a.as_ref().unwrap().1, &b.as_ref().unwrap().1));
             for (repo, mut list) in repos.into_iter().chain(other) {
                 list.sort_by(|a, b| natural(&a.name, &b.name));
-                let id = NodeId::Repo {
-                    machine: machine.clone(),
-                    repo: repo
-                        .as_ref()
-                        .map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()),
-                };
+                let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
                 let open = self.is_expanded(&id);
                 rows.push(Row {
                     label: repo.map_or_else(|| "Other folders".into(), |(_, name)| name),
@@ -646,11 +516,7 @@ impl TreeState {
                     tags: Vec::new(),
                     stopped: false,
                     note: None,
-                    offline: list
-                        .iter()
-                        .map(|s| s.offline.clone())
-                        .collect::<Option<Vec<_>>>()
-                        .and_then(|o| o.into_iter().next()),
+                    offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                     machine: None,
                     missing: false,
                     scheduled: false,
@@ -703,12 +569,7 @@ impl TreeState {
     /// The rows of the pins, in pin order across machines. A session or chat is a folded session row
     /// that opens to its terminals, a terminal is a lone row named `session · terminal`, and a pin
     /// whose target is not in `sessions` or `loose` stays as a dimmed row, so Unpin is always there.
-    pub fn pinned_rows(
-        &self,
-        pins: &[PinEntry],
-        sessions: &[Session],
-        loose: &[LooseTerminal],
-    ) -> Vec<Row> {
+    pub fn pinned_rows(&self, pins: &[PinEntry], sessions: &[Session], loose: &[LooseTerminal]) -> Vec<Row> {
         let mut rows = Vec::new();
         for pin in pins {
             let id = pin.app_id();
@@ -719,9 +580,7 @@ impl TreeState {
                     None => rows.push(missing_row(pin)),
                 },
                 PinKind::Terminal => {
-                    let held = sessions
-                        .iter()
-                        .find_map(|s| s.terminals.iter().find(|t| t.address == id).map(|t| (s, t)));
+                    let held = sessions.iter().find_map(|s| s.terminals.iter().find(|t| t.address == id).map(|t| (s, t)));
                     match (held, loose.iter().find(|l| l.terminal.address == id)) {
                         (Some((s, t)), _) => {
                             let mut row = terminal_row(s, t, 0, true);
@@ -731,18 +590,14 @@ impl TreeState {
                         (None, Some(l)) => {
                             let t = &l.terminal;
                             let mut row = terminal_row(&Session::default(), t, 0, true);
-                            row.id = NodeId::Terminal {
-                                session: String::new(),
-                                pane: t.pane.clone(),
-                            };
+                            row.id = NodeId::Terminal { session: String::new(), pane: t.pane.clone() };
                             rows.push(row);
                         }
                         (None, None) => rows.push(missing_row(pin)),
                     }
                 }
             }
-            rows[first].machine =
-                (pin.machine != crate::daemon::LOCAL_MACHINE).then(|| pin.machine.clone());
+            rows[first].machine = (pin.machine != crate::daemon::LOCAL_MACHINE).then(|| pin.machine.clone());
         }
         rows
     }
@@ -752,10 +607,7 @@ impl TreeState {
         self.cursor
             .as_ref()
             .and_then(|c| rows.iter().position(|r| &r.id == c))
-            .or_else(|| {
-                rows.iter()
-                    .position(|r| r.active && matches!(r.id, NodeId::Session(_)))
-            })
+            .or_else(|| rows.iter().position(|r| r.active && matches!(r.id, NodeId::Session(_))))
     }
 
     /// Moves the cursor or changes expand state; Enter opens. `rows` are the
@@ -772,9 +624,7 @@ impl TreeState {
                 self.cursor = Some(row.id.clone());
                 // Right and Left fold a workspace, so Enter is free to open its editor.
                 return match row.id {
-                    NodeId::Session(_) | NodeId::Terminal { .. } | NodeId::Workspace(_) => {
-                        Some(Action::Open(row.id.clone()))
-                    }
+                    NodeId::Session(_) | NodeId::Terminal { .. } | NodeId::Workspace(_) => Some(Action::Open(row.id.clone())),
                     _ => {
                         self.toggle(row);
                         None
@@ -810,29 +660,14 @@ mod tests {
     use super::*;
 
     fn term(pane: &str, status: Option<&'static str>) -> SessionTerminal {
-        SessionTerminal {
-            address: format!("t-{pane}"),
-            pane: pane.into(),
-            label: pane.into(),
-            status,
-            agent: status.is_some(),
-            ..Default::default()
-        }
+        SessionTerminal { address: format!("t-{pane}"), pane: pane.into(), label: pane.into(), status, agent: status.is_some(), ..Default::default() }
     }
 
-    fn session(
-        id: &str,
-        machine: Option<&str>,
-        repo: Option<&str>,
-        terminals: Vec<SessionTerminal>,
-    ) -> Session {
+    fn session(id: &str, machine: Option<&str>, repo: Option<&str>, terminals: Vec<SessionTerminal>) -> Session {
         Session {
             id: id.into(),
             machine: machine.map(str::to_owned),
-            repo: repo.map(|r| Repo {
-                key: format!("/src/{r}/.git"),
-                name: r.into(),
-            }),
+            repo: repo.map(|r| Repo { key: format!("/src/{r}/.git"), name: r.into() }),
             name: id.into(),
             active: false,
             color: None,
@@ -846,16 +681,7 @@ mod tests {
     }
 
     fn chat(id: &str, machine: Option<&str>, workspace: &str) -> Session {
-        Session {
-            workspace: Some(workspace.into()),
-            chat: true,
-            ..session(
-                id,
-                machine,
-                None,
-                vec![term(&format!("{id}-agent"), Some("idle"))],
-            )
-        }
+        Session { workspace: Some(workspace.into()), chat: true, ..session(id, machine, None, vec![term(&format!("{id}-agent"), Some("idle"))]) }
     }
 
     const NOW: i64 = 1_800_000_000;
@@ -865,24 +691,12 @@ mod tests {
     fn a_session_shows_its_age_from_the_threshold_on() {
         use super::age_days;
         let created = Some(NOW - 7 * DAY);
-        assert_eq!(
-            age_days(created, NOW, 7),
-            Some(7),
-            "seven whole days at a 7-day threshold"
-        );
-        assert_eq!(
-            age_days(Some(NOW - 7 * DAY + 1), NOW, 7),
-            None,
-            "one second short of the seventh day"
-        );
+        assert_eq!(age_days(created, NOW, 7), Some(7), "seven whole days at a 7-day threshold");
+        assert_eq!(age_days(Some(NOW - 7 * DAY + 1), NOW, 7), None, "one second short of the seventh day");
         assert_eq!(age_days(Some(NOW - 30 * DAY - 5), NOW, 7), Some(30));
         assert_eq!(age_days(created, NOW, 0), None, "0 turns badges off");
         assert_eq!(age_days(None, NOW, 7), None, "no stamp, no badge");
-        assert_eq!(
-            age_days(Some(NOW + DAY), NOW, 1),
-            None,
-            "a clock behind the daemon's is no age"
-        );
+        assert_eq!(age_days(Some(NOW + DAY), NOW, 1), None, "a clock behind the daemon's is no age");
     }
 
     #[test]
@@ -894,10 +708,7 @@ mod tests {
         chat.chat = true;
         let tree = TreeState::new(Order::Priority);
         let rows = tree.rows(&[code, chat]);
-        assert_eq!(
-            rows.iter().map(|r| r.created_at).collect::<Vec<_>>(),
-            [Some(NOW - 9 * DAY), None]
-        );
+        assert_eq!(rows.iter().map(|r| r.created_at).collect::<Vec<_>>(), [Some(NOW - 9 * DAY), None]);
     }
 
     fn aged(mut s: Session, stopped: bool, days: i64) -> Session {
@@ -907,100 +718,43 @@ mod tests {
     }
 
     fn workspace(id: &str, name: &str, machine: Option<&str>) -> Workspace {
-        Workspace {
-            id: id.into(),
-            machine: machine.map(str::to_owned),
-            name: name.into(),
-            offline: None,
-            tags: Vec::new(),
-        }
+        Workspace { id: id.into(), machine: machine.map(str::to_owned), name: name.into(), offline: None, tags: Vec::new() }
     }
 
     #[test]
     fn the_chats_library_lists_workspaces_with_their_chats_and_hides_an_empty_one() {
-        let workspaces = [
-            workspace("local/workspace/homelab", "homelab", None),
-            workspace("local/workspace/orchestrator", "orchestrator", None),
-        ];
-        let chats = [
-            chat("fix-dns", None, "local/workspace/homelab"),
-            chat("plan", None, "local/workspace/homelab"),
-        ];
+        let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("local/workspace/orchestrator", "orchestrator", None)];
+        let chats = [chat("fix-dns", None, "local/workspace/homelab"), chat("plan", None, "local/workspace/homelab")];
         let rows = TreeState::default().workspace_rows(&chats, &workspaces, NOW);
-        assert_eq!(
-            outline(&rows),
-            [
-                "v homelab [idle]",
-                "  v fix-dns [idle]",
-                "    fix-dns-agent [idle]",
-                "  v plan [idle]",
-                "    plan-agent [idle]"
-            ],
-            "the empty workspace has no row"
-        );
-        assert_eq!(
-            rows[0].id,
-            NodeId::Workspace("local/workspace/homelab".into())
-        );
+        assert_eq!(outline(&rows), ["v homelab [idle]", "  v fix-dns [idle]", "    fix-dns-agent [idle]", "  v plan [idle]", "    plan-agent [idle]"], "the empty workspace has no row");
+        assert_eq!(rows[0].id, NodeId::Workspace("local/workspace/homelab".into()));
     }
 
     #[test]
-    fn a_second_machine_adds_a_machine_level_to_the_chats_tree_and_its_workspace_keeps_its_own_chats()
-     {
-        let workspaces = [
-            workspace("local/workspace/homelab", "homelab", None),
-            workspace("box/workspace/homelab", "homelab", Some("box")),
-        ];
+    fn a_second_machine_adds_a_machine_level_to_the_chats_tree_and_its_workspace_keeps_its_own_chats() {
+        let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("box/workspace/homelab", "homelab", Some("box"))];
         let chats = [chat("a", Some("box"), "box/workspace/homelab")];
         let rows = TreeState::default().workspace_rows(&chats, &workspaces, NOW);
-        let heads: Vec<_> = rows
-            .iter()
-            .filter(|r| !matches!(r.id, NodeId::Terminal { .. }))
-            .map(|r| (r.depth, r.label.as_str(), r.count))
-            .collect();
-        assert_eq!(
-            heads,
-            [(0, "box", 1), (1, "homelab", 1), (2, "a", 1)],
-            "this computer has no chat, so it has no rows"
-        );
+        let heads: Vec<_> = rows.iter().filter(|r| !matches!(r.id, NodeId::Terminal { .. })).map(|r| (r.depth, r.label.as_str(), r.count)).collect();
+        assert_eq!(heads, [(0, "box", 1), (1, "homelab", 1), (2, "a", 1)], "this computer has no chat, so it has no rows");
     }
 
     #[test]
     fn a_chat_whose_workspace_left_the_list_keeps_a_row_under_the_workspaces_name() {
-        let rows = TreeState::default().workspace_rows(
-            &[chat("orphan", None, "local/workspace/gone")],
-            &[],
-            NOW,
-        );
+        let rows = TreeState::default().workspace_rows(&[chat("orphan", None, "local/workspace/gone")], &[], NOW);
         assert_eq!(outline(&rows)[0], "v gone [idle]");
     }
 
     #[test]
     fn a_workspace_row_toggles_on_click_and_the_chats_stay_out_of_the_sessions_tree() {
-        let chats = [
-            chat("fix-dns", None, "local/workspace/w"),
-            chat("plan", None, "local/workspace/w"),
-        ];
+        let chats = [chat("fix-dns", None, "local/workspace/w"), chat("plan", None, "local/workspace/w")];
         let code = session("coding", None, Some("app"), vec![]);
-        let listed: Vec<_> = chats
-            .iter()
-            .cloned()
-            .chain([code])
-            .filter(Session::in_sessions_tree)
-            .map(|s| s.id)
-            .collect();
+        let listed: Vec<_> = chats.iter().cloned().chain([code]).filter(Session::in_sessions_tree).map(|s| s.id).collect();
         assert_eq!(listed, ["coding"]);
         let mut state = TreeState::default();
         let rows = state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)], NOW);
         assert_eq!(state.click(&rows[0]), None);
-        assert_eq!(
-            outline(&state.workspace_rows(
-                &chats,
-                &[workspace("local/workspace/w", "w", None)],
-                NOW
-            )),
-            ["> w [idle]"]
-        );
+        assert_eq!(outline(&state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)], NOW)), ["> w [idle]"]);
     }
 
     #[test]
@@ -1017,41 +771,17 @@ mod tests {
         let mut state = TreeState::folded();
         state.toggle(&state.workspace_rows(&chats, &workspaces, NOW)[0]);
         let rows = state.workspace_rows(&chats, &workspaces, NOW);
-        assert_eq!(
-            outline(&rows),
-            [
-                "v w [idle]",
-                "  > edge [idle]",
-                "  > fresh [idle]",
-                "  > running-old [idle]",
-                "  > 2 older"
-            ]
-        );
+        assert_eq!(outline(&rows), ["v w [idle]", "  > edge [idle]", "  > fresh [idle]", "  > running-old [idle]", "  > 2 older"]);
         let older = rows.last().unwrap();
         assert_eq!(older.id, NodeId::Group(format!("older\0{w}")));
         assert_eq!(older.count, 2);
 
         assert_eq!(state.click(older), None);
         let rows = state.workspace_rows(&chats, &workspaces, NOW);
-        assert_eq!(
-            outline(&rows),
-            [
-                "v w [idle]",
-                "  > edge [idle]",
-                "  > fresh [idle]",
-                "  > running-old [idle]",
-                "  v 2 older",
-                "    > old-a [idle]",
-                "    > old-b [idle]"
-            ]
-        );
+        assert_eq!(outline(&rows), ["v w [idle]", "  > edge [idle]", "  > fresh [idle]", "  > running-old [idle]", "  v 2 older", "    > old-a [idle]", "    > old-b [idle]"]);
 
         state.click(&rows[4]);
-        assert_eq!(
-            state.workspace_rows(&chats, &workspaces, NOW).len(),
-            5,
-            "a second click folds it again"
-        );
+        assert_eq!(state.workspace_rows(&chats, &workspaces, NOW).len(), 5, "a second click folds it again");
     }
 
     #[test]
@@ -1062,10 +792,7 @@ mod tests {
         let mut state = TreeState::folded();
         let workspaces = [workspace(w, "w", None)];
         state.toggle(&state.workspace_rows(std::slice::from_ref(&unstamped), &workspaces, NOW)[0]);
-        assert_eq!(
-            outline(&state.workspace_rows(&[unstamped], &workspaces, NOW)),
-            ["v w [idle]", "  > unstamped [idle]"]
-        );
+        assert_eq!(outline(&state.workspace_rows(&[unstamped], &workspaces, NOW)), ["v w [idle]", "  > unstamped [idle]"]);
     }
 
     #[test]
@@ -1074,66 +801,28 @@ mod tests {
         let workspaces = [workspace(a, "a", None), workspace(b, "a", Some("box"))];
         let mut nightly = chat("nightly", None, a);
         nightly.scheduled = true;
-        let chats = [
-            aged(nightly, false, 1),
-            aged(chat("old", None, a), true, 30),
-            aged(chat("remote-old", Some("box"), b), true, 30),
-        ];
+        let chats = [aged(nightly, false, 1), aged(chat("old", None, a), true, 30), aged(chat("remote-old", Some("box"), b), true, 30)];
         let rows = TreeState::default().workspace_rows(&chats, &workspaces, NOW);
-        assert!(
-            rows.iter()
-                .find(|r| r.id == NodeId::Session("nightly".into()))
-                .unwrap()
-                .scheduled
-        );
-        let folds: Vec<_> = rows
-            .iter()
-            .filter(|r| r.id.is_older_fold())
-            .map(|r| r.id.clone())
-            .collect();
-        assert_eq!(
-            folds,
-            [
-                NodeId::Group(format!("older\0{a}")),
-                NodeId::Group(format!("older\0{b}"))
-            ]
-        );
-        let machines: Vec<_> = rows
-            .iter()
-            .filter(|r| matches!(r.id, NodeId::Machine(_)))
-            .map(|r| r.label.as_str())
-            .collect();
+        assert!(rows.iter().find(|r| r.id == NodeId::Session("nightly".into())).unwrap().scheduled);
+        let folds: Vec<_> = rows.iter().filter(|r| r.id.is_older_fold()).map(|r| r.id.clone()).collect();
+        assert_eq!(folds, [NodeId::Group(format!("older\0{a}")), NodeId::Group(format!("older\0{b}"))]);
+        let machines: Vec<_> = rows.iter().filter(|r| matches!(r.id, NodeId::Machine(_))).map(|r| r.label.as_str()).collect();
         assert_eq!(machines, ["This computer", "box"]);
     }
 
+
     fn pin(machine: &str, kind: PinKind, target: &str) -> PinEntry {
-        PinEntry {
-            kind,
-            machine: machine.into(),
-            target: target.into(),
-        }
+        PinEntry { kind, machine: machine.into(), target: target.into() }
     }
 
     #[test]
     fn pinned_rows_follow_pin_order_across_machines_and_a_missing_target_is_dimmed() {
         let orchestrator = chat("s-1", None, "local/workspace/w");
         let mut remote = session("box/s-9", Some("box"), Some("app"), vec![]);
-        remote.terminals = vec![SessionTerminal {
-            address: "box/t7".into(),
-            pane: "p7".into(),
-            label: "server".into(),
-            ..Default::default()
-        }];
+        remote.terminals = vec![SessionTerminal { address: "box/t7".into(), pane: "p7".into(), label: "server".into(), ..Default::default() }];
         let mut coding = session("s-2", None, Some("app"), vec![term("p2", Some("working"))]);
         coding.terminals[0].address = "t2".into();
-        let loose = [LooseTerminal {
-            terminal: SessionTerminal {
-                address: "t9".into(),
-                pane: "p9".into(),
-                label: "lazygit".into(),
-                ..Default::default()
-            },
-        }];
+        let loose = [LooseTerminal { terminal: SessionTerminal { address: "t9".into(), pane: "p9".into(), label: "lazygit".into(), ..Default::default() } }];
         let pins = [
             pin("local", PinKind::Terminal, "t2"),
             pin("box", PinKind::Session, "s-9"),
@@ -1143,25 +832,11 @@ mod tests {
             pin("box", PinKind::Session, "s-gone"),
         ];
         let state = TreeState::folded();
-        let rows = state.pinned_rows(
-            &pins,
-            &[orchestrator.clone(), remote.clone(), coding.clone()],
-            &loose,
-        );
-        let shape: Vec<_> = rows
-            .iter()
-            .map(|r| (r.label.as_str(), r.machine.as_deref(), r.missing, r.depth))
-            .collect();
+        let rows = state.pinned_rows(&pins, &[orchestrator.clone(), remote.clone(), coding.clone()], &loose);
+        let shape: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.machine.as_deref(), r.missing, r.depth)).collect();
         assert_eq!(
             shape,
-            [
-                ("s-2 \u{b7} p2", None, false, 0),
-                ("box/s-9", Some("box"), false, 0),
-                ("s-1", None, false, 0),
-                ("box/s-9 \u{b7} server", Some("box"), false, 0),
-                ("lazygit", None, false, 0),
-                ("box/s-gone", Some("box"), true, 0)
-            ],
+            [("s-2 \u{b7} p2", None, false, 0), ("box/s-9", Some("box"), false, 0), ("s-1", None, false, 0), ("box/s-9 \u{b7} server", Some("box"), false, 0), ("lazygit", None, false, 0), ("box/s-gone", Some("box"), true, 0)],
             "pin order, the machine only for another machine, a terminal as session \u{b7} terminal, a loose terminal by its own name, and a pin with no target kept"
         );
         assert_eq!(rows[2].expanded, Some(false), "a pinned chat starts folded");
@@ -1171,11 +846,7 @@ mod tests {
         let open = state.pinned_rows(&pins[2..3], std::slice::from_ref(&orchestrator), &[]);
         state.toggle(&open[0]);
         let rows = state.pinned_rows(&pins[2..3], &[orchestrator], &[]);
-        assert_eq!(
-            outline(&rows),
-            ["v s-1 [idle]", "  s-1-agent [idle]"],
-            "a pinned session unfolds into its own terminals"
-        );
+        assert_eq!(outline(&rows), ["v s-1 [idle]", "  s-1-agent [idle]"], "a pinned session unfolds into its own terminals");
     }
 
     fn outline(rows: &[Row]) -> Vec<String> {
@@ -1186,12 +857,7 @@ mod tests {
                     Some(false) => "> ",
                     None => "",
                 };
-                format!(
-                    "{}{mark}{}{}",
-                    "  ".repeat(r.depth),
-                    r.label,
-                    r.status.map(|s| format!(" [{s}]")).unwrap_or_default()
-                )
+                format!("{}{mark}{}{}", "  ".repeat(r.depth), r.label, r.status.map(|s| format!(" [{s}]")).unwrap_or_default())
             })
             .collect()
     }
@@ -1199,62 +865,23 @@ mod tests {
     #[test]
     fn sessions_sort_by_name_naturally_within_repos_sorted_by_name() {
         let names = ["hive-10", "Hive-b", "hive-2", "alpha", "hive-a", "hive-1"];
-        let mut list: Vec<Session> = names
-            .iter()
-            .map(|n| session(n, None, Some("hive"), vec![]))
-            .collect();
+        let mut list: Vec<Session> = names.iter().map(|n| session(n, None, Some("hive"), vec![])).collect();
         list.push(session("z", None, Some("Zeta"), vec![]));
         list.push(session("k", None, Some("api"), vec![]));
         list.push(session("loose", None, None, vec![]));
-        list[0].note = Some(Note {
-            text: "creating".into(),
-            failed: false,
-            run_id: None,
-            ..Note::default()
-        });
+        list[0].note = Some(Note { text: "creating".into(), failed: false, run_id: None, ..Note::default() });
         let rows = TreeState::default().rows(&list);
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "api",
-                "k",
-                "hive",
-                "alpha",
-                "hive-1",
-                "hive-2",
-                "hive-10",
-                "hive-a",
-                "Hive-b",
-                "Zeta",
-                "z",
-                "Other folders",
-                "loose"
-            ]
-        );
-        assert!(
-            natural("a2", "A10").is_lt()
-                && natural("x01", "x1").is_lt()
-                && natural("b", "B").is_gt()
-        );
+        assert_eq!(labels, ["api", "k", "hive", "alpha", "hive-1", "hive-2", "hive-10", "hive-a", "Hive-b", "Zeta", "z", "Other folders", "loose"]);
+        assert!(natural("a2", "A10").is_lt() && natural("x01", "x1").is_lt() && natural("b", "B").is_gt());
     }
 
     fn sample() -> Vec<Session> {
-        let mut api = session(
-            "api",
-            None,
-            Some("ktrlr"),
-            vec![term("p1", Some("working")), term("p2", None)],
-        );
+        let mut api = session("api", None, Some("ktrlr"), vec![term("p1", Some("working")), term("p2", None)]);
         api.active = true;
         vec![
             api,
-            session(
-                "docs",
-                None,
-                Some("ktrlr"),
-                vec![term("p3", Some("blocked"))],
-            ),
+            session("docs", None, Some("ktrlr"), vec![term("p3", Some("blocked"))]),
             session("notes", None, None, vec![term("p4", None)]),
             session("hive", None, Some("Hive"), vec![]),
         ]
@@ -1263,48 +890,30 @@ mod tests {
     #[test]
     fn one_machine_groups_by_repo_with_rolled_up_status() {
         let rows = TreeState::default().rows(&sample());
-        assert_eq!(
-            outline(&rows),
-            [
-                "v Hive",
-                "  hive",
-                "v ktrlr [blocked]",
-                "  v api [working]",
-                "    p1 [working]",
-                "    p2",
-                "  v docs [blocked]",
-                "    p3 [blocked]",
-                "v Other folders",
-                "  v notes",
-                "    p4",
-            ]
-        );
-        assert!(
-            rows[5].last && !rows[4].last,
-            "p2 ends api's terminals, p1 does not"
-        );
+        assert_eq!(outline(&rows), [
+            "v Hive",
+            "  hive",
+            "v ktrlr [blocked]",
+            "  v api [working]",
+            "    p1 [working]",
+            "    p2",
+            "  v docs [blocked]",
+            "    p3 [blocked]",
+            "v Other folders",
+            "  v notes",
+            "    p4",
+        ]);
+        assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
     }
 
     #[test]
     fn a_second_machine_adds_a_machine_level() {
         let mut sessions = sample();
-        sessions.push(session(
-            "box-api",
-            Some("box"),
-            Some("ktrlr"),
-            vec![term("p9", Some("done"))],
-        ));
+        sessions.push(session("box-api", Some("box"), Some("ktrlr"), vec![term("p9", Some("done"))]));
         let rows = TreeState::default().rows(&sessions);
-        let top: Vec<_> = outline(&rows)
-            .into_iter()
-            .filter(|l| !l.starts_with(' '))
-            .collect();
+        let top: Vec<_> = outline(&rows).into_iter().filter(|l| !l.starts_with(' ')).collect();
         assert_eq!(top, ["v This computer [blocked]", "v box [done]"]);
-        assert_eq!(
-            rows.last().unwrap().depth,
-            3,
-            "box-api's terminal, under box > ktrlr > box-api"
-        );
+        assert_eq!(rows.last().unwrap().depth, 3, "box-api's terminal, under box > ktrlr > box-api");
     }
 
     #[test]
@@ -1316,28 +925,12 @@ mod tests {
 
     #[test]
     fn an_offline_machine_dims_its_heading_and_rows_and_this_computer_stays_normal() {
-        let offline = Offline {
-            machine: "box".into(),
-            as_of: Some("2026-12-05T10:00:00Z".into()),
-        };
+        let offline = Offline { machine: "box".into(), as_of: Some("2026-12-05T10:00:00Z".into()) };
         let mut on_box = session("box/s-1", Some("box"), Some("app"), vec![]);
         on_box.offline = Some(offline.clone());
         let rows = TreeState::default().rows(&[session("s-1", None, Some("app"), vec![]), on_box]);
-        let dimmed: Vec<_> = rows
-            .iter()
-            .map(|r| (r.label.as_str(), r.offline.is_some()))
-            .collect();
-        assert_eq!(
-            dimmed,
-            [
-                ("This computer", false),
-                ("app", false),
-                ("s-1", false),
-                ("box", true),
-                ("app", true),
-                ("box/s-1", true)
-            ]
-        );
+        let dimmed: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.offline.is_some())).collect();
+        assert_eq!(dimmed, [("This computer", false), ("app", false), ("s-1", false), ("box", true), ("app", true), ("box/s-1", true)]);
         assert_eq!(rows[5].offline.as_ref().unwrap().machine, "box");
     }
 
@@ -1346,73 +939,30 @@ mod tests {
         let sessions = sample();
         let mut state = TreeState::default();
         let mut rows = state.rows(&sessions);
-        assert_eq!(
-            rows[state.cursor_at(&rows).unwrap()].label,
-            "api",
-            "the cursor starts on the shown session"
-        );
+        assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api", "the cursor starts on the shown session");
         for _ in 0..3 {
             state.key(NavKey::Down, &rows);
         }
         assert_eq!(state.cursor, Some(NodeId::Session("docs".into())));
         state.key(NavKey::Left, &rows);
         rows = state.rows(&sessions);
-        assert!(
-            outline(&rows).contains(&"  > docs [blocked]".to_owned()),
-            "left on an open session closes it"
-        );
+        assert!(outline(&rows).contains(&"  > docs [blocked]".to_owned()), "left on an open session closes it");
         state.key(NavKey::Right, &rows);
         rows = state.rows(&sessions);
         assert!(outline(&rows).contains(&"  v docs [blocked]".to_owned()));
         state.key(NavKey::Right, &rows);
-        assert_eq!(
-            state.cursor,
-            Some(NodeId::Terminal {
-                session: "docs".into(),
-                pane: "p3".into()
-            })
-        );
-        assert_eq!(
-            state.key(NavKey::Enter, &rows),
-            Some(Action::Open(NodeId::Terminal {
-                session: "docs".into(),
-                pane: "p3".into()
-            }))
-        );
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "docs".into(), pane: "p3".into() }));
+        assert_eq!(state.key(NavKey::Enter, &rows), Some(Action::Open(NodeId::Terminal { session: "docs".into(), pane: "p3".into() })));
         state.key(NavKey::Left, &rows);
-        assert_eq!(
-            state.cursor,
-            Some(NodeId::Session("docs".into())),
-            "left on a leaf goes to its parent"
-        );
+        assert_eq!(state.cursor, Some(NodeId::Session("docs".into())), "left on a leaf goes to its parent");
         state.key(NavKey::Home, &rows);
-        assert_eq!(
-            state.key(NavKey::Enter, &rows),
-            None,
-            "enter on a repo toggles it"
-        );
+        assert_eq!(state.key(NavKey::Enter, &rows), None, "enter on a repo toggles it");
         rows = state.rows(&sessions);
-        assert_eq!(
-            outline(&rows)[..2],
-            ["> Hive".to_owned(), "v ktrlr [blocked]".to_owned()]
-        );
+        assert_eq!(outline(&rows)[..2], ["> Hive".to_owned(), "v ktrlr [blocked]".to_owned()]);
         state.key(NavKey::End, &rows);
-        assert_eq!(
-            state.cursor,
-            Some(NodeId::Terminal {
-                session: "notes".into(),
-                pane: "p4".into()
-            })
-        );
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "notes".into(), pane: "p4".into() }));
         state.key(NavKey::Down, &rows);
-        assert_eq!(
-            state.cursor,
-            Some(NodeId::Terminal {
-                session: "notes".into(),
-                pane: "p4".into()
-            }),
-            "down stops at the end"
-        );
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "notes".into(), pane: "p4".into() }), "down stops at the end");
     }
 
     #[test]
@@ -1421,83 +971,36 @@ mod tests {
         let mut state = TreeState::default();
         let rows = state.rows(&sessions);
         let docs = rows.iter().find(|r| r.label == "docs").unwrap();
-        assert_eq!(
-            state.click(docs),
-            Some(Action::Open(NodeId::Session("docs".into())))
-        );
+        assert_eq!(state.click(docs), Some(Action::Open(NodeId::Session("docs".into()))));
         let ktrlr = rows.iter().find(|r| r.label == "ktrlr").unwrap();
         assert_eq!(state.click(ktrlr), None);
-        assert!(
-            !outline(&state.rows(&sessions))
-                .iter()
-                .any(|l| l.contains("api"))
-        );
+        assert!(!outline(&state.rows(&sessions)).iter().any(|l| l.contains("api")));
     }
 
     #[test]
     fn enter_opens_a_workspace_editor_while_left_folds_it() {
-        let rows = TreeState::default().workspace_rows(
-            &[chat("fix-dns", None, "local/workspace/homelab")],
-            &[workspace("local/workspace/homelab", "homelab", None)],
-            NOW,
-        );
-        let mut state = TreeState {
-            cursor: Some(rows[0].id.clone()),
-            ..Default::default()
-        };
-        assert_eq!(
-            state.key(NavKey::Enter, &rows),
-            Some(Action::Open(NodeId::Workspace(
-                "local/workspace/homelab".into()
-            )))
-        );
+        let rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW);
+        let mut state = TreeState { cursor: Some(rows[0].id.clone()), ..Default::default() };
+        assert_eq!(state.key(NavKey::Enter, &rows), Some(Action::Open(NodeId::Workspace("local/workspace/homelab".into()))));
         assert_eq!(state.key(NavKey::Left, &rows), None);
-        assert!(
-            !outline(&state.workspace_rows(
-                &[chat("fix-dns", None, "local/workspace/homelab")],
-                &[workspace("local/workspace/homelab", "homelab", None)],
-                NOW
-            ))
-            .iter()
-            .any(|l| l.contains("fix-dns")),
-            "Left folded it"
-        );
+        assert!(!outline(&state.workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW)).iter().any(|l| l.contains("fix-dns")), "Left folded it");
     }
 
     #[test]
     fn a_cursor_on_a_node_that_went_away_falls_back_to_the_shown_session() {
         let sessions = sample();
-        let mut state = TreeState {
-            cursor: Some(NodeId::Session("gone".into())),
-            ..Default::default()
-        };
+        let mut state = TreeState { cursor: Some(NodeId::Session("gone".into())), ..Default::default() };
         let rows = state.rows(&sessions);
         assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api");
         state.key(NavKey::Down, &rows);
-        assert_eq!(
-            state.cursor,
-            Some(NodeId::Terminal {
-                session: "api".into(),
-                pane: "p1".into()
-            })
-        );
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "api".into(), pane: "p1".into() }));
     }
 
     #[test]
     fn the_sort_menu_orders_by_priority_machine_or_tag() {
-        let mut busy = session(
-            "web",
-            Some("box"),
-            Some("a/web"),
-            vec![term("w1", Some("working"))],
-        );
+        let mut busy = session("web", Some("box"), Some("a/web"), vec![term("w1", Some("working"))]);
         busy.tags = vec!["ui".into()];
-        let mut needs = session(
-            "api",
-            None,
-            Some("a/api"),
-            vec![term("a1", Some("blocked"))],
-        );
+        let mut needs = session("api", None, Some("a/api"), vec![term("a1", Some("blocked"))]);
         needs.tags = vec!["UI".into(), "watched".into()];
         let calm = session("zeta", None, Some("a/api"), vec![term("z1", Some("idle"))]);
         let all = [calm.clone(), busy.clone(), needs.clone()];
@@ -1507,32 +1010,12 @@ mod tests {
             for r in rows.iter().filter(|r| matches!(r.id, NodeId::Session(_))) {
                 tree.overrides.insert(r.id.key(), false);
             }
-            tree.rows(&all)
-                .iter()
-                .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
-                .collect::<Vec<_>>()
+            tree.rows(&all).iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.label)).collect::<Vec<_>>()
         };
-        assert_eq!(
-            shown(Order::Priority),
-            ["api", "web", "zeta"],
-            "blocked, then working, then idle"
-        );
-        assert_eq!(
-            shown(Order::Machine),
-            ["This computer", "  api", "  zeta", "box", "  web"]
-        );
-        assert_eq!(
-            shown(Order::Tag),
-            [
-                "ui", "  api", "  web", "watched", "  api", "No tag", "  zeta"
-            ],
-            "tags ignore case; untagged last"
-        );
-        assert_eq!(
-            shown(Order::Repo)[..2],
-            ["This computer".to_owned(), "  a/api".to_owned()],
-            "the tree as before"
-        );
+        assert_eq!(shown(Order::Priority), ["api", "web", "zeta"], "blocked, then working, then idle");
+        assert_eq!(shown(Order::Machine), ["This computer", "  api", "  zeta", "box", "  web"]);
+        assert_eq!(shown(Order::Tag), ["ui", "  api", "  web", "watched", "  api", "No tag", "  zeta"], "tags ignore case; untagged last");
+        assert_eq!(shown(Order::Repo)[..2], ["This computer".to_owned(), "  a/api".to_owned()], "the tree as before");
         assert_eq!(Order::from_key("tag"), Some(Order::Tag));
         assert_eq!(Order::from_key("nope"), None);
     }

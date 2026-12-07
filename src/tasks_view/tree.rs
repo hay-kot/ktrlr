@@ -21,12 +21,7 @@ pub enum Segment {
 }
 
 impl Segment {
-    pub const ALL: [(Segment, &'static str); 4] = [
-        (Segment::Open, "Open"),
-        (Segment::Active, "Active"),
-        (Segment::Done, "Done"),
-        (Segment::All, "All"),
-    ];
+    pub const ALL: [(Segment, &'static str); 4] = [(Segment::Open, "Open"), (Segment::Active, "Active"), (Segment::Done, "Done"), (Segment::All, "All")];
 
     pub fn matches(self, status: &str) -> bool {
         match self {
@@ -79,21 +74,10 @@ impl<'a> Index<'a> {
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         for (id, item) in items {
             let parent = text(item, "parent_id");
-            children
-                .entry(if items.contains_key(parent) {
-                    parent
-                } else {
-                    ""
-                })
-                .or_default()
-                .push(id);
+            children.entry(if items.contains_key(parent) { parent } else { "" }).or_default().push(id);
         }
         for (parent, list) in &mut children {
-            list.sort_by(|a, b| {
-                text(&items[*a], "created_at")
-                    .cmp(text(&items[*b], "created_at"))
-                    .then(a.cmp(b))
-            });
+            list.sort_by(|a, b| text(&items[*a], "created_at").cmp(text(&items[*b], "created_at")).then(a.cmp(b)));
             // Roots newest first, children oldest first, as Hive orders them.
             if parent.is_empty() {
                 list.reverse();
@@ -109,10 +93,7 @@ impl<'a> Index<'a> {
     fn counts(&self, id: &str) -> (usize, usize) {
         self.kids(id).iter().fold((0, 0), |(done, total), kid| {
             let (d, t) = self.counts(kid);
-            (
-                done + d + usize::from(finished(text(&self.items[*kid], "status"))),
-                total + t + 1,
-            )
+            (done + d + usize::from(finished(text(&self.items[*kid], "status"))), total + t + 1)
         })
     }
 }
@@ -120,21 +101,10 @@ impl<'a> Index<'a> {
 /// The list in display order. A task shows when it matches the segment and
 /// the query, or when something under it does, so a done epic with open work
 /// keeps its place. Collapsed tasks hide their children.
-pub fn rows(
-    items: &BTreeMap<String, Value>,
-    segment: Segment,
-    query: &Query,
-    collapsed: &HashSet<String>,
-) -> Vec<Row> {
+pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>) -> Vec<Row> {
     let index = Index::new(items);
     let mut visible = HashSet::new();
-    fn mark<'a>(
-        id: &'a str,
-        index: &Index<'a>,
-        segment: Segment,
-        query: &Query,
-        visible: &mut HashSet<&'a str>,
-    ) -> bool {
+    fn mark<'a>(id: &'a str, index: &Index<'a>, segment: Segment, query: &Query, visible: &mut HashSet<&'a str>) -> bool {
         let mut any = false;
         for kid in index.kids(id) {
             any |= mark(kid, index, segment, query, visible);
@@ -149,27 +119,10 @@ pub fn rows(
     for root in index.kids("") {
         mark(root, &index, segment, query, &mut visible);
     }
-    fn walk(
-        parent: &str,
-        depth: usize,
-        index: &Index,
-        visible: &HashSet<&str>,
-        collapsed: &HashSet<String>,
-        out: &mut Vec<Row>,
-    ) {
-        for id in index
-            .kids(parent)
-            .iter()
-            .filter(|id| visible.contains(**id))
-        {
+    fn walk(parent: &str, depth: usize, index: &Index, visible: &HashSet<&str>, collapsed: &HashSet<String>, out: &mut Vec<Row>) {
+        for id in index.kids(parent).iter().filter(|id| visible.contains(**id)) {
             let (done, total) = index.counts(id);
-            out.push(Row {
-                id: (*id).to_owned(),
-                depth,
-                children: index.kids(id).len(),
-                done,
-                total,
-            });
+            out.push(Row { id: (*id).to_owned(), depth, children: index.kids(id).len(), done, total });
             if !collapsed.contains(*id) {
                 walk(id, depth + 1, index, visible, collapsed, out);
             }
@@ -198,19 +151,8 @@ impl NavItem for NavRow {
 
 /// Where `key` takes the cursor on `from` (a task id) among the visible `rows`. A `from` that is
 /// no longer visible counts as no cursor.
-pub fn cursor_step(
-    rows: &[Row],
-    collapsed: &HashSet<String>,
-    from: Option<&str>,
-    key: NavKey,
-) -> Nav {
-    let nav: Vec<NavRow> = rows
-        .iter()
-        .map(|r| NavRow {
-            depth: r.depth,
-            open: (r.children > 0).then(|| !collapsed.contains(&r.id)),
-        })
-        .collect();
+pub fn cursor_step(rows: &[Row], collapsed: &HashSet<String>, from: Option<&str>, key: NavKey) -> Nav {
+    let nav: Vec<NavRow> = rows.iter().map(|r| NavRow { depth: r.depth, open: (r.children > 0).then(|| !collapsed.contains(&r.id)) }).collect();
     let at = from.and_then(|id| rows.iter().position(|r| r.id == id));
     step(at, key, &nav, PAGE, Edge::Clamp)
 }
@@ -224,26 +166,13 @@ pub struct Column {
 /// One column per status, every one present even when empty, each most
 /// recently updated first. An unknown status lands in open.
 pub fn columns(items: &BTreeMap<String, Value>, query: &Query) -> Vec<Column> {
-    let mut columns: Vec<Column> = STATUSES
-        .iter()
-        .map(|s| Column {
-            status: s,
-            ids: Vec::new(),
-        })
-        .collect();
+    let mut columns: Vec<Column> = STATUSES.iter().map(|s| Column { status: s, ids: Vec::new() }).collect();
     for (id, item) in items.iter().filter(|(_, i)| query.matches(i)) {
-        let at = STATUSES
-            .iter()
-            .position(|s| *s == text(item, "status"))
-            .unwrap_or(0);
+        let at = STATUSES.iter().position(|s| *s == text(item, "status")).unwrap_or(0);
         columns[at].ids.push(id.clone());
     }
     for column in &mut columns {
-        column.ids.sort_by(|a, b| {
-            text(&items[b], "updated_at")
-                .cmp(text(&items[a], "updated_at"))
-                .then(a.cmp(b))
-        });
+        column.ids.sort_by(|a, b| text(&items[b], "updated_at").cmp(text(&items[a], "updated_at")).then(a.cmp(b)));
     }
     columns
 }
@@ -251,11 +180,7 @@ pub fn columns(items: &BTreeMap<String, Value>, query: &Query) -> Vec<Column> {
 /// Finished and all descendants of every task that has children.
 pub fn progress(items: &BTreeMap<String, Value>) -> HashMap<String, (usize, usize)> {
     let index = Index::new(items);
-    items
-        .keys()
-        .filter(|id| !index.kids(id).is_empty())
-        .map(|id| (id.clone(), index.counts(id)))
-        .collect()
+    items.keys().filter(|id| !index.kids(id).is_empty()).map(|id| (id.clone(), index.counts(id))).collect()
 }
 
 #[cfg(test)]
@@ -280,12 +205,7 @@ mod tests {
 
     #[test]
     fn roots_are_newest_first_and_children_oldest_first() {
-        let items = items(&[
-            ("t-b", "", "open"),
-            ("t-a", "", "open"),
-            ("t-c", "t-b", "in_progress"),
-            ("t-d", "t-b", "done"),
-        ]);
+        let items = items(&[("t-b", "", "open"), ("t-a", "", "open"), ("t-c", "t-b", "in_progress"), ("t-d", "t-b", "done")]);
         let rows = rows(&items, Segment::All, &Query::default(), &HashSet::new());
         assert_eq!(ids(&rows), [("t-a", 0), ("t-b", 0), ("t-c", 1), ("t-d", 1)]);
         assert_eq!((rows[1].children, rows[1].done, rows[1].total), (2, 1, 2));
@@ -293,123 +213,45 @@ mod tests {
 
     #[test]
     fn an_ancestor_of_a_match_shows_and_folding_hides_children() {
-        let items = items(&[
-            ("t-e", "", "done"),
-            ("t-1", "t-e", "done"),
-            ("t-2", "t-e", "open"),
-            ("t-x", "", "cancelled"),
-        ]);
-        assert_eq!(
-            ids(&rows(
-                &items,
-                Segment::Open,
-                &Query::default(),
-                &HashSet::new()
-            )),
-            [("t-e", 0), ("t-2", 1)]
-        );
-        assert_eq!(
-            ids(&rows(
-                &items,
-                Segment::Done,
-                &Query::default(),
-                &HashSet::from(["t-e".to_owned()])
-            )),
-            [("t-x", 0), ("t-e", 0)]
-        );
-        assert_eq!(
-            ids(&rows(&items, Segment::All, &parse("t-2"), &HashSet::new())),
-            [("t-e", 0), ("t-2", 1)]
-        );
+        let items = items(&[("t-e", "", "done"), ("t-1", "t-e", "done"), ("t-2", "t-e", "open"), ("t-x", "", "cancelled")]);
+        assert_eq!(ids(&rows(&items, Segment::Open, &Query::default(), &HashSet::new())), [("t-e", 0), ("t-2", 1)]);
+        assert_eq!(ids(&rows(&items, Segment::Done, &Query::default(), &HashSet::from(["t-e".to_owned()]))), [("t-x", 0), ("t-e", 0)]);
+        assert_eq!(ids(&rows(&items, Segment::All, &parse("t-2"), &HashSet::new())), [("t-e", 0), ("t-2", 1)]);
     }
 
     #[test]
     fn an_orphan_shows_at_the_top() {
         let items = items(&[("t-1", "t-gone", "open")]);
-        assert_eq!(
-            ids(&rows(
-                &items,
-                Segment::All,
-                &Query::default(),
-                &HashSet::new()
-            )),
-            [("t-1", 0)]
-        );
+        assert_eq!(ids(&rows(&items, Segment::All, &Query::default(), &HashSet::new())), [("t-1", 0)]);
     }
 
     #[test]
     fn counts_and_columns_follow_the_query() {
-        let items = items(&[
-            ("t-1", "", "open"),
-            ("t-2", "t-1", "in_progress"),
-            ("t-3", "t-1", "done"),
-            ("t-4", "t-1", "cancelled"),
-            ("t-5", "t-1", "weird"),
-        ]);
+        let items = items(&[("t-1", "", "open"), ("t-2", "t-1", "in_progress"), ("t-3", "t-1", "done"), ("t-4", "t-1", "cancelled"), ("t-5", "t-1", "weird")]);
         assert_eq!(segment_counts(&items, &Query::default()), [2, 1, 2, 5]);
         assert_eq!(segment_counts(&items, &parse("status:done")), [0, 0, 1, 1]);
         let columns = columns(&items, &Query::default());
-        assert_eq!(
-            columns.iter().map(|c| c.ids.len()).collect::<Vec<_>>(),
-            [2, 1, 1, 1]
-        );
-        assert_eq!(
-            columns[0].ids,
-            ["t-5", "t-1"],
-            "newest update first; unknown status is open"
-        );
+        assert_eq!(columns.iter().map(|c| c.ids.len()).collect::<Vec<_>>(), [2, 1, 1, 1]);
+        assert_eq!(columns[0].ids, ["t-5", "t-1"], "newest update first; unknown status is open");
         assert_eq!(progress(&items)["t-1"], (2, 4));
     }
 
     #[test]
     fn the_cursor_walks_the_visible_rows_and_folds_parents() {
-        let items = items(&[
-            ("t-e", "", "open"),
-            ("t-1", "t-e", "open"),
-            ("t-2", "t-e", "open"),
-            ("t-z", "", "open"),
-        ]);
+        let items = items(&[("t-e", "", "open"), ("t-1", "t-e", "open"), ("t-2", "t-e", "open"), ("t-z", "", "open")]);
         let mut collapsed = HashSet::new();
-        let rows_now =
-            |collapsed: &HashSet<String>| rows(&items, Segment::All, &Query::default(), collapsed);
+        let rows_now = |collapsed: &HashSet<String>| rows(&items, Segment::All, &Query::default(), collapsed);
         // Roots newest first: t-z, t-e, then t-e's children.
         let rows = rows_now(&collapsed);
-        assert_eq!(
-            cursor_step(&rows, &collapsed, None, NavKey::Down),
-            Nav::Move(0)
-        );
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-z"), NavKey::Down),
-            Nav::Move(1)
-        );
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Left),
-            Nav::Fold(1, false)
-        );
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Left),
-            Nav::Move(1),
-            "Left on a leaf goes to its parent"
-        );
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-2"), NavKey::Down),
-            Nav::Stay,
-            "clamped at the end"
-        );
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Enter),
-            Nav::Activate(2)
-        );
+        assert_eq!(cursor_step(&rows, &collapsed, None, NavKey::Down), Nav::Move(0));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-z"), NavKey::Down), Nav::Move(1));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Left), Nav::Fold(1, false));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Left), Nav::Move(1), "Left on a leaf goes to its parent");
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-2"), NavKey::Down), Nav::Stay, "clamped at the end");
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Enter), Nav::Activate(2));
         collapsed.insert("t-e".to_owned());
         let rows = rows_now(&collapsed);
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Right),
-            Nav::Fold(1, true)
-        );
-        assert_eq!(
-            cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Down),
-            Nav::Move(0),
-            "a cursor on a hidden row counts as none"
-        );
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Right), Nav::Fold(1, true));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Down), Nav::Move(0), "a cursor on a hidden row counts as none");
     }
 }

@@ -27,13 +27,7 @@ use crate::ui::{self, Icon, QueryEvent, QueryField, Tone, sidebar_icons, time};
 use pull::PullDetail;
 use query::Query;
 
-const LIST: Spec = Spec {
-    key: "inbox.list",
-    side: Side::Left,
-    default: Size::Px(ui::shell::SIDEBAR),
-    min: 180.0,
-    max_share: 0.6,
-};
+const LIST: Spec = Spec { key: "inbox.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
 
 pub const VIEW: &str = "inbox";
 /// The sidebar section id of the panel, and the content id its view answers to.
@@ -55,9 +49,7 @@ pub fn check_inbox(inbox: &str) -> Result<(), String> {
     let parts: Vec<&str> = inbox.split('/').collect();
     match parts.as_slice() {
         [machine, id] if !machine.is_empty() && !id.is_empty() => Ok(()),
-        _ => Err(format!(
-            "inbox {inbox:?} is <machine>/<id>, as `ktrl inbox list` shows it"
-        )),
+        _ => Err(format!("inbox {inbox:?} is <machine>/<id>, as `ktrl inbox list` shows it")),
     }
 }
 
@@ -76,9 +68,7 @@ fn qualify(kind: &str, id: &str) -> Result<String, String> {
     match parts.as_slice() {
         [name] if !name.is_empty() => Ok(format!("local/{name}")),
         [machine, name] if !machine.is_empty() && !name.is_empty() => Ok(id.to_owned()),
-        _ => Err(format!(
-            "{kind} {id:?} is <machine>/<id> or <id>, as `ktrl inbox list` shows it"
-        )),
+        _ => Err(format!("{kind} {id:?} is <machine>/<id> or <id>, as `ktrl inbox list` shows it")),
     }
 }
 
@@ -162,9 +152,7 @@ impl Sort {
     }
 
     pub fn from_name(name: &str) -> Option<Sort> {
-        [Sort::Newest, Sort::Oldest, Sort::Unread]
-            .into_iter()
-            .find(|s| s.name() == name)
+        [Sort::Newest, Sort::Oldest, Sort::Unread].into_iter().find(|s| s.name() == name)
     }
 
     pub fn next(self) -> Sort {
@@ -177,13 +165,7 @@ impl Sort {
 }
 
 /// Item indexes under their dividers in `sort` order. Items with the same time keep the order they came in.
-pub fn arrange(
-    times_ms: &[i64],
-    unread: &[bool],
-    sort: Sort,
-    now_ms: i64,
-    offset_secs: i64,
-) -> Vec<(Bucket, Vec<usize>)> {
+pub fn arrange(times_ms: &[i64], unread: &[bool], sort: Sort, now_ms: i64, offset_secs: i64) -> Vec<(Bucket, Vec<usize>)> {
     let mut order: Vec<usize> = (0..times_ms.len()).collect();
     match sort {
         Sort::Oldest => order.sort_by_key(|&i| times_ms[i]),
@@ -321,29 +303,20 @@ fn state_chip(state: &str) -> Div {
 }
 
 fn state_look(state: &str) -> (String, Tone) {
-    PrState::parse(state, "").map_or((state.to_owned(), Tone::Neutral), |pr| {
-        (pr.label().to_owned(), pr.tone())
-    })
+    PrState::parse(state, "").map_or((state.to_owned(), Tone::Neutral), |pr| (pr.label().to_owned(), pr.tone()))
 }
 
 /// What the view asks the window to do: the window owns the command path and its error toasts.
 pub enum InboxViewEvent {
     Refresh,
     /// The detail's Archive or Unarchive.
-    Archive {
-        item: String,
-        archived: bool,
-    },
+    Archive { item: String, archived: bool },
     /// A piece of view state the tab keeps, `query`, `sort` or `details`, so it comes back with the tab.
     Keep(&'static str, Value),
     /// The inbox's title, once a read brings it: `open_inbox` can name the tab only after the panel has listed the inboxes.
     Titled(String),
     /// The item's ⋮: the window opens Start session, Send to session and the `actions.yml` actions that apply to it, hung from `anchor`.
-    Actions {
-        item: String,
-        actions: Vec<crate::actions::Action>,
-        anchor: Option<Bounds<Pixels>>,
-    },
+    Actions { item: String, actions: Vec<crate::actions::Action>, anchor: Option<Bounds<Pixels>> },
     /// Run a window command on an item from the detail's buttons: `inbox.start_session` or `inbox.send`.
     Command(&'static str, Value),
 }
@@ -421,21 +394,15 @@ impl InboxView {
         let inbox = props["inbox"].as_str().unwrap_or_default().to_owned();
         let query_text = props["query"].as_str().unwrap_or_default().to_owned();
         let search = cx.new(|cx| QueryField::new("inbox-search", "Filter", &query::GRAMMAR, window, cx).sidebar("Search by title or repo#num, or filter by author: repo: kind: state: tag: is:unread"));
-        search.update(cx, |s, cx| {
-            s.set_text(query_text.clone(), false, window, cx)
+        search.update(cx, |s, cx| s.set_text(query_text.clone(), false, window, cx));
+        let search_events = cx.subscribe_in(&search, window, |this, _, event: &QueryEvent, window, cx| match event {
+            QueryEvent::Change(text) => this.set_query(text, cx),
+            QueryEvent::MenuClosed => this.focus.focus(window, cx),
+            QueryEvent::Escape => {
+                this.set_query_text("", window, cx);
+                this.focus.focus(window, cx);
+            }
         });
-        let search_events = cx.subscribe_in(
-            &search,
-            window,
-            |this, _, event: &QueryEvent, window, cx| match event {
-                QueryEvent::Change(text) => this.set_query(text, cx),
-                QueryEvent::MenuClosed => this.focus.focus(window, cx),
-                QueryEvent::Escape => {
-                    this.set_query_text("", window, cx);
-                    this.focus.focus(window, cx);
-                }
-            },
-        );
         let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
             if this.read_again() {
                 this.load(cx);
@@ -462,10 +429,7 @@ impl InboxView {
             list_width: SideWidth::load(LIST),
             search,
             query: Query::parse(&query_text),
-            sort: props["sort"]
-                .as_str()
-                .and_then(Sort::from_name)
-                .unwrap_or_default(),
+            sort: props["sort"].as_str().and_then(Sort::from_name).unwrap_or_default(),
             kept_query: query_text,
             titled: None,
             scroll_to: None,
@@ -508,11 +472,7 @@ impl InboxView {
     /// The items read again when an inbox changed, and on any news while the last read failed (`daemon::read_again`).
     /// That read also reads the archived list and the selected item's activity again.
     fn read_again(&mut self) -> bool {
-        daemon::read_again(
-            &mut self.events_seen,
-            daemon::inbox_changes(),
-            self.error.is_some(),
-        )
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
     }
 
     fn apply(&mut self, result: Result<Loaded, String>, cx: &mut Context<Self>) {
@@ -523,24 +483,14 @@ impl InboxView {
                 if loaded.title.is_some() {
                     self.title = loaded.title;
                 }
-                if let Some(title) = self
-                    .title
-                    .clone()
-                    .filter(|t| self.titled.as_ref() != Some(t))
-                {
+                if let Some(title) = self.title.clone().filter(|t| self.titled.as_ref() != Some(t)) {
                     self.titled = Some(title.clone());
                     cx.emit(InboxViewEvent::Titled(title));
                 }
                 if let Some(actions) = loaded.actions {
                     self.actions = actions;
                 }
-                self.fresh.extend(
-                    loaded
-                        .items
-                        .iter()
-                        .filter(|i| i.unread)
-                        .map(|i| i.id.clone()),
-                );
+                self.fresh.extend(loaded.items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = loaded.items;
                 self.sync_fields(cx);
             }
@@ -554,8 +504,7 @@ impl InboxView {
         let items: Vec<&Item> = self.items.iter().chain(&self.archived).collect();
         let fields = query::fields(&items, &self.search.read(cx).text(cx));
         let unread = HashMap::from([("is".to_owned(), vec!["unread".to_owned()])]);
-        self.search
-            .update(cx, |s, cx| s.set_fields(fields, unread, cx));
+        self.search.update(cx, |s, cx| s.set_fields(fields, unread, cx));
     }
 
     fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -569,8 +518,7 @@ impl InboxView {
     }
 
     fn set_query_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.search
-            .update(cx, |s, cx| s.set_text(text.to_owned(), false, window, cx));
+        self.search.update(cx, |s, cx| s.set_text(text.to_owned(), false, window, cx));
         self.set_query(text, cx);
     }
 
@@ -588,29 +536,16 @@ impl InboxView {
 
     /// The open list as the view draws it: filtered by the query, under its dividers, in the chosen order.
     fn open_layout(&self) -> Vec<(Bucket, Vec<&Item>)> {
-        let shown: Vec<&Item> = self
-            .items
-            .iter()
-            .filter(|i| self.query.matches(i, self.unread_now(i)))
-            .collect();
+        let shown: Vec<&Item> = self.items.iter().filter(|i| self.query.matches(i, self.unread_now(i))).collect();
         let times: Vec<i64> = shown.iter().map(|i| i.last_event_at).collect();
         let unread: Vec<bool> = shown.iter().map(|i| self.unread_now(i)).collect();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
-        arrange(&times, &unread, self.sort, now_ms, time::local_offset_now())
-            .into_iter()
-            .map(|(b, at)| (b, at.into_iter().map(|i| shown[i]).collect()))
-            .collect()
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        arrange(&times, &unread, self.sort, now_ms, time::local_offset_now()).into_iter().map(|(b, at)| (b, at.into_iter().map(|i| shown[i]).collect())).collect()
     }
 
     /// The archived items the query lets through, by when they were archived, newest first unless the sort says oldest.
     fn archived_shown(&self) -> Vec<&Item> {
-        let mut shown: Vec<&Item> = self
-            .archived
-            .iter()
-            .filter(|i| self.query.matches(i, false))
-            .collect();
+        let mut shown: Vec<&Item> = self.archived.iter().filter(|i| self.query.matches(i, false)).collect();
         if self.sort == Sort::Oldest {
             shown.reverse();
         }
@@ -619,27 +554,15 @@ impl InboxView {
 
     /// Ids of the open list in the order the rows show, for `j` and `k`.
     pub fn visible_ids(&self) -> Vec<String> {
-        self.open_layout()
-            .into_iter()
-            .flat_map(|(_, items)| items.into_iter().map(|i| i.id.clone()))
-            .collect()
+        self.open_layout().into_iter().flat_map(|(_, items)| items.into_iter().map(|i| i.id.clone())).collect()
     }
 
     /// Moves the selection `by` rows through the open list and stops at its ends. With nothing selected it takes the first row.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> Option<String> {
         let ids = self.visible_ids();
-        let cursor = self
-            .selected
-            .as_ref()
-            .and_then(|s| ids.iter().position(|id| id == s));
+        let cursor = self.selected.as_ref().and_then(|s| ids.iter().position(|id| id == s));
         let key = if by < 0 { NavKey::Up } else { NavKey::Down };
-        let at = match list_nav::step(
-            cursor,
-            key,
-            &list_nav::flat(ids.len()),
-            list_nav::PAGE,
-            Edge::Clamp,
-        ) {
+        let at = match list_nav::step(cursor, key, &list_nav::flat(ids.len()), list_nav::PAGE, Edge::Clamp) {
             Nav::Move(to) => to,
             _ => cursor?,
         };
@@ -651,22 +574,11 @@ impl InboxView {
     }
 
     /// The reading keys and the search box, as `inbox.*` commands that act on this view.
-    pub fn act(
-        &mut self,
-        name: &str,
-        args: &Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Value, String> {
+    pub fn act(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         match name {
-            "inbox.next" | "inbox.prev" => {
-                Ok(json!({ "selected": self.step(if name == "inbox.next" { 1 } else { -1 }, cx) }))
-            }
+            "inbox.next" | "inbox.prev" => Ok(json!({ "selected": self.step(if name == "inbox.next" { 1 } else { -1 }, cx) })),
             "inbox.open_url" => {
-                let url = self
-                    .selected_item()
-                    .map(|i| i.url.clone())
-                    .ok_or("no item is selected")?;
+                let url = self.selected_item().map(|i| i.url.clone()).ok_or("no item is selected")?;
                 if !(url.starts_with("https://") || url.starts_with("http://")) {
                     return Err("this item has no link to open".to_owned());
                 }
@@ -682,9 +594,7 @@ impl InboxView {
             }
             "inbox.sort" => {
                 let sort = match args["order"].as_str() {
-                    Some(name) => Sort::from_name(name).ok_or_else(|| {
-                        format!("inbox.sort order is newest, oldest or unread, not {name:?}")
-                    })?,
+                    Some(name) => Sort::from_name(name).ok_or_else(|| format!("inbox.sort order is newest, oldest or unread, not {name:?}"))?,
                     None => self.sort.next(),
                 };
                 self.set_sort(sort, cx);
@@ -733,19 +643,9 @@ impl InboxView {
             return;
         }
         let Ok(reply) = result else { return };
-        let (kind, scope) = (
-            text(&reply, "key_kind").to_owned(),
-            text(&reply, "key_scope"),
-        );
-        let shown = Shown {
-            source: pull::source_label(&kind, scope),
-            source_kind: kind,
-            events: reply["events"].as_array().cloned().unwrap_or_default(),
-            item,
-        };
-        let asks = self
-            .selected_item()
-            .is_some_and(|i| pull::applies(&shown.source_kind, &i.kind));
+        let (kind, scope) = (text(&reply, "key_kind").to_owned(), text(&reply, "key_scope"));
+        let shown = Shown { source: pull::source_label(&kind, scope), source_kind: kind, events: reply["events"].as_array().cloned().unwrap_or_default(), item };
+        let asks = self.selected_item().is_some_and(|i| pull::applies(&shown.source_kind, &i.kind));
         self.shown = Some(shown);
         if asks {
             self.load_pull(cx);
@@ -756,29 +656,19 @@ impl InboxView {
     /// Asks again on every read of the inbox, since checks finish while the item stays selected; the answer it shows stays until
     /// the new one comes, so the pane does not flash Loading.
     fn load_pull(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.selected.clone().filter(|_| !cfg!(test)) else {
-            return;
-        };
+        let Some(item) = self.selected.clone().filter(|_| !cfg!(test)) else { return };
         if self.pull.as_ref().is_none_or(|(id, _)| *id != item) {
             self.pull = Some((item.clone(), ui::Load::Loading));
         }
         self._pull = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PR_DWELL).await;
             let id = item.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { pull::fetch(&id) })
-                .await;
+            let result = cx.background_executor().spawn(async move { pull::fetch(&id) }).await;
             let _ = this.update(cx, |this, cx| this.apply_pull(item, result, cx));
         }));
     }
 
-    fn apply_pull(
-        &mut self,
-        item: String,
-        result: Result<PullDetail, String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_pull(&mut self, item: String, result: Result<PullDetail, String>, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(item.as_str()) {
             self.pull = Some((item, ui::Load::from_result(result)));
             cx.notify();
@@ -787,11 +677,7 @@ impl InboxView {
 
     /// The archived list is needed while its group is open, and while the selected item is not in the open list (it was just archived).
     fn needs_archived(&self) -> bool {
-        self.archived_open
-            || self
-                .selected
-                .as_ref()
-                .is_some_and(|id| !self.items.iter().any(|i| &i.id == id))
+        self.archived_open || self.selected.as_ref().is_some_and(|id| !self.items.iter().any(|i| &i.id == id))
     }
 
     fn load(&self, cx: &mut Context<Self>) {
@@ -801,10 +687,7 @@ impl InboxView {
         }
         let inbox = self.inbox.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { fetch(&inbox) })
-                .await;
+            let result = cx.background_executor().spawn(async move { fetch(&inbox) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.apply(result, cx);
                 if this.needs_archived() {
@@ -822,25 +705,17 @@ impl InboxView {
         }
         let inbox = self.inbox.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { fetch_items(&inbox, true) })
-                .await;
+            let result = cx.background_executor().spawn(async move { fetch_items(&inbox, true) }).await;
             let _ = this.update(cx, |this, cx| this.apply_archived(result, cx));
         })
         .detach();
     }
 
     fn load_events(&self, cx: &mut Context<Self>) {
-        let Some(item) = self.selected.clone().filter(|_| !cfg!(test)) else {
-            return;
-        };
+        let Some(item) = self.selected.clone().filter(|_| !cfg!(test)) else { return };
         cx.spawn(async move |this, cx| {
             let id = item.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { fetch_shown(&id) })
-                .await;
+            let result = cx.background_executor().spawn(async move { fetch_shown(&id) }).await;
             let _ = this.update(cx, |this, cx| this.apply_shown(item, result, cx));
         })
         .detach();
@@ -861,10 +736,7 @@ impl InboxView {
         let inbox = self.inbox.clone();
         self._dwell = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(SEEN_DWELL).await;
-            let result = cx
-                .background_executor()
-                .spawn(async move { daemon::call("inbox.seen", json!({ "inbox": inbox })) })
-                .await;
+            let result = cx.background_executor().spawn(async move { daemon::call("inbox.seen", json!({ "inbox": inbox })) }).await;
             if let Err(e) = result {
                 tracing::info!("inbox.seen: {}", e.message);
             }
@@ -886,36 +758,15 @@ impl InboxView {
         let actions_shown = selected && self.keyboard;
         let unread = self.unread_now(item);
         let selector = format!("inbox-row-{}", item.id);
-        let meta = [item.reference(), text(&item.payload, "author").to_owned()]
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
-        let row = ui::list_row(
-            SharedString::from(selector.clone()),
-            ROW,
-            tokens::size::LIST_ROW_TALL,
-            selected,
-        )
-        .debug_selector(move || selector.clone())
-        .relative();
+        let meta = [item.reference(), text(&item.payload, "author").to_owned()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let row = ui::list_row(SharedString::from(selector.clone()), ROW, tokens::size::LIST_ROW_TALL, selected).debug_selector(move || selector.clone()).relative();
         let id = item.id.clone();
         let status = match item.archived() {
-            true => ui::chip(
-                archived_badge(item.archived_reason.as_deref()),
-                None,
-                Tone::Outline,
-            ),
+            true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
             false => state_chip(&item.state),
         };
         // The age and state give their place to the actions while those show, so nothing moves.
-        let fade = |d: Div| {
-            if actions_shown {
-                d.opacity(0.0)
-            } else {
-                ui::hidden_on_hover(d, ROW)
-            }
-        };
+        let fade = |d: Div| if actions_shown { d.opacity(0.0) } else { ui::hidden_on_hover(d, ROW) };
         let line = |d: Div| d.flex().items_center().gap(z(10.0)).min_w_0();
         let actions = div()
             .absolute()
@@ -924,21 +775,8 @@ impl InboxView {
             .right(z(10.0))
             .flex()
             .items_center()
-            .child(
-                div()
-                    .debug_selector(|| "inbox-row-actions".into())
-                    .p(z(2.0))
-                    .rounded(z(tokens::radius::CONTROL))
-                    .border_1()
-                    .border_color(c("border"))
-                    .bg(c("surface"))
-                    .child(self.item_actions(item, header::Place::Row, cx)),
-            );
-        let actions = if actions_shown {
-            actions
-        } else {
-            ui::hover_only(actions, ROW)
-        };
+            .child(div().debug_selector(|| "inbox-row-actions".into()).p(z(2.0)).rounded(z(tokens::radius::CONTROL)).border_1().border_color(c("border")).bg(c("surface")).child(self.item_actions(item, header::Place::Row, cx)));
+        let actions = if actions_shown { actions } else { ui::hover_only(actions, ROW) };
         row.on_click(cx.listener(move |this, _, _, cx| {
             this.keyboard = false;
             this.select(id.clone(), cx)
@@ -951,24 +789,8 @@ impl InboxView {
                 .items_start()
                 .gap(z(8.0))
                 // The mark keeps its width when it is off, so a row does not shift when it reads. It sits at the first line's middle.
-                .child(
-                    div()
-                        .flex_none()
-                        .mt(z((TITLE_LINE - 7.0) / 2.0))
-                        .size(z(7.0))
-                        .rounded_full()
-                        .when(unread, |d| d.bg(c("accent"))),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .mt(z((TITLE_LINE - 14.0) / 2.0))
-                        .child(ui::icon(
-                            kind_icon(&item.kind),
-                            sidebar_icons::ROW_ICON,
-                            kind_tint(item),
-                        )),
-                )
+                .child(div().flex_none().mt(z((TITLE_LINE - 7.0) / 2.0)).size(z(7.0)).rounded_full().when(unread, |d| d.bg(c("accent"))))
+                .child(div().flex_none().mt(z((TITLE_LINE - 14.0) / 2.0)).child(ui::icon(kind_icon(&item.kind), sidebar_icons::ROW_ICON, kind_tint(item))))
                 .child(
                     div()
                         .flex()
@@ -978,41 +800,10 @@ impl InboxView {
                         .gap(z(3.0))
                         .child(
                             line(div())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(z(tokens::text::FIELD))
-                                        .line_height(z(TITLE_LINE))
-                                        .font_weight(if unread {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .child(item.title.clone()),
-                                )
-                                .child(fade(
-                                    div()
-                                        .flex_none()
-                                        .text_size(z(tokens::text::DETAIL))
-                                        .text_color(c("dim"))
-                                        .child(time::ago(text(&item.payload, "updatedAt"))),
-                                )),
+                                .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::FIELD)).line_height(z(TITLE_LINE)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
+                                .child(fade(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(time::ago(text(&item.payload, "updatedAt"))))),
                         )
-                        .child(
-                            line(div())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(z(tokens::text::DETAIL))
-                                        .text_color(c("dim"))
-                                        .child(meta),
-                                )
-                                .child(fade(div().flex_none().child(status))),
-                        ),
+                        .child(line(div()).child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)).child(fade(div().flex_none().child(status)))),
                 ),
         )
         .child(actions)
@@ -1025,15 +816,7 @@ impl InboxView {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut scroll_ix = None;
         for (b, items) in layout {
-            rows.push(
-                div()
-                    .flex_none()
-                    .px(z(14.0))
-                    .pt(z(10.0))
-                    .pb(z(4.0))
-                    .child(ui::section_label(b.label()))
-                    .into_any_element(),
-            );
+            rows.push(div().flex_none().px(z(14.0)).pt(z(10.0)).pb(z(4.0)).child(ui::section_label(b.label())).into_any_element());
             for item in items {
                 if scroll_to.as_deref() == Some(item.id.as_str()) {
                     scroll_ix = Some(rows.len());
@@ -1042,19 +825,13 @@ impl InboxView {
             }
         }
         let archived_shown = self.archived_shown();
-        let nothing_matches = !self.query.is_empty()
-            && !self.items.is_empty()
-            && shown_open == 0
-            && (!self.archived_open || archived_shown.is_empty());
+        let nothing_matches = !self.query.is_empty() && !self.items.is_empty() && shown_open == 0 && (!self.archived_open || archived_shown.is_empty());
         let empty = if nothing_matches {
             Some("No item matches the search.")
         } else {
-            (self.loaded && self.items.is_empty() && self.error.is_none())
-                .then_some("Nothing in this inbox yet.")
+            (self.loaded && self.items.is_empty() && self.error.is_none()).then_some("Nothing in this inbox yet.")
         };
-        let count = self
-            .archived_loaded
-            .then(|| self.archived.len().to_string());
+        let count = self.archived_loaded.then(|| self.archived.len().to_string());
         rows.push(
             div()
                 .id("inbox-archived-group")
@@ -1069,27 +846,9 @@ impl InboxView {
                 .border_color(c("border"))
                 .cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
-                .child(ui::icon(
-                    if self.archived_open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    11.0,
-                    c("dim"),
-                ))
-                .child(
-                    div()
-                        .text_size(z(tokens::text::BODY))
-                        .text_color(c("muted"))
-                        .child("Archived"),
-                )
-                .child(
-                    div()
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("dim"))
-                        .children(count),
-                )
+                .child(ui::icon(if self.archived_open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, c("dim")))
+                .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Archived"))
+                .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(count))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_archived(cx)))
                 .into_any_element(),
         );
@@ -1111,13 +870,9 @@ impl InboxView {
             .overflow_x_hidden()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .when(self.error.is_some() && !self.items.is_empty(), |d| {
-                d.opacity(tokens::fade::INACTIVE)
-            })
+            .when(self.error.is_some() && !self.items.is_empty(), |d| d.opacity(tokens::fade::INACTIVE))
             .children(rows)
-            .when_some(empty, |d, text| {
-                d.child(ui::empty_hint(text).debug_selector(|| "inbox-list-empty".into()))
-            })
+            .when_some(empty, |d, text| d.child(ui::empty_hint(text).debug_selector(|| "inbox-list-empty".into())))
     }
 
     /// The list's top row: the search box with its Filter dropdown, the sort control and Refresh. The tab names the inbox.
@@ -1142,13 +897,8 @@ impl InboxView {
                     .child(
                         sidebar_icons::header_button("inbox-sort", Icon::List)
                             .debug_selector(|| "inbox-sort".into())
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| ui::Tip(format!("Sort: {}", sort.label()).into()))
-                                    .into()
-                            })
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx)),
-                            ),
+                            .tooltip(move |_, cx| cx.new(|_| ui::Tip(format!("Sort: {}", sort.label()).into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx))),
                     )
                     .child(
                         sidebar_icons::header_button("inbox-refresh", Icon::Retry)
@@ -1161,48 +911,19 @@ impl InboxView {
 
     /// The item's events, newest first. The heading stays while they load, so the pane does not jump.
     fn activity(&self, item: &str) -> Div {
-        let events = self
-            .shown
-            .as_ref()
-            .filter(|s| s.item == item)
-            .map(|s| s.events.as_slice())
-            .unwrap_or_default();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let events = self.shown.as_ref().filter(|s| s.item == item).map(|s| s.events.as_slice()).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let rows = timeline(events, now).into_iter().map(|a| {
             div()
                 .flex()
                 .items_center()
                 .gap(z(8.0))
                 .text_size(z(tokens::text::BODY))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(a.strong, |d| {
-                            d.text_color(c("foreground"))
-                                .font_weight(FontWeight::MEDIUM)
-                        })
-                        .when(!a.strong, |d| d.text_color(c("dim")))
-                        .child(a.summary),
-                )
+                .child(div().flex_1().min_w_0().when(a.strong, |d| d.text_color(c("foreground")).font_weight(FontWeight::MEDIUM)).when(!a.strong, |d| d.text_color(c("dim"))).child(a.summary))
                 .children(a.marker.map(|m| ui::chip(m, None, Tone::Outline)))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("dim"))
-                        .child(a.when),
-                )
+                .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(a.when))
         });
-        div()
-            .debug_selector(|| "inbox-activity".into())
-            .flex()
-            .flex_col()
-            .gap(z(6.0))
-            .child(ui::section_label("Activity"))
-            .children(rows)
+        div().debug_selector(|| "inbox-activity".into()).flex().flex_col().gap(z(6.0)).child(ui::section_label("Activity")).children(rows)
     }
 
     fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1212,29 +933,12 @@ impl InboxView {
                 .flex()
                 .flex_col()
                 .child(ui::shell::bar())
-                .child(
-                    div()
-                        .debug_selector(|| "inbox-detail-empty".into())
-                        .flex_1()
-                        .min_h_0()
-                        .child(ui::empty_state(
-                            "No item selected",
-                            Some("Pick one in the list to see its details.".into()),
-                        )),
-                )
+                .child(div().debug_selector(|| "inbox-detail-empty".into()).flex_1().min_h_0().child(ui::empty_state("No item selected", Some("Pick one in the list to see its details.".into()))))
                 .into_any_element();
         };
         let body = text(&item.payload, "body").trim().to_owned();
-        let source = self
-            .shown
-            .as_ref()
-            .filter(|s| s.item == item.id && !s.source.is_empty())
-            .map(|s| s.source.clone());
-        let pull = self
-            .pull
-            .as_ref()
-            .filter(|(id, _)| *id == item.id)
-            .map(|(_, load)| load);
+        let source = self.shown.as_ref().filter(|s| s.item == item.id && !s.source.is_empty()).map(|s| s.source.clone());
+        let pull = self.pull.as_ref().filter(|(id, _)| *id == item.id).map(|(_, load)| load);
         div()
             .id("inbox-detail")
             .size_full()
@@ -1255,11 +959,7 @@ impl InboxView {
                         .flex_col()
                         .gap(z(6.0))
                         .child(ui::section_label("Description"))
-                        .child(crate::markdown::Body::new(id, body.clone()).long_form(
-                            crate::markdown::reader::settings_for(
-                                crate::markdown::reader::Surface::Inbox,
-                            ),
-                        )),
+                        .child(crate::markdown::Body::new(id, body.clone()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Inbox))),
                 )
             })
             .children(pull.map(|load| pull::sections(load, |url, cx: &mut App| cx.open_url(&url))))
@@ -1270,24 +970,9 @@ impl InboxView {
 
 /// Items newest first: by their last event while open, by when they were archived once archived.
 fn fetch_items(inbox: &str, archived: bool) -> Result<Vec<Item>, String> {
-    let reply = daemon::call(
-        "inbox_item.list",
-        json!({ "inbox": inbox, "limit": ITEM_LIMIT, "archived": archived }),
-    )
-    .map_err(|e| e.message)?;
-    let mut items: Vec<Item> = reply["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Item::from_row)
-        .collect();
-    items.sort_by_key(|i| {
-        std::cmp::Reverse(if archived {
-            i.archived_at.unwrap_or(0)
-        } else {
-            i.last_event_at
-        })
-    });
+    let reply = daemon::call("inbox_item.list", json!({ "inbox": inbox, "limit": ITEM_LIMIT, "archived": archived })).map_err(|e| e.message)?;
+    let mut items: Vec<Item> = reply["items"].as_array().into_iter().flatten().filter_map(Item::from_row).collect();
+    items.sort_by_key(|i| std::cmp::Reverse(if archived { i.archived_at.unwrap_or(0) } else { i.last_event_at }));
     Ok(items)
 }
 
@@ -1297,36 +982,18 @@ fn fetch_shown(item: &str) -> Result<Value, String> {
 
 fn fetch(inbox: &str) -> Result<Loaded, String> {
     let items = fetch_items(inbox, false)?;
-    let title = daemon::call("inbox.list", json!({}))
-        .ok()
-        .and_then(|listing| {
-            listing["inboxes"]
-                .as_array()?
-                .iter()
-                .find(|row| row["id"] == inbox)
-                .and_then(|row| row["title"].as_str().map(str::to_owned))
-        });
-    let actions = crate::actions::fetch_item_actions()
-        .map_err(|e| tracing::info!("action.list: {e}"))
-        .ok();
-    Ok(Loaded {
-        title,
-        items,
-        actions,
-    })
+    let title = daemon::call("inbox.list", json!({})).ok().and_then(|listing| {
+        listing["inboxes"].as_array()?.iter().find(|row| row["id"] == inbox).and_then(|row| row["title"].as_str().map(str::to_owned))
+    });
+    let actions = crate::actions::fetch_item_actions().map_err(|e| tracing::info!("action.list: {e}")).ok();
+    Ok(Loaded { title, items, actions })
 }
 
 impl Render for InboxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Another inbox tab may have dragged the one shared width since this tab last drew.
         self.list_width.reload();
-        let errors = ui::connection_strip::errors(
-            "inbox-errors",
-            self.error
-                .iter()
-                .map(|e| format!("Inbox is not reachable: {e}"))
-                .collect(),
-        );
+        let errors = ui::connection_strip::errors("inbox-errors", self.error.iter().map(|e| format!("Inbox is not reachable: {e}")).collect());
         // The reading keys (`j`, `e`, `/` ...) leave the letters to the search box while it has the keyboard.
         let mut keys = KeyContext::default();
         keys.add("View");
@@ -1335,20 +1002,9 @@ impl Render for InboxView {
         let scroll_to = self.scroll_to.take();
         let (search_row, list) = (self.search_row(cx), self.list(scroll_to, cx));
         let (column, detail) = if self.details {
-            (
-                self.list_width
-                    .panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx),
-                Some(div().flex_1().min_w_0().h_full().child(self.detail(cx))),
-            )
+            (self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx), Some(div().flex_1().min_w_0().h_full().child(self.detail(cx))))
         } else {
-            (
-                div()
-                    .debug_selector(|| "inbox-list-alone".into())
-                    .flex_1()
-                    .min_w_0()
-                    .h_full(),
-                None,
-            )
+            (div().debug_selector(|| "inbox-list-alone".into()).flex_1().min_w_0().h_full(), None)
         };
         div()
             .id("inbox-view")
@@ -1368,31 +1024,16 @@ impl Render for InboxView {
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(
-                column
-                    .flex()
-                    .flex_col()
-                    .child(search_row)
-                    .child(list)
-                    .children(errors),
-            )
+            .child(column.flex().flex_col().child(search_row).child(list).children(errors))
             .children(detail)
-            .when(self.list_width.resizing(), |d| {
-                d.child(SideWidth::drag_listener(
-                    |v: &mut Self| &mut v.list_width,
-                    cx,
-                ))
-            })
+            .when(self.list_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.list_width, cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{
-        Bucket, InboxView, Item, Loaded, Sort, archived_badge, arrange, bucket, check_inbox,
-        group_by_day, state_look, timeline, unread_label,
-    };
+    use super::{Bucket, InboxView, Item, Loaded, Sort, arrange, archived_badge, bucket, check_inbox, group_by_day, state_look, timeline, unread_label};
     use crate::status::PrState;
     use crate::ui::Tone;
     use serde_json::json;
@@ -1414,45 +1055,20 @@ mod tests {
         let midnight_local = (20_000 * 86_400 - offset) * 1000;
         let now = midnight_local + 3_600_000;
         assert_eq!(bucket(now, now, offset), Bucket::Today);
-        assert_eq!(
-            bucket(midnight_local, now, offset),
-            Bucket::Today,
-            "just after local midnight is today"
-        );
-        assert_eq!(
-            bucket(midnight_local - 1, now, offset),
-            Bucket::Yesterday,
-            "a second before is yesterday, although it is 1 hour ago"
-        );
+        assert_eq!(bucket(midnight_local, now, offset), Bucket::Today, "just after local midnight is today");
+        assert_eq!(bucket(midnight_local - 1, now, offset), Bucket::Yesterday, "a second before is yesterday, although it is 1 hour ago");
         assert_eq!(bucket(now - 3 * DAY, now, offset), Bucket::ThisWeek);
         assert_eq!(bucket(now - 6 * DAY, now, offset), Bucket::ThisWeek);
         assert_eq!(bucket(now - 7 * DAY, now, offset), Bucket::Older);
-        assert_eq!(
-            bucket(now + DAY, now, offset),
-            Bucket::Today,
-            "a clock that runs ahead does not make a future bucket"
-        );
+        assert_eq!(bucket(now + DAY, now, offset), Bucket::Today, "a clock that runs ahead does not make a future bucket");
     }
 
     #[test]
     fn items_group_under_one_divider_each_and_empty_dividers_are_left_out() {
         let now = 10 * DAY + 12 * 3_600_000;
-        let times = [
-            now - 1000,
-            now - 2000,
-            now - DAY,
-            now - 9 * DAY,
-            now - 10 * DAY,
-        ];
+        let times = [now - 1000, now - 2000, now - DAY, now - 9 * DAY, now - 10 * DAY];
         let groups = group_by_day(&times, now, 0);
-        assert_eq!(
-            groups,
-            vec![
-                (Bucket::Today, vec![0, 1]),
-                (Bucket::Yesterday, vec![2]),
-                (Bucket::Older, vec![3, 4])
-            ]
-        );
+        assert_eq!(groups, vec![(Bucket::Today, vec![0, 1]), (Bucket::Yesterday, vec![2]), (Bucket::Older, vec![3, 4])]);
         assert!(group_by_day(&[], now, 0).is_empty());
     }
 
@@ -1460,45 +1076,24 @@ mod tests {
     fn items_read_the_daemons_rows() {
         let row = json!({"id": "local/i-1", "title": "Fix it", "url": "https://x/1", "kind": "pr", "state": "open", "last_event_at": 5, "unread": true, "payload": {"repo": "acme/app", "num": 7}});
         let item = Item::from_row(&row).unwrap();
-        assert_eq!(
-            (item.reference().as_str(), item.unread, item.last_event_at),
-            ("acme/app#7", true, 5)
-        );
+        assert_eq!((item.reference().as_str(), item.unread, item.last_event_at), ("acme/app#7", true, 5));
         assert!(Item::from_row(&json!({"title": "no id"})).is_none());
     }
 
     #[test]
     fn an_inbox_id_names_its_machine_workflow_and_node() {
         assert!(check_inbox("local/in-3k9x0abq").is_ok());
-        assert!(
-            check_inbox("in-3k9x0abq").is_err()
-                && check_inbox("local/work/mine").is_err()
-                && check_inbox("local/").is_err()
-        );
+        assert!(check_inbox("in-3k9x0abq").is_err() && check_inbox("local/work/mine").is_err() && check_inbox("local/").is_err());
     }
 
     #[test]
     fn an_archived_row_wears_why_it_left_and_is_never_unread() {
-        assert_eq!(
-            (
-                archived_badge(Some("merged")),
-                archived_badge(Some("closed")),
-                archived_badge(Some("manual")),
-                archived_badge(None)
-            ),
-            ("Merged", "Closed", "Archived", "Archived")
-        );
+        assert_eq!((archived_badge(Some("merged")), archived_badge(Some("closed")), archived_badge(Some("manual")), archived_badge(None)), ("Merged", "Closed", "Archived", "Archived"));
         let row = json!({"id": "local/i-1", "unread": true, "archived_at": 5, "archived_reason": "merged", "payload": {}});
         let item = Item::from_row(&row).unwrap();
-        assert!(
-            item.archived() && !item.unread,
-            "an archived item never counts as unread"
-        );
+        assert!(item.archived() && !item.unread, "an archived item never counts as unread");
         assert_eq!(item.archived_reason.as_deref(), Some("merged"));
-        let open = Item::from_row(
-            &json!({"id": "local/i-2", "unread": true, "archived_at": null, "payload": {}}),
-        )
-        .unwrap();
+        let open = Item::from_row(&json!({"id": "local/i-2", "unread": true, "archived_at": null, "payload": {}})).unwrap();
         assert!(!open.archived() && open.unread);
     }
 
@@ -1506,169 +1101,62 @@ mod tests {
     fn the_timeline_lists_events_newest_first_marks_transitions_and_reads_activity_stronger() {
         let now = 1_000_000;
         let event = |summary: &str, transition: &str, attention: &str, secs_ago: i64| json!({"kind": "x", "summary": summary, "transition": transition, "attention": attention, "created_at": (now - secs_ago) * 1000});
-        let rows = timeline(
-            &[
-                event("Labels changed", "none", "trivial", 7200),
-                event("Merged", "entered-terminal", "activity", 30),
-                event("Reopened", "left-terminal", "activity", 86_400 * 2),
-            ],
-            now,
-        );
+        let rows = timeline(&[event("Labels changed", "none", "trivial", 7200), event("Merged", "entered-terminal", "activity", 30), event("Reopened", "left-terminal", "activity", 86_400 * 2)], now);
         let summaries: Vec<&str> = rows.iter().map(|r| r.summary.as_str()).collect();
         assert_eq!(summaries, ["Merged", "Labels changed", "Reopened"]);
-        assert_eq!(
-            rows.iter().map(|r| r.when.as_str()).collect::<Vec<_>>(),
-            ["now", "2h", "2d"]
-        );
-        assert_eq!(
-            rows.iter().map(|r| r.marker).collect::<Vec<_>>(),
-            [Some("Finished"), None, Some("Reopened")]
-        );
-        assert_eq!(
-            rows.iter().map(|r| r.strong).collect::<Vec<_>>(),
-            [true, false, true]
-        );
+        assert_eq!(rows.iter().map(|r| r.when.as_str()).collect::<Vec<_>>(), ["now", "2h", "2d"]);
+        assert_eq!(rows.iter().map(|r| r.marker).collect::<Vec<_>>(), [Some("Finished"), None, Some("Reopened")]);
+        assert_eq!(rows.iter().map(|r| r.strong).collect::<Vec<_>>(), [true, false, true]);
         assert!(timeline(&[], now).is_empty());
     }
 
     #[test]
     fn every_inbox_tab_reads_one_list_width() {
-        assert_eq!(
-            super::LIST.key,
-            "inbox.list",
-            "one shared.json key, not one per inbox"
-        );
+        assert_eq!(super::LIST.key, "inbox.list", "one shared.json key, not one per inbox");
     }
 
     #[test]
     fn the_item_icon_follows_the_kind_and_the_tint_follows_the_state() {
         use super::{Icon, kind_icon};
-        assert_eq!(
-            (kind_icon("pr"), kind_icon("issue"), kind_icon("exec")),
-            (Icon::PullRequest, Icon::Issue, Icon::Document)
-        );
+        assert_eq!((kind_icon("pr"), kind_icon("issue"), kind_icon("exec")), (Icon::PullRequest, Icon::Issue, Icon::Document));
     }
 
     #[gpui::test]
-    fn the_archived_group_starts_collapsed_and_an_archived_item_offers_unarchive(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn the_archived_group_starts_collapsed_and_an_archived_item_offers_unarchive(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx)
-        });
-        let old = Item {
-            archived_at: Some(9),
-            archived_reason: Some("merged".into()),
-            ..Item {
-                id: "z".into(),
-                title: "z".into(),
-                url: String::new(),
-                kind: "pr".into(),
-                state: "merged".into(),
-                last_event_at: 1,
-                unread: false,
-                archived_at: None,
-                archived_reason: None,
-                tags: Vec::new(),
-                payload: json!({}),
-            }
-        };
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({}) } };
         view.update(visual, |v, cx| {
-            v.apply(
-                Ok(Loaded {
-                    title: None,
-                    items: vec![],
-                    actions: None,
-                }),
-                cx,
-            );
+            v.apply(Ok(Loaded { title: None, items: vec![], actions: None }), cx);
             v.apply_archived(Ok(vec![old]), cx);
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-archived-group").is_some(),
-            "the group is always there"
-        );
-        assert!(
-            visual.debug_bounds("inbox-row-z").is_none(),
-            "collapsed: its rows are not drawn"
-        );
+        assert!(visual.debug_bounds("inbox-archived-group").is_some(), "the group is always there");
+        assert!(visual.debug_bounds("inbox-row-z").is_none(), "collapsed: its rows are not drawn");
         view.update(visual, |v, cx| {
             v.toggle_archived(cx);
             v.select("z".into(), cx);
-            assert_eq!(
-                v.selected_item().map(Item::archived),
-                Some(true),
-                "the detail finds an archived item"
-            );
+            assert_eq!(v.selected_item().map(Item::archived), Some(true), "the detail finds an archived item");
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-row-z").is_some());
-        assert!(
-            visual.debug_bounds("inbox-archive").is_some()
-                && visual.debug_bounds("inbox-activity").is_some()
-        );
+        assert!(visual.debug_bounds("inbox-archive").is_some() && visual.debug_bounds("inbox-activity").is_some());
     }
 
     #[gpui::test]
-    fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx)
-        });
-        let item = |id: &str, at: i64, unread: bool| Item {
-            id: id.into(),
-            title: id.into(),
-            url: String::new(),
-            kind: "pr".into(),
-            state: "open".into(),
-            last_event_at: at,
-            unread,
-            archived_at: None,
-            archived_reason: None,
-            tags: Vec::new(),
-            payload: json!({}),
-        };
-        view.update(visual, |v, cx| {
-            v.apply(
-                Ok(Loaded {
-                    title: Some("Mine".into()),
-                    items: vec![item("a", 2, true), item("b", 1, false)],
-                    actions: None,
-                }),
-                cx,
-            )
-        });
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({}) };
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-row-a").is_some()
-                && visual.debug_bounds("inbox-row-b").is_some()
-        );
-        assert!(
-            visual.debug_bounds("inbox-detail-empty").is_some(),
-            "nothing is selected at first"
-        );
+        assert!(visual.debug_bounds("inbox-row-a").is_some() && visual.debug_bounds("inbox-row-b").is_some());
+        assert!(visual.debug_bounds("inbox-detail-empty").is_some(), "nothing is selected at first");
         view.update(visual, |v, cx| {
             v.select("b".into(), cx);
-            v.apply(
-                Ok(Loaded {
-                    title: None,
-                    items: vec![item("a", 2, false), item("b", 1, false)],
-                    actions: None,
-                }),
-                cx,
-            );
-            assert!(
-                v.fresh.contains("a"),
-                "the read that follows the seen mark keeps the mark the first read showed"
-            );
-            assert_eq!(
-                (v.title.as_deref(), v.selected()),
-                (Some("Mine"), Some("b"))
-            );
+            v.apply(Ok(Loaded { title: None, items: vec![item("a", 2, false), item("b", 1, false)], actions: None }), cx);
+            assert!(v.fresh.contains("a"), "the read that follows the seen mark keeps the mark the first read showed");
+            assert_eq!((v.title.as_deref(), v.selected()), (Some("Mine"), Some("b")));
             v.apply(Err("boom".into()), cx);
             assert_eq!(v.item_ids(), ["a", "b"], "a failed read keeps the items");
             assert!(v.read_again(), "a failed read tries again on the next news");
@@ -1678,183 +1166,61 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_pull_request_shows_its_source_reviewers_and_checks_and_p_gives_the_list_the_tab(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_pull_request_shows_its_source_reviewers_and_checks_and_p_gives_the_list_the_tab(cx: &mut gpui::TestAppContext) {
         use super::pull::{CheckRow, PullDetail, Reviewer};
         use crate::status::{Check, Review};
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx)
-        });
-        let pr = Item {
-            id: "a".into(),
-            title: "a".into(),
-            url: String::new(),
-            kind: "pr".into(),
-            state: "open".into(),
-            last_event_at: 1,
-            unread: false,
-            archived_at: None,
-            archived_reason: None,
-            tags: Vec::new(),
-            payload: json!({}),
-        };
-        let detail = PullDetail {
-            reviewers: vec![Reviewer {
-                login: "octo".into(),
-                review: Review::Approved,
-            }],
-            checks: vec![CheckRow {
-                name: "build".into(),
-                check: Check::Failing,
-                url: "https://ci/1".into(),
-            }],
-        };
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let pr = Item { id: "a".into(), title: "a".into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({}) };
+        let detail = PullDetail { reviewers: vec![Reviewer { login: "octo".into(), review: Review::Approved }], checks: vec![CheckRow { name: "build".into(), check: Check::Failing, url: "https://ci/1".into() }] };
         view.update(visual, |v, cx| {
-            v.apply(
-                Ok(Loaded {
-                    title: None,
-                    items: vec![pr],
-                    actions: None,
-                }),
-                cx,
-            );
+            v.apply(Ok(Loaded { title: None, items: vec![pr], actions: None }), cx);
             v.select("a".into(), cx);
-            v.apply_shown(
-                "a".into(),
-                Ok(json!({"key_kind": "github", "key_scope": "github.com", "events": []})),
-                cx,
-            );
+            v.apply_shown("a".into(), Ok(json!({"key_kind": "github", "key_scope": "github.com", "events": []})), cx);
             v.apply_pull("b".into(), Ok(PullDetail::default()), cx);
-            assert!(
-                v.pull.is_none(),
-                "an answer for an item that is no longer selected is dropped"
-            );
+            assert!(v.pull.is_none(), "an answer for an item that is no longer selected is dropped");
             v.apply_pull("a".into(), Ok(detail), cx);
             assert_eq!(v.shown.as_ref().map(|s| s.source.as_str()), Some("GitHub"));
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-reviewers").is_some()
-                && visual.debug_bounds("inbox-checks").is_some()
-        );
-        assert!(
-            visual.debug_bounds("inbox-list-alone").is_none(),
-            "the detail shows by default"
-        );
-        for part in [
-            "inbox-header",
-            "inbox-status-line",
-            "inbox-open-url",
-            "inbox-copy-link",
-            "inbox-archive",
-            "inbox-row-actions",
-            "inbox-row-open-url",
-        ] {
+        assert!(visual.debug_bounds("inbox-reviewers").is_some() && visual.debug_bounds("inbox-checks").is_some());
+        assert!(visual.debug_bounds("inbox-list-alone").is_none(), "the detail shows by default");
+        for part in ["inbox-header", "inbox-status-line", "inbox-open-url", "inbox-copy-link", "inbox-archive", "inbox-row-actions", "inbox-row-open-url"] {
             assert!(visual.debug_bounds(part).is_some(), "{part} is drawn");
         }
-        assert!(
-            !view.read_with(visual, |v, _| v.keyboard),
-            "a selection by click shows the row's actions only under the pointer"
-        );
-        assert_eq!(
-            act(&view, visual, "inbox.next", json!({})),
-            Ok(json!({"selected": "a"}))
-        );
-        assert!(
-            view.read_with(visual, |v, _| v.keyboard),
-            "a selection by key shows its row's actions"
-        );
+        assert!(!view.read_with(visual, |v, _| v.keyboard), "a selection by click shows the row's actions only under the pointer");
+        assert_eq!(act(&view, visual, "inbox.next", json!({})), Ok(json!({"selected": "a"})));
+        assert!(view.read_with(visual, |v, _| v.keyboard), "a selection by key shows its row's actions");
 
-        assert_eq!(
-            act(&view, visual, "inbox.details", json!({})),
-            Ok(json!({"details": false}))
-        );
+        assert_eq!(act(&view, visual, "inbox.details", json!({})), Ok(json!({"details": false})));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-list-alone").is_some()
-                && visual.debug_bounds("inbox-reviewers").is_none()
-        );
-        assert_eq!(
-            act(&view, visual, "inbox.details", json!({"show": true})),
-            Ok(json!({"details": true}))
-        );
+        assert!(visual.debug_bounds("inbox-list-alone").is_some() && visual.debug_bounds("inbox-reviewers").is_none());
+        assert_eq!(act(&view, visual, "inbox.details", json!({"show": true})), Ok(json!({"details": true})));
 
-        let (kept, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(
-                &json!({"inbox": "box/in-mine", "details": false}),
-                window,
-                cx,
-            )
-        });
+        let (kept, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "details": false}), window, cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            kept.read_with(visual, |v, _| !v.details)
-                && visual.debug_bounds("inbox-list-alone").is_some(),
-            "the tab keeps the pane hidden"
-        );
+        assert!(kept.read_with(visual, |v, _| !v.details) && visual.debug_bounds("inbox-list-alone").is_some(), "the tab keeps the pane hidden");
     }
 
-    fn act(
-        view: &gpui::Entity<InboxView>,
-        cx: &mut gpui::VisualTestContext,
-        name: &str,
-        args: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+
+    fn act(view: &gpui::Entity<InboxView>, cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
         view.update_in(cx, |v, window, cx| v.act(name, &args, window, cx))
     }
 
-    fn selected(
-        view: &gpui::Entity<InboxView>,
-        cx: &mut gpui::VisualTestContext,
-    ) -> Option<String> {
+    fn selected(view: &gpui::Entity<InboxView>, cx: &mut gpui::VisualTestContext) -> Option<String> {
         view.read_with(cx, |v, _| v.selected().map(str::to_owned))
     }
 
     #[test]
     fn the_sort_orders_the_list_under_its_dividers_and_unread_first_stays_inside_each() {
         let now = 10 * DAY + 12 * 3_600_000;
-        let times = [
-            now - 1000,
-            now - 2000,
-            now - 3000,
-            now - DAY,
-            now - DAY - 1000,
-        ];
+        let times = [now - 1000, now - 2000, now - 3000, now - DAY, now - DAY - 1000];
         let unread = [false, true, true, true, false];
-        assert_eq!(
-            arrange(&times, &unread, Sort::Newest, now, 0),
-            vec![
-                (Bucket::Today, vec![0, 1, 2]),
-                (Bucket::Yesterday, vec![3, 4])
-            ]
-        );
-        assert_eq!(
-            arrange(&times, &unread, Sort::Oldest, now, 0),
-            vec![
-                (Bucket::Yesterday, vec![4, 3]),
-                (Bucket::Today, vec![2, 1, 0])
-            ],
-            "oldest still has its dividers"
-        );
-        assert_eq!(
-            arrange(&times, &unread, Sort::Unread, now, 0),
-            vec![
-                (Bucket::Today, vec![1, 2, 0]),
-                (Bucket::Yesterday, vec![3, 4])
-            ],
-            "an unread item never leaves its day"
-        );
+        assert_eq!(arrange(&times, &unread, Sort::Newest, now, 0), vec![(Bucket::Today, vec![0, 1, 2]), (Bucket::Yesterday, vec![3, 4])]);
+        assert_eq!(arrange(&times, &unread, Sort::Oldest, now, 0), vec![(Bucket::Yesterday, vec![4, 3]), (Bucket::Today, vec![2, 1, 0])], "oldest still has its dividers");
+        assert_eq!(arrange(&times, &unread, Sort::Unread, now, 0), vec![(Bucket::Today, vec![1, 2, 0]), (Bucket::Yesterday, vec![3, 4])], "an unread item never leaves its day");
         assert!(arrange(&[], &[], Sort::Unread, now, 0).is_empty());
-        assert_eq!(
-            [
-                Sort::Newest.next(),
-                Sort::Oldest.next(),
-                Sort::Unread.next()
-            ],
-            [Sort::Oldest, Sort::Unread, Sort::Newest]
-        );
+        assert_eq!([Sort::Newest.next(), Sort::Oldest.next(), Sort::Unread.next()], [Sort::Oldest, Sort::Unread, Sort::Newest]);
         assert_eq!(Sort::from_name("unread"), Some(Sort::Unread));
         assert_eq!(Sort::from_name("nope"), None);
     }
@@ -1862,236 +1228,68 @@ mod tests {
     #[gpui::test]
     fn the_reading_keys_move_through_what_the_search_and_sort_show(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx)
-        });
-        let item = |id: &str, at: i64, unread: bool, author: &str| Item {
-            id: id.into(),
-            title: id.into(),
-            url: String::new(),
-            kind: "pr".into(),
-            state: "open".into(),
-            last_event_at: at,
-            unread,
-            archived_at: None,
-            archived_reason: None,
-            tags: Vec::new(),
-            payload: json!({"author": author}),
-        };
-        view.update(visual, |v, cx| {
-            v.apply(
-                Ok(Loaded {
-                    title: None,
-                    items: vec![
-                        item("a", 3, true, "octo"),
-                        item("b", 2, false, "mona"),
-                        item("c", 1, true, "octo"),
-                    ],
-                    actions: None,
-                }),
-                cx,
-            )
-        });
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let item = |id: &str, at: i64, unread: bool, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({"author": author}) };
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", 3, true, "octo"), item("b", 2, false, "mona"), item("c", 1, true, "octo")], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-sort").is_some(),
-            "the sort control is always there"
-        );
+        assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort control is always there");
 
-        let moves: Vec<_> = [
-            "inbox.next",
-            "inbox.next",
-            "inbox.next",
-            "inbox.next",
-            "inbox.prev",
-            "inbox.prev",
-            "inbox.prev",
-        ]
-        .iter()
-        .map(|c| {
-            act(&view, visual, c, json!({})).unwrap();
-            selected(&view, visual)
-        })
-        .collect();
-        assert_eq!(
-            moves,
-            [
-                Some("a"),
-                Some("b"),
-                Some("c"),
-                Some("c"),
-                Some("b"),
-                Some("a"),
-                Some("a")
-            ]
-            .map(|s| s.map(str::to_owned)),
-            "the first press takes the first row, and both ends hold"
-        );
+        let moves: Vec<_> = ["inbox.next", "inbox.next", "inbox.next", "inbox.next", "inbox.prev", "inbox.prev", "inbox.prev"].iter().map(|c| { act(&view, visual, c, json!({})).unwrap(); selected(&view, visual) }).collect();
+        assert_eq!(moves, [Some("a"), Some("b"), Some("c"), Some("c"), Some("b"), Some("a"), Some("a")].map(|s| s.map(str::to_owned)), "the first press takes the first row, and both ends hold");
 
-        act(
-            &view,
-            visual,
-            "inbox.search",
-            json!({"query": "author:octo"}),
-        )
-        .unwrap();
+        act(&view, visual, "inbox.search", json!({"query": "author:octo"})).unwrap();
         assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a", "c"]);
-        assert_eq!(
-            act(&view, visual, "inbox.next", json!({})).unwrap()["selected"],
-            "c",
-            "j skips what the search hides"
-        );
-        view.read_with(visual, |v, _| {
-            assert_eq!(v.kept_query.as_str(), "author:octo")
-        });
+        assert_eq!(act(&view, visual, "inbox.next", json!({})).unwrap()["selected"], "c", "j skips what the search hides");
+        view.read_with(visual, |v, _| assert_eq!(v.kept_query.as_str(), "author:octo"));
 
-        act(
-            &view,
-            visual,
-            "inbox.search",
-            json!({"query": "is:unread nobody"}),
-        )
-        .unwrap();
+        act(&view, visual, "inbox.search", json!({"query": "is:unread nobody"})).unwrap();
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-list-empty").is_some(),
-            "a search that matches nothing says so"
-        );
-        assert!(
-            visual.debug_bounds("inbox-sort").is_some(),
-            "the sort stays"
-        );
+        assert!(visual.debug_bounds("inbox-list-empty").is_some(), "a search that matches nothing says so");
+        assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort stays");
 
-        assert_eq!(
-            act(&view, visual, "inbox.escape", json!({})).unwrap()["query"],
-            "",
-            "Esc clears the search first"
-        );
-        assert_eq!(
-            selected(&view, visual),
-            Some("c".to_owned()),
-            "and leaves the selection"
-        );
-        assert_eq!(
-            act(&view, visual, "inbox.escape", json!({})).unwrap()["selected"],
-            json!(null),
-            "then the selection goes"
-        );
+        assert_eq!(act(&view, visual, "inbox.escape", json!({})).unwrap()["query"], "", "Esc clears the search first");
+        assert_eq!(selected(&view, visual), Some("c".to_owned()), "and leaves the selection");
+        assert_eq!(act(&view, visual, "inbox.escape", json!({})).unwrap()["selected"], json!(null), "then the selection goes");
 
-        assert_eq!(
-            act(&view, visual, "inbox.sort", json!({"order": "unread"})).unwrap()["order"],
-            "unread"
-        );
-        assert_eq!(
-            view.read_with(visual, |v, _| v.visible_ids()),
-            ["a", "c", "b"],
-            "unread ahead of read inside the divider"
-        );
+        assert_eq!(act(&view, visual, "inbox.sort", json!({"order": "unread"})).unwrap()["order"], "unread");
+        assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a", "c", "b"], "unread ahead of read inside the divider");
         assert!(act(&view, visual, "inbox.sort", json!({"order": "sideways"})).is_err());
-        assert_eq!(
-            act(&view, visual, "inbox.sort", json!({})).unwrap()["order"],
-            "newest",
-            "no order goes to the next"
-        );
-        assert!(
-            act(&view, visual, "inbox.open_url", json!({})).is_err(),
-            "nothing is selected, and an item with no link has nothing to open"
-        );
+        assert_eq!(act(&view, visual, "inbox.sort", json!({})).unwrap()["order"], "newest", "no order goes to the next");
+        assert!(act(&view, visual, "inbox.open_url", json!({})).is_err(), "nothing is selected, and an item with no link has nothing to open");
     }
 
     /// Hayden: the filter could not be clicked or typed into. The view's own mouse-down took the keyboard back from the field.
     #[gpui::test]
     fn a_click_puts_the_keyboard_in_the_filter_and_typing_searches(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx)
-        });
-        let item = |id: &str, author: &str| Item {
-            id: id.into(),
-            title: id.into(),
-            url: String::new(),
-            kind: "pr".into(),
-            state: "open".into(),
-            last_event_at: 1,
-            unread: false,
-            archived_at: None,
-            archived_reason: None,
-            tags: Vec::new(),
-            payload: json!({"author": author}),
-        };
-        view.update(visual, |v, cx| {
-            v.apply(
-                Ok(Loaded {
-                    title: None,
-                    items: vec![item("a", "octo"), item("b", "mona")],
-                    actions: None,
-                }),
-                cx,
-            )
-        });
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        let item = |id: &str, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({"author": author}) };
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", "octo"), item("b", "mona")], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-refresh").is_some(),
-            "Refresh sits with the filter row's icons"
-        );
-        let field = visual
-            .debug_bounds("inbox-search-field")
-            .expect("the filter is drawn");
+        assert!(visual.debug_bounds("inbox-refresh").is_some(), "Refresh sits with the filter row's icons");
+        let field = visual.debug_bounds("inbox-search-field").expect("the filter is drawn");
         visual.simulate_click(field.center(), gpui::Modifiers::none());
-        view.update_in(visual, |v, window, cx| {
-            assert!(
-                v.typing(window, cx),
-                "the click leaves the keyboard in the filter"
-            )
-        });
+        view.update_in(visual, |v, window, cx| assert!(v.typing(window, cx), "the click leaves the keyboard in the filter"));
         visual.simulate_keystrokes("a u t h o r : o c t o");
-        view.read_with(visual, |v, cx| {
-            assert_eq!(v.search.read(cx).text(cx), "author:octo")
-        });
-        assert_eq!(
-            view.read_with(visual, |v, _| v.visible_ids()),
-            ["a"],
-            "the typed query filters the list"
-        );
+        view.read_with(visual, |v, cx| assert_eq!(v.search.read(cx).text(cx), "author:octo"));
+        assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a"], "the typed query filters the list");
     }
 
     #[gpui::test]
-    fn the_keys_leave_the_letters_to_the_search_box_and_the_tab_restores_its_query_and_sort(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn the_keys_leave_the_letters_to_the_search_box_and_the_tab_restores_its_query_and_sort(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| {
-            InboxView::from_props(
-                &json!({"inbox": "box/in-mine", "query": "kind:pr", "sort": "oldest"}),
-                window,
-                cx,
-            )
-        });
-        view.read_with(visual, |v, _| {
-            assert_eq!(
-                (v.kept_query.as_str(), v.sort, v.query.is_empty()),
-                ("kind:pr", Sort::Oldest, false)
-            )
-        });
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "query": "kind:pr", "sort": "oldest"}), window, cx));
+        view.read_with(visual, |v, _| assert_eq!((v.kept_query.as_str(), v.sort, v.query.is_empty()), ("kind:pr", Sort::Oldest, false)));
         view.update_in(visual, |v, window, cx| {
-            assert!(
-                !v.typing(window, cx),
-                "the keys apply while nothing is being typed"
-            );
+            assert!(!v.typing(window, cx), "the keys apply while nothing is being typed");
             v.act("inbox.search", &json!({}), window, cx).unwrap();
-            assert!(
-                v.typing(window, cx),
-                "/ puts the keyboard in the box, and the keys give way to it"
-            );
+            assert!(v.typing(window, cx), "/ puts the keyboard in the box, and the keys give way to it");
         });
     }
 
     #[test]
     fn a_pull_request_state_shows_in_the_status_words() {
-        assert_eq!(
-            state_look("open"),
-            ("Open".to_owned(), PrState::Open.tone())
-        );
+        assert_eq!(state_look("open"), ("Open".to_owned(), PrState::Open.tone()));
         assert_eq!(state_look("merged").0, PrState::Merged.label());
         assert_eq!(state_look("triaged"), ("triaged".to_owned(), Tone::Neutral));
     }

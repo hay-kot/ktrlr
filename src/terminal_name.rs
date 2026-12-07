@@ -22,11 +22,7 @@ pub fn is_given(name: &str) -> bool {
 
 /// A rename wins, then the program that is not the shell, then the cwd's last folder (`~` for home).
 pub fn display_name(facts: &Facts, home: &str) -> String {
-    let given = |s: Option<&str>| {
-        s.map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
+    let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     given(facts.renamed.filter(|n| is_given(n)))
         .or_else(|| given(facts.program))
         .or_else(|| facts.cwd.map(|cwd| folder_name(cwd, home)))
@@ -46,10 +42,7 @@ fn folder_name(cwd: &str, home: &str) -> String {
 
 /// A quiet second label for rows that would read the same: the cwd's parent path, or the machine when the
 /// paths match too. Rows whose names are unique get none.
-pub fn details(
-    rows: &[(String, Option<String>, Option<String>)],
-    home: &str,
-) -> Vec<Option<String>> {
+pub fn details(rows: &[(String, Option<String>, Option<String>)], home: &str) -> Vec<Option<String>> {
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for (name, ..) in rows {
         *seen.entry(name).or_default() += 1;
@@ -59,15 +52,8 @@ pub fn details(
             if seen[name.as_str()] < 2 {
                 return None;
             }
-            let parent = cwd
-                .as_deref()
-                .map(|c| parent_path(c, home))
-                .filter(|p| !p.is_empty());
-            let twin_has_parent = rows.iter().any(|(n, c, m)| {
-                n == name
-                    && (c, m) != (cwd, machine)
-                    && c.as_deref().map(|c| parent_path(c, home)) != parent
-            });
+            let parent = cwd.as_deref().map(|c| parent_path(c, home)).filter(|p| !p.is_empty());
+            let twin_has_parent = rows.iter().any(|(n, c, m)| n == name && (c, m) != (cwd, machine) && c.as_deref().map(|c| parent_path(c, home)) != parent);
             match (parent, machine) {
                 (Some(p), _) if twin_has_parent => Some(p),
                 (_, Some(m)) => Some(m.clone()),
@@ -95,22 +81,12 @@ mod tests {
     const HOME: &str = "/Users/h";
 
     fn name(renamed: Option<&str>, program: Option<&str>, cwd: Option<&str>) -> String {
-        display_name(
-            &Facts {
-                renamed,
-                program,
-                cwd,
-            },
-            HOME,
-        )
+        display_name(&Facts { renamed, program, cwd }, HOME)
     }
 
     #[test]
     fn a_rename_beats_the_program_and_the_folder() {
-        assert_eq!(
-            name(Some("logs"), Some("lazygit"), Some("/work/api")),
-            "logs"
-        );
+        assert_eq!(name(Some("logs"), Some("lazygit"), Some("/work/api")), "logs");
     }
 
     #[test]
@@ -147,31 +123,10 @@ mod tests {
             ("api".to_owned(), Some("/srv/api".to_owned()), None),
             ("~".to_owned(), Some("/Users/h".to_owned()), None),
         ];
-        assert_eq!(
-            details(&rows, HOME),
-            [Some("~/work".into()), Some("/srv".into()), None]
-        );
-        let twins = [
-            ("~".to_owned(), Some("/Users/h".to_owned()), None),
-            ("~".to_owned(), Some("/Users/h".to_owned()), None),
-        ];
-        assert_eq!(
-            details(&twins, HOME),
-            [None, None],
-            "identical twins have nothing to tell them apart"
-        );
-        let same_path = [
-            ("api".to_owned(), Some("/srv/api".to_owned()), None),
-            (
-                "api".to_owned(),
-                Some("/srv/api".to_owned()),
-                Some("box".to_owned()),
-            ),
-        ];
-        assert_eq!(
-            details(&same_path, HOME),
-            [None, Some("box".into())],
-            "this computer needs no label"
-        );
+        assert_eq!(details(&rows, HOME), [Some("~/work".into()), Some("/srv".into()), None]);
+        let twins = [("~".to_owned(), Some("/Users/h".to_owned()), None), ("~".to_owned(), Some("/Users/h".to_owned()), None)];
+        assert_eq!(details(&twins, HOME), [None, None], "identical twins have nothing to tell them apart");
+        let same_path = [("api".to_owned(), Some("/srv/api".to_owned()), None), ("api".to_owned(), Some("/srv/api".to_owned()), Some("box".to_owned()))];
+        assert_eq!(details(&same_path, HOME), [None, Some("box".into())], "this computer needs no label");
     }
 }

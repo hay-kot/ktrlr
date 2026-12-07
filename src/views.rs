@@ -93,24 +93,14 @@ impl Views {
                 if views[..i].iter().any(|w| w.id == v.id) {
                     return Some(format!("views.{kind} has two views with the id {:?}", v.id));
                 }
-                if v.mode
-                    .as_deref()
-                    .is_some_and(|m| kind != crate::tasks_view::PAGE || m != "board")
-                {
-                    return Some(format!(
-                        "views.{kind}[{i}].mode: only a tasks view has one, and it is \"board\""
-                    ));
+                if v.mode.as_deref().is_some_and(|m| kind != crate::tasks_view::PAGE || m != "board") {
+                    return Some(format!("views.{kind}[{i}].mode: only a tasks view has one, and it is \"board\""));
                 }
                 if v.sections.is_some() && kind != "code" {
-                    return Some(format!(
-                        "views.{kind}[{i}].sections: only a code view has sidebar sections"
-                    ));
+                    return Some(format!("views.{kind}[{i}].sections: only a code view has sidebar sections"));
                 }
                 if let Some(icon) = v.icon.as_deref().filter(|icon| !is_icon(icon)) {
-                    return Some(format!(
-                        "views.{kind}[{i}].icon: {icon:?} is not one of {}",
-                        icon_names()
-                    ));
+                    return Some(format!("views.{kind}[{i}].icon: {icon:?} is not one of {}", icon_names()));
                 }
             }
         }
@@ -120,26 +110,13 @@ impl Views {
     /// Writes a view: `id` updates that one, else a new one named `name` (its id made from the
     /// name). `sections` (Code) replaces the view's, and None keeps them. Returns its id and the
     /// view as it was, for the tabs that showed it.
-    pub fn save(
-        &mut self,
-        kind: &str,
-        id: Option<&str>,
-        name: Option<&str>,
-        query: &str,
-        mode: Option<&str>,
-        sections: Option<Vec<String>>,
-    ) -> Result<(String, Option<View>), String> {
-        let mode = mode
-            .filter(|m| *m == "board" && kind == crate::tasks_view::PAGE)
-            .map(str::to_owned);
+    pub fn save(&mut self, kind: &str, id: Option<&str>, name: Option<&str>, query: &str, mode: Option<&str>, sections: Option<Vec<String>>) -> Result<(String, Option<View>), String> {
+        let mode = mode.filter(|m| *m == "board" && kind == crate::tasks_view::PAGE).map(str::to_owned);
         let sections = sections.filter(|_| kind == "code");
         let query = query.trim().to_owned();
         let views = self.of_mut(kind)?;
         if let Some(id) = id {
-            let view = views
-                .iter_mut()
-                .find(|v| v.id == id)
-                .ok_or_else(|| format!("no {kind} view {id:?}"))?;
+            let view = views.iter_mut().find(|v| v.id == id).ok_or_else(|| format!("no {kind} view {id:?}"))?;
             let before = view.clone();
             if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
                 view.name = name.to_owned();
@@ -150,19 +127,9 @@ impl Views {
             }
             return Ok((before.id.clone(), Some(before)));
         }
-        let name = name
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .ok_or("a new view needs a name")?;
+        let name = name.map(str::trim).filter(|n| !n.is_empty()).ok_or("a new view needs a name")?;
         let id = new_id(name, views);
-        views.push(View {
-            id: id.clone(),
-            name: name.to_owned(),
-            query,
-            mode,
-            sections,
-            icon: None,
-        });
+        views.push(View { id: id.clone(), name: name.to_owned(), query, mode, sections, icon: None });
         Ok((id, None))
     }
 
@@ -171,11 +138,7 @@ impl Views {
         if let Some(icon) = icon.filter(|icon| !is_icon(icon)) {
             return Err(format!("icon {icon:?} is not one of {}", icon_names()));
         }
-        let view = self
-            .of_mut(kind)?
-            .iter_mut()
-            .find(|v| v.id == id)
-            .ok_or_else(|| format!("no {kind} view {id:?}"))?;
+        let view = self.of_mut(kind)?.iter_mut().find(|v| v.id == id).ok_or_else(|| format!("no {kind} view {id:?}"))?;
         view.icon = icon.map(str::to_owned);
         Ok(())
     }
@@ -200,29 +163,15 @@ fn icon_names() -> String {
 }
 
 fn no_views(kind: &str) -> String {
-    format!(
-        "{kind:?} has no views: views are for {}",
-        KINDS.join(" and ")
-    )
+    format!("{kind:?} has no views: views are for {}", KINDS.join(" and "))
 }
 
 /// The name in lowercase words joined by dashes, numbered when another view has it.
 fn new_id(name: &str, views: &[View]) -> String {
-    let words: Vec<String> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let base = if words.is_empty() {
-        "view".to_owned()
-    } else {
-        words.join("-")
-    };
+    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    let base = if words.is_empty() { "view".to_owned() } else { words.join("-") };
     let taken = |id: &str| views.iter().any(|v| v.id == id);
-    std::iter::once(base.clone())
-        .chain((2..).map(|n| format!("{base}-{n}")))
-        .find(|id| !taken(id))
-        .expect("unbounded")
+    std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(|id| !taken(id)).expect("unbounded")
 }
 
 /// What a page tab's switcher says: its view's name, else `all`, and whether the tab differs
@@ -230,9 +179,7 @@ fn new_id(name: &str, views: &[View]) -> String {
 pub fn switch_label(page: &str, all: &str) -> (String, bool) {
     let tabs = crate::pages::load(&crate::pages::kinds());
     let views = current();
-    let view = tabs
-        .get(page)
-        .and_then(|t| Some((t, views.get(&t.kind, t.view.as_deref()?)?)));
+    let view = tabs.get(page).and_then(|t| Some((t, views.get(&t.kind, t.view.as_deref()?)?)));
     match view {
         Some((tab, view)) => (view.name.clone(), crate::pages::edited(tab, view)),
         None => (all.to_owned(), false),
@@ -248,11 +195,7 @@ pub fn publish(views: &Views) {
 }
 
 pub fn current() -> Views {
-    CURRENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_default()
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -260,96 +203,31 @@ mod tests {
     use super::*;
 
     fn view(id: &str, query: &str) -> View {
-        View {
-            id: id.into(),
-            name: id.into(),
-            query: query.into(),
-            ..View::default()
-        }
+        View { id: id.into(), name: id.into(), query: query.into(), ..View::default() }
     }
 
     #[test]
     fn a_new_view_takes_an_id_from_its_name_and_a_saved_one_keeps_it() {
         let mut v = Views::default();
-        assert_eq!(
-            v.save(
-                "tasks",
-                None,
-                Some("Orchestrator Backlog"),
-                " tag:orchestrator ",
-                Some("board"),
-                None
-            )
-            .unwrap()
-            .0,
-            "orchestrator-backlog"
-        );
-        assert_eq!(
-            v.save("tasks", None, Some("Orchestrator backlog!"), "", None, None)
-                .unwrap()
-                .0,
-            "orchestrator-backlog-2"
-        );
-        let (id, before) = v
-            .save(
-                "tasks",
-                Some("orchestrator-backlog"),
-                Some("Backlog"),
-                "tag:orch",
-                None,
-                None,
-            )
-            .unwrap();
-        assert_eq!(
-            (id.as_str(), before.map(|b| b.query)),
-            ("orchestrator-backlog", Some("tag:orchestrator".into()))
-        );
-        assert_eq!(
-            v.get("tasks", "orchestrator-backlog"),
-            Some(&View {
-                id: "orchestrator-backlog".into(),
-                name: "Backlog".into(),
-                query: "tag:orch".into(),
-                ..View::default()
-            })
-        );
-        assert!(
-            v.save("tasks", None, Some("  "), "", None, None).is_err(),
-            "a new view needs a name"
-        );
+        assert_eq!(v.save("tasks", None, Some("Orchestrator Backlog"), " tag:orchestrator ", Some("board"), None).unwrap().0, "orchestrator-backlog");
+        assert_eq!(v.save("tasks", None, Some("Orchestrator backlog!"), "", None, None).unwrap().0, "orchestrator-backlog-2");
+        let (id, before) = v.save("tasks", Some("orchestrator-backlog"), Some("Backlog"), "tag:orch", None, None).unwrap();
+        assert_eq!((id.as_str(), before.map(|b| b.query)), ("orchestrator-backlog", Some("tag:orchestrator".into())));
+        assert_eq!(v.get("tasks", "orchestrator-backlog"), Some(&View { id: "orchestrator-backlog".into(), name: "Backlog".into(), query: "tag:orch".into(), ..View::default() }));
+        assert!(v.save("tasks", None, Some("  "), "", None, None).is_err(), "a new view needs a name");
         assert!(v.save("tasks", Some("nope"), None, "", None, None).is_err());
-        assert!(
-            v.save("inbox", None, Some("x"), "", None, None)
-                .unwrap_err()
-                .contains("no views")
-        );
+        assert!(v.save("inbox", None, Some("x"), "", None, None).unwrap_err().contains("no views"));
     }
 
     #[test]
     fn only_a_tasks_view_has_a_board_and_ids_are_unique() {
         let mut v = Views::default();
-        v.save(
-            "code",
-            None,
-            Some("Watched"),
-            "tag:watched",
-            Some("board"),
-            Some(vec!["sessions".into()]),
-        )
-        .unwrap();
+        v.save("code", None, Some("Watched"), "tag:watched", Some("board"), Some(vec!["sessions".into()])).unwrap();
         assert_eq!(v.code[0].mode, None, "Code has no board");
-        assert_eq!(
-            v.code[0].sections.as_deref(),
-            Some(&["sessions".to_owned()][..])
-        );
-        v.save("code", Some("watched"), None, "tag:watched", None, None)
-            .unwrap();
-        assert!(
-            v.code[0].sections.is_some(),
-            "a save that knows no sections keeps them"
-        );
-        v.save("tasks", None, Some("T"), "", None, Some(vec!["x".into()]))
-            .unwrap();
+        assert_eq!(v.code[0].sections.as_deref(), Some(&["sessions".to_owned()][..]));
+        v.save("code", Some("watched"), None, "tag:watched", None, None).unwrap();
+        assert!(v.code[0].sections.is_some(), "a save that knows no sections keeps them");
+        v.save("tasks", None, Some("T"), "", None, Some(vec!["x".into()])).unwrap();
         assert_eq!(v.tasks[0].sections, None, "Tasks has no sidebar sections");
         v.tasks.clear();
         assert_eq!(v.problems(), None);
@@ -365,37 +243,15 @@ mod tests {
 
     #[test]
     fn a_view_takes_one_of_the_picker_icons_and_keeps_it_through_a_save() {
-        let mut v = Views {
-            code: vec![view("inbox", "kind:inbox")],
-            tasks: vec![],
-        };
+        let mut v = Views { code: vec![view("inbox", "kind:inbox")], tasks: vec![] };
         v.set_icon("code", "inbox", Some("inbox")).unwrap();
-        v.save(
-            "code",
-            Some("inbox"),
-            Some("Work inbox"),
-            "kind:inbox tag:work",
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            v.code[0].icon.as_deref(),
-            Some("inbox"),
-            "a save keeps the icon"
-        );
-        assert!(
-            v.set_icon("code", "inbox", Some("rocket"))
-                .unwrap_err()
-                .contains("not one of")
-        );
+        v.save("code", Some("inbox"), Some("Work inbox"), "kind:inbox tag:work", None, None).unwrap();
+        assert_eq!(v.code[0].icon.as_deref(), Some("inbox"), "a save keeps the icon");
+        assert!(v.set_icon("code", "inbox", Some("rocket")).unwrap_err().contains("not one of"));
         assert!(v.set_icon("code", "nope", Some("inbox")).is_err());
         assert_eq!(v.problems(), None);
         v.code[0].icon = Some("rocket".into());
-        assert!(
-            v.problems().unwrap().contains("icon"),
-            "settings.json can't name an icon the picker lacks"
-        );
+        assert!(v.problems().unwrap().contains("icon"), "settings.json can't name an icon the picker lacks");
         v.set_icon("code", "inbox", None).unwrap();
         assert_eq!(v.code[0].icon, None);
     }
@@ -403,20 +259,13 @@ mod tests {
     #[test]
     fn every_picker_icon_ships_in_the_page_bar() {
         for (icon, _) in ICONS {
-            assert_eq!(
-                crate::features::page_icon(icon),
-                icon,
-                "page-bar/{icon}.svg ships"
-            );
+            assert_eq!(crate::features::page_icon(icon), icon, "page-bar/{icon}.svg ships");
         }
     }
 
     #[test]
     fn delete_takes_one_view() {
-        let mut v = Views {
-            code: vec![view("a", ""), view("b", "")],
-            tasks: vec![],
-        };
+        let mut v = Views { code: vec![view("a", ""), view("b", "")], tasks: vec![] };
         v.delete("code", "a").unwrap();
         assert_eq!(v.code, [view("b", "")]);
         assert!(v.delete("code", "a").is_err());

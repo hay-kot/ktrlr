@@ -6,9 +6,9 @@
 //! pans, zooms, selects a node to read its description and settings, and runs `workflow.preview`.
 
 pub mod geometry;
-pub mod graph;
 pub mod panel;
 pub mod preview;
+pub mod graph;
 
 use crate::ui::tokens;
 use std::cell::Cell;
@@ -23,24 +23,16 @@ use crate::settings::{self, color as c, z};
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Button, ButtonKind, Icon};
-use geometry::{
-    FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP,
-};
-use graph::{Graph, Workflow};
+use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
 use preview::Preview;
+use graph::{Graph, Workflow};
 
 pub const VIEW: &str = "workflow";
 /// The sidebar section id of the Workflows panel, and the content id its view answers to.
 pub const SECTION: &str = "workflows";
 pub const PANEL_VIEW: &str = "workflows-panel";
 
-const SIDE: Spec = Spec {
-    key: "flow.drawer",
-    side: Side::Right,
-    default: Size::Px(360.0),
-    min: 280.0,
-    max_share: 0.6,
-};
+const SIDE: Spec = Spec { key: "flow.drawer", side: Side::Right, default: Size::Px(360.0), min: 280.0, max_share: 0.6 };
 const SAMPLE_HEIGHT: f32 = 160.0;
 
 const GRID_SPACING: f32 = 24.0;
@@ -60,9 +52,7 @@ pub fn normalize_workflow(workflow: &str) -> Result<String, String> {
     match parts.as_slice() {
         [name] if !name.is_empty() => Ok(format!("local/{name}")),
         [machine, name] if !machine.is_empty() && !name.is_empty() => Ok(workflow.to_owned()),
-        _ => Err(format!(
-            "workflow {workflow:?} is <machine>/<id> or <id>, as `ktrl workflow list` or the Workflows panel shows it"
-        )),
+        _ => Err(format!("workflow {workflow:?} is <machine>/<id> or <id>, as `ktrl workflow list` or the Workflows panel shows it")),
     }
 }
 
@@ -91,9 +81,7 @@ fn fetch(workflow: &str) -> Fetched {
 
 /// A node field as the side panel shows it: a string as written, anything else as JSON.
 fn field_text(value: &Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
 impl Focusable for FlowView {
@@ -181,10 +169,7 @@ impl FlowView {
         }
         let workflow = self.workflow.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { fetch(&workflow) })
-                .await;
+            let result = cx.background_executor().spawn(async move { fetch(&workflow) }).await;
             let _ = this.update(cx, |this, cx| this.apply(result, cx));
         })
         .detach();
@@ -204,9 +189,7 @@ impl FlowView {
                 self.adopt(workflow);
             }
             Err(Missing::NotFound) => self.load = Load::NotFound,
-            Err(Missing::Failed(e)) if matches!(self.load, Load::Ready(_)) => {
-                self.read_error = Some(e)
-            }
+            Err(Missing::Failed(e)) if matches!(self.load, Load::Ready(_)) => self.read_error = Some(e),
             Err(Missing::Failed(e)) => self.load = Load::Failed(e),
         }
         cx.notify();
@@ -231,25 +214,15 @@ impl FlowView {
         if workflow.graph.is_none() && workflow.error.is_some() {
             if let Some(previous) = &previous {
                 workflow.graph = previous.graph.clone();
-                workflow.description = workflow
-                    .description
-                    .or_else(|| previous.description.clone());
+                workflow.description = workflow.description.or_else(|| previous.description.clone());
             }
         }
         if previous.as_ref() != Some(&workflow) {
             self.preview = None;
             self.preview_error = None;
         }
-        self.places = workflow
-            .graph
-            .as_ref()
-            .map(Graph::places)
-            .unwrap_or_default();
-        if !workflow.graph.as_ref().is_some_and(|g| {
-            self.selected
-                .as_ref()
-                .is_some_and(|id| g.nodes.iter().any(|n| &n.id == id))
-        }) {
+        self.places = workflow.graph.as_ref().map(Graph::places).unwrap_or_default();
+        if !workflow.graph.as_ref().is_some_and(|g| self.selected.as_ref().is_some_and(|id| g.nodes.iter().any(|n| &n.id == id))) {
             self.selected = None;
         }
         self.load = Load::Ready(workflow);
@@ -292,12 +265,7 @@ impl FlowView {
         }
         let workflow = self.workflow.clone();
         cx.spawn(async move |this, cx| {
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        daemon::call("workflow.preview", json!({ "workflow": workflow }))
-                    })
-                    .await;
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.preview", json!({ "workflow": workflow })) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.previewing = false;
                 match result {
@@ -312,10 +280,7 @@ impl FlowView {
 
     /// The graph the canvas draws, while it has nodes.
     fn graph(&self) -> Option<&Graph> {
-        self.workflow()?
-            .graph
-            .as_ref()
-            .filter(|g| !g.nodes.is_empty())
+        self.workflow()?.graph.as_ref().filter(|g| !g.nodes.is_empty())
     }
 
     fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
@@ -327,9 +292,7 @@ impl FlowView {
         if !self.fit_pending {
             return false;
         }
-        let (Some(bounds), Some(canvas)) = (self.bounds(), self.canvas.get()) else {
-            return false;
-        };
+        let (Some(bounds), Some(canvas)) = (self.bounds(), self.canvas.get()) else { return false };
         self.viewport = Viewport::fit(bounds, canvas);
         self.fit_pending = false;
         true
@@ -343,15 +306,11 @@ impl FlowView {
     }
 
     fn center(&self) -> Point {
-        self.canvas
-            .get()
-            .map_or((0.0, 0.0), |(w, h)| (w / 2.0, h / 2.0))
+        self.canvas.get().map_or((0.0, 0.0), |(w, h)| (w / 2.0, h / 2.0))
     }
 
     fn zoom_by(&mut self, factor: f32, anchor: Point, cx: &mut Context<Self>) {
-        self.viewport = self
-            .viewport
-            .zoomed_about(anchor, self.viewport.zoom * factor);
+        self.viewport = self.viewport.zoomed_about(anchor, self.viewport.zoom * factor);
         cx.notify();
     }
 
@@ -372,11 +331,7 @@ impl FlowView {
     }
 
     fn placed(&self, graph: &Graph) -> Vec<(Point, NodeShape)> {
-        self.places
-            .iter()
-            .copied()
-            .zip(graph.nodes.iter().map(|n| n.shape.clone()))
-            .collect()
+        self.places.iter().copied().zip(graph.nodes.iter().map(|n| n.shape.clone())).collect()
     }
 
     /// A window position as a canvas point, in design px.
@@ -399,17 +354,10 @@ impl FlowView {
     }
 
     /// A press on a node selects it; anywhere else it starts a pan and shows the workflow in the side panel.
-    fn press(
-        &mut self,
-        position: gpui::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn press(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let at = self.viewport.to_world(self.canvas_point(position));
-        let hit = self.graph().and_then(|graph| {
-            geometry::node_at(&self.placed(graph), at).map(|i| graph.nodes[i].id.clone())
-        });
+        let hit = self.graph().and_then(|graph| geometry::node_at(&self.placed(graph), at).map(|i| graph.nodes[i].id.clone()));
         match hit {
             Some(id) => self.selected = Some(id),
             None => {
@@ -421,9 +369,7 @@ impl FlowView {
     }
 
     fn pan_to(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(last) = self.panning.replace(position) else {
-            return;
-        };
+        let Some(last) = self.panning.replace(position) else { return };
         self.viewport = self.viewport.panned(Self::to_design(position - last));
         cx.notify();
     }
@@ -452,10 +398,7 @@ impl FlowView {
         let (title, machine) = match self.workflow() {
             Some(workflow) => (workflow.title().to_owned(), workflow.machine.clone()),
             None => {
-                let (machine, name) = self
-                    .workflow
-                    .split_once('/')
-                    .unwrap_or(("", &self.workflow));
+                let (machine, name) = self.workflow.split_once('/').unwrap_or(("", &self.workflow));
                 (name.to_owned(), machine.to_owned())
             }
         };
@@ -503,10 +446,7 @@ impl FlowView {
         act: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let button = Button::new(id, label, kind)
-            .compact()
-            .disabled(!enabled)
-            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)));
+        let button = Button::new(id, label, kind).compact().disabled(!enabled).on_click(cx.listener(move |this, _, _, cx| act(this, cx)));
         div()
             .id(SharedString::from(format!("{id}-slot")))
             .flex_none()
@@ -516,17 +456,7 @@ impl FlowView {
     }
 
     fn band(text: String) -> Div {
-        div()
-            .flex_none()
-            .px(z(14.0))
-            .py(z(8.0))
-            .border_b_1()
-            .border_color(c("border"))
-            .text_size(z(tokens::text::BODY))
-            .line_height(z(18.0))
-            .text_color(c("dim"))
-            .whitespace_normal()
-            .child(text)
+        div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text)
     }
 
     fn message(&self) -> Option<String> {
@@ -556,8 +486,7 @@ impl FlowView {
                 while y < bounds.bottom() {
                     let mut x = bounds.origin.x + start(viewport.pan.0);
                     while x < bounds.right() {
-                        window
-                            .paint_quad(fill(Bounds::new(point(x, y), gpui::size(dot, dot)), dots));
+                        window.paint_quad(fill(Bounds::new(point(x, y), gpui::size(dot, dot)), dots));
                         x += step;
                     }
                     y += step;
@@ -579,10 +508,7 @@ impl FlowView {
             move |bounds, _, window, cx| {
                 origin.set(bounds.origin);
                 let zoom = settings::zoom();
-                let size = (
-                    f32::from(bounds.size.width) / zoom,
-                    f32::from(bounds.size.height) / zoom,
-                );
+                let size = (f32::from(bounds.size.width) / zoom, f32::from(bounds.size.height) / zoom);
                 let _ = view.update(cx, |view, cx| view.measured(size, cx));
                 let at = |p: Point| bounds.origin + gpui::point(z(p.0), z(p.1));
                 for curve in &curves {
@@ -606,29 +532,13 @@ impl FlowView {
         let height = geometry::node_height(node.shape.inputs, node.shape.outputs);
         let tint = c(node.kind.token());
         let port = |left: f32, offset: f32| {
-            div()
-                .absolute()
-                .left(z((left - PORT_SIZE / 2.0) * k))
-                .top(z((offset - PORT_SIZE / 2.0) * k))
-                .size(z(PORT_SIZE * k))
-                .rounded_full()
-                .bg(tint)
-                .border_1()
-                .border_color(c("surface"))
+            div().absolute().left(z((left - PORT_SIZE / 2.0) * k)).top(z((offset - PORT_SIZE / 2.0) * k)).size(z(PORT_SIZE * k)).rounded_full().bg(tint).border_1().border_color(c("surface"))
         };
         let selected = self.selected.as_deref() == Some(node.id.as_str());
         let run = self.preview.as_ref().and_then(|p| p.of(&node.id));
-        let broken = self
-            .workflow()
-            .is_some_and(|w| w.node_error(&node.id).is_some());
-        let inputs = (0..node.shape.inputs)
-            .map(|i| port(0.0, geometry::port_offset(i, node.shape.inputs, height)));
-        let outputs = (0..node.shape.outputs).map(|i| {
-            port(
-                NODE_WIDTH,
-                geometry::port_offset(i, node.shape.outputs, height),
-            )
-        });
+        let broken = self.workflow().is_some_and(|w| w.node_error(&node.id).is_some());
+        let inputs = (0..node.shape.inputs).map(|i| port(0.0, geometry::port_offset(i, node.shape.inputs, height)));
+        let outputs = (0..node.shape.outputs).map(|i| port(NODE_WIDTH, geometry::port_offset(i, node.shape.outputs, height)));
         div()
             .absolute()
             .left(z(x))
@@ -638,13 +548,7 @@ impl FlowView {
             .rounded(z(NODE_RADIUS * k))
             .bg(if selected { c("row_step") } else { c("raised") })
             .border_1()
-            .border_color(if selected {
-                c("focus")
-            } else if broken {
-                ui::danger()
-            } else {
-                c("border")
-            })
+            .border_color(if selected { c("focus") } else if broken { ui::danger() } else { c("border") })
             .child(
                 div()
                     .size_full()
@@ -655,48 +559,18 @@ impl FlowView {
                     .pl(z(14.0 * k))
                     .pr(z(12.0 * k))
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(z(12.5 * k))
-                            .text_color(if selected {
-                                c("focus")
-                            } else {
-                                c("foreground")
-                            })
-                            .child(node.id.clone()),
-                    )
+                    .child(div().truncate().text_size(z(12.5 * k)).text_color(if selected { c("focus") } else { c("foreground") }).child(node.id.clone()))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(z(6.0 * k))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(z(KIND_DOT * k))
-                                    .rounded_full()
-                                    .bg(tint),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(z(11.0 * k))
-                                    .text_color(c("dim"))
-                                    .child(node.node_type.clone()),
-                            ),
+                            .child(div().flex_none().size(z(KIND_DOT * k)).rounded_full().bg(tint))
+                            .child(div().truncate().text_size(z(11.0 * k)).text_color(c("dim")).child(node.node_type.clone())),
                     )
                     .children(run.map(|run| {
-                        let color = if run.error.is_some() {
-                            ui::danger()
-                        } else {
-                            c("muted")
-                        };
-                        div()
-                            .truncate()
-                            .text_size(z(10.5 * k))
-                            .text_color(color)
-                            .child(run.summary())
+                        let color = if run.error.is_some() { ui::danger() } else { c("muted") };
+                        div().truncate().text_size(z(10.5 * k)).text_color(color).child(run.summary())
                     })),
             )
             .children(inputs)
@@ -706,10 +580,7 @@ impl FlowView {
     /// The side panel: the selected node, else the workflow. Descriptions are Markdown.
     fn side(&self, cx: &mut Context<Self>) -> Div {
         let workflow = self.workflow();
-        let node = self
-            .selected
-            .as_deref()
-            .and_then(|id| self.graph()?.nodes.iter().find(|n| n.id == id));
+        let node = self.selected.as_deref().and_then(|id| self.graph()?.nodes.iter().find(|n| n.id == id));
         let (title, detail) = match (node, workflow) {
             (Some(node), _) => (node.id.clone(), node.node_type.clone()),
             (None, Some(workflow)) => (workflow.title().to_owned(), "workflow".to_owned()),
@@ -725,62 +596,26 @@ impl FlowView {
             .pr(z(8.0))
             .border_b_1()
             .border_color(c("border"))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(z(tokens::text::FIELD))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("dim"))
-                    .child(detail),
-            )
+            .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(detail))
             .child(div().flex_1())
             .child(
                 // Kept in place and faded while the workflow shows, so the header does not shift.
                 ui::icon_button("flow-side-back", Icon::Close, false)
                     .when(node.is_none(), |b| b.cursor_default().opacity(0.0))
                     .when(node.is_some(), |b| {
-                        b.tooltip(|_, cx| cx.new(|_| ui::Tip("Show the workflow".into())).into())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected = None;
-                                cx.notify();
-                            }))
+                        b.tooltip(|_, cx| cx.new(|_| ui::Tip("Show the workflow".into())).into()).on_click(cx.listener(|this, _, _, cx| {
+                            this.selected = None;
+                            cx.notify();
+                        }))
                     }),
             );
         let description = |id: &'static str, text: Option<&String>, hint: &'static str| match text {
-            Some(text) => div()
-                .child(crate::markdown::Body::new(id, text.clone()))
-                .into_any_element(),
-            None => div()
-                .text_size(z(tokens::text::BODY))
-                .line_height(z(18.0))
-                .text_color(c("dim"))
-                .whitespace_normal()
-                .child(hint)
-                .into_any_element(),
+            Some(text) => div().child(crate::markdown::Body::new(id, text.clone())).into_any_element(),
+            None => div().text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(hint).into_any_element(),
         };
-        let section = |label: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(z(6.0))
-                .child(ui::section_label(label))
-        };
-        let body = div()
-            .id("flow-side-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(z(16.0))
-            .p(z(16.0));
+        let section = |label: &'static str| div().flex().flex_col().gap(z(6.0)).child(ui::section_label(label));
+        let body = div().id("flow-side-body").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(z(16.0)).p(z(16.0));
         let body = match (node, workflow) {
             (Some(node), _) => {
                 let run = self.preview.as_ref().and_then(|p| p.of(&node.id));
@@ -795,97 +630,29 @@ impl FlowView {
                 .when(!workflow.path.is_empty(), |d| d.child(section("File").child(div().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).whitespace_normal().child(workflow.path.clone())))),
             (None, None) => body,
         };
-        self.side_width
-            .panel("flow-side-edge", |v: &mut Self| &mut v.side_width, cx)
-            .flex()
-            .flex_col()
-            .bg(c("chrome"))
-            .child(header)
-            .child(body)
+        self.side_width.panel("flow-side-edge", |v: &mut Self| &mut v.side_width, cx).flex().flex_col().bg(c("chrome")).child(header).child(body)
     }
 
     /// One of a node's settings: its key, then its value. A value over several lines (a script's code) is a code block.
     fn setting(key: &str, value: &Value) -> Div {
         let text = field_text(value);
         let value = if text.contains('\n') {
-            div()
-                .id(SharedString::from(format!("flow-setting-{key}")))
-                .max_h(z(SAMPLE_HEIGHT * 2.0))
-                .overflow_y_scroll()
-                .px(z(10.0))
-                .py(z(8.0))
-                .rounded(z(tokens::radius::LG))
-                .border_1()
-                .border_color(c("border"))
-                .bg(c("canvas"))
-                .font_family(mono())
-                .text_size(z(tokens::text::DETAIL))
-                .whitespace_normal()
-                .child(text)
-                .into_any_element()
+            div().id(SharedString::from(format!("flow-setting-{key}"))).max_h(z(SAMPLE_HEIGHT * 2.0)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(tokens::text::DETAIL)).whitespace_normal().child(text).into_any_element()
         } else {
-            div()
-                .min_w_0()
-                .text_size(z(tokens::text::BODY))
-                .whitespace_normal()
-                .child(text)
-                .into_any_element()
+            div().min_w_0().text_size(z(tokens::text::BODY)).whitespace_normal().child(text).into_any_element()
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(2.0))
-            .child(
-                div()
-                    .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("dim"))
-                    .child(key.to_owned()),
-            )
-            .child(value)
+        div().flex().flex_col().gap(z(2.0)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(key.to_owned())).child(value)
     }
 
     /// What the preview says about one node: errors, logs and the messages it sent on.
     fn run_section(run: &preview::NodeRun) -> Div {
-        let label = |text: &'static str| {
-            div()
-                .flex()
-                .text_size(z(tokens::text::BODY))
-                .text_color(c("muted"))
-                .child(text)
-        };
+        let label = |text: &'static str| div().flex().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(text);
         let block = |id: String, text: String, color: Hsla| {
-            div()
-                .id(SharedString::from(id))
-                .max_h(z(SAMPLE_HEIGHT))
-                .overflow_y_scroll()
-                .px(z(10.0))
-                .py(z(8.0))
-                .rounded(z(tokens::radius::LG))
-                .border_1()
-                .border_color(c("border"))
-                .bg(c("canvas"))
-                .font_family(mono())
-                .text_size(z(tokens::text::DETAIL))
-                .text_color(color)
-                .whitespace_normal()
-                .child(text)
+            div().id(SharedString::from(id)).max_h(z(SAMPLE_HEIGHT)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(color).whitespace_normal().child(text)
         };
         let samples = |port: usize, (count, sample): &(usize, Vec<Value>)| {
-            let text = if sample.is_empty() {
-                "none".to_owned()
-            } else {
-                serde_json::to_string_pretty(sample).unwrap_or_default()
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap(z(6.0))
-                .child(label("Sent").child(format!(" (output {}, {count})", port + 1)))
-                .child(block(
-                    format!("flow-run-sent-{port}"),
-                    text,
-                    c("foreground"),
-                ))
+            let text = if sample.is_empty() { "none".to_owned() } else { serde_json::to_string_pretty(sample).unwrap_or_default() };
+            div().flex().flex_col().gap(z(6.0)).child(label("Sent").child(format!(" (output {}, {count})", port + 1))).child(block(format!("flow-run-sent-{port}"), text, c("foreground")))
         };
         div()
             .flex()
@@ -894,75 +661,20 @@ impl FlowView {
             .pt(z(12.0))
             .border_t_1()
             .border_color(c("border"))
-            .child(
-                div()
-                    .text_size(z(tokens::text::BODY))
-                    .text_color(c("dim"))
-                    .child(run.summary()),
-            )
-            .children(run.error.clone().map(|e| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(z(6.0))
-                    .child(label("Error"))
-                    .child(block("flow-run-error".into(), e, c("danger")))
-            }))
-            .when(!run.logs.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(z(6.0))
-                        .child(label("Logs"))
-                        .child(block(
-                            "flow-run-logs".into(),
-                            run.logs.join("\n"),
-                            c("foreground"),
-                        )),
-                )
-            })
-            .children(
-                run.emitted
-                    .iter()
-                    .enumerate()
-                    .map(|(i, port)| samples(i, port)),
-            )
-            .when(!run.items.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(z(6.0))
-                        .child(label("Items"))
-                        .child(block(
-                            "flow-run-items".into(),
-                            run.items.join("\n"),
-                            c("foreground"),
-                        )),
-                )
-            })
+            .child(div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(run.summary()))
+            .children(run.error.clone().map(|e| div().flex().flex_col().gap(z(6.0)).child(label("Error")).child(block("flow-run-error".into(), e, c("danger")))))
+            .when(!run.logs.is_empty(), |d| d.child(div().flex().flex_col().gap(z(6.0)).child(label("Logs")).child(block("flow-run-logs".into(), run.logs.join("\n"), c("foreground")))))
+            .children(run.emitted.iter().enumerate().map(|(i, port)| samples(i, port)))
+            .when(!run.items.is_empty(), |d| d.child(div().flex().flex_col().gap(z(6.0)).child(label("Items")).child(block("flow-run-items".into(), run.items.join("\n"), c("foreground")))))
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Div {
-        let tip = |tip: &'static str| {
-            move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into()
-        };
+        let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
         let live = self.graph().is_some();
         let zoom = self.viewport.zoom;
-        let button = |id: &'static str,
-                      icon: Icon,
-                      label: &'static str,
-                      enabled: bool,
-                      act: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
-            let button = ui::icon_button(id, icon, false)
-                .debug_selector(move || id.into())
-                .tooltip(tip(label));
-            if enabled {
-                button.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
-            } else {
-                button.cursor_default().opacity(tokens::fade::DISABLED)
-            }
+        let button = |id: &'static str, icon: Icon, label: &'static str, enabled: bool, act: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+            let button = ui::icon_button(id, icon, false).debug_selector(move || id.into()).tooltip(tip(label));
+            if enabled { button.on_click(cx.listener(move |this, _, _, cx| act(this, cx))) } else { button.cursor_default().opacity(tokens::fade::DISABLED) }
         };
         div()
             .absolute()
@@ -978,13 +690,7 @@ impl FlowView {
             .bg(c("chrome"))
             // A press on a control is not the start of a pan.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button(
-                "flow-zoom-out",
-                Icon::Minus,
-                "Zoom out",
-                live && zoom > MIN_ZOOM,
-                Box::new(|this, cx| this.zoom_by(1.0 / ZOOM_STEP, this.center(), cx)),
-            ))
+            .child(button("flow-zoom-out", Icon::Minus, "Zoom out", live && zoom > MIN_ZOOM, Box::new(|this, cx| this.zoom_by(1.0 / ZOOM_STEP, this.center(), cx))))
             .child(
                 div()
                     .debug_selector(|| "flow-zoom".into())
@@ -999,13 +705,7 @@ impl FlowView {
                     .when(!live, |d| d.opacity(tokens::fade::DISABLED))
                     .child(format!("{}%", (zoom * 100.0).round() as u32)),
             )
-            .child(button(
-                "flow-zoom-in",
-                Icon::Plus,
-                "Zoom in",
-                live && zoom < MAX_ZOOM,
-                Box::new(|this, cx| this.zoom_by(ZOOM_STEP, this.center(), cx)),
-            ))
+            .child(button("flow-zoom-in", Icon::Plus, "Zoom in", live && zoom < MAX_ZOOM, Box::new(|this, cx| this.zoom_by(ZOOM_STEP, this.center(), cx))))
             .child(button(
                 "flow-fit",
                 Icon::Expand,
@@ -1026,20 +726,10 @@ impl Render for FlowView {
             true => format!("The newest text of this workflow's file was refused, so the last good one runs: {e}"),
             false => format!("This workflow's file does not parse: {e}"),
         });
-        let read_error = self
-            .read_error
-            .clone()
-            .map(|e| format!("Inbox is not reachable: {e}"));
-        let preview_error = self
-            .preview_error
-            .clone()
-            .map(|e| format!("Could not preview the workflow: {e}"));
+        let read_error = self.read_error.clone().map(|e| format!("Inbox is not reachable: {e}"));
+        let preview_error = self.preview_error.clone().map(|e| format!("Could not preview the workflow: {e}"));
         let graph = self.graph().cloned();
-        let cursor = if self.panning.is_some() {
-            CursorStyle::ClosedHand
-        } else {
-            CursorStyle::OpenHand
-        };
+        let cursor = if self.panning.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand };
         let side = self.side(cx);
         let canvas = div()
             .id("flow-canvas")
@@ -1050,12 +740,7 @@ impl Render for FlowView {
             .h_full()
             .overflow_hidden()
             .cursor(cursor)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.press(event.position, window, cx)
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press(event.position, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.panning.is_none() {
                     return;
@@ -1067,42 +752,22 @@ impl Render for FlowView {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.panning = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.panning = None;
-                    cx.notify();
-                }),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.panning = None;
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.panning = None;
+                cx.notify();
+            }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.wheel(event, cx);
                 cx.stop_propagation();
             }))
             .child(self.grid())
-            .when_some(graph.as_ref(), |d, graph| {
-                d.child(self.wires(graph, cx))
-                    .children((0..graph.nodes.len()).map(|i| self.node_card(graph, i)))
-            })
+            .when_some(graph.as_ref(), |d, graph| d.child(self.wires(graph, cx)).children((0..graph.nodes.len()).map(|i| self.node_card(graph, i))))
             .when_some(self.message(), |d, message| {
-                d.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px(z(FIT_PADDING))
-                        .text_size(z(tokens::text::BODY))
-                        .text_color(c("dim"))
-                        .child(message),
-                )
+                d.child(div().absolute().size_full().flex().items_center().justify_center().px(z(FIT_PADDING)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(message))
             })
             .child(self.controls(cx));
         div()
@@ -1124,20 +789,8 @@ impl Render for FlowView {
             .children(error.map(Self::band))
             .children(preview_error.map(Self::band))
             .children(read_error.map(Self::band))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(canvas)
-                    .when(!self.side_width.hidden(), |d| d.child(side)),
-            )
-            .when(self.side_width.resizing(), |d| {
-                d.child(SideWidth::drag_listener(
-                    |v: &mut Self| &mut v.side_width,
-                    cx,
-                ))
-            })
+            .child(div().flex().flex_1().min_h_0().child(canvas).when(!self.side_width.hidden(), |d| d.child(side)))
+            .when(self.side_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.side_width, cx)))
     }
 }
 
@@ -1147,14 +800,8 @@ mod tests {
 
     #[test]
     fn a_bare_workflow_is_local_and_a_qualified_one_stays() {
-        assert_eq!(
-            normalize_workflow("wf-3k9x0abq").unwrap(),
-            "local/wf-3k9x0abq"
-        );
-        assert_eq!(
-            normalize_workflow("box/wf-3k9x0abq").unwrap(),
-            "box/wf-3k9x0abq"
-        );
+        assert_eq!(normalize_workflow("wf-3k9x0abq").unwrap(), "local/wf-3k9x0abq");
+        assert_eq!(normalize_workflow("box/wf-3k9x0abq").unwrap(), "box/wf-3k9x0abq");
         for bad in ["", "/wf-3k9x0abq", "box/", "a/b/c"] {
             assert!(normalize_workflow(bad).is_err(), "{bad:?}");
         }
@@ -1164,14 +811,9 @@ mod tests {
     #[gpui::test]
     fn a_failed_read_tries_again_on_the_next_news(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| {
-            super::FlowView::from_props(&serde_json::json!({ "workflow": "local/wf-1" }), cx)
-        });
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&serde_json::json!({ "workflow": "local/wf-1" }), cx));
         view.update(visual, |v, cx| {
-            v.apply(
-                Err(super::Missing::Failed("no ktrl daemon answers".into())),
-                cx,
-            );
+            v.apply(Err(super::Missing::Failed("no ktrl daemon answers".into())), cx);
             assert!(v.read_again());
         });
     }
@@ -1194,35 +836,20 @@ mod tests {
     fn the_descriptions_panel_hides_and_the_graph_takes_its_width(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| {
-            super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx)
-        });
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
         view.update(visual, |v, cx| v.seed(&workflow(Some("Triage.")), cx));
         let mut draw = |visual: &mut gpui::VisualTestContext| {
             visual.update(|window, cx| window.draw(cx).clear(cx));
             visual.run_until_parked();
-            (
-                visual
-                    .debug_bounds("flow-canvas")
-                    .expect("the canvas draws")
-                    .size
-                    .width,
-                visual.debug_bounds("flow-side-edge").is_some(),
-            )
+            (visual.debug_bounds("flow-canvas").expect("the canvas draws").size.width, visual.debug_bounds("flow-side-edge").is_some())
         };
         let (with_panel, shown) = draw(visual);
         assert!(shown, "the panel shows by default");
         view.update(visual, |v, cx| v.toggle_panel(cx));
         let (without_panel, shown) = draw(visual);
         assert!(!shown, "the panel is gone");
-        assert!(
-            without_panel > with_panel,
-            "the graph takes the panel's width: {without_panel:?} > {with_panel:?}"
-        );
-        assert!(
-            super::SideWidth::load(super::SIDE).hidden(),
-            "the choice is kept for the next tab"
-        );
+        assert!(without_panel > with_panel, "the graph takes the panel's width: {without_panel:?} > {with_panel:?}");
+        assert!(super::SideWidth::load(super::SIDE).hidden(), "the choice is kept for the next tab");
         view.update(visual, |v, cx| v.toggle_panel(cx));
         assert!(draw(visual).1, "and it comes back");
     }
@@ -1232,9 +859,7 @@ mod tests {
     fn a_file_that_stops_parsing_keeps_the_last_graph_and_says_why(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| {
-            super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx)
-        });
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
         view.update(visual, |v, cx| {
             v.seed(&workflow(Some("Triage.")), cx);
             v.select(Some("prs"), cx);
@@ -1265,14 +890,8 @@ mod tests {
     fn escape_goes_back_to_the_workflow(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| {
-            super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx)
-        });
-        let escape = gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("escape").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        let escape = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("escape").unwrap(), is_held: false, prefer_character_input: false };
         view.update(visual, |v, cx| {
             v.seed(&workflow(None), cx);
             v.select(Some("prs"), cx);

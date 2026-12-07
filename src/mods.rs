@@ -3,9 +3,7 @@
 
 use crate::{layout::Node, links};
 use gpui::App;
-use ktrlr_shell::{
-    Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant,
-};
+use ktrlr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -19,11 +17,11 @@ use std::time::{Duration, SystemTime};
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 
-#[cfg(test)]
-mod lifecycle_tests;
+mod spawned;
 #[cfg(test)]
 mod render_tests;
-mod spawned;
+#[cfg(test)]
+mod lifecycle_tests;
 
 /// The frame's own mods (welcome, ...): the app's, not the person's. Written
 /// from the binary on every start, so no edit or broken mod can break them.
@@ -42,13 +40,11 @@ fn palette_rows() -> Value {
         Value::Array(
             all.values()
                 .filter(|(_, name, _)| crate::features::mod_enabled(name))
-                .flat_map(|(_, name, rows)| {
-                    rows.iter().map(move |row| {
-                        let mut row = row.clone();
-                        row["mod"] = json!(name);
-                        row
-                    })
-                })
+                .flat_map(|(_, name, rows)| rows.iter().map(move |row| {
+                    let mut row = row.clone();
+                    row["mod"] = json!(name);
+                    row
+                }))
                 .collect(),
         )
     })
@@ -93,12 +89,7 @@ static FONTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn note_fonts(cx: &gpui::App) {
     // Names starting with "." are the system's private UI fonts (macOS).
-    let mut names: Vec<String> = cx
-        .text_system()
-        .all_font_names()
-        .into_iter()
-        .filter(|n| !n.starts_with('.'))
-        .collect();
+    let mut names: Vec<String> = cx.text_system().all_font_names().into_iter().filter(|n| !n.starts_with('.')).collect();
     names.sort_by_key(|n| n.to_lowercase());
     names.dedup();
     *FONTS.lock().unwrap() = names;
@@ -112,26 +103,15 @@ pub fn app_dir() -> PathBuf {
     return test_app_dir().clone();
     #[cfg(not(test))]
     {
-        let env = |k: &str| {
-            std::env::var_os(k)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
-        env("KTRLR_APP_HOME").unwrap_or_else(|| {
-            env("XDG_CONFIG_HOME")
-                .unwrap_or_else(|| os_home().join(".config"))
-                .join("ktrlr")
-        })
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        env("KTRLR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("ktrlr"))
     }
 }
 
 /// Where the app finds its daemon: the same home as `app_dir`.
 pub fn daemon_paths() -> ktrlr_proto::Paths {
     #[cfg(test)]
-    return ktrlr_proto::Paths::from_lookup(
-        |k| (k == "KTRLR_APP_HOME").then(|| test_app_dir().into()),
-        Path::new("/nonexistent-test-home"),
-    );
+    return ktrlr_proto::Paths::from_lookup(|k| (k == "KTRLR_APP_HOME").then(|| test_app_dir().into()), Path::new("/nonexistent-test-home"));
     #[cfg(not(test))]
     ktrlr_proto::Paths::from_env()
 }
@@ -149,9 +129,7 @@ pub const TEST_APP_HOME: &str = "KTRLR_TEST_APP_HOME";
 pub fn test_app_dir() -> &'static PathBuf {
     static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
-        let home = std::env::var_os(TEST_APP_HOME)
-            .filter(|v| !v.is_empty())
-            .map_or_else(fresh_test_app_dir, PathBuf::from);
+        let home = std::env::var_os(TEST_APP_HOME).filter(|v| !v.is_empty()).map_or_else(fresh_test_app_dir, PathBuf::from);
         // `home` is the OS home in tests (`os_home`); commands start in it, so it must exist.
         std::fs::create_dir_all(home.join("home")).expect("create the test app home");
         home
@@ -162,21 +140,9 @@ pub fn test_app_dir() -> &'static PathBuf {
 fn fresh_test_app_dir() -> PathBuf {
     // No hook runs when a test process ends, so each one clears the homes of runs over a day old.
     let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
-    for old in std::fs::read_dir(crate::test_tmp())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let stale = old
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t < day_ago);
-        if stale
-            && old
-                .file_name()
-                .to_string_lossy()
-                .starts_with("ktrlr-test-home-")
-        {
+    for old in std::fs::read_dir(crate::test_tmp()).into_iter().flatten().flatten() {
+        let stale = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago);
+        if stale && old.file_name().to_string_lossy().starts_with("ktrlr-test-home-") {
             let _ = std::fs::remove_dir_all(old.path());
         }
     }
@@ -224,66 +190,29 @@ fn edited_note(clone: &str) {
     SYNC_NOTES.lock().unwrap().push(clone.to_owned());
 }
 
-pub(crate) fn available_name(
-    parent: &Path,
-    base: &str,
-    suffix: &str,
-    reserved: impl Fn(&str) -> bool,
-) -> String {
-    (1..)
-        .map(|i| {
-            if i == 1 {
-                base.to_owned()
-            } else {
-                format!("{base}-{i}")
-            }
-        })
-        .find(|name| {
-            !reserved(name)
-                && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()
-        })
-        .unwrap()
+pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: impl Fn(&str) -> bool) -> String {
+    (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}-{i}") })
+        .find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
 }
 
-fn sync_defaults(
-    mods: &Path,
-    installed_path: &Path,
-    shipped_mods: &[(&str, &[u8])],
-) -> std::io::Result<()> {
+fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
     let text = std::fs::read_to_string(installed_path).unwrap_or_default();
     let mut installed: Installed = serde_json::from_str(&text).unwrap_or_default();
-    let names: std::collections::BTreeSet<&str> = shipped_mods
-        .iter()
-        .filter_map(|(p, _)| p.split('/').next())
-        .collect();
-    let dropped: Vec<String> = installed
-        .keys()
-        .filter(|n| !n.starts_with("layout:") && !names.contains(n.as_str()))
-        .cloned()
-        .collect();
+    let names: std::collections::BTreeSet<&str> = shipped_mods.iter().filter_map(|(p, _)| p.split('/').next()).collect();
+    let dropped: Vec<String> = installed.keys().filter(|n| !n.starts_with("layout:") && !names.contains(n.as_str())).cloned().collect();
     for name in dropped {
         let target = mods.join(&name);
-        if installed
-            .get(&name)
-            .is_some_and(|was| target.exists() && as_shipped(&target, was))
-        {
+        if installed.get(&name).is_some_and(|was| target.exists() && as_shipped(&target, was)) {
             std::fs::remove_dir_all(&target)?;
         }
         installed.remove(&name);
     }
     for name in names {
         let target = mods.join(name);
-        let shipped: Files = shipped_mods
-            .iter()
-            .filter_map(|(p, bytes)| {
-                Some((
-                    p.strip_prefix(&format!("{name}/"))?.to_owned(),
-                    fingerprint(bytes),
-                ))
-            })
+        let shipped: Files = shipped_mods.iter()
+            .filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes))))
             .collect();
-        if installed.get(name) == Some(&shipped) && target.exists() && as_shipped(&target, &shipped)
-        {
+        if installed.get(name) == Some(&shipped) && target.exists() && as_shipped(&target, &shipped) {
             continue;
         }
         if target.exists() {
@@ -295,50 +224,30 @@ fn sync_defaults(
                 std::fs::remove_dir_all(&target)?;
             }
         }
-        for (path, bytes) in shipped_mods
-            .iter()
-            .filter(|(p, _)| p.starts_with(&format!("{name}/")))
-        {
+        for (path, bytes) in shipped_mods.iter().filter(|(p, _)| p.starts_with(&format!("{name}/"))) {
             let file = mods.join(path);
             std::fs::create_dir_all(file.parent().unwrap())?;
             std::fs::write(&file, bytes)?;
         }
         installed.insert(name.to_owned(), shipped);
     }
-    write_if_changed(
-        installed_path,
-        serde_json::to_string_pretty(&installed).unwrap() + "\n",
-    )
+    write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
 pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()> {
     let record = home.join("installed.json");
-    let mut installed: Installed =
-        serde_json::from_str(&std::fs::read_to_string(&record).unwrap_or_default())
-            .unwrap_or_default();
+    let mut installed: Installed = serde_json::from_str(&std::fs::read_to_string(&record).unwrap_or_default()).unwrap_or_default();
     let dir = home.join("layouts");
     std::fs::create_dir_all(&dir)?;
     if dir.join(".base").exists() {
         std::fs::remove_dir_all(dir.join(".base"))?;
     }
-    let dropped: Vec<String> = installed
-        .keys()
-        .filter(|k| {
-            k.strip_prefix("layout:")
-                .is_some_and(|n| !layouts.iter().any(|(name, _)| *name == n))
-        })
-        .cloned()
-        .collect();
+    let dropped: Vec<String> = installed.keys().filter(|k| k.strip_prefix("layout:").is_some_and(|n| !layouts.iter().any(|(name, _)| *name == n))).cloned().collect();
     for key in dropped {
         let path = dir.join(format!("{}.json", &key["layout:".len()..]));
-        if std::fs::read_to_string(&path)
-            .is_ok_and(|text| layout_fingerprint(&text).matches(&installed[&key]))
-        {
+        if std::fs::read_to_string(&path).is_ok_and(|text| layout_fingerprint(&text).matches(&installed[&key])) {
             std::fs::remove_file(path)?;
-            let _ = std::fs::remove_file(
-                dir.join(".state")
-                    .join(format!("{}.json", &key["layout:".len()..])),
-            );
+            let _ = std::fs::remove_file(dir.join(".state").join(format!("{}.json", &key["layout:".len()..])));
         }
         installed.remove(&key);
     }
@@ -349,32 +258,21 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
         if path.exists() {
             let current = layout_fingerprint(&std::fs::read_to_string(&path)?);
             if current != hash {
-                match installed
-                    .get(&key)
-                    .filter(|entry| entry.contains_key("json"))
-                {
+                match installed.get(&key).filter(|entry| entry.contains_key("json")) {
                     None => {
                         // Without an installed fingerprint there is no way to tell
                         // if the layout was edited. Keep it aside quietly.
-                        std::fs::rename(
-                            &path,
-                            dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))),
-                        )?;
+                        std::fs::rename(&path, dir.join(format!("{name}.json.before-{}", env!("CARGO_PKG_VERSION"))))?;
                     }
                     Some(was) if !current.matches(was) => {
                         let reserved = crate::settings::saved_layout_names(home);
-                        let clone =
-                            available_name(&dir, &format!("{name}-edited"), ".json", |name| {
-                                reserved.as_ref().is_some_and(|names| names.contains(name))
-                            });
+                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
+                            reserved.as_ref().is_some_and(|names| names.contains(name))
+                        });
                         copy_layout_state(home, name, &clone)?;
                         std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
-                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone)
-                        {
-                            tracing::warn!(
-                                "cannot copy layout options from {name} to {clone}: {}",
-                                error.error
-                            );
+                        if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
+                            tracing::warn!("cannot copy layout options from {name} to {clone}: {}", error.error);
                         }
                         edited_note(&clone);
                     }
@@ -383,19 +281,9 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
             }
         }
         std::fs::write(&path, text)?;
-        installed.insert(
-            key,
-            [
-                ("json".into(), hash.sorted),
-                ("json_ordered".into(), hash.ordered),
-            ]
-            .into(),
-        );
+        installed.insert(key, [("json".into(), hash.sorted), ("json_ordered".into(), hash.ordered)].into());
     }
-    write_if_changed(
-        &record,
-        serde_json::to_string_pretty(&installed).unwrap() + "\n",
-    )
+    write_if_changed(&record, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
 #[derive(PartialEq, Eq)]
@@ -411,9 +299,7 @@ impl LayoutFingerprint {
         if let Some(ordered) = installed.get("json_ordered") {
             ordered == &self.ordered
         } else {
-            installed
-                .get("json")
-                .is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
+            installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
         }
     }
 }
@@ -421,25 +307,17 @@ impl LayoutFingerprint {
 fn layout_fingerprint(text: &str) -> LayoutFingerprint {
     let Ok(mut value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
         let sorted = fingerprint(text.as_bytes());
-        return LayoutFingerprint {
-            ordered: sorted.clone(),
-            sorted,
-        };
+        return LayoutFingerprint { ordered: sorted.clone(), sorted };
     };
     crate::layout_sync::normalize(&mut value);
     let options = value.get("options").and_then(Value::as_object).cloned();
     value.sort_all_objects();
     let sorted = fingerprint(value.to_string().as_bytes());
     let ordered = if let Some(options) = options {
-        value["options"] = Value::Object(
-            options
-                .into_iter()
-                .map(|(key, mut option)| {
-                    option.sort_all_objects();
-                    (key, option)
-                })
-                .collect(),
-        );
+        value["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
+            option.sort_all_objects();
+            (key, option)
+        }).collect());
         fingerprint(value.to_string().as_bytes())
     } else {
         sorted.clone()
@@ -449,15 +327,9 @@ fn layout_fingerprint(text: &str) -> LayoutFingerprint {
 
 pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<()> {
     let dir = home.join("layouts/.state");
-    match std::fs::copy(
-        dir.join(format!("{name}.json")),
-        dir.join(format!("{to}.json")),
-    ) {
+    match std::fs::copy(dir.join(format!("{name}.json")), dir.join(format!("{to}.json"))) {
         Ok(_) => Ok(()),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                && !dir.join(format!("{name}.json")).exists() =>
-        {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.join(format!("{name}.json")).exists() => {
             match std::fs::remove_file(dir.join(format!("{to}.json"))) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -469,10 +341,7 @@ pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<(
 }
 
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 pub fn clone_mod(name: &str, to: &str) -> std::io::Result<()> {
@@ -500,17 +369,13 @@ fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
                 let bytes = std::fs::read(entry.path())?;
                 std::fs::copy(entry.path(), &dest)?;
                 if let Ok(text) = std::str::from_utf8(&bytes) {
-                    let mut text = text
-                        .replace(&format!("mods/{from}/"), &format!("mods/{to}/"))
+                    let mut text = text.replace(&format!("mods/{from}/"), &format!("mods/{to}/"))
                         .replace(&format!("\"mods/{from}\""), &format!("\"mods/{to}\""))
                         .replace(&format!("'mods/{from}'"), &format!("'mods/{to}'"));
                     for key in ["mod", "\"mod\"", "'mod'"] {
                         for space in ["", " "] {
                             for quote in ["\"", "'"] {
-                                text = text.replace(
-                                    &format!("{key}:{space}{quote}{from}{quote}"),
-                                    &format!("{key}:{space}{quote}{to}{quote}"),
-                                );
+                                text = text.replace(&format!("{key}:{space}{quote}{from}{quote}"), &format!("{key}:{space}{quote}{to}{quote}"));
                             }
                         }
                     }
@@ -523,18 +388,11 @@ fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
     let result = (|| {
         copy(&source, &target, name, to)?;
         let path = target.join("mod.json");
-        let mut meta: Value = if path.exists() {
-            serde_json::from_str(&std::fs::read_to_string(&path)?)?
-        } else {
-            json!({})
-        };
+        let mut meta: Value = if path.exists() { serde_json::from_str(&std::fs::read_to_string(&path)?)? } else { json!({}) };
         let Some(object) = meta.as_object_mut() else {
             return Err(std::io::Error::other("mod.json must be an object"));
         };
-        object.insert(
-            "cloned_from".into(),
-            json!({ "name": name, "version": env!("CARGO_PKG_VERSION") }),
-        );
+        object.insert("cloned_from".into(), json!({ "name": name, "version": env!("CARGO_PKG_VERSION") }));
         std::fs::write(path, serde_json::to_string_pretty(&meta)?)?;
         Ok(())
     })();
@@ -550,19 +408,12 @@ fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
 pub fn kinds(names: &std::collections::BTreeSet<String>) -> (Vec<String>, usize, usize) {
     let text = std::fs::read_to_string(app_dir().join("installed.json")).unwrap_or_default();
     let installed: Installed = serde_json::from_str(&text).unwrap_or_default();
-    let shipped = |n: &str| {
-        DEFAULT_MODS
-            .iter()
-            .any(|(p, _)| p.split('/').next() == Some(n))
-    };
+    let shipped = |n: &str| DEFAULT_MODS.iter().any(|(p, _)| p.split('/').next() == Some(n));
     let (mut builtin, mut edited, mut custom) = (Vec::new(), 0, 0);
     for name in names {
         if !shipped(name) {
             custom += 1;
-        } else if installed
-            .get(name)
-            .is_some_and(|files| as_shipped(&mods_dir().join(name), files))
-        {
+        } else if installed.get(name).is_some_and(|files| as_shipped(&mods_dir().join(name), files)) {
             builtin.push(name.clone());
         } else {
             edited += 1;
@@ -589,12 +440,8 @@ fn as_shipped(dir: &Path, files: &Files) -> bool {
     let mut found = Vec::new();
     walk(dir, dir, &mut found);
     // gpui-shell writes these editor helpers when it loads a mod.
-    found.retain(|f| {
-        !matches!(f.as_str(), "gpui-kit.d.ts" | "jsconfig.json") || files.contains_key(f)
-    });
-    found.len() == files.len()
-        && found.iter().all(|f| files.contains_key(f))
-        && untouched(dir, files)
+    found.retain(|f| !matches!(f.as_str(), "gpui-kit.d.ts" | "jsconfig.json") || files.contains_key(f));
+    found.len() == files.len() && found.iter().all(|f| files.contains_key(f)) && untouched(dir, files)
 }
 
 /// File path (inside the mod) to content fingerprint.
@@ -604,17 +451,13 @@ type Installed = std::collections::BTreeMap<String, Files>;
 
 /// FNV-1a: stable across builds, unlike std's hasher.
 fn fingerprint(bytes: &[u8]) -> String {
-    let h = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
-        (h ^ *b as u64).wrapping_mul(0x100000001b3)
-    });
+    let h = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
     format!("{h:016x}")
 }
 
 /// Whether every file Ktrlr installed is still there as installed.
 fn untouched(dir: &Path, files: &Files) -> bool {
-    files
-        .iter()
-        .all(|(path, want)| std::fs::read(dir.join(path)).is_ok_and(|b| fingerprint(&b) == *want))
+    files.iter().all(|(path, want)| std::fs::read(dir.join(path)).is_ok_and(|b| fingerprint(&b) == *want))
 }
 
 fn write_if_changed(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
@@ -655,27 +498,21 @@ pub struct Hint {
 /// A slotted mod's width when its mod.json gives none.
 pub const SLOT_SIZE: f32 = 40.0;
 
-fn parse_link_rules(
-    source: &std::io::Result<String>,
-    link_manifest: bool,
-) -> Result<Vec<links::Rule>, String> {
+fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
     let manifest: Value = match source {
         Ok(source) => match serde_json::from_str(source) {
             Ok(manifest) => manifest,
             Err(e) if link_manifest => return Err(format!("mod.json: {e}")),
             Err(_) => return Ok(Vec::new()),
         },
-        Err(e) if link_manifest && e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("mod.json: {e}"));
-        }
+        Err(e) if link_manifest && e.kind() != std::io::ErrorKind::NotFound => return Err(format!("mod.json: {e}")),
         Err(_) => return Ok(Vec::new()),
     };
     if link_manifest && !manifest.is_object() {
         return Err("mod.json: expected a top-level object".into());
     }
     match manifest.get("link_handlers") {
-        Some(rules) => serde_json::from_value(rules.clone())
-            .map_err(|e| format!("mod.json link_handlers: {e}")),
+        Some(rules) => serde_json::from_value(rules.clone()).map_err(|e| format!("mod.json link_handlers: {e}")),
         None => Ok(Vec::new()),
     }
 }
@@ -696,14 +533,8 @@ pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     found
 }
 
-fn scan_dir(
-    root: &Path,
-    prefix: &str,
-    previous: &BTreeMap<String, Found>,
-) -> BTreeMap<String, Found> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return BTreeMap::new();
-    };
+fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
+    let Ok(entries) = std::fs::read_dir(root) else { return BTreeMap::new() };
     entries
         .flatten()
         .filter_map(|e| {
@@ -719,22 +550,12 @@ fn scan_dir(
                 return None;
             }
             let source = std::fs::read_to_string(manifest_path);
-            let hint = source
-                .as_ref()
-                .ok()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            let previous_rules = previous
-                .get(&id)
-                .filter(|old| old.dir == dir)
-                .map(|old| &old.link_rules);
-            let link_manifest =
-                (has_link && !has_view) || previous_rules.is_some_and(|rules| !rules.is_empty());
+            let hint = source.as_ref().ok().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+            let previous_rules = previous.get(&id).filter(|old| old.dir == dir).map(|old| &old.link_rules);
+            let link_manifest = (has_link && !has_view) || previous_rules.is_some_and(|rules| !rules.is_empty());
             let (link_rules, manifest_error) = match parse_link_rules(&source, link_manifest) {
                 Ok(rules) => {
-                    let error = (!rules.is_empty() && !has_link).then(|| {
-                        "mod.json declares link_handlers but link.js is missing".to_owned()
-                    });
+                    let error = (!rules.is_empty() && !has_link).then(|| "mod.json declares link_handlers but link.js is missing".to_owned());
                     (rules.into(), error)
                 }
                 Err(error) => (previous_rules.cloned().unwrap_or_default(), Some(error)),
@@ -749,59 +570,30 @@ fn scan_dir(
                 .filter_map(|f| f.metadata().ok()?.modified().ok())
                 .max()
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((
-                id,
-                Found {
-                    dir,
-                    hint,
-                    has_view,
-                    link_rules,
-                    stamp,
-                    manifest_error,
-                },
-            ))
+            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error }))
         })
         .collect()
 }
 
 /// What mods ask of the window.
 pub enum Request {
-    Run {
-        name: String,
-        args: Value,
-    },
-    OpenOverlay {
-        id: String,
-        spec: Value,
-    },
+    Run { name: String, args: Value },
+    OpenOverlay { id: String, spec: Value },
     /// A mod's `notify`: the window sends it to the daemon's history as `notification.raise` params, and the row comes back as a toast.
-    RaiseNotification {
-        params: Value,
-    },
-    CloseOverlay {
-        id: String,
-    },
+    RaiseNotification { params: Value },
+    CloseOverlay { id: String },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     /// A copy says whether its block has nothing to show; the window hides the block
     /// when its layout node has `hide_when_empty`.
-    SectionEmpty {
-        copy: u64,
-        empty: bool,
-    },
+    SectionEmpty { copy: u64, empty: bool },
     /// A copy says how tall its block is with every row shown (window px), for auto height.
-    SectionHeight {
-        copy: u64,
-        height: f32,
-    },
+    SectionHeight { copy: u64, height: f32 },
     Refresh,
     /// From `ktrlr do` / `ktrlr status` (control.rs); answer on `reply`.
-    Control {
-        cmd: Value,
-        reply: std::sync::mpsc::Sender<Value>,
-    },
+    Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
 
 static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
@@ -812,18 +604,10 @@ thread_local! {
 
 /// The event loop stops before queued commands run at quit. Send final terminal
 /// kills to the core now, bounded by the same deadline as the mod's cleanup.
-pub fn final_cleanup(
-    core: std::sync::Arc<core_client::Core>,
-    deadline: std::time::Instant,
-    body: impl FnOnce(),
-) {
+pub fn final_cleanup(core: std::sync::Arc<core_client::Core>, deadline: std::time::Instant, body: impl FnOnce()) {
     struct Reset;
     impl Drop for Reset {
-        fn drop(&mut self) {
-            FINAL_KILLS.with_borrow_mut(|slot| {
-                slot.take();
-            });
-        }
+        fn drop(&mut self) { FINAL_KILLS.with_borrow_mut(|slot| { slot.take(); }); }
     }
     FINAL_KILLS.with_borrow_mut(|slot| {
         assert!(slot.is_none(), "nested final cleanup");
@@ -858,9 +642,7 @@ pub fn set_shared(key: String, value: Value) {
 }
 
 fn with_shared<R>(f: impl FnOnce(&mut SharedStore) -> R) -> R {
-    SHARED.with_borrow_mut(|slot| {
-        f(slot.get_or_insert_with(|| SharedStore::load(app_dir().join("shared.json"))))
-    })
+    SHARED.with_borrow_mut(|slot| f(slot.get_or_insert_with(|| SharedStore::load(app_dir().join("shared.json")))))
 }
 
 /// Called after mod close handlers, so their last changes reach disk before exit.
@@ -888,17 +670,10 @@ impl SharedStore {
                 Err(error) => {
                     let backup = crate::window::aside(&path, "corrupt");
                     match std::fs::rename(&path, &backup) {
-                        Ok(()) => tracing::warn!(
-                            "{} is invalid ({error}); kept in {}",
-                            path.display(),
-                            backup.display()
-                        ),
+                        Ok(()) => tracing::warn!("{} is invalid ({error}); kept in {}", path.display(), backup.display()),
                         Err(e) => {
                             writable = false;
-                            tracing::warn!(
-                                "{} is invalid ({error}); cannot keep it aside: {e}; shared persistence disabled",
-                                path.display()
-                            );
+                            tracing::warn!("{} is invalid ({error}); cannot keep it aside: {e}; shared persistence disabled", path.display());
                         }
                     }
                     serde_json::Map::new()
@@ -907,20 +682,12 @@ impl SharedStore {
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     writable = false;
-                    tracing::warn!(
-                        "cannot read {}: {error}; shared persistence disabled",
-                        path.display()
-                    );
+                    tracing::warn!("cannot read {}: {error}; shared persistence disabled", path.display());
                 }
                 serde_json::Map::new()
             }
         };
-        Self {
-            values,
-            path,
-            writable,
-            writer: None,
-        }
+        Self { values, path, writable, writer: None }
     }
 
     fn set(&mut self, key: String, value: Value) -> bool {
@@ -929,12 +696,8 @@ impl SharedStore {
         }
         self.values.insert(key, value);
         if self.writable {
-            let (writer, _) = self
-                .writer
-                .get_or_insert_with(|| shared_writer(self.path.clone()));
-            if let Err(error) = writer
-                .send(serde_json::to_string(&self.values).expect("shared values encode as JSON"))
-            {
+            let (writer, _) = self.writer.get_or_insert_with(|| shared_writer(self.path.clone()));
+            if let Err(error) = writer.send(serde_json::to_string(&self.values).expect("shared values encode as JSON")) {
                 tracing::warn!("shared writer stopped: {error}");
             }
         }
@@ -1028,25 +791,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot {
-            layout: Value::Null,
-            layout_options: json!({}),
-            unavailable_layout_options: json!({}),
-            features: json!([]),
-            spaces: json!([]),
-            machines: json!([]),
-            daemon_machines: json!([]),
-            workspaces: json!([]),
-            notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }),
-            agents: json!([]),
-            panes: json!([]),
-            program_backgrounds: HashMap::new(),
-            terminals: json!([]),
-            focused: Value::Null,
-            floats: json!({}),
-            window: Value::Null,
-            updates: Value::Null,
-        }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, updates: Value::Null }
     }
 }
 
@@ -1069,11 +814,7 @@ fn publish_changed(key: &'static str, set: impl FnOnce(&mut Snapshot) -> bool) -
 pub fn publish_layout(layout: &Node) -> bool {
     let v = serde_json::to_value(layout).unwrap_or(Value::Null);
     fn keys(layout: &Value) -> impl Iterator<Item = &String> {
-        layout
-            .get("options")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|options| options.keys())
+        layout.get("options").and_then(Value::as_object).into_iter().flat_map(|options| options.keys())
     }
     publish_changed("layout", |snapshot| {
         let old = std::mem::replace(&mut snapshot.layout, v);
@@ -1082,48 +823,29 @@ pub fn publish_layout(layout: &Node) -> bool {
     })
 }
 pub fn publish_layout_options(v: Value) -> bool {
-    publish("layoutOptions", |s| {
-        (std::mem::replace(&mut s.layout_options, v.clone()), v)
-    })
+    publish("layoutOptions", |s| (std::mem::replace(&mut s.layout_options, v.clone()), v))
 }
 pub fn publish_unavailable_layout_options(v: Value) -> bool {
-    publish("unavailableLayoutOptions", |s| {
-        (
-            std::mem::replace(&mut s.unavailable_layout_options, v.clone()),
-            v,
-        )
-    })
+    publish("unavailableLayoutOptions", |s| (std::mem::replace(&mut s.unavailable_layout_options, v.clone()), v))
 }
 pub fn publish_features(v: Value) -> bool {
-    publish("features", |s| {
-        (std::mem::replace(&mut s.features, v.clone()), v)
-    })
+    publish("features", |s| (std::mem::replace(&mut s.features, v.clone()), v))
 }
 pub fn publish_machines(v: Value) -> bool {
-    publish("machines", |s| {
-        (std::mem::replace(&mut s.machines, v.clone()), v)
-    })
+    publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
 }
 pub fn publish_daemon_machines(v: Value) -> bool {
-    publish("daemonMachines", |s| {
-        (std::mem::replace(&mut s.daemon_machines, v.clone()), v)
-    })
+    publish("daemonMachines", |s| (std::mem::replace(&mut s.daemon_machines, v.clone()), v))
 }
 pub fn publish_workspaces(v: Value) -> bool {
-    publish("workspaces", |s| {
-        (std::mem::replace(&mut s.workspaces, v.clone()), v)
-    })
+    publish("workspaces", |s| (std::mem::replace(&mut s.workspaces, v.clone()), v))
 }
 /// `updates()` reads the status live; this takes its `daemon` part and only marks a change, so mods that read it redraw.
 pub fn publish_updates(v: Value) -> bool {
-    publish("updates", |s| {
-        (std::mem::replace(&mut s.updates, v.clone()), v)
-    })
+    publish("updates", |s| (std::mem::replace(&mut s.updates, v.clone()), v))
 }
 pub fn publish_notifications(v: Value) -> bool {
-    publish("notifications", |s| {
-        (std::mem::replace(&mut s.notifications, v.clone()), v)
-    })
+    publish("notifications", |s| (std::mem::replace(&mut s.notifications, v.clone()), v))
 }
 /// What mods read as `notifications()` now.
 #[cfg(test)]
@@ -1131,29 +853,21 @@ pub fn published_notifications() -> Value {
     SNAPSHOT.with(|s| s.borrow().notifications.clone())
 }
 pub fn publish_spaces(v: Value) -> bool {
-    publish("spaces", |s| {
-        (std::mem::replace(&mut s.spaces, v.clone()), v)
-    })
+    publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
 }
 pub fn publish_agents(v: Value) -> bool {
-    publish("agents", |s| {
-        (std::mem::replace(&mut s.agents, v.clone()), v)
-    })
+    publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
 pub fn panes_scrolled() {
     REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
 }
 
 pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
-    PANE_VIEWS.with_borrow_mut(|views| {
-        views.insert(pane, view.downgrade());
-    });
+    PANE_VIEWS.with_borrow_mut(|views| { views.insert(pane, view.downgrade()); });
 }
 
 pub fn untrack_pane_view(pane: &str) {
-    PANE_VIEWS.with_borrow_mut(|views| {
-        views.remove(pane);
-    });
+    PANE_VIEWS.with_borrow_mut(|views| { views.remove(pane); });
 }
 
 pub fn publish_program_backgrounds(backgrounds: HashMap<String, crate::vt::Rgb>) -> bool {
@@ -1193,19 +907,10 @@ pub fn publish_panes(v: Value) -> bool {
 }
 pub fn publish_terminals(mut v: Value) -> bool {
     publish("terminals", |s| {
-        let selections: HashMap<_, _> = s
-            .terminals
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone())))
-            .collect();
+        let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
+            .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
         for terminal in v.as_array_mut().into_iter().flatten() {
-            terminal["selection"] = terminal["address"]
-                .as_str()
-                .and_then(|address| selections.get(address))
-                .cloned()
-                .unwrap_or(Value::Null);
+            terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
         }
         (std::mem::replace(&mut s.terminals, v.clone()), v)
     })
@@ -1214,11 +919,7 @@ pub fn publish_terminals(mut v: Value) -> bool {
 pub fn publish_selection(address: &str, selection: Value) -> bool {
     publish("terminals", |s| {
         let old = s.terminals.clone();
-        if let Some(terminal) = s
-            .terminals
-            .as_array_mut()
-            .and_then(|list| list.iter_mut().find(|t| t["address"] == address))
-        {
+        if let Some(terminal) = s.terminals.as_array_mut().and_then(|list| list.iter_mut().find(|t| t["address"] == address)) {
             terminal["selection"] = selection.clone();
         }
         (old, s.terminals.clone())
@@ -1239,23 +940,15 @@ pub fn terminal_address(word: &str, source: &str) -> Option<String> {
     SNAPSHOT.with(|s| {
         let s = s.borrow();
         let live = s.terminals.as_array()?;
-        crate::links::terminal_address(
-            word,
-            source,
-            live.iter().filter_map(|t| t["address"].as_str()),
-        )
+        crate::links::terminal_address(word, source, live.iter().filter_map(|t| t["address"].as_str()))
     })
 }
 
 pub fn publish_floats(v: Value) -> bool {
-    publish("floats", |s| {
-        (std::mem::replace(&mut s.floats, v.clone()), v)
-    })
+    publish("floats", |s| (std::mem::replace(&mut s.floats, v.clone()), v))
 }
 pub fn publish_window(v: Value) -> bool {
-    publish("window", |s| {
-        (std::mem::replace(&mut s.window, v.clone()), v)
-    })
+    publish("window", |s| (std::mem::replace(&mut s.window, v.clone()), v))
 }
 pub fn publish_focused(mut v: Value) -> bool {
     publish("focused", |s| {
@@ -1271,9 +964,7 @@ struct LiveReads(HashMap<&'static str, u64>);
 
 impl LiveReads {
     fn record(&mut self, key: &'static str, revisions: &HashMap<&'static str, u64>) {
-        self.0
-            .entry(key)
-            .or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
+        self.0.entry(key).or_insert_with(|| revisions.get(key).copied().unwrap_or(0));
     }
 
     fn changed(&mut self, revisions: &HashMap<&'static str, u64>) -> bool {
@@ -1304,20 +995,12 @@ pub fn panes_for_test() -> Value {
     SNAPSHOT.with(|s| s.borrow().panes.clone())
 }
 
-fn read_value(
-    reads: &RefCell<LiveReads>,
-    key: &'static str,
-    f: impl FnOnce(&Snapshot) -> &Value,
-) -> Value {
+fn read_value(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> Value {
     REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
     SNAPSHOT.with(|s| f(&s.borrow()).clone())
 }
 
-fn read(
-    reads: &RefCell<LiveReads>,
-    key: &'static str,
-    f: impl FnOnce(&Snapshot) -> &Value,
-) -> HostValue {
+fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
     REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
     SNAPSHOT.with(|s| {
         let snapshot = s.borrow();
@@ -1328,26 +1011,17 @@ fn read(
         let mut panes = snapshot.panes.clone();
         for pane in panes.as_array_mut().into_iter().flatten() {
             let id = pane["pane"].as_str().unwrap_or_default();
-            let background = snapshot
-                .program_backgrounds
-                .get(id)
-                .map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+            let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
             pane["program_background"] = json!(background);
         }
         ktrlr_shell::with_current_app(|cx| {
             PANE_VIEWS.with_borrow(|views| {
                 for pane in panes.as_array_mut().into_iter().flatten() {
                     let id = pane["pane"].as_str().unwrap_or_default();
-                    let view = views
-                        .get(&format!("{id}#swap"))
-                        .and_then(|v| v.upgrade())
+                    let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
                         .or_else(|| views.get(id).and_then(|v| v.upgrade()));
                     if let Some(view) = view {
-                        pane["scroll"] = view
-                            .read(cx)
-                            .scroll_metrics()
-                            .map(|m| m.json())
-                            .unwrap_or(Value::Null);
+                        pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
                     }
                 }
             });
@@ -1358,66 +1032,32 @@ fn read(
 
 fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
     let terminal = args.string(0)?;
-    let from =
-        u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
-    let count =
-        u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
+    let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
+    let count = u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
     let rows = ktrlr_shell::with_current(|window, cx| {
         SNAPSHOT.with_borrow(|snapshot| {
-            let own_pane = snapshot
-                .panes
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|p| p["terminal"].as_str() == Some(terminal))
-                .and_then(|p| p["pane"].as_str());
+            let own_pane = snapshot.panes.as_array().into_iter().flatten()
+                .find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
             PANE_VIEWS.with_borrow(|views| {
-                views
-                    .iter()
-                    .filter_map(|(pane, view)| {
-                        let view = view.upgrade()?;
-                        let view = view.read(cx);
-                        (view.address == terminal).then_some((pane, view))
-                    })
-                    .max_by_key(|(pane, view)| {
-                        (
-                            view.owns_keyboard_focus(window, cx),
-                            view.on_screen_this_frame(),
-                            own_pane == Some(pane.as_str()),
-                        )
-                    })
-                    .map(|(_, view)| view.text_rows(from, count))
+                views.iter().filter_map(|(pane, view)| {
+                    let view = view.upgrade()?;
+                    let view = view.read(cx);
+                    (view.address == terminal).then_some((pane, view))
+                }).max_by_key(|(pane, view)| {
+                    (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane == Some(pane.as_str()))
+                }).map(|(_, view)| view.text_rows(from, count))
             })
         })
-    })
-    .flatten();
+    }).flatten();
 
-    let Some(rows) = rows else {
-        return Ok(HostValue::Null);
-    };
-    let rows_value = rows
-        .rows
-        .into_iter()
-        .map(|row| {
-            HostValue::Object(vec![
-                (
-                    "cells".into(),
-                    HostValue::Array(
-                        row.cells
-                            .into_iter()
-                            .map(|cell| {
-                                HostValue::Object(vec![
-                                    ("text".into(), HostValue::Str(cell.text)),
-                                    ("wide".into(), HostValue::Bool(cell.wide)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-                ("wrapped".into(), HostValue::Bool(row.wrapped)),
-            ])
-        })
-        .collect();
+    let Some(rows) = rows else { return Ok(HostValue::Null) };
+    let rows_value = rows.rows.into_iter().map(|row| HostValue::Object(vec![
+        ("cells".into(), HostValue::Array(row.cells.into_iter().map(|cell| HostValue::Object(vec![
+            ("text".into(), HostValue::Str(cell.text)),
+            ("wide".into(), HostValue::Bool(cell.wide)),
+        ])).collect())),
+        ("wrapped".into(), HostValue::Bool(row.wrapped)),
+    ])).collect();
     Ok(HostValue::Object(vec![
         ("total".into(), HostValue::Number(rows.total as f64)),
         ("rows".into(), HostValue::Array(rows_value)),
@@ -1430,21 +1070,16 @@ fn read_updates(reads: &RefCell<LiveReads>) -> HostValue {
     to_host(&crate::update::status())
 }
 
-fn reader(
-    reads: Rc<RefCell<LiveReads>>,
-    key: &'static str,
-    f: fn(&Snapshot) -> &Value,
-) -> impl Fn(&ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
+fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
     move |_| Ok(read(&reads, key, f))
 }
 
 /// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
 pub fn snapshot_changed(copy: u64) -> bool {
     LIVE_READS.with_borrow(|copies| {
-        copies
-            .get(&copy)
-            .and_then(Weak::upgrade)
-            .is_some_and(|reads| REVISIONS.with_borrow(|r| reads.borrow_mut().changed(r)))
+        copies.get(&copy).and_then(Weak::upgrade).is_some_and(|reads| {
+            REVISIONS.with_borrow(|r| reads.borrow_mut().changed(r))
+        })
     })
 }
 
@@ -1473,8 +1108,7 @@ pub fn send_command_to(copy: u64, command: &str) -> bool {
     COMMANDS.with(|c| {
         let mut c = c.borrow_mut();
         c.retain(|(_, _, tx)| !tx.is_closed());
-        c.iter()
-            .any(|(id, _, tx)| *id == copy && tx.try_send(command.to_owned()).is_ok())
+        c.iter().any(|(id, _, tx)| *id == copy && tx.try_send(command.to_owned()).is_ok())
     })
 }
 
@@ -1499,11 +1133,7 @@ pub struct Instance {
 
 impl Instance {
     pub fn key(&self) -> String {
-        if self.props.is_null() {
-            self.name.clone()
-        } else {
-            format!("{}{}", self.name, self.props)
-        }
+        if self.props.is_null() { self.name.clone() } else { format!("{}{}", self.name, self.props) }
     }
 }
 
@@ -1514,9 +1144,7 @@ pub fn to_host(v: &Value) -> HostValue {
         Value::Number(n) => HostValue::Number(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => HostValue::Str(s.clone()),
         Value::Array(a) => HostValue::Array(a.iter().map(to_host).collect()),
-        Value::Object(o) => {
-            HostValue::Object(o.iter().map(|(k, v)| (k.clone(), to_host(v))).collect())
-        }
+        Value::Object(o) => HostValue::Object(o.iter().map(|(k, v)| (k.clone(), to_host(v))).collect()),
     }
 }
 
@@ -1528,9 +1156,7 @@ pub fn from_host(v: &HostValue) -> Value {
         HostValue::Number(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
         HostValue::Str(s) => Value::String(s.clone()),
         HostValue::Array(a) => Value::Array(a.iter().map(from_host).collect()),
-        HostValue::Object(o) => {
-            Value::Object(o.iter().map(|(k, v)| (k.clone(), from_host(v))).collect())
-        }
+        HostValue::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), from_host(v))).collect()),
     }
 }
 
@@ -1542,25 +1168,15 @@ pub const UI_DECLARATIONS: &str = include_str!("../defaults/ktrlr-ui/ktrlr-ui.d.
 
 /// Gives a mod's policy the shared `ktrlr-ui` helpers, importable from any of its files.
 fn with_ui_module(policy: ktrlr_shell::policy::Policy) -> ktrlr_shell::policy::Policy {
-    policy
-        .with_source_module(UI_MODULE, UI_SOURCE, UI_DECLARATIONS)
-        .expect("ktrlr-ui module is valid")
+    policy.with_source_module(UI_MODULE, UI_SOURCE, UI_DECLARATIONS).expect("ktrlr-ui module is valid")
 }
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
-    v.and_then(HostValue::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| s.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+    v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
 
 fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
-    v.and_then(|o| o.get(key))
-        .and_then(HostValue::as_str)
-        .map(str::to_owned)
+    v.and_then(|o| o.get(key)).and_then(HostValue::as_str).map(str::to_owned)
 }
 
 const EXEC_LIMIT: Duration = Duration::from_secs(30);
@@ -1571,12 +1187,8 @@ fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
     match options.and_then(|o| o.get("timeout")) {
         // `timeout: undefined` reaches here as Null: both mean the default, as omitting it does.
         None | Some(HostValue::Null) => Ok(EXEC_LIMIT),
-        Some(HostValue::Number(ms)) if ms.is_finite() && *ms > 0.0 => Ok(Duration::from_secs_f64(
-            ms.min(EXEC_MAX.as_millis() as f64) / 1000.0,
-        )),
-        _ => Err(HostError::new(
-            "timeout must be a positive number of milliseconds",
-        )),
+        Some(HostValue::Number(ms)) if ms.is_finite() && *ms > 0.0 => Ok(Duration::from_secs_f64(ms.min(EXEC_MAX.as_millis() as f64) / 1000.0)),
+        _ => Err(HostError::new("timeout must be a positive number of milliseconds")),
     }
 }
 
@@ -1584,16 +1196,11 @@ fn exec_env(options: Option<&HostValue>) -> Result<Vec<(String, String)>, HostEr
     let bad = || HostError::new("env must be an object of strings");
     match options.and_then(|o| o.get("env")) {
         None | Some(HostValue::Null) => Ok(Vec::new()),
-        Some(HostValue::Object(map)) => map
-            .iter()
-            .map(|(k, v)| {
-                let v = v.as_str().ok_or_else(bad)?;
-                if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
-                    return Err(bad());
-                }
-                Ok((k.clone(), v.to_owned()))
-            })
-            .collect(),
+        Some(HostValue::Object(map)) => map.iter().map(|(k, v)| {
+            let v = v.as_str().ok_or_else(bad)?;
+            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') { return Err(bad()); }
+            Ok((k.clone(), v.to_owned()))
+        }).collect(),
         Some(_) => Err(bad()),
     }
 }
@@ -1609,11 +1216,7 @@ fn wsl_host_command(args: &[String], cwd: Option<&str>) -> Result<std::process::
 }
 
 fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
-    if wsl_list {
-        crate::wsl::decode_output(bytes)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    }
+    if wsl_list { crate::wsl::decode_output(bytes) } else { String::from_utf8_lossy(bytes).into_owned() }
 }
 
 /// How a mod's `exec` runs one program.
@@ -1633,68 +1236,34 @@ const LOGIN_ENV_WAIT: Duration = Duration::from_secs(5);
 
 impl ExecOptions {
     pub fn new(cwd: Option<String>, limit: Duration) -> Self {
-        Self {
-            cwd,
-            limit,
-            stdin: None,
-            env: Vec::new(),
-            login_env: false,
-        }
+        Self { cwd, limit, stdin: None, env: Vec::new(), login_env: false }
     }
 }
 
 /// A program on this computer, in its own session, as a mod runs it.
-fn local_command(
-    program: PathBuf,
-    args: &[String],
-    cwd: Option<String>,
-    env: Vec<(String, String)>,
-    login_env: bool,
-) -> std::process::Command {
+fn local_command(program: PathBuf, args: &[String], cwd: Option<String>, env: Vec<(String, String)>, login_env: bool) -> std::process::Command {
     let mut c = crate::spawn::detached_command(program);
     if login_env && let Some(shell) = crate::core_bin::login_env(LOGIN_ENV_WAIT) {
         c.envs(shell.iter().map(|(k, v)| (k, v)));
     }
-    c.args(args)
-        .current_dir(cwd.map(PathBuf::from).unwrap_or_else(home))
-        .envs(env);
+    c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home)).envs(env);
     c
 }
 
-pub(crate) fn run_blocking(
-    command: &str,
-    args: &[String],
-    cwd: Option<String>,
-    limit: Duration,
-) -> Result<(i32, String, String), String> {
+pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     run_with(command, args, ExecOptions::new(cwd, limit))
 }
 
-pub(crate) fn run_with(
-    command: &str,
-    args: &[String],
-    opts: ExecOptions,
-) -> Result<(i32, String, String), String> {
+pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Result<(i32, String, String), String> {
     use std::io::{Read, Write};
-    let ExecOptions {
-        cwd,
-        limit,
-        stdin,
-        env,
-        login_env,
-    } = opts;
-    let wsl_host = cfg!(windows)
-        && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
+    let ExecOptions { cwd, limit, stdin, env, login_env } = opts;
+    let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     let wsl = wsl_host || crate::wsl::active().is_some();
     if wsl && (stdin.is_some() || !env.is_empty()) {
         return Err("exec's stdin and env are not supported with WSL yet".into());
     }
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
-    let program = if command == "hc" {
-        crate::core_bin::path()
-    } else {
-        PathBuf::from(command)
-    };
+    let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
     let mut cmd = if wsl_host {
         wsl_host_command(args, cwd.as_deref())?
     } else if crate::wsl::active().is_some() {
@@ -1708,11 +1277,7 @@ pub(crate) fn run_with(
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
     let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
     let mut child = cmd
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1744,47 +1309,23 @@ pub(crate) fn run_with(
             Ok(None) if start.elapsed() > limit => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "{command} took longer than {} s and was stopped",
-                    limit.as_secs_f64()
-                ));
+                return Err(format!("{command} took longer than {} s and was stopped", limit.as_secs_f64()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => return Err(e.to_string()),
         }
     };
-    Ok((
-        status.code().unwrap_or(-1),
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    ))
+    Ok((status.code().unwrap_or(-1), out.join().unwrap_or_default(), err.join().unwrap_or_default()))
 }
 
 /// Runs a program on another machine through the core's exec: its exact output.
-pub fn run_remote(
-    machine: &str,
-    command: &str,
-    args: &[String],
-    cwd: Option<String>,
-) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+pub fn run_remote(machine: &str, command: &str, args: &[String], cwd: Option<String>) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     run_remote_with(machine, command, args, ExecOptions::new(cwd, EXEC_LIMIT))
 }
 
 /// The `hc exec` arguments that run `command` on `machine`: stdin goes through `-i`, env through `--env`.
-fn remote_exec_args(
-    machine: &str,
-    command: &str,
-    args: &[String],
-    opts: &ExecOptions,
-) -> Vec<String> {
-    let mut hc_args: Vec<String> = vec![
-        "exec".into(),
-        "--json".into(),
-        "--on".into(),
-        machine.into(),
-        "--timeout".into(),
-        opts.limit.as_secs_f64().to_string(),
-    ];
+fn remote_exec_args(machine: &str, command: &str, args: &[String], opts: &ExecOptions) -> Vec<String> {
+    let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), opts.limit.as_secs_f64().to_string()];
     if let Some(c) = &opts.cwd {
         hc_args.extend(["--cwd".into(), c.clone()]);
     }
@@ -1800,46 +1341,22 @@ fn remote_exec_args(
     hc_args
 }
 
-fn run_remote_with(
-    machine: &str,
-    command: &str,
-    args: &[String],
-    opts: ExecOptions,
-) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+fn run_remote_with(machine: &str, command: &str, args: &[String], opts: ExecOptions) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     use base64::Engine;
     let limit = opts.limit;
     let hc_args = remote_exec_args(machine, command, args, &opts);
     // Let the remote timeout end the program and deliver its result before the wrapper expires.
-    let hc = ExecOptions {
-        stdin: opts.stdin,
-        ..ExecOptions::new(None, limit + Duration::from_secs(5))
-    };
+    let hc = ExecOptions { stdin: opts.stdin, ..ExecOptions::new(None, limit + Duration::from_secs(5)) };
     let (_, out, err) = run_with("hc", &hc_args, hc)?;
-    let v: Value = serde_json::from_str(out.trim())
-        .or_else(|_| serde_json::from_str(err.trim()))
-        .map_err(|_| format!("hc exec: {}", err.trim()))?;
+    let v: Value = serde_json::from_str(out.trim()).or_else(|_| serde_json::from_str(err.trim())).map_err(|_| format!("hc exec: {}", err.trim()))?;
     if let Some(e) = v.get("error") {
-        return Err(e
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("hc exec failed")
-            .to_owned());
+        return Err(e.get("message").and_then(Value::as_str).unwrap_or("hc exec failed").to_owned());
     }
     if v.get("timed_out").and_then(Value::as_bool) == Some(true) {
-        return Err(format!(
-            "{command} took longer than {} s on {machine} and was stopped",
-            limit.as_secs_f64()
-        ));
+        return Err(format!("{command} took longer than {} s on {machine} and was stopped", limit.as_secs_f64()));
     }
-    let bytes = |k: &str| {
-        base64::engine::general_purpose::STANDARD
-            .decode(v.get(k).and_then(Value::as_str).unwrap_or_default())
-            .map_err(|e| e.to_string())
-    };
-    let code = v
-        .get("code")
-        .and_then(Value::as_i64)
-        .map_or(-1, |c| c as i32);
+    let bytes = |k: &str| base64::engine::general_purpose::STANDARD.decode(v.get(k).and_then(Value::as_str).unwrap_or_default()).map_err(|e| e.to_string());
+    let code = v.get("code").and_then(Value::as_i64).map_or(-1, |c| c as i32);
     Ok((code, bytes("stdout")?, bytes("stderr")?))
 }
 
@@ -1848,33 +1365,15 @@ pub(crate) fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value
     known_agents_with(on, list, crate::programs::installed)
 }
 
-fn known_agents_with(
-    on: Option<String>,
-    list: Vec<Value>,
-    installed: impl Fn(&[String], Option<&str>) -> Result<Vec<String>, String>,
-) -> Result<Value, String> {
-    type InstalledCache =
-        std::collections::HashMap<Option<String>, (std::time::Instant, Vec<String>, Vec<String>)>;
+fn known_agents_with(on: Option<String>, list: Vec<Value>, installed: impl Fn(&[String], Option<&str>) -> Result<Vec<String>, String>) -> Result<Value, String> {
+    type InstalledCache = std::collections::HashMap<Option<String>, (std::time::Instant, Vec<String>, Vec<String>)>;
     static SEEN: std::sync::Mutex<Option<InstalledCache>> = std::sync::Mutex::new(None);
-    let commands: Vec<String> = list
-        .iter()
-        .filter_map(|a| a["run"][0].as_str().map(str::to_owned))
-        .collect();
-    let cached = SEEN.lock().ok().and_then(|s| {
-        s.as_ref()?
-            .get(&on)
-            .filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands)
-            .map(|(_, _, v)| v.clone())
-    });
-    let have = if let Some(cached) = cached {
-        cached
-    } else {
+    let commands: Vec<String> = list.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
+    let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
+    let have = if let Some(cached) = cached { cached } else {
         let found = installed(&commands, on.as_deref())?;
         if let Ok(mut s) = SEEN.lock() {
-            s.get_or_insert_with(std::collections::HashMap::new).insert(
-                on.clone(),
-                (std::time::Instant::now(), commands, found.clone()),
-            );
+            s.get_or_insert_with(std::collections::HashMap::new).insert(on.clone(), (std::time::Instant::now(), commands, found.clone()));
         }
         found
     };
@@ -1896,27 +1395,19 @@ fn read_local(path: &str) -> Result<Option<String>, String> {
 
 /// Only open regular files, and return at most one byte over the preview limit.
 fn read_remote(machine: &str, path: &str) -> Result<Option<String>, String> {
-    read_remote_with(path, |command, args| {
-        run_remote(machine, command, args, None)
-    })
+    read_remote_with(path, |command, args| run_remote(machine, command, args, None))
 }
 
 fn windows_preview_path_allowed(path: &str) -> bool {
     if path.starts_with(r"\??\") {
         return false;
     }
-    let Some(unc) = path.strip_prefix(r"\\") else {
-        return true;
-    };
+    let Some(unc) = path.strip_prefix(r"\\") else { return true };
     let mut parts = unc.split('\\').filter(|part| !part.is_empty());
     let dot_alias = |part: &str| part.trim_end_matches([' ', '.']).is_empty();
-    let Some(server) = parts.next() else {
-        return false;
-    };
+    let Some(server) = parts.next() else { return false };
     let share = if matches!(server, "." | "?") {
-        let Some(device) = parts.next() else {
-            return false;
-        };
+        let Some(device) = parts.next() else { return false };
         if device.eq_ignore_ascii_case("UNC") {
             if parts.next().is_none_or(dot_alias) {
                 return false;
@@ -1924,13 +1415,9 @@ fn windows_preview_path_allowed(path: &str) -> bool {
             parts.next()
         } else {
             let file_device = matches!(device.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':'])
-                || device
-                    .get(..7)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Volume{"))
+                || device.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Volume{"))
                     && device.ends_with('}')
-                    && device[7..device.len() - 1]
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() || b == b'-');
+                    && device[7..device.len() - 1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
             if !file_device {
                 return false;
             }
@@ -1944,10 +1431,7 @@ fn windows_preview_path_allowed(path: &str) -> bool {
     };
     if let Some(share) = share {
         let share = share.trim_end_matches([' ', '.']);
-        if share.is_empty()
-            || share.eq_ignore_ascii_case("pipe")
-            || share.eq_ignore_ascii_case("IPC$")
-        {
+        if share.is_empty() || share.eq_ignore_ascii_case("pipe") || share.eq_ignore_ascii_case("IPC$") {
             return false;
         }
     }
@@ -1971,10 +1455,10 @@ fn read_remote_with(
     let max = crate::mod_files::LIMIT + 1;
     let windows_path = path.replace('/', "\\");
     let mut native = windows_path.as_str();
-    while let Some((_, tail)) = native.split_once("::").filter(|(provider, _)| {
-        provider.eq_ignore_ascii_case("FileSystem")
-            || provider.eq_ignore_ascii_case(r"Microsoft.PowerShell.Core\FileSystem")
-    }) {
+    while let Some((_, tail)) = native.split_once("::")
+        .filter(|(provider, _)| provider.eq_ignore_ascii_case("FileSystem")
+            || provider.eq_ignore_ascii_case(r"Microsoft.PowerShell.Core\FileSystem"))
+    {
         native = tail;
     }
     let windows_path_allowed = windows_preview_path_allowed(native);
@@ -1990,16 +1474,7 @@ fn read_remote_with(
     }
     let script = r#"test -f "$1" || { [ "${OS-}" = Windows_NT ] && exit 127; exit 1; }
         exec head -c "$2" -- "$1""#;
-    let read = run(
-        "sh",
-        &[
-            "-c".into(),
-            script.into(),
-            "sh".into(),
-            path.into(),
-            max.to_string(),
-        ],
-    );
+    let read = run("sh", &["-c".into(), script.into(), "sh".into(), path.into(), max.to_string()]);
     let use_powershell = match &read {
         Ok((126 | 127, _, _)) => true,
         Err(e) => e.starts_with("cannot start sh:"),
@@ -2010,8 +1485,7 @@ fn read_remote_with(
             return Ok(None);
         }
         let path = crate::programs::powershell_quote(native);
-        let script = format!(
-            r#"
+        let script = format!(r#"
             $path = {path}
             if ($path -match '^[a-z]:\\' -or $path.StartsWith('\\')) {{
                 try {{ $full = [IO.Path]::GetFullPath($path) }} catch {{ exit 1 }}
@@ -2023,12 +1497,8 @@ fn read_remote_with(
             $reader = [IO.BinaryReader]::new($file.OpenRead())
             try {{ $bytes = $reader.ReadBytes({max}); [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length) }}
             finally {{ $reader.Dispose() }}
-        "#
-        );
-        run(
-            "powershell.exe",
-            &["-NoProfile".into(), "-Command".into(), script],
-        )?
+        "#);
+        run("powershell.exe", &["-NoProfile".into(), "-Command".into(), script])?
     } else {
         read?
     };
@@ -2041,22 +1511,11 @@ fn read_remote_with(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
-fn exec_future(
-    command: String,
-    args: Vec<String>,
-    on: Option<String>,
-    opts: ExecOptions,
-) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+fn exec_future(command: String, args: Vec<String>, on: Option<String>, opts: ExecOptions) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
         let r = match on {
-            Some(m) => run_remote_with(&m, &command, &args, opts).map(|(c, o, e)| {
-                (
-                    c,
-                    String::from_utf8_lossy(&o).into_owned(),
-                    String::from_utf8_lossy(&e).into_owned(),
-                )
-            }),
+            Some(m) => run_remote_with(&m, &command, &args, opts).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
             None => run_with(&command, &args, opts),
         };
         let _ = tx.send_blocking(r);
@@ -2068,24 +1527,13 @@ fn exec_future(
     #[cfg(test)]
     run();
     async move {
-        let (code, stdout, stderr) = rx
-            .recv()
-            .await
-            .map_err(|_| HostError::new("the command was lost"))?
-            .map_err(HostError::new)?;
-        Ok(HostObject::new()
-            .field("code", code as f64)
-            .field("stdout", stdout)
-            .field("stderr", stderr)
-            .into())
+        let (code, stdout, stderr) = rx.recv().await.map_err(|_| HostError::new("the command was lost"))?.map_err(HostError::new)?;
+        Ok(HostObject::new().field("code", code as f64).field("stdout", stdout).field("stderr", stderr).into())
     }
 }
 
 /// One daemon op for a mod: `{ ok: true, result }`, or `{ ok: false, error: { kind, message, hint, reason } }`. It never rejects, so a mod reads the daemon's own error kinds. `reason` is core's own word for a machine failure (`host_key`, `login_needed`, ...) when the daemon names one.
-fn daemon_call_future(
-    method: String,
-    input: Value,
-) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+fn daemon_call_future(method: String, input: Value) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
         let _ = tx.send_blocking(crate::daemon::call(&method, input));
@@ -2095,10 +1543,7 @@ fn daemon_call_future(
     #[cfg(test)]
     run();
     async move {
-        let answer = rx
-            .recv()
-            .await
-            .map_err(|_| HostError::new("the daemon call was lost"))?;
+        let answer = rx.recv().await.map_err(|_| HostError::new("the daemon call was lost"))?;
         Ok(to_host(&match answer {
             Ok(result) => json!({ "ok": true, "result": result }),
             Err(e) => json!({ "ok": false, "error": {
@@ -2517,12 +1962,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let module = shared_components(module);
     if settings_frame {
         module
-            .function(
-                "unavailableLayoutOptions",
-                reader(reads, "unavailableLayoutOptions", |s| {
-                    &s.unavailable_layout_options
-                }),
-            )
+            .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
             .declarations(settings_frame_declarations())
     } else {
         module.declarations(DECLARATIONS)
@@ -2533,86 +1973,29 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 /// the same element the Rust views draw, in the same theme tokens.
 fn shared_components(module: HostModule) -> HostModule {
     use gpui::IntoElement as _;
-    let text = |args: &ktrlr_shell::ComponentArgs, key: &str| {
-        args.props()
-            .get(key)
-            .and_then(HostValue::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let text = |args: &ktrlr_shell::ComponentArgs, key: &str| args.props().get(key).and_then(HostValue::as_str).unwrap_or_default().to_owned();
     module
         .component("Badge", |args, _, _| {
-            let count = args
-                .props()
-                .get("count")
-                .and_then(HostValue::as_number)
-                .unwrap_or(0.0)
-                .max(0.0) as usize;
+            let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
             crate::ui::count_badge(count).into_any_element()
         })
         .component("BarButton", move |args, _, _| {
-            let count = args
-                .props()
-                .get("count")
-                .and_then(HostValue::as_number)
-                .unwrap_or(0.0)
-                .max(0.0) as usize;
-            let enabled = args
-                .props()
-                .get("enabled")
-                .and_then(HostValue::as_bool)
-                .unwrap_or(true);
-            let tone = if text(&args, "tone") == "danger" {
-                crate::ui::shell::ButtonTone::Danger
-            } else {
-                crate::ui::shell::ButtonTone::Plain
-            };
-            crate::ui::shell::bar_button(
-                args.id().to_owned(),
-                &text(&args, "icon"),
-                text(&args, "label"),
-                count,
-                enabled,
-                tone,
-            )
-            .into_any_element()
+            let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
+            let enabled = args.props().get("enabled").and_then(HostValue::as_bool).unwrap_or(true);
+            let tone = if text(&args, "tone") == "danger" { crate::ui::shell::ButtonTone::Danger } else { crate::ui::shell::ButtonTone::Plain };
+            crate::ui::shell::bar_button(args.id().to_owned(), &text(&args, "icon"), text(&args, "label"), count, enabled, tone).into_any_element()
         })
-        .component("Chip", move |args, _, _| {
-            crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone")))
-                .into_any_element()
-        })
-        .component("SectionLabel", move |args, _, _| {
-            crate::ui::section_label(text(&args, "text")).into_any_element()
-        })
-        .component("SwitchFace", |args, _, _| {
-            crate::ui::switch::face(
-                args.props()
-                    .get("on")
-                    .and_then(HostValue::as_bool)
-                    .unwrap_or(false),
-            )
-            .into_any_element()
-        })
+        .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone"))).into_any_element())
+        .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
+        .component("SwitchFace", |args, _, _| crate::ui::switch::face(args.props().get("on").and_then(HostValue::as_bool).unwrap_or(false)).into_any_element())
         .component("TagInput", move |args, _, _| {
             let tags = match args.props().get("tags") {
-                Some(HostValue::Array(items)) => items
-                    .iter()
-                    .filter_map(HostValue::as_str)
-                    .map(str::to_owned)
-                    .collect(),
+                Some(HostValue::Array(items)) => items.iter().filter_map(HostValue::as_str).map(str::to_owned).collect(),
                 _ => Vec::new(),
             };
-            let placeholder = Some(text(&args, "placeholder"))
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "Add a tag".to_owned());
+            let placeholder = Some(text(&args, "placeholder")).filter(|p| !p.is_empty()).unwrap_or_else(|| "Add a tag".to_owned());
             let shared = Some(text(&args, "shared")).filter(|k| !k.is_empty());
-            crate::ui::tag_input::ModTagInput {
-                id: args.id().to_owned().into(),
-                tags,
-                placeholder,
-                shared,
-            }
-            .into_any_element()
+            crate::ui::tag_input::ModTagInput { id: args.id().to_owned().into(), tags, placeholder, shared }.into_any_element()
         })
 }
 
@@ -2653,11 +2036,7 @@ pub fn apply_theme(cx: &mut App) {
     match serde_json::from_value::<gpui_base::ColorTokens>(palette) {
         Ok(colors) => {
             let theme = gpui_base::Theme::global_mut(cx);
-            theme.appearance = if crate::settings::get().dark {
-                gpui_base::ThemeAppearance::Dark
-            } else {
-                gpui_base::ThemeAppearance::Light
-            };
+            theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
             let style = text_view_style(theme);
             cx.set_global(gpui_base::TextViewDefaults::new().with_style(style));
@@ -2671,12 +2050,8 @@ pub fn text_view_style(theme: &gpui_base::Theme) -> gpui_base::TextViewStyle {
     // Markdown code blocks otherwise sit on gpui-base's `accent`, which
     // is ktrlr's faint `hover`: code read washed out on every surface.
     use gpui::Styled as _;
-    let code = gpui::StyleRefinement::default()
-        .text_color(crate::settings::color("code_foreground"))
-        .rounded(gpui::px(6.0));
-    gpui_base::TextViewStyle::from_theme(theme)
-        .with_code_background(crate::settings::color("code"))
-        .with_code_block(code)
+    let code = gpui::StyleRefinement::default().text_color(crate::settings::color("code_foreground")).rounded(gpui::px(6.0));
+    gpui_base::TextViewStyle::from_theme(theme).with_code_background(crate::settings::color("code")).with_code_block(code)
 }
 
 fn capabilities() -> Capabilities {
@@ -2706,14 +2081,7 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
 /// and its exec and write side effects warn.
 pub fn install_check_policy() {
     CHECKING.with(|c| c.set(true));
-    SHARED.with_borrow_mut(|slot| {
-        *slot = Some(SharedStore {
-            values: Default::default(),
-            path: app_dir().join("shared.json"),
-            writable: false,
-            writer: None,
-        })
-    });
+    SHARED.with_borrow_mut(|slot| *slot = Some(SharedStore { values: Default::default(), path: app_dir().join("shared.json"), writable: false, writer: None }));
     install_policy();
 }
 
@@ -2722,13 +2090,7 @@ pub fn install_policy() -> async_channel::Receiver<Request> {
     ktrlr_shell::policy::update_default(|p| {
         with_ui_module(
             p.with_capabilities(capabilities())
-                .with_host_module(module(
-                    Instance {
-                        name: String::new(),
-                        props: Value::Null,
-                    },
-                    0,
-                ))
+                .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
                 .expect("ktrlr module is valid"),
         )
     });
@@ -2758,11 +2120,7 @@ fn mod_policy(inst: &Instance) -> (u64, ktrlr_shell::policy::Policy) {
     let policy = ktrlr_shell::policy::Policy::new()
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(
-            home(),
-            app_dir(),
-            inst.name == "frame-palette",
-        ))
+        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
         .expect("ktrlr module is valid");
@@ -2789,24 +2147,9 @@ pub fn handle_link(
     window: &mut gpui::Window,
     cx: &mut App,
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
-    use std::{
-        future::{Future, poll_fn},
-        pin::pin,
-        task::Poll,
-    };
-    let (_, policy) = mod_policy(&Instance {
-        name: name.to_owned(),
-        props: Value::Null,
-    });
-    let call = ktrlr_shell::ShellRuntime::call_module(
-        dir,
-        "link.js",
-        "handleLink",
-        click,
-        Rc::new(policy),
-        window,
-        cx,
-    );
+    use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
+    let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    let call = ktrlr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
         let mut call = pin!(call);
@@ -2815,13 +2158,8 @@ pub fn handle_link(
             if let Poll::Ready(result) = call.as_mut().poll(cx) {
                 return Poll::Ready(result);
             }
-            timeout.as_mut().poll(cx).map(|()| {
-                Err(anyhow::anyhow!(
-                    "The link handler did not answer within 30 seconds."
-                ))
-            })
-        })
-        .await
+            timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("The link handler did not answer within 30 seconds.")))
+        }).await
     }
 }
 
@@ -2830,10 +2168,7 @@ pub fn check_link_mod(dir: &Path) -> anyhow::Result<bool> {
     let standalone = has_link && !dir.join("main.js").is_file();
     let source = std::fs::read_to_string(dir.join("mod.json"));
     let rules = parse_link_rules(&source, standalone).map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(
-        rules.is_empty() || has_link,
-        "mod.json declares link_handlers but link.js is missing"
-    );
+    anyhow::ensure!(rules.is_empty() || has_link, "mod.json declares link_handlers but link.js is missing");
     let handles_links = standalone || !rules.is_empty();
     if handles_links {
         ktrlr_shell::ShellRuntime::check_module(dir, "link.js", "handleLink")?;
@@ -2845,16 +2180,10 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> ktrlr_shell::HostResult {
     let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
         return Ok(HostValue::Null);
     };
-    paths
-        .into_iter()
-        .map(|path| {
-            path.into_os_string()
-                .into_string()
-                .map(HostValue::Str)
-                .map_err(|_| HostError::new("a selected file path is not valid UTF-8"))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(HostValue::Array)
+    paths.into_iter().map(|path| {
+        path.into_os_string().into_string().map(HostValue::Str)
+            .map_err(|_| HostError::new("a selected file path is not valid UTF-8"))
+    }).collect::<Result<Vec<_>, _>>().map(HostValue::Array)
 }
 
 #[cfg(test)]
@@ -2868,26 +2197,11 @@ mod tests {
     #[test]
     fn tests_never_read_a_real_home() {
         const CHILD: &str = "KTRLR_TEST_POISONED_HOME";
-        let all_off = || {
-            serde_json::to_string(
-                &crate::features::registry()
-                    .iter()
-                    .map(|f| (f.id.clone(), false))
-                    .collect::<BTreeMap<_, _>>(),
-            )
-            .unwrap()
-        };
+        let all_off = || serde_json::to_string(&crate::features::registry().iter().map(|f| (f.id.clone(), false)).collect::<BTreeMap<_, _>>()).unwrap();
         if std::env::var_os(CHILD).is_none() {
-            let poison =
-                crate::test_tmp().join(format!("ktrlr-poisoned-home-{}", std::process::id()));
+            let poison = crate::test_tmp().join(format!("ktrlr-poisoned-home-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&poison);
-            for dir in [
-                poison.clone(),
-                poison.join("ktrlr"),
-                poison.join("ktrlr-dev"),
-                poison.join(".config/ktrlr"),
-                poison.join(".config/ktrlr-dev"),
-            ] {
+            for dir in [poison.clone(), poison.join("ktrlr"), poison.join("ktrlr-dev"), poison.join(".config/ktrlr"), poison.join(".config/ktrlr-dev")] {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("features.json"), all_off()).unwrap();
                 std::fs::write(dir.join("settings.json"), r#"{ "zoom": 4 }"#).unwrap();
@@ -2898,13 +2212,9 @@ mod tests {
                 let pinned = crate::core_bin::pinned_dir(&poison);
                 std::fs::create_dir_all(&pinned).unwrap();
                 std::fs::write(pinned.join("hc"), "#!/bin/sh\necho hc 0.1.23\n").unwrap();
-                std::fs::set_permissions(pinned.join("hc"), std::fs::Permissions::from_mode(0o755))
-                    .unwrap();
+                std::fs::set_permissions(pinned.join("hc"), std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            for test in [
-                "mods::tests::tests_never_read_a_real_home",
-                "drive_view::tests::results_replace_the_tree_and_escape_brings_it_back",
-            ] {
+            for test in ["mods::tests::tests_never_read_a_real_home", "drive_view::tests::results_replace_the_tree_and_escape_brings_it_back"] {
                 let out = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", test, "--nocapture", "--test-threads=1"])
                     .env(CHILD, &poison)
@@ -2920,63 +2230,30 @@ mod tests {
                     .env_remove("KTRLR_CORE_DIRS")
                     .output()
                     .unwrap();
-                let log = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                assert!(
-                    out.status.success() && log.contains("1 passed"),
-                    "{test}:\n{log}"
-                );
+                let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success() && log.contains("1 passed"), "{test}:\n{log}");
             }
             let _ = std::fs::remove_dir_all(&poison);
             return;
         }
         let poison = PathBuf::from(std::env::var_os(CHILD).unwrap());
         let paths = daemon_paths();
-        for path in [
-            app_dir(),
-            home(),
-            crate::core_bin::install_root(),
-            paths.config_home,
-            paths.data_home,
-            paths.run_dir,
-            paths.socket,
-        ] {
-            assert!(
-                !path.starts_with(&poison),
-                "{} is in a real home",
-                path.display()
-            );
+        for path in [app_dir(), home(), crate::core_bin::install_root(), paths.config_home, paths.data_home, paths.run_dir, paths.socket] {
+            assert!(!path.starts_with(&poison), "{} is in a real home", path.display());
         }
         crate::features::load().unwrap();
-        assert!(
-            crate::features::enabled("sessions"),
-            "features.json came from a real home"
-        );
-        assert_ne!(
-            std::fs::read_to_string(crate::features::path()).unwrap(),
-            all_off()
-        );
-        assert_eq!(
-            crate::core_bin::find(None),
-            Ok(None),
-            "the pinned hc came from a real home"
-        );
+        assert!(crate::features::enabled("sessions"), "features.json came from a real home");
+        assert_ne!(std::fs::read_to_string(crate::features::path()).unwrap(), all_off());
+        assert_eq!(crate::core_bin::find(None), Ok(None), "the pinned hc came from a real home");
     }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
         let cwd = Path::new(r"C:\Users\Alice Smith\repo");
-        let command =
-            wsl_host_command(&["-e".into(), "pwd".into()], Some(cwd.to_str().unwrap())).unwrap();
+        let command = wsl_host_command(&["-e".into(), "pwd".into()], Some(cwd.to_str().unwrap())).unwrap();
         assert_eq!(command.get_current_dir(), Some(cwd));
         assert_eq!(exec_output(b"a\0b\r\n", false), "a\0b\r\n");
-        let list: Vec<u8> = "Ubuntu\r\n"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let list: Vec<u8> = "Ubuntu\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(exec_output(&list, true), "Ubuntu\n");
     }
 
@@ -2989,22 +2266,14 @@ mod tests {
         let error = check_link_mod(&dir).unwrap_err().to_string();
         assert!(error.contains("handleLink"), "{error}");
 
-        std::fs::write(
-            dir.join("implementation.js"),
-            r#"
+        std::fs::write(dir.join("implementation.js"), r#"
             throw new Error("dependency ran");
             export function open() { throw new Error("handler ran"); }
-        "#,
-        )
-        .unwrap();
-        std::fs::write(
-            &entry,
-            r#"
+        "#).unwrap();
+        std::fs::write(&entry, r#"
             throw new Error("module ran");
             export { open as handleLink } from "./implementation.js";
-        "#,
-        )
-        .unwrap();
+        "#).unwrap();
         assert!(check_link_mod(&dir).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -3018,58 +2287,35 @@ mod tests {
         std::fs::write(dir.join("mod.json"), r#"{"place":"none",}"#).unwrap();
 
         let views = scan_dir(&root, "", &BTreeMap::new());
-        assert!(
-            !check_link_mod(&dir).unwrap(),
-            "a plain view still runs the normal view check"
-        );
+        assert!(!check_link_mod(&dir).unwrap(), "a plain view still runs the normal view check");
         assert!(views["example"].manifest_error.is_none());
 
         std::fs::write(dir.join("link.js"), "export function helper() {}").unwrap();
-        assert!(
-            !check_link_mod(&dir).unwrap(),
-            "a view with an ordinary helper still uses the view check"
-        );
+        assert!(!check_link_mod(&dir).unwrap(), "a view with an ordinary helper still uses the view check");
         let helpers = scan_dir(&root, "", &views);
         assert!(helpers["example"].manifest_error.is_none());
 
         let manifest = dir.join("mod.json");
-        std::fs::write(
-            &manifest,
-            r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#,
-        )
-        .unwrap();
-        assert!(
-            check_link_mod(&dir)
-                .unwrap_err()
-                .to_string()
-                .contains("handleLink")
-        );
+        std::fs::write(&manifest, r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#).unwrap();
+        assert!(check_link_mod(&dir).unwrap_err().to_string().contains("handleLink"));
 
         std::fs::remove_file(dir.join("main.js")).unwrap();
         std::fs::write(&manifest, r#"{"place":"none",}"#).unwrap();
         let error = check_link_mod(&dir).unwrap_err().to_string();
         assert!(error.starts_with("mod.json:"), "{error}");
         let links = scan_dir(&root, "", &views);
-        assert_eq!(
-            links["example"].manifest_error.as_deref(),
-            Some(error.as_str())
-        );
+        assert_eq!(links["example"].manifest_error.as_deref(), Some(error.as_str()));
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_nonobject_link_manifest_is_rejected_and_keeps_working_rules() {
-        let root =
-            std::env::temp_dir().join(format!("ktrlr-link-manifest-object-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-link-manifest-object-{}", std::process::id()));
         let dir = root.join("example");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("link.js"), "export function handleLink() {}").unwrap();
         let manifest = dir.join("mod.json");
-        std::fs::write(
-            &manifest,
-            r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#,
-        )
-        .unwrap();
+        std::fs::write(&manifest, r#"{"link_handlers":[{"kind":"url","pattern":"^http://localhost:"}]}"#).unwrap();
         let original = scan_dir(&root, "", &BTreeMap::new());
         assert_eq!(original["example"].link_rules.len(), 1);
 
@@ -3079,10 +2325,7 @@ mod tests {
             assert_eq!(check_link_mod(&dir).unwrap_err().to_string(), error);
             let found = scan_dir(&root, "", &original);
             assert_eq!(found["example"].manifest_error.as_deref(), Some(error));
-            assert!(Rc::ptr_eq(
-                &found["example"].link_rules,
-                &original["example"].link_rules
-            ));
+            assert!(Rc::ptr_eq(&found["example"].link_rules, &original["example"].link_rules));
         }
 
         std::fs::write(&manifest, "{}").unwrap();
@@ -3115,8 +2358,7 @@ mod tests {
             let mut commands = [
                 ("sh", shell),
                 ("powershell.exe", Ok((0, b"preview".to_vec(), vec![]))),
-            ]
-            .into_iter();
+            ].into_iter();
             let text = read_remote_with(path, |command, args| {
                 let (expected, result) = commands.next().expect("unexpected remote command");
                 assert_eq!(command, expected);
@@ -3129,8 +2371,7 @@ mod tests {
                     _ => unreachable!(),
                 }
                 result
-            })
-            .unwrap();
+            }).unwrap();
             assert_eq!(text.as_deref(), Some("preview"));
             assert!(commands.next().is_none());
         }
@@ -3140,22 +2381,10 @@ mod tests {
     fn remote_preview_returns_shell_reads_misses_and_transport_errors() {
         let long_path = format!("C:/test/{}/{}/README.md", "a".repeat(150), "b".repeat(150));
         for (path, shell, expected) in [
-            (
-                "/c/test/README.md",
-                Ok((0, b"preview".to_vec(), vec![])),
-                Ok(Some("preview".into())),
-            ),
-            (
-                &long_path,
-                Ok((0, b"preview".to_vec(), vec![])),
-                Ok(Some("preview".into())),
-            ),
+            ("/c/test/README.md", Ok((0, b"preview".to_vec(), vec![])), Ok(Some("preview".into()))),
+            (&long_path, Ok((0, b"preview".to_vec(), vec![])), Ok(Some("preview".into()))),
             ("/test/README.md", Ok((1, vec![], vec![])), Ok(None)),
-            (
-                "/test/README.md",
-                Err("sh took longer than 30 s".into()),
-                Err("sh took longer than 30 s".into()),
-            ),
+            ("/test/README.md", Err("sh took longer than 30 s".into()), Err("sh took longer than 30 s".into())),
         ] {
             let mut reply = Some(shell);
             let actual = read_remote_with(path, |command, args| {
@@ -3184,8 +2413,7 @@ mod tests {
                 assert_eq!(command, "powershell.exe");
                 assert!(args[2].contains(r"$path = 'C:\test\don''t.md'"));
                 Ok((0, b"preview".to_vec(), vec![]))
-            })
-            .unwrap();
+            }).unwrap();
             assert_eq!(actual.as_deref(), expected);
         }
     }
@@ -3215,12 +2443,7 @@ mod tests {
             });
             assert_eq!(actual, Ok(None), "{path}");
         }
-        for path in [
-            r"C:\pipe\file",
-            r"\\server\share\folder\..\pipe\file",
-            r"\\?\C:\pipe\file",
-            r"\\?\UNC\server\share\file",
-        ] {
+        for path in [r"C:\pipe\file", r"\\server\share\folder\..\pipe\file", r"\\?\C:\pipe\file", r"\\?\UNC\server\share\file"] {
             assert!(windows_preview_path_allowed(path), "{path}");
         }
     }
@@ -3248,18 +2471,9 @@ mod tests {
     #[test]
     fn exec_timeout_defaults_caps_and_rejects_invalid_values() {
         assert_eq!(exec_limit(None).unwrap(), EXEC_LIMIT);
-        assert_eq!(
-            exec_limit(Some(
-                &HostObject::new().field("timeout", HostValue::Null).into()
-            ))
-            .unwrap(),
-            EXEC_LIMIT
-        );
+        assert_eq!(exec_limit(Some(&HostObject::new().field("timeout", HostValue::Null).into())).unwrap(), EXEC_LIMIT);
         let options = |ms| HostObject::new().field("timeout", ms).into();
-        assert_eq!(
-            exec_limit(Some(&options(1250.0))).unwrap(),
-            Duration::from_millis(1250)
-        );
+        assert_eq!(exec_limit(Some(&options(1250.0))).unwrap(), Duration::from_millis(1250));
         assert_eq!(exec_limit(Some(&options(900_000.0))).unwrap(), EXEC_MAX);
         for ms in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(exec_limit(Some(&options(ms))).is_err());
@@ -3271,84 +2485,24 @@ mod tests {
     #[test]
     fn exec_feeds_stdin_and_sets_env() {
         let big = "x".repeat(1 << 20);
-        let opts = ExecOptions {
-            stdin: Some(big.clone()),
-            ..ExecOptions::new(None, Duration::from_secs(10))
-        };
+        let opts = ExecOptions { stdin: Some(big.clone()), ..ExecOptions::new(None, Duration::from_secs(10)) };
         let (code, stdout, _) = run_with("cat", &[], opts).unwrap();
-        assert_eq!(
-            (code, stdout.len()),
-            (0, big.len()),
-            "stdin larger than a pipe buffer must arrive whole"
-        );
-        let opts = ExecOptions {
-            env: vec![("KTRLR_TEST_EXEC_ENV".into(), "a b=c".into())],
-            ..ExecOptions::new(None, Duration::from_secs(5))
-        };
-        let (_, stdout, _) = run_with(
-            "sh",
-            &["-c".into(), "printf %s \"$KTRLR_TEST_EXEC_ENV\"".into()],
-            opts,
-        )
-        .unwrap();
+        assert_eq!((code, stdout.len()), (0, big.len()), "stdin larger than a pipe buffer must arrive whole");
+        let opts = ExecOptions { env: vec![("KTRLR_TEST_EXEC_ENV".into(), "a b=c".into())], ..ExecOptions::new(None, Duration::from_secs(5)) };
+        let (_, stdout, _) = run_with("sh", &["-c".into(), "printf %s \"$KTRLR_TEST_EXEC_ENV\"".into()], opts).unwrap();
         assert_eq!(stdout, "a b=c");
-        let opts = ExecOptions {
-            stdin: Some("ignored".into()),
-            ..ExecOptions::new(None, Duration::from_secs(5))
-        };
-        assert_eq!(
-            run_with("true", &[], opts).unwrap().0,
-            0,
-            "a child that never reads its stdin still finishes"
-        );
+        let opts = ExecOptions { stdin: Some("ignored".into()), ..ExecOptions::new(None, Duration::from_secs(5)) };
+        assert_eq!(run_with("true", &[], opts).unwrap().0, 0, "a child that never reads its stdin still finishes");
     }
 
     #[test]
     fn remote_exec_passes_stdin_and_env_to_hc_exec() {
-        let plain = remote_exec_args(
-            "box",
-            "ls",
-            &["-la".into()],
-            &ExecOptions::new(None, Duration::from_secs(30)),
-        );
-        assert_eq!(
-            plain,
-            [
-                "exec",
-                "--json",
-                "--on",
-                "box",
-                "--timeout",
-                "30",
-                "--",
-                "ls",
-                "-la"
-            ]
-        );
-        let opts = ExecOptions {
-            stdin: Some("in".into()),
-            env: vec![("A".into(), "1".into()), ("B".into(), "x=y".into())],
-            ..ExecOptions::new(Some("/srv".into()), Duration::from_millis(1500))
-        };
+        let plain = remote_exec_args("box", "ls", &["-la".into()], &ExecOptions::new(None, Duration::from_secs(30)));
+        assert_eq!(plain, ["exec", "--json", "--on", "box", "--timeout", "30", "--", "ls", "-la"]);
+        let opts = ExecOptions { stdin: Some("in".into()), env: vec![("A".into(), "1".into()), ("B".into(), "x=y".into())], ..ExecOptions::new(Some("/srv".into()), Duration::from_millis(1500)) };
         assert_eq!(
             remote_exec_args("box", "orc", &[], &opts),
-            [
-                "exec",
-                "--json",
-                "--on",
-                "box",
-                "--timeout",
-                "1.5",
-                "--cwd",
-                "/srv",
-                "--env",
-                "A=1",
-                "--env",
-                "B=x=y",
-                "--stdin",
-                "--",
-                "orc"
-            ]
+            ["exec", "--json", "--on", "box", "--timeout", "1.5", "--cwd", "/srv", "--env", "A=1", "--env", "B=x=y", "--stdin", "--", "orc"]
         );
     }
 
@@ -3356,19 +2510,9 @@ mod tests {
     fn palette_rows_carry_their_mod_and_go_with_their_copy() {
         let copy = Rc::new(RefCell::new(LiveReads::default()));
         PALETTE_ROWS.with_borrow_mut(|all| {
-            all.insert(
-                7001,
-                (
-                    Rc::downgrade(&copy),
-                    "docker".into(),
-                    vec![json!({ "title": "Restart web", "command": "docker.restart" })],
-                ),
-            );
+            all.insert(7001, (Rc::downgrade(&copy), "docker".into(), vec![json!({ "title": "Restart web", "command": "docker.restart" })]));
         });
-        assert_eq!(
-            palette_rows(),
-            json!([{ "title": "Restart web", "command": "docker.restart", "mod": "docker" }])
-        );
+        assert_eq!(palette_rows(), json!([{ "title": "Restart web", "command": "docker.restart", "mod": "docker" }]));
         drop(copy);
         assert_eq!(palette_rows(), json!([]), "a closed copy's rows go");
         assert!(PALETTE_ROWS.with_borrow(|all| all.is_empty()));
@@ -3377,10 +2521,7 @@ mod tests {
     #[test]
     fn exec_env_takes_only_an_object_of_strings() {
         let env = |v: HostValue| exec_env(Some(&HostObject::new().field("env", v).into()));
-        assert_eq!(
-            env(HostObject::new().field("A", "1").into()).unwrap(),
-            [("A".to_owned(), "1".to_owned())]
-        );
+        assert_eq!(env(HostObject::new().field("A", "1").into()).unwrap(), [("A".to_owned(), "1".to_owned())]);
         assert!(env(HostValue::Null).unwrap().is_empty());
         assert!(env(HostObject::new().field("A", 1.0).into()).is_err());
         assert!(env(HostObject::new().field("A=B", "1").into()).is_err());
@@ -3393,20 +2534,9 @@ mod tests {
         const CHILD: &str = "KTRLR_TEST_HC_IS_THE_CORE";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "mods::tests::hc_runs_the_core_the_app_uses_even_without_an_hc_link",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+                .args(["--exact", "mods::tests::hc_runs_the_core_the_app_uses_even_without_an_hc_link", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
         let dir = std::env::temp_dir().join(format!("ktrlr-hc-is-the-core-{}", std::process::id()));
@@ -3426,13 +2556,8 @@ mod tests {
             core
         };
         crate::core_bin::use_core(core);
-        let (code, stdout, stderr) =
-            run_blocking("hc", &["ls".into()], None, Duration::from_secs(5)).unwrap();
-        assert_eq!(
-            (code, stdout.trim()),
-            (0, "the chosen core: ls"),
-            "{stderr}"
-        );
+        let (code, stdout, stderr) = run_blocking("hc", &["ls".into()], None, Duration::from_secs(5)).unwrap();
+        assert_eq!((code, stdout.trim()), (0, "the chosen core: ls"), "{stderr}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3452,18 +2577,13 @@ mod tests {
         const CHILD: &str = "KTRLR_TEST_BACKGROUND_EXEC";
         if std::env::var_os(CHILD).is_some() {
             let args = ["--noprofile", "--norc", "-ic", "printf ready"].map(String::from);
-            let (code, stdout, stderr) =
-                run_blocking("/bin/bash", &args, None, Duration::from_secs(2)).unwrap();
+            let (code, stdout, stderr) = run_blocking("/bin/bash", &args, None, Duration::from_secs(2)).unwrap();
             assert_eq!((code, stdout.as_str()), (0, "ready"), "{stderr}");
             return;
         }
 
         // util-linux `script` gives Bash a real controlling PTY; some desktops don't have it.
-        if std::process::Command::new("script")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
+        if std::process::Command::new("script").arg("--version").output().is_err() {
             eprintln!("skipped: util-linux script is not installed");
             return;
         }
@@ -3491,49 +2611,18 @@ mod tests {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "background job: {}\n{}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "background job: {}\n{}{}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }
 
     #[cfg(unix)]
     #[gpui::test]
-    async fn exec_returns_real_output_and_errors_under_the_test_scheduler(
-        _cx: &mut gpui::TestAppContext,
-    ) {
-        let result = exec_future(
-            "sh".into(),
-            vec!["-c".into(), "printf out; printf err >&2; exit 7".into()],
-            None,
-            ExecOptions::new(None, EXEC_LIMIT),
-        )
-        .await
-        .unwrap();
+    async fn exec_returns_real_output_and_errors_under_the_test_scheduler(_cx: &mut gpui::TestAppContext) {
+        let result = exec_future("sh".into(), vec!["-c".into(), "printf out; printf err >&2; exit 7".into()], None, ExecOptions::new(None, EXEC_LIMIT)).await.unwrap();
         assert!(matches!(result.get("code"), Some(HostValue::Number(7.0))));
         assert!(matches!(result.get("stdout"), Some(HostValue::Str(s)) if s == "out"));
         assert!(matches!(result.get("stderr"), Some(HostValue::Str(s)) if s == "err"));
-        assert!(
-            exec_future(
-                "ktrlr_test_missing_command_638".into(),
-                vec![],
-                None,
-                ExecOptions::new(None, EXEC_LIMIT)
-            )
-            .await
-            .is_err()
-        );
-        let error = exec_future(
-            "sh".into(),
-            vec!["-c".into(), "sleep 0.15; printf late".into()],
-            None,
-            ExecOptions::new(None, Duration::from_millis(30)),
-        )
-        .await
-        .unwrap_err();
+        assert!(exec_future("ktrlr_test_missing_command_638".into(), vec![], None, ExecOptions::new(None, EXEC_LIMIT)).await.is_err());
+        let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, ExecOptions::new(None, Duration::from_millis(30))).await.unwrap_err();
         assert!(error.to_string().contains("0.03 s"), "{error}");
     }
 
@@ -3573,73 +2662,45 @@ mod tests {
             });
             publish_selection("t1", Value::Null);
             SNAPSHOT.with_borrow(|s| assert_eq!(s.terminals[0]["selection"], Value::Null));
-        })
-        .join()
-        .unwrap();
+        }).join().unwrap();
     }
 
     #[test]
     fn panes_expose_program_background_without_a_window_scope() {
         std::thread::spawn(|| {
             publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));
-            assert!(publish_pane_program_background(
-                "p1",
-                Some(crate::vt::Rgb(24, 87, 149))
-            ));
+            assert!(publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149))));
             let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes);
-            assert_eq!(
-                panes,
-                to_host(&json!([
-                    {"pane":"p1", "program_background":"#185795"},
-                    {"pane":"p2", "program_background":null},
-                ]))
-            );
-        })
-        .join()
-        .unwrap();
+            assert_eq!(panes, to_host(&json!([
+                {"pane":"p1", "program_background":"#185795"},
+                {"pane":"p2", "program_background":null},
+            ])));
+        }).join().unwrap();
     }
 
     #[test]
     fn a_daemon_that_connects_later_redraws_the_mods_that_read_updates() {
         std::thread::spawn(|| {
-            let starting = serde_json::to_value(crate::daemon::Status {
-                state: "starting",
-                ..Default::default()
-            })
-            .unwrap();
-            let connected = serde_json::to_value(crate::daemon::Status {
-                state: "connected",
-                version: Some("0.1.0".into()),
-                ..Default::default()
-            })
-            .unwrap();
+            let starting = serde_json::to_value(crate::daemon::Status { state: "starting", ..Default::default() }).unwrap();
+            let connected = serde_json::to_value(crate::daemon::Status { state: "connected", version: Some("0.1.0".into()), ..Default::default() }).unwrap();
             publish_updates(starting.clone());
             let reads = Rc::new(RefCell::new(LiveReads::default()));
-            LIVE_READS.with_borrow_mut(|copies| {
-                copies.insert(1, Rc::downgrade(&reads));
-            });
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
             read_updates(&reads);
             assert!(!publish_updates(starting));
             assert!(!snapshot_changed(1), "the same state redraws nothing");
             assert!(publish_updates(connected.clone()));
-            assert!(
-                snapshot_changed(1),
-                "a reader of updates() redraws when the daemon connects"
-            );
+            assert!(snapshot_changed(1), "a reader of updates() redraws when the daemon connects");
             assert!(!publish_updates(connected));
             assert!(!snapshot_changed(1));
-        })
-        .join()
-        .unwrap();
+        }).join().unwrap();
     }
 
     #[test]
     fn equal_snapshots_do_not_refresh_readers() {
         std::thread::spawn(|| {
             let reads = Rc::new(RefCell::new(LiveReads::default()));
-            LIVE_READS.with_borrow_mut(|copies| {
-                copies.insert(1, Rc::downgrade(&reads));
-            });
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
             read(&reads, "agents", |s| &s.agents);
             assert!(!snapshot_changed(1));
             assert!(!publish_agents(json!([])));
@@ -3649,24 +2710,17 @@ mod tests {
             assert!(publish_agents(json!([{"address":"t1","status":"working"}])));
             assert!(snapshot_changed(1));
             assert!(!snapshot_changed(1));
-            assert!(!publish_agents(
-                json!([{"address":"t1","status":"working"}])
-            ));
+            assert!(!publish_agents(json!([{"address":"t1","status":"working"}])));
             assert!(!snapshot_changed(1));
             drop(reads);
             assert!(!snapshot_changed(1));
-        })
-        .join()
-        .unwrap();
+        }).join().unwrap();
     }
 
     #[test]
     fn loading_copies_reclaims_closed_command_channels_without_dispatch() {
         std::thread::spawn(|| {
-            let inst = Instance {
-                name: "test".into(),
-                props: Value::Null,
-            };
+            let inst = Instance { name: "test".into(), props: Value::Null };
             let live = module(inst.clone(), 1);
             for copy in 2..102 {
                 drop(module(inst.clone(), copy));
@@ -3676,9 +2730,7 @@ mod tests {
             let last = module(inst, 102);
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
-        })
-        .join()
-        .unwrap();
+        }).join().unwrap();
     }
 
     #[test]
@@ -3686,22 +2738,16 @@ mod tests {
         for metadata in [json!({}), json!({"focusable": false})] {
             assert!(!serde_json::from_value::<Hint>(metadata).unwrap().focusable);
         }
-        assert!(
-            serde_json::from_value::<Hint>(json!({"focusable": true}))
-                .unwrap()
-                .focusable
-        );
+        assert!(serde_json::from_value::<Hint>(json!({"focusable": true})).unwrap().focusable);
 
         let (first_tx, first) = async_channel::unbounded();
         let (second_tx, second) = async_channel::unbounded();
         let (hidden_tx, hidden) = async_channel::unbounded();
-        COMMANDS.with_borrow_mut(|c| {
-            *c = vec![
-                (1, "same-mod".into(), first_tx),
-                (2, "same-mod".into(), second_tx),
-                (3, "same-mod".into(), hidden_tx),
-            ]
-        });
+        COMMANDS.with_borrow_mut(|c| *c = vec![
+            (1, "same-mod".into(), first_tx),
+            (2, "same-mod".into(), second_tx),
+            (3, "same-mod".into(), hidden_tx),
+        ]);
         set_shown_copies([1, 2].into());
         assert!(send_command_to(2, "focus"));
         assert_eq!(second.try_recv().unwrap(), "focus");
@@ -3721,28 +2767,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn known_agents_uses_snapshot_and_refreshes_changed_commands() {
-        let fake = |commands: &[String], _: Option<&str>| -> Result<Vec<String>, String> {
-            Ok(commands
-                .iter()
-                .filter(|c| *c == "printf")
-                .cloned()
-                .collect())
-        };
+        let fake = |commands: &[String], _: Option<&str>| -> Result<Vec<String>, String> { Ok(commands.iter().filter(|c| *c == "printf").cloned().collect()) };
         let snapshot = vec![json!({"key": "claude", "run": ["ktrlr_issue57_not_installed"]})];
-        let first = std::thread::spawn(move || known_agents_with(None, snapshot, fake))
-            .join()
-            .unwrap()
-            .unwrap();
+        let first = std::thread::spawn(move || known_agents_with(None, snapshot, fake)).join().unwrap().unwrap();
         assert_eq!(first[0]["run"], json!(["ktrlr_issue57_not_installed"]));
         assert_eq!(first[0]["installed"], false);
-        let snapshot = vec![
-            json!({"key": "claude", "run": ["printf"]}),
-            json!({"key": "claude-alt", "run": ["printf"]}),
-        ];
-        let next = std::thread::spawn(move || known_agents_with(None, snapshot, fake))
-            .join()
-            .unwrap()
-            .unwrap();
+        let snapshot = vec![json!({"key": "claude", "run": ["printf"]}), json!({"key": "claude-alt", "run": ["printf"]})];
+        let next = std::thread::spawn(move || known_agents_with(None, snapshot, fake)).join().unwrap().unwrap();
         assert_eq!(next.as_array().unwrap().len(), 2);
         assert_eq!(next[0]["installed"], true);
         assert_eq!(next[1]["key"], "claude-alt");
@@ -3751,11 +2782,7 @@ mod tests {
 
     #[test]
     fn shared_bursts_persist_only_complete_snapshots_and_finish_at_final_state() {
-        let root = if cfg!(target_os = "linux") {
-            crate::test_tmp()
-        } else {
-            std::env::temp_dir()
-        };
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
         let dir = root.join(format!("ktrlr-shared-stress-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shared.json");
@@ -3766,14 +2793,10 @@ mod tests {
             std::thread::spawn(move || {
                 while reading.load(std::sync::atomic::Ordering::Relaxed) {
                     match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            serde_json::from_slice::<Value>(&bytes).unwrap();
-                        }
+                        Ok(bytes) => { serde_json::from_slice::<Value>(&bytes).unwrap(); }
                         // Windows refuses to open a file while a rename replaces it. The reader
                         // got no bytes, so that is not a torn snapshot.
-                        Err(e)
-                            if cfg!(windows)
-                                && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+                        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
                         Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
                     }
                     std::thread::yield_now();
@@ -3783,22 +2806,16 @@ mod tests {
         let expected = std::thread::spawn(move || {
             SHARED.with_borrow_mut(|s| *s = Some(SharedStore::load(path)));
             for i in 0..2000 {
-                set_shared(
-                    "changing".into(),
-                    json!("x".repeat(if i % 2 == 0 { 16000 } else { 3 })),
-                );
+                set_shared("changing".into(), json!("x".repeat(if i % 2 == 0 { 16000 } else { 3 })));
                 set_shared("revision".into(), json!(i));
             }
             set_shared("final".into(), json!(true));
             finish_shared();
             with_shared(|s| s.values.clone())
-        })
-        .join()
-        .unwrap();
+        }).join().unwrap();
         reading.store(false, std::sync::atomic::Ordering::Relaxed);
         reader.join().unwrap();
-        let actual: serde_json::Map<String, Value> =
-            serde_json::from_slice(&std::fs::read(dir.join("shared.json")).unwrap()).unwrap();
+        let actual: serde_json::Map<String, Value> = serde_json::from_slice(&std::fs::read(dir.join("shared.json")).unwrap()).unwrap();
         assert_eq!(actual, expected);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
@@ -3806,11 +2823,7 @@ mod tests {
 
     #[test]
     fn corrupt_shared_file_is_kept_before_starting_empty() {
-        let root = if cfg!(target_os = "linux") {
-            crate::test_tmp()
-        } else {
-            std::env::temp_dir()
-        };
+        let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
         let dir = root.join(format!("ktrlr-shared-corrupt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shared.json");
@@ -3820,19 +2833,8 @@ mod tests {
         assert!(store.values.is_empty());
         assert!(store.writable);
         assert!(!path.exists());
-        let backup = std::fs::read_dir(&dir)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        assert!(
-            backup
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("shared.json.corrupt-")
-        );
+        let backup = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert!(backup.file_name().unwrap().to_string_lossy().starts_with("shared.json.corrupt-"));
         assert_eq!(std::fs::read(&backup).unwrap(), corrupt);
         crate::persist::write_atomic(&path, "{}").unwrap();
         assert_eq!(std::fs::read(backup).unwrap(), corrupt);
@@ -3844,8 +2846,7 @@ mod tests {
         let available = || vec!["t1".into(), "t2".into(), "t3".into()];
         AGENT_ORDER.with(|s| s.borrow_mut().clear());
         assert_eq!(agent_order(available()), available());
-        AGENT_ORDER
-            .with(|s| *s.borrow_mut() = vec!["t3".into(), "gone".into(), "t1".into(), "t3".into()]);
+        AGENT_ORDER.with(|s| *s.borrow_mut() = vec!["t3".into(), "gone".into(), "t1".into(), "t3".into()]);
         assert_eq!(agent_order(available()), vec!["t3", "t1", "t2"]);
         assert!(agent_order(Vec::new()).is_empty());
         AGENT_ORDER.with(|s| *s.borrow_mut() = vec!["t2".into(), "t1".into(), "t3".into()]);
@@ -3869,11 +2870,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("icons")).unwrap();
         std::fs::write(dir.join("main.js"), "a").unwrap();
         std::fs::write(dir.join("icons/x.svg"), "b").unwrap();
-        let files: Files = [
-            ("main.js".to_owned(), fingerprint(b"a")),
-            ("icons/x.svg".to_owned(), fingerprint(b"b")),
-        ]
-        .into();
+        let files: Files = [("main.js".to_owned(), fingerprint(b"a")), ("icons/x.svg".to_owned(), fingerprint(b"b"))].into();
         assert!(as_shipped(&dir, &files));
         std::fs::write(dir.join("gpui-kit.d.ts"), "generated").unwrap();
         std::fs::write(dir.join("jsconfig.json"), "generated").unwrap();
@@ -3897,15 +2894,8 @@ mod tests {
         std::fs::write(root.join("original/icon.svg"), "<svg/>").unwrap();
         clone_mod_at(&root, "original", "copy").unwrap();
         let text = std::fs::read_to_string(root.join("copy/main.js")).unwrap();
-        assert!(
-            text.contains("\"mods/copy\"")
-                && text.contains("'mods/copy/icon.svg'")
-                && text.contains("mod: \"copy\"")
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("copy/icon.svg")).unwrap(),
-            "<svg/>"
-        );
+        assert!(text.contains("\"mods/copy\"") && text.contains("'mods/copy/icon.svg'") && text.contains("mod: \"copy\""));
+        assert_eq!(std::fs::read_to_string(root.join("copy/icon.svg")).unwrap(), "<svg/>");
         assert!(clone_mod_at(&root, "original", "copy").is_err());
         for invalid in ["[]", "42", "true", "null", "\"text\""] {
             std::fs::write(root.join("original/mod.json"), invalid).unwrap();
@@ -3919,8 +2909,7 @@ mod tests {
     fn layout_formatting_is_not_an_edit_and_rescued_clicks_still_apply() {
         use crate::layout::{Node, Size};
         use crate::layout_sync::State;
-        let root =
-            std::env::temp_dir().join(format!("ktrlr-layout-click-rescue-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-layout-click-rescue-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("layouts");
         std::fs::create_dir_all(dir.join(".state")).unwrap();
@@ -3935,55 +2924,34 @@ mod tests {
         file.size = Some(Size::Px { px: 400.0 });
         std::fs::write(dir.join("main.json"), crate::layout_sync::text_of(&file)).unwrap();
         let path = root.join("settings.json");
-        std::fs::write(
-            &path,
-            r#"{"layouts":{"main":{"compact":true},"main-edited":{"keep":false}},"extra":17}"#,
-        )
-        .unwrap();
+        std::fs::write(&path, r#"{"layouts":{"main":{"compact":true},"main-edited":{"keep":false}},"extra":17}"#).unwrap();
         let mut shown = file.clone();
         shown.size = Some(Size::Px { px: 500.0 });
         let mut state = State::between(&file, &shown);
         state.file = serde_json::to_value(&file).ok();
-        std::fs::write(
-            dir.join(".state/main.json"),
-            serde_json::to_string(&state).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(dir.join(".state/main.json"), serde_json::to_string(&state).unwrap()).unwrap();
         sync_layouts(&root, &[("main", shipped)]).unwrap();
-        let mut rescued: Node =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("main-edited-2.json")).unwrap())
-                .unwrap();
-        let mut clicks: State = serde_json::from_str(
-            &std::fs::read_to_string(dir.join(".state/main-edited-2.json")).unwrap(),
-        )
-        .unwrap();
+        let mut rescued: Node = serde_json::from_str(&std::fs::read_to_string(dir.join("main-edited-2.json")).unwrap()).unwrap();
+        let mut clicks: State = serde_json::from_str(&std::fs::read_to_string(dir.join(".state/main-edited-2.json")).unwrap()).unwrap();
         clicks.forget_since_saved(&rescued);
         clicks.apply(&mut rescued);
         assert_eq!(rescued.size, Some(Size::Px { px: 500.0 }));
-        let settings: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(
-            settings,
-            json!({"layouts":{"main":{"compact":true},"main-edited":{"keep":false},"main-edited-2":{"compact":true}},"extra":17})
-        );
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(settings, json!({"layouts":{"main":{"compact":true},"main-edited":{"keep":false},"main-edited-2":{"compact":true}},"extra":17}));
 
         std::fs::write(dir.join("main.json"), crate::layout_sync::text_of(&file)).unwrap();
         let oversized_copy = json!({"layouts":{"main":{"keep":"x".repeat(crate::mod_files::LIMIT as usize * 3 / 4)}}}).to_string();
         std::fs::write(&path, &oversized_copy).unwrap();
         sync_layouts(&root, &[("main", shipped)]).unwrap();
         assert!(dir.join("main-edited.json").exists());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("main.json")).unwrap(),
-            shipped
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert_eq!(std::fs::read_to_string(path).unwrap(), oversized_copy);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
-        let root =
-            std::env::temp_dir().join(format!("ktrlr-preview-layout-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-preview-layout-{}", std::process::id()));
         let dir = root.join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
         let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
@@ -3991,16 +2959,9 @@ mod tests {
         let hash = layout_fingerprint(preview);
         assert_ne!(hash.sorted, hash.ordered);
         std::fs::write(dir.join("main.json"), preview).unwrap();
-        std::fs::write(
-            root.join("installed.json"),
-            json!({"layout:main": {"json": hash.ordered}}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(root.join("installed.json"), json!({"layout:main": {"json": hash.ordered}}).to_string()).unwrap();
         sync_layouts(&root, &[("main", shipped)]).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("main.json")).unwrap(),
-            shipped
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("main.json")).unwrap(), shipped);
         assert!(!dir.join("main-edited.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -4012,32 +2973,14 @@ mod tests {
         let dir = root.join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
         // 0.1.x wrote no record of what it installed.
-        std::fs::write(
-            dir.join("main.json"),
-            r#"{"id":"root","type":"block","content":{"mod":"old"}}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.join("main.json"), r#"{"id":"root","type":"block","content":{"mod":"old"}}"#).unwrap();
         take_sync_notes();
-        sync_layouts(
-            &root,
-            &[(
-                "main",
-                r#"{"id":"root","type":"block","content":{"mod":"new"}}"#,
-            )],
-        )
-        .unwrap();
-        assert!(
-            std::fs::read_to_string(dir.join("main.json"))
-                .unwrap()
-                .contains("new")
-        );
+        sync_layouts(&root, &[("main", r#"{"id":"root","type":"block","content":{"mod":"new"}}"#)]).unwrap();
+        assert!(std::fs::read_to_string(dir.join("main.json")).unwrap().contains("new"));
         let aside = dir.join(format!("main.json.before-{}", env!("CARGO_PKG_VERSION")));
         assert!(std::fs::read_to_string(aside).unwrap().contains("old"));
         assert!(!dir.join("main-edited.json").exists());
-        assert!(
-            take_sync_notes().is_empty(),
-            "no toast for a file nobody can say was edited"
-        );
+        assert!(take_sync_notes().is_empty(), "no toast for a file nobody can say was edited");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -4053,26 +2996,14 @@ mod tests {
         std::fs::write(dir.join("b.json"), "kept").unwrap();
         sync_layouts(&root, &[("a", "a2")]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), "a2");
-        assert_eq!(
-            std::fs::read_to_string(dir.join("a-edited.json")).unwrap(),
-            "mine"
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("a-edited.json")).unwrap(), "mine");
         assert_eq!(std::fs::read_to_string(dir.join("b.json")).unwrap(), "kept");
         assert!(!dir.join("c.json").exists());
-        assert_eq!(
-            std::fs::read_to_string(dir.join(".state/a.json")).unwrap(),
-            "clicks"
-        );
+        assert_eq!(std::fs::read_to_string(dir.join(".state/a.json")).unwrap(), "clicks");
         std::fs::write(dir.join("a.json"), "again").unwrap();
         sync_layouts(&root, &[("a", "a2")]).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("a-edited-2.json")).unwrap(),
-            "again"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("a-edited.json")).unwrap(),
-            "mine"
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("a-edited-2.json")).unwrap(), "again");
+        assert_eq!(std::fs::read_to_string(dir.join("a-edited.json")).unwrap(), "mine");
         std::fs::remove_file(dir.join("a.json")).unwrap();
         sync_layouts(&root, &[("a", "a3")]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), "a3");
@@ -4086,41 +3017,19 @@ mod tests {
         let (mods, record) = (root.join("mods"), root.join("installed.json"));
         let read = |p: &str| std::fs::read_to_string(mods.join(p)).unwrap_or_default();
 
-        let v1: &[(&str, &[u8])] = &[
-            ("a/main.js", b"a1"),
-            ("a/old.js", b"x"),
-            ("b/main.js", b"b1"),
-            ("c/main.js", b"c1"),
-        ];
+        let v1: &[(&str, &[u8])] = &[("a/main.js", b"a1"), ("a/old.js", b"x"), ("b/main.js", b"b1"), ("c/main.js", b"c1")];
         sync_defaults(&mods, &record, v1).unwrap();
         assert_eq!(read("a/main.js"), "a1");
-        let before = std::fs::metadata(mods.join("a/main.js"))
-            .unwrap()
-            .modified()
-            .unwrap();
+        let before = std::fs::metadata(mods.join("a/main.js")).unwrap().modified().unwrap();
         sync_defaults(&mods, &record, v1).unwrap();
-        assert_eq!(
-            std::fs::metadata(mods.join("a/main.js"))
-                .unwrap()
-                .modified()
-                .unwrap(),
-            before,
-            "untouched mods are not rewritten"
-        );
+        assert_eq!(std::fs::metadata(mods.join("a/main.js")).unwrap().modified().unwrap(), before, "untouched mods are not rewritten");
 
         std::fs::write(mods.join("b/main.js"), "mine").unwrap();
         std::fs::remove_dir_all(mods.join("c")).unwrap();
-        let v2: &[(&str, &[u8])] = &[
-            ("a/main.js", b"a2"),
-            ("b/main.js", b"b2"),
-            ("c/main.js", b"c2"),
-        ];
+        let v2: &[(&str, &[u8])] = &[("a/main.js", b"a2"), ("b/main.js", b"b2"), ("c/main.js", b"c2")];
         sync_defaults(&mods, &record, v2).unwrap();
         assert_eq!(read("a/main.js"), "a2", "untouched mods update");
-        assert!(
-            !mods.join("a/old.js").exists(),
-            "files the update dropped go"
-        );
+        assert!(!mods.join("a/old.js").exists(), "files the update dropped go");
         assert_eq!(read("b/main.js"), "b2", "edited mods are restored");
         assert_eq!(read("b-edited/main.js"), "mine", "edits become a clone");
         assert_eq!(read("c/main.js"), "c2", "deleted mods are restored");
@@ -4134,17 +3043,9 @@ mod tests {
         let v4: &[(&str, &[u8])] = &[("c/main.js", b"c2")];
         sync_defaults(&mods, &record, v4).unwrap();
         assert!(!mods.join("a").exists(), "untouched dropped defaults go");
-        assert_eq!(
-            read("b/main.js"),
-            "changed again",
-            "edited dropped defaults stay"
-        );
+        assert_eq!(read("b/main.js"), "changed again", "edited dropped defaults stay");
         assert_eq!(read("b-edited/main.js"), "mine", "clones stay untouched");
-        assert_eq!(
-            read("d/notes.md"),
-            "my notes",
-            "a dropped default with an added file stays"
-        );
+        assert_eq!(read("d/notes.md"), "my notes", "a dropped default with an added file stays");
 
         std::fs::remove_dir_all(&root).unwrap();
     }

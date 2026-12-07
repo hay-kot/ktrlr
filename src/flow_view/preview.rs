@@ -22,13 +22,7 @@ pub struct Preview {
 
 impl Preview {
     pub fn from_reply(reply: &Value) -> Preview {
-        let strings = |v: &Value| {
-            v.as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|s| s.as_str().map(str::to_owned))
-                .collect::<Vec<_>>()
-        };
+        let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect::<Vec<_>>();
         let count = |v: &Value| v.as_u64().unwrap_or(0) as usize;
         let nodes = reply["nodes"]
             .as_array()
@@ -38,17 +32,7 @@ impl Preview {
                 id: node["id"].as_str().unwrap_or_default().to_owned(),
                 kind: node["kind"].as_str().unwrap_or_default().to_owned(),
                 received: count(&node["received"]),
-                emitted: node["emitted"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|port| {
-                        (
-                            count(&port["count"]),
-                            port["sample"].as_array().cloned().unwrap_or_default(),
-                        )
-                    })
-                    .collect(),
+                emitted: node["emitted"].as_array().into_iter().flatten().map(|port| (count(&port["count"]), port["sample"].as_array().cloned().unwrap_or_default())).collect(),
                 dropped: count(&node["dropped"]),
                 logs: strings(&node["logs"]),
                 error: node["error"].as_str().map(str::to_owned),
@@ -67,32 +51,12 @@ impl NodeRun {
     /// The count line on the node's card.
     pub fn summary(&self) -> String {
         match self.kind.as_str() {
-            "deliver" => format!(
-                "{} {}",
-                self.items.len(),
-                if self.items.len() == 1 {
-                    "item"
-                } else {
-                    "items"
-                }
-            ),
+            "deliver" => format!("{} {}", self.items.len(), if self.items.len() == 1 { "item" } else { "items" }),
             "script" => {
-                let out: Vec<String> = self
-                    .emitted
-                    .iter()
-                    .map(|(count, _)| count.to_string())
-                    .collect();
-                format!(
-                    "{} in \u{b7} {} out \u{b7} {} dropped",
-                    self.received,
-                    out.join("/"),
-                    self.dropped
-                )
+                let out: Vec<String> = self.emitted.iter().map(|(count, _)| count.to_string()).collect();
+                format!("{} in \u{b7} {} out \u{b7} {} dropped", self.received, out.join("/"), self.dropped)
             }
-            _ => format!(
-                "{} out",
-                self.emitted.iter().map(|(count, _)| count).sum::<usize>()
-            ),
+            _ => format!("{} out", self.emitted.iter().map(|(count, _)| count).sum::<usize>()),
         }
     }
 }
@@ -115,20 +79,11 @@ mod tests {
     fn a_reply_reads_per_node_and_the_card_line_depends_on_the_kind() {
         let preview = Preview::from_reply(&reply());
         assert_eq!(preview.of("prs").unwrap().summary(), "3 out");
-        assert_eq!(
-            preview.of("split").unwrap().summary(),
-            "3 in \u{b7} 2/1 out \u{b7} 0 dropped"
-        );
+        assert_eq!(preview.of("split").unwrap().summary(), "3 in \u{b7} 2/1 out \u{b7} 0 dropped");
         assert_eq!(preview.of("mine").unwrap().summary(), "2 items");
         let split = preview.of("split").unwrap();
-        assert_eq!(
-            (split.logs.as_slice(), split.error.as_deref()),
-            (&["hi".to_owned()][..], Some("boom"))
-        );
-        assert_eq!(
-            preview.of("prs").unwrap().emitted[0].1,
-            [json!({ "id": "a#1" })]
-        );
+        assert_eq!((split.logs.as_slice(), split.error.as_deref()), (&["hi".to_owned()][..], Some("boom")));
+        assert_eq!(preview.of("prs").unwrap().emitted[0].1, [json!({ "id": "a#1" })]);
         assert!(preview.of("ghost").is_none());
     }
 }

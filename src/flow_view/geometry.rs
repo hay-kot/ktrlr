@@ -85,10 +85,7 @@ pub fn layout(nodes: &[NodeShape], wires: &[(usize, usize)]) -> Vec<Point> {
 /// Where a wire starts: the right edge of `from`.
 pub fn output_port(origin: Point, node: &NodeShape, index: usize) -> Point {
     let height = node_height(node.inputs, node.outputs);
-    (
-        origin.0 + NODE_WIDTH,
-        origin.1 + port_offset(index, node.outputs, height),
-    )
+    (origin.0 + NODE_WIDTH, origin.1 + port_offset(index, node.outputs, height))
 }
 
 /// Where a wire ends: the left edge of `to`.
@@ -107,26 +104,15 @@ pub fn wire_curve(from: Point, to: Point) -> [Point; 4] {
 /// The node under a world point. Later nodes are drawn over earlier ones, so they win.
 pub fn node_at(nodes: &[(Point, NodeShape)], p: Point) -> Option<usize> {
     nodes.iter().rposition(|(origin, node)| {
-        p.0 >= origin.0
-            && p.0 <= origin.0 + NODE_WIDTH
-            && p.1 >= origin.1
-            && p.1 <= origin.1 + node_height(node.inputs, node.outputs)
+        p.0 >= origin.0 && p.0 <= origin.0 + NODE_WIDTH && p.1 >= origin.1 && p.1 <= origin.1 + node_height(node.inputs, node.outputs)
     })
 }
 
 /// The box around some nodes, `(left, top, right, bottom)`.
 pub fn content_bounds(nodes: &[(Point, NodeShape)]) -> Option<(f32, f32, f32, f32)> {
-    nodes
-        .iter()
-        .map(|(origin, node)| {
-            (
-                origin.0,
-                origin.1,
-                origin.0 + NODE_WIDTH,
-                origin.1 + node_height(node.inputs, node.outputs),
-            )
-        })
-        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    nodes.iter().map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.inputs, node.outputs))).reduce(
+        |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+    )
 }
 
 /// Screen = world * zoom + pan, both in design px of the canvas.
@@ -138,33 +124,21 @@ pub struct Viewport {
 
 impl Default for Viewport {
     fn default() -> Self {
-        Viewport {
-            zoom: 1.0,
-            pan: (FIT_PADDING, FIT_PADDING),
-        }
+        Viewport { zoom: 1.0, pan: (FIT_PADDING, FIT_PADDING) }
     }
 }
 
 impl Viewport {
     pub fn to_screen(self, world: Point) -> Point {
-        (
-            world.0 * self.zoom + self.pan.0,
-            world.1 * self.zoom + self.pan.1,
-        )
+        (world.0 * self.zoom + self.pan.0, world.1 * self.zoom + self.pan.1)
     }
 
     pub fn to_world(self, screen: Point) -> Point {
-        (
-            (screen.0 - self.pan.0) / self.zoom,
-            (screen.1 - self.pan.1) / self.zoom,
-        )
+        ((screen.0 - self.pan.0) / self.zoom, (screen.1 - self.pan.1) / self.zoom)
     }
 
     pub fn panned(self, by: Point) -> Self {
-        Viewport {
-            pan: (self.pan.0 + by.0, self.pan.1 + by.1),
-            ..self
-        }
+        Viewport { pan: (self.pan.0 + by.0, self.pan.1 + by.1), ..self }
     }
 
     /// Zooms to `zoom` (kept between `MIN_ZOOM` and `MAX_ZOOM`) so the world point under
@@ -172,33 +146,16 @@ impl Viewport {
     pub fn zoomed_about(self, anchor: Point, zoom: f32) -> Self {
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let world = self.to_world(anchor);
-        Viewport {
-            zoom,
-            pan: (anchor.0 - world.0 * zoom, anchor.1 - world.1 * zoom),
-        }
+        Viewport { zoom, pan: (anchor.0 - world.0 * zoom, anchor.1 - world.1 * zoom) }
     }
 
     /// The zoom that shows `bounds` whole in a canvas of `canvas`, with the graph centered. It
     /// never zooms in past 100%.
     pub fn fit(bounds: (f32, f32, f32, f32), canvas: Point) -> Self {
-        let (width, height) = (
-            (bounds.2 - bounds.0).max(1.0),
-            (bounds.3 - bounds.1).max(1.0),
-        );
-        let room = (
-            (canvas.0 - 2.0 * FIT_PADDING).max(1.0),
-            (canvas.1 - 2.0 * FIT_PADDING).max(1.0),
-        );
-        let zoom = (room.0 / width)
-            .min(room.1 / height)
-            .clamp(MIN_ZOOM, FIT_MAX_ZOOM);
-        Viewport {
-            zoom,
-            pan: (
-                (canvas.0 - width * zoom) / 2.0 - bounds.0 * zoom,
-                (canvas.1 - height * zoom) / 2.0 - bounds.1 * zoom,
-            ),
-        }
+        let (width, height) = ((bounds.2 - bounds.0).max(1.0), (bounds.3 - bounds.1).max(1.0));
+        let room = ((canvas.0 - 2.0 * FIT_PADDING).max(1.0), (canvas.1 - 2.0 * FIT_PADDING).max(1.0));
+        let zoom = (room.0 / width).min(room.1 / height).clamp(MIN_ZOOM, FIT_MAX_ZOOM);
+        Viewport { zoom, pan: ((canvas.0 - width * zoom) / 2.0 - bounds.0 * zoom, (canvas.1 - height * zoom) / 2.0 - bounds.1 * zoom) }
     }
 }
 
@@ -207,29 +164,17 @@ mod tests {
     use super::*;
 
     fn shape(pos: Option<Point>, inputs: usize, outputs: usize) -> NodeShape {
-        NodeShape {
-            pos,
-            inputs,
-            outputs,
-        }
+        NodeShape { pos, inputs, outputs }
     }
 
     #[test]
     fn nodes_without_a_place_go_in_columns_by_longest_path() {
         // a -> b -> d and a -> d, c alone: d is two steps from a, so it sits in column 2.
-        let nodes = [
-            shape(None, 0, 1),
-            shape(None, 1, 1),
-            shape(None, 0, 1),
-            shape(None, 1, 0),
-        ];
+        let nodes = [shape(None, 0, 1), shape(None, 1, 1), shape(None, 0, 1), shape(None, 1, 0)];
         let at = layout(&nodes, &[(0, 1), (1, 3), (0, 3)]);
         let column = |i: usize| (at[i].0 / (NODE_WIDTH + COLUMN_GAP)).round() as usize;
         assert_eq!([column(0), column(1), column(2), column(3)], [0, 1, 0, 2]);
-        assert!(
-            at[2].1 > at[0].1,
-            "a second node in a column goes under the first"
-        );
+        assert!(at[2].1 > at[0].1, "a second node in a column goes under the first");
         assert_eq!(at[0].1, 0.0);
     }
 
@@ -264,10 +209,7 @@ mod tests {
         assert_eq!(offsets[1] - offsets[0], PORT_PITCH);
         assert_eq!(offsets[2] - offsets[1], PORT_PITCH);
         assert_eq!(port_offset(0, 1, height), height / 2.0);
-        assert!(
-            offsets[0] > 0.0 && offsets[2] < height,
-            "every port sits inside the node"
-        );
+        assert!(offsets[0] > 0.0 && offsets[2] < height, "every port sits inside the node");
     }
 
     #[test]
@@ -293,10 +235,7 @@ mod tests {
 
     #[test]
     fn zooming_about_a_point_keeps_the_world_point_under_it() {
-        let view = Viewport {
-            zoom: 1.0,
-            pan: (30.0, 20.0),
-        };
+        let view = Viewport { zoom: 1.0, pan: (30.0, 20.0) };
         let anchor = (200.0, 150.0);
         let world = view.to_world(anchor);
         let zoomed = view.zoomed_about(anchor, 1.6);
@@ -308,10 +247,7 @@ mod tests {
 
     #[test]
     fn to_world_undoes_to_screen() {
-        let view = Viewport {
-            zoom: 0.7,
-            pan: (-40.0, 12.0),
-        };
+        let view = Viewport { zoom: 0.7, pan: (-40.0, 12.0) };
         let back = view.to_world(view.to_screen((123.0, -45.0)));
         assert!((back.0 - 123.0).abs() < 1e-3 && (back.1 + 45.0).abs() < 1e-3);
     }
@@ -331,10 +267,7 @@ mod tests {
 
     #[test]
     fn the_node_drawn_last_wins_where_two_overlap() {
-        let nodes = [
-            ((0.0, 0.0), shape(None, 1, 1)),
-            ((100.0, 10.0), shape(None, 1, 1)),
-        ];
+        let nodes = [((0.0, 0.0), shape(None, 1, 1)), ((100.0, 10.0), shape(None, 1, 1))];
         assert_eq!(node_at(&nodes, (150.0, 30.0)), Some(1));
         assert_eq!(node_at(&nodes, (20.0, 30.0)), Some(0));
         assert_eq!(node_at(&nodes, (900.0, 30.0)), None);
@@ -342,15 +275,9 @@ mod tests {
 
     #[test]
     fn content_bounds_cover_every_node() {
-        let nodes = [
-            ((0.0, 0.0), shape(None, 0, 1)),
-            ((300.0, 200.0), shape(None, 1, 0)),
-        ];
+        let nodes = [((0.0, 0.0), shape(None, 0, 1)), ((300.0, 200.0), shape(None, 1, 0))];
         let bounds = content_bounds(&nodes).unwrap();
-        assert_eq!(
-            (bounds.0, bounds.1, bounds.2),
-            (0.0, 0.0, 300.0 + NODE_WIDTH)
-        );
+        assert_eq!((bounds.0, bounds.1, bounds.2), (0.0, 0.0, 300.0 + NODE_WIDTH));
         assert_eq!(bounds.3, 200.0 + node_height(1, 0));
         assert!(content_bounds(&[]).is_none());
     }

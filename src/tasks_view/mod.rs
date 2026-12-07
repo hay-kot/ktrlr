@@ -35,12 +35,7 @@ pub const VIEW: &str = "tasks";
 /// The Tasks page's layout. Its tabs keep a tasks search as their query, not a sidebar filter.
 pub const PAGE: &str = "tasks";
 
-const STATUS_LABELS: [(&str, &str); 4] = [
-    ("open", "Open"),
-    ("in_progress", "In Progress"),
-    ("done", "Done"),
-    ("cancelled", "Cancelled"),
-];
+const STATUS_LABELS: [(&str, &str); 4] = [("open", "Open"), ("in_progress", "In Progress"), ("done", "Done"), ("cancelled", "Cancelled")];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -139,10 +134,7 @@ fn detail_after(shown: Option<&str>, last: Option<&str>, open: Option<bool>) -> 
 }
 
 pub(crate) fn status_label(status: &str) -> &'static str {
-    STATUS_LABELS
-        .iter()
-        .find(|(s, _)| *s == status)
-        .map_or("Open", |(_, l)| l)
+    STATUS_LABELS.iter().find(|(s, _)| *s == status).map_or("Open", |(_, l)| l)
 }
 
 pub(crate) fn status_icon(status: &str, size: f32) -> Svg {
@@ -157,20 +149,14 @@ pub(crate) fn status_icon(status: &str, size: f32) -> Svg {
 /// "Blocked" means a real blocker: blocker ids, or a leaf the store marks.
 /// The store also marks every parent with open children blocked.
 pub(crate) fn blocked(item: &Value, children: usize) -> bool {
-    item["blocker_ids"]
-        .as_array()
-        .is_some_and(|b| !b.is_empty())
-        || (item["blocked"] == true && children == 0)
+    item["blocker_ids"].as_array().is_some_and(|b| !b.is_empty()) || (item["blocked"] == true && children == 0)
 }
 
 /// The comment field's text without the newline Cmd+Enter typed at `cursor`
 /// on its way to posting: the vendored input inserts one before it reports
 /// the key (`HERDR (B22)` in gpui-kit's input state).
 pub(crate) fn without_newline_before(text: &str, cursor: usize) -> String {
-    match cursor
-        .checked_sub(1)
-        .filter(|at| text.get(*at..cursor) == Some("\n"))
-    {
+    match cursor.checked_sub(1).filter(|at| text.get(*at..cursor) == Some("\n")) {
         Some(at) => format!("{}{}", &text[..at], &text[cursor..]),
         None => text.to_owned(),
     }
@@ -178,49 +164,21 @@ pub(crate) fn without_newline_before(text: &str, cursor: usize) -> String {
 
 /// Values the search field completes for keys the Filter menu does not list.
 fn extra_completes() -> HashMap<String, Vec<String>> {
-    HashMap::from([
-        (
-            "status".into(),
-            query::STATUSES.iter().map(|s| s.to_string()).collect(),
-        ),
-        (
-            "is".into(),
-            ["blocked", "assigned", "unassigned", "archived"]
-                .map(String::from)
-                .to_vec(),
-        ),
-    ])
+    HashMap::from([("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect()), ("is".into(), ["blocked", "assigned", "unassigned", "archived"].map(String::from).to_vec())])
 }
 
 /// Sessions a task can go to, by name: active ones on the task's machine
 /// (a task links only to a session there), those of the task's repo first,
 /// then the rest, at most eight so the menu stays short. Ids are as stored:
 /// qualified for another machine's.
-fn assignable(
-    sessions: &BTreeMap<String, Value>,
-    repo: &str,
-    machine: &str,
-) -> Vec<(String, String)> {
+fn assignable(sessions: &BTreeMap<String, Value>, repo: &str, machine: &str) -> Vec<(String, String)> {
     let mut out: Vec<(bool, String, String)> = sessions
         .iter()
         .filter(|(_, s)| s["state"] == "active" && machine_of(s) == machine)
-        .map(|(id, s)| {
-            (
-                s["repo"].as_str() != Some(repo) || repo.is_empty(),
-                s["name"]
-                    .as_str()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(id)
-                    .to_owned(),
-                id.clone(),
-            )
-        })
+        .map(|(id, s)| (s["repo"].as_str() != Some(repo) || repo.is_empty(), s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned(), id.clone()))
         .collect();
     out.sort();
-    out.into_iter()
-        .take(8)
-        .map(|(_, name, id)| (id, name))
-        .collect()
+    out.into_iter().take(8).map(|(_, name, id)| (id, name)).collect()
 }
 
 pub(crate) use crate::ui::tip;
@@ -256,27 +214,13 @@ struct MachineSelect {
 
 /// The picker for the machine of a new task, or `None` while the app knows one machine, where it can never apply.
 /// A machine whose link is not connected is listed but cannot be picked. A new child (`parent`) shows its parent's machine.
-fn machine_select(
-    linked: &[Value],
-    items: &BTreeMap<String, Value>,
-    parent: Option<&Value>,
-    chosen: &str,
-) -> Option<MachineSelect> {
+fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Option<&Value>, chosen: &str) -> Option<MachineSelect> {
     if !many_machines(items, linked) {
         return None;
     }
-    let link_of = |name: &str| {
-        linked
-            .iter()
-            .find(|m| m["name"] == name)
-            .map(|m| m["link"].as_str().unwrap_or_default().to_owned())
-    };
+    let link_of = |name: &str| linked.iter().find(|m| m["name"] == name).map(|m| m["link"].as_str().unwrap_or_default().to_owned());
     let mut names: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
-    for name in linked
-        .iter()
-        .filter_map(|m| m["name"].as_str())
-        .chain(items.values().map(machine_of))
-    {
+    for name in linked.iter().filter_map(|m| m["name"].as_str()).chain(items.values().map(machine_of)) {
         if !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
         }
@@ -285,8 +229,7 @@ fn machine_select(
     let entries: Vec<SelectItem> = names
         .iter()
         .map(|name| {
-            let item =
-                SelectItem::new(name.clone(), machine_label(name).to_owned()).icon(Icon::Terminal);
+            let item = SelectItem::new(name.clone(), machine_label(name).to_owned()).icon(Icon::Terminal);
             let why = match link_of(name) {
                 _ if name == LOCAL_MACHINE => None,
                 Some(link) if link == "connected" => None,
@@ -301,27 +244,11 @@ fn machine_select(
         .collect();
     let pick = |name: &str| entries.iter().find(|i| i.value == name).cloned();
     if let Some(parent) = parent {
-        let selected = pick(machine_of(parent)).unwrap_or_else(|| {
-            SelectItem::new(
-                machine_of(parent).to_owned(),
-                machine_label(machine_of(parent)).to_owned(),
-            )
-        });
-        return Some(MachineSelect {
-            items: entries,
-            selected,
-            locked: Some("A sub-task goes on its parent's machine"),
-        });
+        let selected = pick(machine_of(parent)).unwrap_or_else(|| SelectItem::new(machine_of(parent).to_owned(), machine_label(machine_of(parent)).to_owned()));
+        return Some(MachineSelect { items: entries, selected, locked: Some("A sub-task goes on its parent's machine") });
     }
-    let selected = pick(chosen)
-        .filter(|i| !i.disabled)
-        .or_else(|| pick(LOCAL_MACHINE))
-        .expect("this computer is always listed");
-    Some(MachineSelect {
-        items: entries,
-        selected,
-        locked: None,
-    })
+    let selected = pick(chosen).filter(|i| !i.disabled).or_else(|| pick(LOCAL_MACHINE)).expect("this computer is always listed");
+    Some(MachineSelect { items: entries, selected, locked: None })
 }
 
 /// What the new-task field holds: the title, with `repo:owner/name` and `tag:a,b` written anywhere in it, as in the search box.
@@ -339,11 +266,7 @@ fn new_task(text: &str) -> NewTask {
         if let Some(repo) = token.strip_prefix("repo:").filter(|r| !r.is_empty()) {
             task.repo = Some(repo.to_owned());
         } else if let Some(tags) = token.strip_prefix("tag:").filter(|t| !t.is_empty()) {
-            task.tags.extend(
-                tags.split([',', '+'])
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned),
-            );
+            task.tags.extend(tags.split([',', '+']).filter(|t| !t.is_empty()).map(str::to_owned));
         } else {
             words.push(token);
         }
@@ -356,20 +279,11 @@ fn new_task(text: &str) -> NewTask {
 /// or an epic, which names its machine only when that is not this computer. A parent of an offline machine is an error with the reason.
 /// The machine of a session as the app keys it: `box/s-1` is box's, a bare id is this computer's.
 fn session_machine(session: &str) -> &str {
-    session
-        .split_once('/')
-        .map_or(LOCAL_MACHINE, |(machine, _)| machine)
+    session.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
 }
 
 /// The repo is the typed one, else the parent's, else `scope_repo`: the one repo the search narrows to.
-fn create_params(
-    field: &str,
-    items: &BTreeMap<String, Value>,
-    linked: &[Value],
-    parent: Option<&str>,
-    chosen: &str,
-    scope_repo: Option<&str>,
-) -> Result<Value, String> {
+fn create_params(field: &str, items: &BTreeMap<String, Value>, linked: &[Value], parent: Option<&str>, chosen: &str, scope_repo: Option<&str>) -> Result<Value, String> {
     let typed = new_task(field);
     if typed.title.is_empty() {
         return Err("A task needs a title beside its repo: and tag:".to_owned());
@@ -378,18 +292,13 @@ fn create_params(
     if let Some(why) = parent_item.and_then(offline_reason) {
         return Err(why);
     }
-    let machine = machine_select(linked, items, parent_item, chosen).map_or_else(
-        || LOCAL_MACHINE.to_owned(),
-        |m| m.selected.value.to_string(),
-    );
+    let machine = machine_select(linked, items, parent_item, chosen).map_or_else(|| LOCAL_MACHINE.to_owned(), |m| m.selected.value.to_string());
     let mut params = match parent {
         Some(parent) => json!({ "title": typed.title, "parent_id": parent }),
         None if machine == LOCAL_MACHINE => json!({ "title": typed.title, "type": "epic" }),
         None => json!({ "title": typed.title, "type": "epic", "machine": machine }),
     };
-    let parent_repo = parent_item
-        .map(|p| text(p, "repo"))
-        .filter(|r| !r.is_empty());
+    let parent_repo = parent_item.map(|p| text(p, "repo")).filter(|r| !r.is_empty());
     if let Some(repo) = typed.repo.as_deref().or(parent_repo).or(scope_repo) {
         params["repo"] = json!(repo);
     }
@@ -402,13 +311,7 @@ fn create_params(
 /// N puts the keyboard in the new-task field, unless a key press is typing.
 fn opens_new_task(keystroke: &Keystroke, typing: bool) -> bool {
     let m = keystroke.modifiers;
-    !typing
-        && keystroke.key == "n"
-        && !m.platform
-        && !m.control
-        && !m.alt
-        && !m.function
-        && !m.shift
+    !typing && keystroke.key == "n" && !m.platform && !m.control && !m.alt && !m.function && !m.shift
 }
 
 /// F opens the filter, unless a key press is typing.
@@ -420,25 +323,13 @@ fn opens_filter(keystroke: &Keystroke, typing: bool) -> bool {
 /// The detail panel's width is kept apart for the Tasks page and a Tasks pane in a session. Under
 /// 320 px its header wraps; the list keeps at least a quarter of the view.
 fn detail_spec(place: &str) -> Spec {
-    let key = if place == "pane" {
-        "tasks.detail.pane"
-    } else {
-        "tasks.detail.page"
-    };
-    Spec {
-        key,
-        side: Side::Right,
-        default: Size::Share(0.42),
-        min: 320.0,
-        max_share: 0.75,
-    }
+    let key = if place == "pane" { "tasks.detail.pane" } else { "tasks.detail.page" };
+    Spec { key, side: Side::Right, default: Size::Share(0.42), min: 320.0, max_share: 0.75 }
 }
 
 impl TasksView {
     fn detail_panel(&self, cx: &mut Context<Self>) -> Div {
-        self.detail_width
-            .panel("tasks-detail-edge", |v: &mut Self| &mut v.detail_width, cx)
-            .bg(c("chrome"))
+        self.detail_width.panel("tasks-detail-edge", |v: &mut Self| &mut v.detail_width, cx).bg(c("chrome"))
     }
 
     /// The kept width (unzoomed px) and the panel's width as drawn, for window tests.
@@ -449,23 +340,14 @@ impl TasksView {
 
     /// `place` keeps the detail panel's width apart per kind of place: `page` or `pane`.
     pub fn new(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| {
-            QueryField::new("tasks", "Search or filter", &query::GRAMMAR, window, cx)
-                .hint("Search by title, or filter: repo:owner/name status:open is:blocked tag:a,b")
-        });
-        cx.subscribe_in(
-            &query,
-            window,
-            |this, _, event: &QueryEvent, window, cx| match event {
-                QueryEvent::Change(_) => this.scope_changed(cx),
-                QueryEvent::MenuClosed => window.focus(&this.focus, cx),
-                QueryEvent::Escape => {}
-            },
-        )
+        let query = cx.new(|cx| QueryField::new("tasks", "Search or filter", &query::GRAMMAR, window, cx).hint("Search by title, or filter: repo:owner/name status:open is:blocked tag:a,b"));
+        cx.subscribe_in(&query, window, |this, _, event: &QueryEvent, window, cx| match event {
+            QueryEvent::Change(_) => this.scope_changed(cx),
+            QueryEvent::MenuClosed => window.focus(&this.focus, cx),
+            QueryEvent::Escape => {}
+        })
         .detach();
-        let new_title = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("New task  (N)  repo:owner/name tag:a,b")
-        });
+        let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task  (N)  repo:owner/name tag:a,b"));
         cx.subscribe(&new_title, |this, _, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.pending_create = true;
@@ -479,38 +361,22 @@ impl TasksView {
             select.set_leading_icon(Some(Icon::Terminal));
             select
         });
-        let mut subscriptions =
-            vec![
-                cx.subscribe(&machine, |this, _, SelectEvent::Change(item), cx| {
-                    this.machine_chosen = item.value.to_string();
-                    cx.notify();
-                }),
-            ];
+        let mut subscriptions = vec![cx.subscribe(&machine, |this, _, SelectEvent::Change(item), cx| {
+            this.machine_chosen = item.value.to_string();
+            cx.notify();
+        })];
         // The select's popover draws deferred, and its search box and arrows take keys as actions, so keys reach it from here.
         let weak = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
-            let handled = weak
-                .update(cx, |this, cx| {
-                    this.machine.update(cx, |select, cx| {
-                        select.handle_key(&event.keystroke, window, cx)
-                    })
-                })
-                .unwrap_or(false);
+            let handled = weak.update(cx, |this, cx| this.machine.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx))).unwrap_or(false);
             if handled {
                 cx.stop_propagation();
             }
         }));
-        let new_comment = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Leave a comment")
-                .auto_grow(2, 10)
-        });
+        let new_comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Leave a comment").auto_grow(2, 10));
         // Enter is a newline here; Cmd+Enter (Ctrl+Enter off macOS) posts.
         cx.subscribe(&new_comment, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter {
-                secondary: true, ..
-            } = event
-            {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
                 this.pending_comment = true;
                 cx.notify();
             }
@@ -565,16 +431,7 @@ impl TasksView {
     /// What the machine picker shows: its items with whether each can be picked, the chosen value, and whether the picker is locked.
     #[cfg(test)]
     pub fn machine_picker(&self) -> Option<(Vec<(String, bool)>, String, bool)> {
-        self.machine_shown.as_ref().map(|m| {
-            (
-                m.items
-                    .iter()
-                    .map(|i| (i.value.to_string(), !i.disabled))
-                    .collect(),
-                m.selected.value.to_string(),
-                m.locked.is_some(),
-            )
-        })
+        self.machine_shown.as_ref().map(|m| (m.items.iter().map(|i| (i.value.to_string(), !i.disabled)).collect(), m.selected.value.to_string(), m.locked.is_some()))
     }
 
     pub fn set_page(&mut self, page: String) {
@@ -595,22 +452,14 @@ impl TasksView {
     /// `tasks.open`: the list or board, and a query for the search box.
     /// `focus`: the caret goes after the query (`tasks.open`), not when a pane
     /// sets its scope as it is made.
-    pub fn show(
-        &mut self,
-        mode: Option<&str>,
-        query: Option<String>,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn show(&mut self, mode: Option<&str>, query: Option<String>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         match mode {
             Some("board") => self.mode = Mode::Board,
             Some("list") => self.mode = Mode::List,
             _ => {}
         }
         if let Some(query) = query {
-            self.query
-                .update(cx, |q, cx| q.set_text(query, focus, window, cx));
+            self.query.update(cx, |q, cx| q.set_text(query, focus, window, cx));
         }
         // set_text does not report a change: only typing does.
         self.scope_changed(cx);
@@ -624,15 +473,8 @@ impl TasksView {
     }
 
     fn scope_changed(&mut self, cx: &mut Context<Self>) {
-        let mode = if self.mode == Mode::Board {
-            "board"
-        } else {
-            "list"
-        };
-        cx.emit(TasksEvent::Scope {
-            query: self.query_text(cx),
-            mode,
-        });
+        let mode = if self.mode == Mode::Board { "board" } else { "list" };
+        cx.emit(TasksEvent::Scope { query: self.query_text(cx), mode });
         cx.notify();
     }
 
@@ -680,12 +522,7 @@ impl TasksView {
     fn load_detail(&mut self, id: String, cx: &mut Context<Self>) {
         let rev = daemon::with_tasks(|t| t.comment_revs.get(&id).copied());
         if self.detail.as_ref().is_none_or(|d| d.id != id) {
-            self.detail = Some(Detail {
-                id: id.clone(),
-                rev,
-                comments: Vec::new(),
-                failed: false,
-            });
+            self.detail = Some(Detail { id: id.clone(), rev, comments: Vec::new(), failed: false });
         }
         let fetch = cx.background_executor().spawn({
             let id = id.clone();
@@ -719,30 +556,15 @@ impl TasksView {
 
     /// Runs a daemon call off the UI thread; the event stream brings the
     /// result back into the list, so only a failure needs handling here.
-    fn send(
-        &mut self,
-        method: &'static str,
-        params: Value,
-        after: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn send(&mut self, method: &'static str, params: Value, after: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        let call = cx
-            .background_executor()
-            .spawn(async move { daemon::call(method, params) });
+        let call = cx.background_executor().spawn(async move { daemon::call(method, params) });
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(value) => after(this, value, window, cx),
-                    Err(e) => {
-                        this.error = Some(if e.data.hint.is_empty() {
-                            e.message
-                        } else {
-                            format!("{} ({})", e.message, e.data.hint)
-                        })
-                    }
+                    Err(e) => this.error = Some(if e.data.hint.is_empty() { e.message } else { format!("{} ({})", e.message, e.data.hint) }),
                 }
                 cx.notify();
             })
@@ -766,14 +588,7 @@ impl TasksView {
             (Some(session), None) => session_machine(session).to_owned(),
             _ => self.machine_chosen.clone(),
         };
-        let params = match create_params(
-            &title,
-            &items,
-            &linked_machines(),
-            self.selected.as_deref(),
-            &chosen,
-            scope_repo.as_deref(),
-        ) {
+        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &chosen, scope_repo.as_deref()) {
             Ok(params) => params,
             Err(why) => {
                 self.error = Some(why);
@@ -784,108 +599,50 @@ impl TasksView {
         if let Some(parent) = &self.selected {
             self.collapsed.remove(parent);
         }
-        self.send(
-            "task.create",
-            params,
-            move |this, created, window, cx| {
-                this.new_title
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-                let Some(id) = created["id"].as_str() else {
-                    return;
-                };
-                this.select(id.to_owned(), cx);
-                // task.create assigns only to the caller, so a pane scoped to a session assigns
-                // the new task with an update; until it lands the task is outside the scope.
-                if let Some(session) = &scope_session {
-                    this.send(
-                        "task.update",
-                        json!({ "id": id, "assign_session": session }),
-                        |_, _, _, _| {},
-                        window,
-                        cx,
-                    );
-                }
-            },
-            window,
-            cx,
-        );
+        self.send("task.create", params, move |this, created, window, cx| {
+            this.new_title.update(cx, |s, cx| s.set_value("", window, cx));
+            let Some(id) = created["id"].as_str() else { return };
+            this.select(id.to_owned(), cx);
+            // task.create assigns only to the caller, so a pane scoped to a session assigns
+            // the new task with an update; until it lands the task is outside the scope.
+            if let Some(session) = &scope_session {
+                this.send("task.update", json!({ "id": id, "assign_session": session }), |_, _, _, _| {}, window, cx);
+            }
+        }, window, cx);
     }
 
     fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = self.new_comment.read(cx);
-        let message = without_newline_before(&field.value(), field.cursor())
-            .trim()
-            .to_owned();
-        let Some(id) = self.selected.clone().filter(|_| !message.is_empty()) else {
-            return;
-        };
+        let message = without_newline_before(&field.value(), field.cursor()).trim().to_owned();
+        let Some(id) = self.selected.clone().filter(|_| !message.is_empty()) else { return };
         if let Some(why) = daemon::with_tasks(|t| t.items.get(&id).and_then(offline_reason)) {
             self.error = Some(why);
             cx.notify();
             return;
         }
-        self.send(
-            "task.comment",
-            json!({ "id": id, "message": message }),
-            |this, _, window, cx| {
-                this.new_comment
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-            },
-            window,
-            cx,
-        );
+        self.send("task.comment", json!({ "id": id, "message": message }), |this, _, window, cx| {
+            this.new_comment.update(cx, |s, cx| s.set_value("", window, cx));
+        }, window, cx);
     }
 
-    fn set_status(
-        &mut self,
-        id: String,
-        status: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_status(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(why) = daemon::with_tasks(|t| t.items.get(&id).and_then(offline_reason)) {
             self.error = Some(why);
             cx.notify();
             return;
         }
-        self.send(
-            "task.update",
-            json!({ "id": id, "status": status }),
-            |_, _, _, _| {},
-            window,
-            cx,
-        );
+        self.send("task.update", json!({ "id": id, "status": status }), |_, _, _, _| {}, window, cx);
     }
 
     /// The one-step done action: finished tasks reopen.
-    fn toggle_done(
-        &mut self,
-        id: String,
-        status: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_status(
-            id,
-            if tree::finished(status) {
-                "open"
-            } else {
-                "done"
-            },
-            window,
-            cx,
-        );
+    fn toggle_done(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_status(id, if tree::finished(status) { "open" } else { "done" }, window, cx);
     }
 
     /// The list rows as the keys see them: the same query, segment and folds the list draws.
     fn visible_rows(&self, cx: &App) -> Vec<tree::Row> {
         let items = daemon::with_tasks(|t| t.items.clone());
-        tree::rows(
-            &items,
-            self.segment,
-            &query::parse(&self.query_text(cx)),
-            &self.collapsed,
-        )
+        tree::rows(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed)
     }
 
     /// An arrow, Home, End, Page or Enter key on the list: moves the cursor, folds, or opens the
@@ -894,9 +651,7 @@ impl TasksView {
         if self.mode != Mode::List || keystroke.modifiers.modified() {
             return false;
         }
-        let Some(key) = nav_key(&keystroke.key) else {
-            return false;
-        };
+        let Some(key) = nav_key(&keystroke.key) else { return false };
         let rows = self.visible_rows(cx);
         let from = self.cursor.clone().or_else(|| self.selected.clone());
         self.by_keyboard.key();
@@ -931,20 +686,9 @@ impl TasksView {
     }
 
     /// Opens a menu below the button that `anchor` tracks.
-    fn open_menu(
-        &mut self,
-        kind: MenuFor,
-        anchor: &str,
-        pointer: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_menu(&mut self, kind: MenuFor, anchor: &str, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.anchors.below(anchor, pointer);
-        self.menu = Some(OpenMenu {
-            kind,
-            at,
-            list: ui::MenuList::default(),
-        });
+        self.menu = Some(OpenMenu { kind, at, list: ui::MenuList::default() });
         self.focus_for_menu_keys(window, cx);
     }
 
@@ -957,31 +701,17 @@ impl TasksView {
     }
 
     /// A right-click on a row or card: the task's menu at the pointer, and not the pane's.
-    fn task_context_menu(
-        &self,
-        id: String,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    fn task_context_menu(&self, id: String, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
-            this.menu = Some(OpenMenu {
-                kind: MenuFor::Actions(id.clone()),
-                at: ui::MenuAt::Pointer(event.position),
-                list: ui::MenuList::default(),
-            });
+            this.menu = Some(OpenMenu { kind: MenuFor::Actions(id.clone()), at: ui::MenuAt::Pointer(event.position), list: ui::MenuList::default() });
             this.focus_for_menu_keys(window, cx);
         })
     }
 
     /// A text field, or the open filter's search box, has the keyboard.
     fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.query.read(cx).typing(window, cx)
-            || self.new_title.read(cx).focus_handle(cx).is_focused(window)
-            || self
-                .new_comment
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+        self.query.read(cx).typing(window, cx) || self.new_title.read(cx).focus_handle(cx).is_focused(window) || self.new_comment.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn query_text(&self, cx: &App) -> String {
@@ -990,42 +720,25 @@ impl TasksView {
 
     /// `tasks.filter`: opens the filter under its button, at `field` when given
     /// (status, type, assignee, blocked, repo, tag), or closes it.
-    pub fn open_filter(
-        &mut self,
-        open: bool,
-        field: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    pub fn open_filter(&mut self, open: bool, field: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if !open {
-            self.query
-                .update(cx, |q, cx| q.open_filter(false, None, window, cx));
+            self.query.update(cx, |q, cx| q.open_filter(false, None, window, cx));
             return Ok(());
         }
         if let Some(field) = field.filter(|f| Field::from_key(f).is_none()) {
-            return Err(format!(
-                "no filter field {field:?}: status, type, assignee, blocked, repo, machine or tag"
-            ));
+            return Err(format!("no filter field {field:?}: status, type, assignee, blocked, repo, machine or tag"));
         }
-        self.query
-            .update(cx, |q, cx| q.open_filter(true, field, window, cx));
+        self.query.update(cx, |q, cx| q.open_filter(true, field, window, cx));
         Ok(())
     }
 
     /// F: opens the filter below its button, or closes it.
     fn toggle_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.query.update(cx, |q, cx| {
-            q.toggle_filter(point(px(0.0), px(0.0)), window, cx)
-        });
+        self.query.update(cx, |q, cx| q.toggle_filter(point(px(0.0), px(0.0)), window, cx));
     }
 
     /// Keeps the machine picker in step with what the daemon knows. It is touched only when it would change, because a select that notifies in every render never lets the window rest.
-    fn sync_machine_select(
-        &mut self,
-        items: &BTreeMap<String, Value>,
-        selected: Option<&Value>,
-        cx: &mut Context<Self>,
-    ) {
+    fn sync_machine_select(&mut self, items: &BTreeMap<String, Value>, selected: Option<&Value>, cx: &mut Context<Self>) {
         let wanted = machine_select(&linked_machines(), items, selected, &self.machine_chosen);
         if wanted == self.machine_shown {
             return;
@@ -1043,41 +756,24 @@ impl TasksView {
     /// The rows of the open menu: the status picker, or the full actions menu of a task.
     fn menu_entries(&self, kind: &MenuFor, items: &BTreeMap<String, Value>) -> Vec<MenuEntry> {
         let (MenuFor::Status(task) | MenuFor::Actions(task)) = kind;
-        let current = items
-            .get(task)
-            .map(|i| text(i, "status").to_owned())
-            .unwrap_or_default();
+        let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
         let why = items.get(task).and_then(offline_reason);
         // A write on a task of an offline machine stays in the menu, faded, with the reason.
         let write = |id: String, label: String, icon: Option<Icon>, checked: bool| match &why {
             Some(why) => MenuEntry::disabled(label, icon, why.clone()),
             None => MenuEntry::item(id, label, icon, checked),
         };
-        let mut entries: Vec<MenuEntry> = STATUS_LABELS
-            .iter()
-            .map(|(s, l)| write(format!("status:{s}"), (*l).to_owned(), None, *s == current))
-            .collect();
+        let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| write(format!("status:{s}"), (*l).to_owned(), None, *s == current)).collect();
         if matches!(kind, MenuFor::Actions(_)) {
             let item = items.get(task);
-            let assigned = item
-                .map(|i| text(i, "session_id").to_owned())
-                .unwrap_or_default();
+            let assigned = item.map(|i| text(i, "session_id").to_owned()).unwrap_or_default();
             entries.insert(0, MenuEntry::Label("Status".into()));
             entries.push(MenuEntry::Separator);
             entries.push(MenuEntry::Label("Assign".into()));
             let sessions = daemon::with_sessions(|d| d.items.clone());
-            for (id, name) in assignable(
-                &sessions,
-                item.map_or("", |i| text(i, "repo")),
-                item.map_or(LOCAL_MACHINE, machine_of),
-            ) {
+            for (id, name) in assignable(&sessions, item.map_or("", |i| text(i, "repo")), item.map_or(LOCAL_MACHINE, machine_of)) {
                 let on = id == assigned;
-                entries.push(write(
-                    format!("assign:{id}"),
-                    name,
-                    Some(Icon::Terminal),
-                    on,
-                ));
+                entries.push(write(format!("assign:{id}"), name, Some(Icon::Terminal), on));
             }
             if !assigned.is_empty() {
                 entries.push(write("unassign".into(), "Unassign".into(), None, false));
@@ -1085,12 +781,7 @@ impl TasksView {
             entries.push(MenuEntry::Separator);
             entries.push(MenuEntry::item("open", "Open", None, false));
             entries.push(write("edit".into(), "Edit\u{2026}".into(), None, false));
-            entries.push(MenuEntry::item(
-                "copy-id",
-                "Copy ID",
-                Some(Icon::Copy),
-                false,
-            ));
+            entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
             // Finished work archives; anything archived comes back. An unfinished task offers neither.
             if item.is_some_and(query::is_archived) {
                 entries.push(write("restore".into(), "Restore".into(), None, false));
@@ -1104,13 +795,7 @@ impl TasksView {
 
     /// What picking a row of the open menu does, by click or by Enter.
     fn pick_menu(&mut self, id: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(OpenMenu {
-            kind: MenuFor::Status(task) | MenuFor::Actions(task),
-            ..
-        }) = &self.menu
-        else {
-            return;
-        };
+        let Some(OpenMenu { kind: MenuFor::Status(task) | MenuFor::Actions(task), .. }) = &self.menu else { return };
         let task = task.clone();
         if let Some(status) = id.strip_prefix("status:") {
             self.set_status(task, status, window, cx);
@@ -1121,27 +806,11 @@ impl TasksView {
         } else if id == "open" {
             self.select(task, cx);
         } else if let Some(session) = id.strip_prefix("assign:") {
-            self.send(
-                "task.update",
-                json!({ "id": task, "assign_session": session }),
-                |_, _, _, _| {},
-                window,
-                cx,
-            );
+            self.send("task.update", json!({ "id": task, "assign_session": session }), |_, _, _, _| {}, window, cx);
         } else if id == "unassign" {
-            self.send(
-                "task.update",
-                json!({ "id": task, "unassign": true }),
-                |_, _, _, _| {},
-                window,
-                cx,
-            );
+            self.send("task.update", json!({ "id": task, "unassign": true }), |_, _, _, _| {}, window, cx);
         } else if id == "archive" || id == "restore" {
-            let method = if id == "archive" {
-                "task.archive"
-            } else {
-                "task.restore"
-            };
+            let method = if id == "archive" { "task.archive" } else { "task.restore" };
             self.send(method, json!({ "id": task }), |_, _, _, _| {}, window, cx);
         } else if id == "delete" {
             cx.emit(TasksEvent::Run("tasks.delete", json!({ "id": task })));
@@ -1154,17 +823,10 @@ impl TasksView {
     }
 
     /// A key press while a menu is open. Answers whether the menu took it.
-    fn menu_key(
-        &mut self,
-        keystroke: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn menu_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = &self.menu else { return false };
         let entries = self.menu_entries(&open.kind, &Self::menu_items());
-        let Some(open) = &mut self.menu else {
-            return false;
-        };
+        let Some(open) = &mut self.menu else { return false };
         match open.list.handle_key(keystroke, &entries) {
             ui::MenuKey::Pick(id) => {
                 self.pick_menu(&id, window, cx);
@@ -1178,11 +840,7 @@ impl TasksView {
         true
     }
 
-    fn render_menu(
-        &self,
-        items: &BTreeMap<String, Value>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_menu(&self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.menu.as_ref()?;
         let dismiss = cx.listener(|this, _: &(), _, cx| {
             this.menu = None;
@@ -1205,21 +863,10 @@ impl TasksView {
         let status = daemon::status();
         let link = Link::parse(status.state);
         let (dot, word) = match link {
-            Link::Connected if status.newer => (
-                ui::warm(),
-                format!(
-                    "daemon {} (newer than the app)",
-                    status.version.unwrap_or_default()
-                ),
-            ),
+            Link::Connected if status.newer => (ui::warm(), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
             Link::Connected => (c(link.token()), String::new()),
             Link::Connecting => (c(link.token()), "starting the daemon\u{2026}".to_owned()),
-            Link::Offline => (
-                c(link.token()),
-                status
-                    .error
-                    .unwrap_or_else(|| "the daemon is not running".into()),
-            ),
+            Link::Offline => (c(link.token()), status.error.unwrap_or_else(|| "the daemon is not running".into())),
         };
         div()
             .flex()
@@ -1232,66 +879,31 @@ impl TasksView {
             .border_color(c("border"))
             .child(
                 ui::segmented()
-                    .child(
-                        ui::icon_button("tasks-mode-list", Icon::List, self.mode == Mode::List)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::List, cx))),
-                    )
-                    .child(
-                        ui::icon_button("tasks-mode-board", Icon::Board, self.mode == Mode::Board)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Board, cx))),
-                    ),
+                    .child(ui::icon_button("tasks-mode-list", Icon::List, self.mode == Mode::List).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::List, cx))))
+                    .child(ui::icon_button("tasks-mode-board", Icon::Board, self.mode == Mode::Board).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Board, cx)))),
             )
             .when_some(self.page.clone(), |d, page| {
                 let (label, edited) = crate::views::switch_label(&page, "All tasks");
-                d.child(
-                    ui::view_switch("tasks-view-switch", label.into(), edited).on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            cx.emit(TasksEvent::Run("view.menu", json!({ "id": page })));
-                        }),
-                    ),
-                )
+                d.child(ui::view_switch("tasks-view-switch", label.into(), edited).on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(TasksEvent::Run("view.menu", json!({ "id": page })));
+                })))
             })
             .child(
                 // The field grows to 640 px; the Filter button sits after it.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(z(740.0))
-                    .child(self.query.clone()),
+                div().flex_1().min_w_0().max_w(z(740.0)).child(self.query.clone()),
             )
             .child(div().flex_1())
             .when(!word.is_empty() || dot != c(Link::Connected.token()), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(z(6.0))
-                        .text_size(z(tokens::text::BODY))
-                        .text_color(c("dim"))
-                        .child(div().size(z(7.0)).rounded_full().bg(dot))
-                        .child(word),
-                )
+                d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
             })
             .when(self.mode == Mode::List, |d| {
-                d.child(
-                    ui::segmented().children(Segment::ALL.iter().enumerate().map(
-                        |(n, (segment, label))| {
-                            let segment = *segment;
-                            ui::segment(
-                                SharedString::from(format!("tasks-segment-{label}")),
-                                *label,
-                                Some(counts[n]),
-                                self.segment == segment,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.segment = segment;
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    )),
-                )
+                d.child(ui::segmented().children(Segment::ALL.iter().enumerate().map(|(n, (segment, label))| {
+                    let segment = *segment;
+                    ui::segment(SharedString::from(format!("tasks-segment-{label}")), *label, Some(counts[n]), self.segment == segment).on_click(cx.listener(move |this, _, _, cx| {
+                        this.segment = segment;
+                        cx.notify();
+                    }))
+                })))
             })
     }
 }
@@ -1307,59 +919,38 @@ impl Render for TasksView {
         for input in [&self.new_title] {
             input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         }
-        self.new_comment
-            .update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        self.new_comment.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         let base = div()
             .id("tasks-view")
             .debug_selector(|| "tasks-view".into())
             .track_focus(&self.focus)
             // A click anywhere in the view puts focus here so Esc reaches it;
             // a field the click focused keeps it.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.by_keyboard.pointer();
-                    if !this.focus.contains_focused(window, cx) {
-                        window.focus(&this.focus, cx);
-                    }
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.by_keyboard.pointer();
+                if !this.focus.contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.menu_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape"
-                    && !event.keystroke.modifiers.modified()
-                    && this.escape(cx)
-                {
+                } else if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.escape(cx) {
                     cx.stop_propagation();
                 } else if opens_filter(&event.keystroke, this.typing(window, cx)) {
                     this.toggle_filter_menu(window, cx);
                     cx.stop_propagation();
                 } else if opens_new_task(&event.keystroke, this.typing(window, cx)) {
-                    this.new_title
-                        .update(cx, |input, cx| input.focus(window, cx));
+                    this.new_title.update(cx, |input, cx| input.focus(window, cx));
                     cx.stop_propagation();
-                } else if this.menu.is_none()
-                    && !this.typing(window, cx)
-                    && this.list_key(&event.keystroke, cx)
-                {
+                } else if this.menu.is_none() && !this.typing(window, cx) && this.list_key(&event.keystroke, cx) {
                     cx.stop_propagation();
                 }
             }))
             .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(c("surface"))
-            .text_color(c("foreground"))
-            .font_family(settings::get().ui_font_family.clone());
+            .size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
         if !crate::features::enabled("tasks") {
-            return base
-                .child(ui::empty_state(
-                    crate::features::refusal(Some("tasks".into())).unwrap_or_default(),
-                    None,
-                ))
-                .into_any_element();
+            return base.child(ui::empty_state(crate::features::refusal(Some("tasks".into())).unwrap_or_default(), None)).into_any_element();
         }
         let query = query::parse(&self.query_text(cx));
         let (loaded, items) = daemon::with_tasks(|t| (t.loaded, t.items.clone()));
@@ -1370,46 +961,25 @@ impl Render for TasksView {
             self.detail = None;
         }
         self.sync_machine_select(&items, selected.as_ref(), cx);
-        if self
-            .last_shown
-            .as_ref()
-            .is_some_and(|id| !items.contains_key(id))
-            && loaded
-        {
+        if self.last_shown.as_ref().is_some_and(|id| !items.contains_key(id)) && loaded {
             self.last_shown = None;
         }
         let counts = tree::segment_counts(&items, &query);
         let progress = tree::progress(&items);
         let body = match self.mode {
-            Mode::List => self
-                .list(&items, &query, loaded, selected.as_ref(), &progress, cx)
-                .into_any_element(),
-            Mode::Board => self
-                .board(&items, &query, selected.as_ref(), &progress, cx)
-                .into_any_element(),
+            Mode::List => self.list(&items, &query, loaded, selected.as_ref(), &progress, cx).into_any_element(),
+            Mode::Board => self.board(&items, &query, selected.as_ref(), &progress, cx).into_any_element(),
         };
         let linked = linked_machines();
-        let linked_names: Vec<String> = linked
-            .iter()
-            .filter_map(|m| m["name"].as_str().map(str::to_owned))
-            .collect();
+        let linked_names: Vec<String> = linked.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         let fields = filters::fields(&items, &linked_names, &query);
-        self.query
-            .update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
+        self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
         base.child(self.toolbar(counts, cx))
             .child(div().relative().flex().flex_1().min_h_0().child(body))
-            .children(ui::connection_strip::errors(
-                "tasks-errors",
-                self.error.clone().into_iter().collect(),
-            ))
+            .children(ui::connection_strip::errors("tasks-errors", self.error.clone().into_iter().collect()))
             .children(menu)
-            .when(self.detail_width.resizing(), |d| {
-                d.child(SideWidth::drag_listener(
-                    |v: &mut Self| &mut v.detail_width,
-                    cx,
-                ))
-            })
+            .when(self.detail_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.detail_width, cx)))
             .into_any_element()
     }
 }
@@ -1427,15 +997,9 @@ fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Ses
     let key = query::assigned_session(item)?;
     let id = text(item, "session_id");
     let Some(session) = sessions.get(&key) else {
-        return Some(SessionShown {
-            key,
-            label: id.to_owned(),
-            tone: ui::Tone::Outline,
-        });
+        return Some(SessionShown { key, label: id.to_owned(), tone: ui::Tone::Outline });
     };
-    let name = Some(text(session, "name"))
-        .filter(|n| !n.is_empty())
-        .unwrap_or(id);
+    let name = Some(text(session, "name")).filter(|n| !n.is_empty()).unwrap_or(id);
     let (state, tone) = match text(session, "state") {
         "active" => {
             let status = AgentStatus::parse(text(session, "status")).unwrap_or(AgentStatus::Idle);
@@ -1443,270 +1007,117 @@ fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Ses
         }
         other => (other.to_owned(), ui::Tone::Outline),
     };
-    Some(SessionShown {
-        key,
-        label: format!("{name} \u{00b7} {state}"),
-        tone,
-    })
+    Some(SessionShown { key, label: format!("{name} \u{00b7} {state}"), tone })
 }
 
 /// The chip for a task's session, live from the daemon's sessions: a click shows the session.
 fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Stateful<Div>> {
     let shown = session_shown(item, sessions)?;
-    let element_id =
-        SharedString::from(format!("tasks-session-{}-{}", text(item, "id"), shown.key));
+    let element_id = SharedString::from(format!("tasks-session-{}-{}", text(item, "id"), shown.key));
     let key = shown.key.clone();
-    Some(
-        ui::chip(shown.label, Some(Icon::Terminal), shown.tone)
-            .id(element_id)
-            .cursor_pointer()
-            .on_click(move |_, _, _| {
-                crate::mods::request(crate::mods::Request::Run {
-                    name: "space.select".into(),
-                    args: json!({ "id": key }),
-                });
-            }),
-    )
+    Some(ui::chip(shown.label, Some(Icon::Terminal), shown.tone).id(element_id).cursor_pointer().on_click(move |_, _, _| {
+        crate::mods::request(crate::mods::Request::Run { name: "space.select".into(), args: json!({ "id": key }) });
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{
-        NewTask, assignable, create_params, detail_after, machine_select, machine_tag,
-        many_machines, new_task, offline_reason, opens_filter, opens_new_task, session_shown,
-        without_newline_before,
-    };
     use crate::ui::Tone;
+    use super::{NewTask, assignable, session_shown, create_params, detail_after, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
     use gpui::Keystroke;
 
     #[test]
     fn a_task_detail_reads_again_when_its_comments_moved_or_its_last_read_failed() {
-        let mut detail = super::Detail {
-            id: "local/t-1".into(),
-            rev: Some(2),
-            comments: Vec::new(),
-            failed: false,
-        };
+        let mut detail = super::Detail { id: "local/t-1".into(), rev: Some(2), comments: Vec::new(), failed: false };
         assert!(!detail.stale(Some(2)));
         assert!(detail.stale(Some(3)));
         detail.failed = true;
-        assert!(
-            detail.stale(Some(2)),
-            "a failed task.show tries again on any news"
-        );
+        assert!(detail.stale(Some(2)), "a failed task.show tries again on any news");
     }
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
 
     fn tasks(rows: Vec<Value>) -> BTreeMap<String, Value> {
-        rows.into_iter()
-            .map(|r| (r["id"].as_str().unwrap().to_owned(), r))
-            .collect()
+        rows.into_iter().map(|r| (r["id"].as_str().unwrap().to_owned(), r)).collect()
     }
 
     fn linked(rows: &[(&str, &str)]) -> Vec<Value> {
-        rows.iter()
-            .map(|(name, link)| json!({"name": name, "link": link}))
-            .collect()
+        rows.iter().map(|(name, link)| json!({"name": name, "link": link})).collect()
     }
 
     #[test]
     fn machines_show_only_when_the_app_knows_more_than_one() {
-        let local = tasks(vec![
-            json!({"id": "t-1", "machine": "local"}),
-            json!({"id": "t-2"}),
-        ]);
+        let local = tasks(vec![json!({"id": "t-1", "machine": "local"}), json!({"id": "t-2"})]);
         assert!(!many_machines(&local, &[]));
         assert_eq!(machine_tag(&local["t-1"], false), None);
-        assert!(
-            machine_select(&[], &local, None, "local").is_none(),
-            "the picker can never apply with one machine"
-        );
-        assert!(
-            many_machines(&local, &linked(&[("box", "connected")])),
-            "a linked machine counts before it has tasks"
-        );
-        let remote = tasks(vec![
-            json!({"id": "t-1"}),
-            json!({"id": "box/t-1", "machine": "box"}),
-        ]);
-        assert!(
-            many_machines(&remote, &[]),
-            "so does a task of another machine"
-        );
-        assert_eq!(
-            (
-                machine_tag(&remote["t-1"], true),
-                machine_tag(&remote["box/t-1"], true)
-            ),
-            (Some("This computer"), Some("box"))
-        );
+        assert!(machine_select(&[], &local, None, "local").is_none(), "the picker can never apply with one machine");
+        assert!(many_machines(&local, &linked(&[("box", "connected")])), "a linked machine counts before it has tasks");
+        let remote = tasks(vec![json!({"id": "t-1"}), json!({"id": "box/t-1", "machine": "box"})]);
+        assert!(many_machines(&remote, &[]), "so does a task of another machine");
+        assert_eq!((machine_tag(&remote["t-1"], true), machine_tag(&remote["box/t-1"], true)), (Some("This computer"), Some("box")));
     }
 
     #[test]
     fn the_machine_picker_lists_machines_and_disables_the_ones_not_connected() {
-        let items = tasks(vec![
-            json!({"id": "t-1"}),
-            json!({"id": "gone/t-1", "machine": "gone"}),
-        ]);
+        let items = tasks(vec![json!({"id": "t-1"}), json!({"id": "gone/t-1", "machine": "gone"})]);
         let links = linked(&[("vps", "needs_login"), ("box", "connected")]);
         let picker = machine_select(&links, &items, None, "box").unwrap();
-        let listed: Vec<(&str, bool, Option<&str>)> = picker
-            .items
-            .iter()
-            .map(|i| (i.value.as_ref(), i.disabled, i.note.as_deref()))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                ("local", false, None),
-                ("box", false, None),
-                ("gone", true, Some("not linked")),
-                ("vps", true, Some("needs login"))
-            ]
-        );
-        assert_eq!(
-            (picker.selected.value.as_ref(), picker.locked),
-            ("box", None)
-        );
+        let listed: Vec<(&str, bool, Option<&str>)> = picker.items.iter().map(|i| (i.value.as_ref(), i.disabled, i.note.as_deref())).collect();
+        assert_eq!(listed, [("local", false, None), ("box", false, None), ("gone", true, Some("not linked")), ("vps", true, Some("needs login"))]);
+        assert_eq!((picker.selected.value.as_ref(), picker.locked), ("box", None));
         let fallback = machine_select(&links, &items, None, "vps").unwrap();
-        assert_eq!(
-            fallback.selected.value.as_ref(),
-            "local",
-            "a choice that cannot be used any more falls back to this computer"
-        );
-        assert_eq!(
-            machine_select(&links, &items, None, "nope")
-                .unwrap()
-                .selected
-                .value
-                .as_ref(),
-            "local"
-        );
+        assert_eq!(fallback.selected.value.as_ref(), "local", "a choice that cannot be used any more falls back to this computer");
+        assert_eq!(machine_select(&links, &items, None, "nope").unwrap().selected.value.as_ref(), "local");
     }
 
     #[test]
     fn the_new_task_field_reads_repo_and_tags_and_defaults_the_repo() {
-        assert_eq!(
-            new_task("Fix login repo:acme/app tag:ui,bug now"),
-            NewTask {
-                title: "Fix login now".into(),
-                repo: Some("acme/app".into()),
-                tags: vec!["ui".into(), "bug".into()]
-            }
-        );
-        let items = tasks(vec![
-            json!({"id": "t-1", "repo": "acme/parent"}),
-            json!({"id": "t-2"}),
-        ]);
-        let made = |text: &str, parent: Option<&str>, scope: Option<&str>| {
-            create_params(text, &items, &[], parent, "local", scope).unwrap()
-        };
-        assert_eq!(
-            made("A repo:x/y tag:t", None, Some("s/s")),
-            json!({"title": "A", "type": "epic", "repo": "x/y", "tags": ["t"]}),
-            "a typed repo wins"
-        );
-        assert_eq!(
-            made("A", Some("t-1"), Some("s/s")),
-            json!({"title": "A", "parent_id": "t-1", "repo": "acme/parent"}),
-            "then the parent's"
-        );
-        assert_eq!(
-            made("A", Some("t-2"), Some("s/s")),
-            json!({"title": "A", "parent_id": "t-2", "repo": "s/s"}),
-            "then the search's one repo"
-        );
-        assert!(
-            create_params("repo:x/y", &items, &[], None, "local", None).is_err(),
-            "a title is required"
-        );
+        assert_eq!(new_task("Fix login repo:acme/app tag:ui,bug now"), NewTask { title: "Fix login now".into(), repo: Some("acme/app".into()), tags: vec!["ui".into(), "bug".into()] });
+        let items = tasks(vec![json!({"id": "t-1", "repo": "acme/parent"}), json!({"id": "t-2"})]);
+        let made = |text: &str, parent: Option<&str>, scope: Option<&str>| create_params(text, &items, &[], parent, "local", scope).unwrap();
+        assert_eq!(made("A repo:x/y tag:t", None, Some("s/s")), json!({"title": "A", "type": "epic", "repo": "x/y", "tags": ["t"]}), "a typed repo wins");
+        assert_eq!(made("A", Some("t-1"), Some("s/s")), json!({"title": "A", "parent_id": "t-1", "repo": "acme/parent"}), "then the parent's");
+        assert_eq!(made("A", Some("t-2"), Some("s/s")), json!({"title": "A", "parent_id": "t-2", "repo": "s/s"}), "then the search's one repo");
+        assert!(create_params("repo:x/y", &items, &[], None, "local", None).is_err(), "a title is required");
         let key = |text: &'static str| Keystroke::parse(text).unwrap();
-        assert!(
-            opens_new_task(&key("n"), false)
-                && !opens_new_task(&key("n"), true)
-                && !opens_new_task(&key("cmd-n"), false)
-        );
+        assert!(opens_new_task(&key("n"), false) && !opens_new_task(&key("n"), true) && !opens_new_task(&key("cmd-n"), false));
     }
 
     #[test]
     fn a_session_names_its_machine_in_its_key() {
-        assert_eq!(
-            (
-                crate::tasks_view::session_machine("box/c-1"),
-                crate::tasks_view::session_machine("c-1")
-            ),
-            ("box", crate::daemon::LOCAL_MACHINE)
-        );
+        assert_eq!((crate::tasks_view::session_machine("box/c-1"), crate::tasks_view::session_machine("c-1")), ("box", crate::daemon::LOCAL_MACHINE));
     }
 
     #[test]
     fn a_new_epic_names_its_machine_only_when_it_is_not_this_computer() {
         let items = tasks(vec![json!({"id": "t-1"})]);
         let links = linked(&[("box", "connected"), ("vps", "offline")]);
-        let epic =
-            |chosen: &str| create_params("Ship it", &items, &links, None, chosen, None).unwrap();
+        let epic = |chosen: &str| create_params("Ship it", &items, &links, None, chosen, None).unwrap();
         assert_eq!(epic("local"), json!({"title": "Ship it", "type": "epic"}));
-        assert_eq!(
-            epic("box"),
-            json!({"title": "Ship it", "type": "epic", "machine": "box"})
-        );
-        assert_eq!(
-            epic("vps"),
-            json!({"title": "Ship it", "type": "epic"}),
-            "a machine that is not connected is not sent"
-        );
-        assert_eq!(
-            create_params("Ship it", &items, &[], None, "box", None).unwrap(),
-            json!({"title": "Ship it", "type": "epic"}),
-            "with one machine the choice never applies"
-        );
+        assert_eq!(epic("box"), json!({"title": "Ship it", "type": "epic", "machine": "box"}));
+        assert_eq!(epic("vps"), json!({"title": "Ship it", "type": "epic"}), "a machine that is not connected is not sent");
+        assert_eq!(create_params("Ship it", &items, &[], None, "box", None).unwrap(), json!({"title": "Ship it", "type": "epic"}), "with one machine the choice never applies");
     }
 
     #[test]
     fn a_new_child_goes_by_its_parent_and_shows_the_parents_machine() {
-        let items = tasks(vec![
-            json!({"id": "t-1"}),
-            json!({"id": "box/t-1", "machine": "box"}),
-            json!({"id": "far/t-1", "machine": "far", "stale": true, "as_of": "2026-12-05T10:00:00Z"}),
-        ]);
+        let items = tasks(vec![json!({"id": "t-1"}), json!({"id": "box/t-1", "machine": "box"}), json!({"id": "far/t-1", "machine": "far", "stale": true, "as_of": "2026-12-05T10:00:00Z"})]);
         let links = linked(&[("box", "connected"), ("far", "offline")]);
         let child = create_params("Step", &items, &links, Some("box/t-1"), "local", None).unwrap();
-        assert_eq!(
-            child,
-            json!({"title": "Step", "parent_id": "box/t-1"}),
-            "the daemon takes the machine from the parent; none is sent"
-        );
+        assert_eq!(child, json!({"title": "Step", "parent_id": "box/t-1"}), "the daemon takes the machine from the parent; none is sent");
         let picker = machine_select(&links, &items, items.get("box/t-1"), "local").unwrap();
-        assert_eq!(
-            (picker.selected.value.as_ref(), picker.locked.is_some()),
-            ("box", true)
-        );
-        assert!(
-            machine_select(&links, &items, items.get("t-1"), "box")
-                .unwrap()
-                .locked
-                .is_some()
-        );
-        let why =
-            create_params("Step", &items, &links, Some("far/t-1"), "local", None).unwrap_err();
+        assert_eq!((picker.selected.value.as_ref(), picker.locked.is_some()), ("box", true));
+        assert!(machine_select(&links, &items, items.get("t-1"), "box").unwrap().locked.is_some());
+        let why = create_params("Step", &items, &links, Some("far/t-1"), "local", None).unwrap_err();
         assert!(why.starts_with("far is offline, last seen"), "{why}");
-        assert_eq!(
-            offline_reason(&items["far/t-1"]).as_deref(),
-            Some(why.as_str())
-        );
+        assert_eq!(offline_reason(&items["far/t-1"]).as_deref(), Some(why.as_str()));
         assert_eq!(offline_reason(&items["t-1"]), None);
     }
 
     #[test]
     fn a_task_assigns_only_to_sessions_on_its_machine() {
-        let session = |id: &str, machine: &str, repo: &str, state: &str| {
-            (
-                id.to_owned(),
-                json!({"id": id, "machine": machine, "name": id, "repo": repo, "state": state}),
-            )
-        };
+        let session = |id: &str, machine: &str, repo: &str, state: &str| (id.to_owned(), json!({"id": id, "machine": machine, "name": id, "repo": repo, "state": state}));
         let sessions: BTreeMap<String, Value> = [
             session("s-1", "local", "a/b", "active"),
             session("s-2", "local", "c/d", "active"),
@@ -1715,22 +1126,9 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let ids = |repo: &str, machine: &str| {
-            assignable(&sessions, repo, machine)
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            ids("c/d", "local"),
-            ["s-2", "s-1"],
-            "the repo's sessions first"
-        );
-        assert_eq!(
-            ids("a/b", "box"),
-            ["box/s-1"],
-            "qualified ids as stored, and only active ones"
-        );
+        let ids = |repo: &str, machine: &str| assignable(&sessions, repo, machine).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids("c/d", "local"), ["s-2", "s-1"], "the repo's sessions first");
+        assert_eq!(ids("a/b", "box"), ["box/s-1"], "qualified ids as stored, and only active ones");
         assert!(ids("a/b", "vps").is_empty());
     }
 
@@ -1747,17 +1145,9 @@ mod tests {
     #[test]
     fn the_detail_toggle_reopens_the_task_it_closed_on() {
         assert_eq!(detail_after(Some("t1"), None, None), None, "flip closes");
-        assert_eq!(
-            detail_after(None, Some("t1"), None).as_deref(),
-            Some("t1"),
-            "flip reopens the last"
-        );
+        assert_eq!(detail_after(None, Some("t1"), None).as_deref(), Some("t1"), "flip reopens the last");
         assert_eq!(detail_after(None, None, None), None, "nothing to reopen");
-        assert_eq!(
-            detail_after(Some("t2"), Some("t1"), Some(true)).as_deref(),
-            Some("t2"),
-            "open keeps the shown one"
-        );
+        assert_eq!(detail_after(Some("t2"), Some("t1"), Some(true)).as_deref(), Some("t2"), "open keeps the shown one");
         assert_eq!(detail_after(None, Some("t1"), Some(false)), None);
     }
 
@@ -1765,84 +1155,25 @@ mod tests {
     fn posting_drops_only_the_newline_cmd_enter_typed() {
         assert_eq!(without_newline_before("one\ntwo\n", 8), "one\ntwo");
         assert_eq!(without_newline_before("one\n\ntwo", 4), "one\ntwo");
-        assert_eq!(
-            without_newline_before("one\ntwo", 7),
-            "one\ntwo",
-            "no newline at the cursor"
-        );
+        assert_eq!(without_newline_before("one\ntwo", 7), "one\ntwo", "no newline at the cursor");
         assert_eq!(without_newline_before("", 0), "");
     }
 
     #[test]
     fn a_task_chip_shows_its_sessions_name_and_agent_state_and_follows_its_machine() {
         let sessions: BTreeMap<String, Value> = [
-            (
-                "s-1".to_owned(),
-                json!({"id": "s-1", "name": "ktrlr-gate", "state": "active", "status": "working"}),
-            ),
-            (
-                "s-2".to_owned(),
-                json!({"id": "s-2", "name": "parser", "state": "active", "status": "blocked"}),
-            ),
-            (
-                "s-3".to_owned(),
-                json!({"id": "s-3", "name": "docs", "state": "stopped", "status": "idle"}),
-            ),
-            (
-                "box/s-1".to_owned(),
-                json!({"id": "box/s-1", "name": "on-box", "state": "active", "status": "done"}),
-            ),
-        ]
-        .into();
-        let shown = |session: &str, machine: &str| {
-            session_shown(
-                &json!({"id": "t-1", "session_id": session, "machine": machine}),
-                &sessions,
-            )
-            .map(|s| (s.key, s.label, s.tone))
-        };
-        assert_eq!(
-            shown("s-1", "local"),
-            Some((
-                "s-1".into(),
-                "ktrlr-gate \u{00b7} working".into(),
-                Tone::Success
-            ))
-        );
-        assert_eq!(
-            shown("s-2", "local"),
-            Some((
-                "s-2".into(),
-                "parser \u{00b7} needs you".into(),
-                Tone::Accent
-            ))
-        );
-        assert_eq!(
-            shown("s-3", "local"),
-            Some(("s-3".into(), "docs \u{00b7} stopped".into(), Tone::Outline))
-        );
-        assert_eq!(
-            shown("box/s-1", "box"),
-            Some((
-                "box/s-1".into(),
-                "on-box \u{00b7} done".into(),
-                Tone::Neutral
-            ))
-        );
-        assert_eq!(
-            shown("s-1", "box"),
-            Some((
-                "box/s-1".into(),
-                "on-box \u{00b7} done".into(),
-                Tone::Neutral
-            )),
-            "a bare id on another machine's task is that machine's session"
-        );
-        assert_eq!(
-            shown("s-gone", "local"),
-            Some(("s-gone".into(), "s-gone".into(), Tone::Outline)),
-            "unknown: the id, outlined"
-        );
+            ("s-1".to_owned(), json!({"id": "s-1", "name": "ktrlr-gate", "state": "active", "status": "working"})),
+            ("s-2".to_owned(), json!({"id": "s-2", "name": "parser", "state": "active", "status": "blocked"})),
+            ("s-3".to_owned(), json!({"id": "s-3", "name": "docs", "state": "stopped", "status": "idle"})),
+            ("box/s-1".to_owned(), json!({"id": "box/s-1", "name": "on-box", "state": "active", "status": "done"})),
+        ].into();
+        let shown = |session: &str, machine: &str| session_shown(&json!({"id": "t-1", "session_id": session, "machine": machine}), &sessions).map(|s| (s.key, s.label, s.tone));
+        assert_eq!(shown("s-1", "local"), Some(("s-1".into(), "ktrlr-gate \u{00b7} working".into(), Tone::Success)));
+        assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Accent)));
+        assert_eq!(shown("s-3", "local"), Some(("s-3".into(), "docs \u{00b7} stopped".into(), Tone::Outline)));
+        assert_eq!(shown("box/s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)));
+        assert_eq!(shown("s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)), "a bare id on another machine's task is that machine's session");
+        assert_eq!(shown("s-gone", "local"), Some(("s-gone".into(), "s-gone".into(), Tone::Outline)), "unknown: the id, outlined");
         assert_eq!(shown("", "local"), None);
     }
 }

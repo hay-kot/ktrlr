@@ -92,10 +92,7 @@ impl Tint {
 
 /// `color` at a tint's strength, for a fill or an edge in a status colour.
 pub fn tint(color: Hsla, level: Tint) -> Hsla {
-    Hsla {
-        a: color.a * level.alpha(),
-        ..color
-    }
+    Hsla { a: color.a * level.alpha(), ..color }
 }
 
 impl Tint {
@@ -107,18 +104,12 @@ impl Tint {
 /// `tint` as `#rrggbbaa`, for a mod (`tint(color, level)` in `ktrlr`).
 pub fn tint_hex(color: Hsla, level: Tint) -> String {
     let tinted = tint(color, level);
-    format!(
-        "{}{:02x}",
-        super::button::hex_of(tinted),
-        (tinted.a.clamp(0.0, 1.0) * 255.0).round() as u8
-    )
+    format!("{}{:02x}", super::button::hex_of(tinted), (tinted.a.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// Row and bar sizes.
 pub mod size {
-    pub use super::super::sidebar_icons::{
-        CHEVRON, HEADER_BUTTON, HEADER_ICON, ROW_BUTTON, ROW_ICON,
-    };
+    pub use super::super::sidebar_icons::{CHEVRON, HEADER_BUTTON, HEADER_ICON, ROW_BUTTON, ROW_ICON};
     pub use super::super::tree::{ROW_HEIGHT as ROW, STEP as INDENT};
 
     /// A sidebar section's header band (`ui::section_header`, sheet-side's `HEADER_HEIGHT`).
@@ -150,10 +141,7 @@ pub mod motion {
 
 /// The scales as `shell()` gives them to a mod.
 pub fn spec() -> Value {
-    let tints: serde_json::Map<String, Value> = Tint::ALL
-        .iter()
-        .map(|t| (t.name().to_owned(), json!(t.alpha())))
-        .collect();
+    let tints: serde_json::Map<String, Value> = Tint::ALL.iter().map(|t| (t.name().to_owned(), json!(t.alpha()))).collect();
     json!({
         "text": {
             "caption": text::CAPTION, "detail": text::DETAIL, "body": text::BODY,
@@ -180,36 +168,12 @@ mod tests {
 
     #[test]
     fn the_scales_climb() {
-        let texts = [
-            text::CAPTION,
-            text::DETAIL,
-            text::BODY,
-            text::FIELD,
-            text::TITLE,
-            text::HEADING,
-        ];
-        assert!(
-            texts.windows(2).all(|w| w[0] < w[1]),
-            "text sizes go smallest first: {texts:?}"
-        );
-        let radii = [
-            radius::SM,
-            radius::CONTROL_SM,
-            radius::MD,
-            radius::CONTROL,
-            radius::LG,
-            radius::XL,
-            radius::DIALOG,
-        ];
-        assert!(
-            radii.windows(2).all(|w| w[0] < w[1]),
-            "radii go smallest first: {radii:?}"
-        );
+        let texts = [text::CAPTION, text::DETAIL, text::BODY, text::FIELD, text::TITLE, text::HEADING];
+        assert!(texts.windows(2).all(|w| w[0] < w[1]), "text sizes go smallest first: {texts:?}");
+        let radii = [radius::SM, radius::CONTROL_SM, radius::MD, radius::CONTROL, radius::LG, radius::XL, radius::DIALOG];
+        assert!(radii.windows(2).all(|w| w[0] < w[1]), "radii go smallest first: {radii:?}");
         let tints = Tint::ALL.map(Tint::alpha);
-        assert!(
-            tints.windows(2).all(|w| w[0] < w[1]),
-            "tints go faintest first: {tints:?}"
-        );
+        assert!(tints.windows(2).all(|w| w[0] < w[1]), "tints go faintest first: {tints:?}");
         assert!(fade::DISABLED < fade::INACTIVE && fade::INACTIVE < fade::HELD);
     }
 
@@ -227,10 +191,6 @@ mod tests {
         let fill = tint(red, Tint::Fill);
         assert_eq!((fill.h, fill.s, fill.l), (red.h, red.s, red.l));
         assert_eq!(fill.a, Tint::Fill.alpha());
-        assert_eq!(
-            tint(gpui::hsla(0.0, 0.8, 0.5, 0.5), Tint::Fill).a,
-            0.5 * Tint::Fill.alpha(),
-            "a translucent token stays translucent"
-        );
+        assert_eq!(tint(gpui::hsla(0.0, 0.8, 0.5, 0.5), Tint::Fill).a, 0.5 * Tint::Fill.alpha(), "a translucent token stays translucent");
     }
 }

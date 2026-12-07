@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::inbox_view::panel::{MachineEntry, tag_slot};
+use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::new_session::machine_label;
 use crate::run_view::text;
-use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{color as c, z};
 use crate::ui::{self, time};
 
@@ -55,11 +55,7 @@ impl WorkflowEntry {
         self.problem().or_else(|| {
             let polled = self.last_poll_at?;
             let ago = time::ago_at(polled.div_euclid(1000), now_ms.div_euclid(1000));
-            Some(if ago == "now" {
-                "Last polled just now".to_owned()
-            } else {
-                format!("Last polled {ago} ago")
-            })
+            Some(if ago == "now" { "Last polled just now".to_owned() } else { format!("Last polled {ago} ago") })
         })
     }
 }
@@ -72,25 +68,11 @@ pub struct Listing {
 
 impl Listing {
     pub fn from_reply(reply: &Value) -> Listing {
-        let non_empty =
-            |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let list = |key: &str| {
-            reply[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-        };
+        let non_empty = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let list = |key: &str| reply[key].as_array().into_iter().flatten().collect::<Vec<_>>();
         let sources = list("sources");
         Listing {
-            machines: list("machines")
-                .into_iter()
-                .map(|m| MachineEntry {
-                    name: text(m, "name").to_owned(),
-                    state: text(m, "state").to_owned(),
-                    error: non_empty(m, "error"),
-                })
-                .collect(),
+            machines: list("machines").into_iter().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: non_empty(m, "error") }).collect(),
             workflows: list("workflows")
                 .into_iter()
                 .map(|w| {
@@ -98,26 +80,14 @@ impl Listing {
                     // A source names its workflow without the machine, and its machine beside it.
                     let id = text(w, "id").to_owned();
                     let bare = id.rsplit('/').next().unwrap_or(&id).to_owned();
-                    let mine: Vec<&&Value> = sources
-                        .iter()
-                        .filter(|s| text(s, "machine") == machine && text(s, "workflow") == bare)
-                        .collect();
+                    let mine: Vec<&&Value> = sources.iter().filter(|s| text(s, "machine") == machine && text(s, "workflow") == bare).collect();
                     WorkflowEntry {
                         title: non_empty(w, "title").unwrap_or_else(|| bare.clone()),
                         error: non_empty(w, "error"),
-                        node_errors: mine
-                            .iter()
-                            .filter_map(|s| {
-                                Some(format!("{}: {}", text(s, "node"), non_empty(s, "error")?))
-                            })
-                            .collect(),
+                        node_errors: mine.iter().filter_map(|s| Some(format!("{}: {}", text(s, "node"), non_empty(s, "error")?))).collect(),
                         last_poll_at: mine.iter().filter_map(|s| s["last_poll_at"].as_i64()).max(),
                         tags: crate::session_tags::tags_of(&w["tags"]),
-                        id: if id.contains('/') {
-                            id
-                        } else {
-                            format!("{machine}/{id}")
-                        },
+                        id: if id.contains('/') { id } else { format!("{machine}/{id}") },
                         machine,
                     }
                 })
@@ -127,24 +97,12 @@ impl Listing {
 
     /// The connection strip's lines, one per machine that gives no live rows.
     pub fn strip_lines(&self) -> Vec<String> {
-        self.machines
-            .iter()
-            .filter_map(|m| {
-                m.problem()
-                    .map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))
-            })
-            .collect()
+        self.machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
     }
 
     /// Every workflow, for the Filter dropdown's counts.
     pub fn facts(&self) -> Vec<InboxFacts> {
-        self.workflows
-            .iter()
-            .map(|w| InboxFacts {
-                machine: w.machine.clone(),
-                tags: w.tags.clone(),
-            })
-            .collect()
+        self.workflows.iter().map(|w| InboxFacts { machine: w.machine.clone(), tags: w.tags.clone() }).collect()
     }
 
     /// The tags on every workflow, each once, for tag suggestions.
@@ -162,10 +120,7 @@ impl Listing {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelRow {
     /// `unreachable` dims the label; the reason is in the connection strip.
-    Machine {
-        name: String,
-        unreachable: bool,
-    },
+    Machine { name: String, unreachable: bool },
     Workflow(WorkflowEntry),
 }
 
@@ -183,41 +138,23 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     }
     let mut out = Vec::new();
     for name in names {
-        let unreachable = listing
-            .machines
-            .iter()
-            .find(|m| m.name == name)
-            .and_then(MachineEntry::problem)
-            .is_some();
-        let mut mine: Vec<&WorkflowEntry> = listing
-            .workflows
-            .iter()
-            .filter(|w| w.machine == name && w.passes(filter))
-            .collect();
-        let keeps_problem = unreachable
-            && (!filtering || (filter.shows(Kind::Workflow) && filter.shows_machine(Some(name))));
+        let unreachable = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem).is_some();
+        let mut mine: Vec<&WorkflowEntry> = listing.workflows.iter().filter(|w| w.machine == name && w.passes(filter)).collect();
+        let keeps_problem = unreachable && (!filtering || (filter.shows(Kind::Workflow) && filter.shows_machine(Some(name))));
         if mine.is_empty() && !keeps_problem {
             continue;
         }
         mine.sort_by_cached_key(|w| (w.title.to_lowercase(), w.id.clone()));
-        out.push(PanelRow::Machine {
-            name: name.to_owned(),
-            unreachable,
-        });
+        out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
         out.extend(mine.into_iter().cloned().map(PanelRow::Workflow));
     }
     out
 }
 
 pub enum PanelEvent {
-    Open {
-        workflow: String,
-    },
+    Open { workflow: String },
     /// The row's menu. `anchor` is its menu button, which the menu hangs from; None for a right-click, which opens at the pointer.
-    Menu {
-        workflow: String,
-        anchor: Option<Bounds<Pixels>>,
-    },
+    Menu { workflow: String, anchor: Option<Bounds<Pixels>> },
 }
 
 impl EventEmitter<PanelEvent> for WorkflowsPanel {}
@@ -239,15 +176,7 @@ impl WorkflowsPanel {
                 this.load(cx);
             }
         });
-        let panel = WorkflowsPanel {
-            listing: None,
-            filter: Filter::default(),
-            error: None,
-            selected: None,
-            events_seen: daemon::inbox_changes(),
-            anchors: ui::Anchors::default(),
-            _watch: watch,
-        };
+        let panel = WorkflowsPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
         panel.load(cx);
         panel
     }
@@ -258,18 +187,8 @@ impl WorkflowsPanel {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { daemon::call("workflow.list", json!({})) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.apply(
-                    result
-                        .map(|r| Listing::from_reply(&r))
-                        .map_err(|e| e.message),
-                    cx,
-                )
-            });
+            let result = cx.background_executor().spawn(async { daemon::call("workflow.list", json!({})) }).await;
+            let _ = this.update(cx, |this, cx| this.apply(result.map(|r| Listing::from_reply(&r)).map_err(|e| e.message), cx));
         })
         .detach();
     }
@@ -277,11 +196,7 @@ impl WorkflowsPanel {
     /// `workflow.changed` and every `inbox.*` event move the counter, since a poll's result changes a row's mark and
     /// tooltip. Any news reads again while the last read failed (`daemon::read_again`).
     fn read_again(&mut self) -> bool {
-        daemon::read_again(
-            &mut self.events_seen,
-            daemon::inbox_changes(),
-            self.error.is_some(),
-        )
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
     }
 
     /// Takes the reply of a read. A failed read keeps the last list, faded under the error.
@@ -299,12 +214,7 @@ impl WorkflowsPanel {
 
     /// How many workflows the filter lets through.
     pub fn count(&self) -> usize {
-        self.listing.as_ref().map_or(0, |l| {
-            l.workflows
-                .iter()
-                .filter(|w| w.passes(&self.filter))
-                .count()
-        })
+        self.listing.as_ref().map_or(0, |l| l.workflows.iter().filter(|w| w.passes(&self.filter)).count())
     }
 
     /// The Code tab's filter, which decides which workflows the panel lists.
@@ -317,19 +227,12 @@ impl WorkflowsPanel {
 
     /// Every workflow as the Filter dropdown counts it.
     pub fn facts(&self) -> Vec<InboxFacts> {
-        self.listing
-            .as_ref()
-            .map(Listing::facts)
-            .unwrap_or_default()
+        self.listing.as_ref().map(Listing::facts).unwrap_or_default()
     }
 
     /// A workflow's tags now, for the Edit dialog.
     pub fn tags_of(&self, workflow: &str) -> Vec<String> {
-        self.listing
-            .as_ref()
-            .and_then(|l| l.workflows.iter().find(|w| w.id == workflow))
-            .map(|w| w.tags.clone())
-            .unwrap_or_default()
+        self.listing.as_ref().and_then(|l| l.workflows.iter().find(|w| w.id == workflow)).map(|w| w.tags.clone()).unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -345,12 +248,7 @@ impl WorkflowsPanel {
     }
 
     pub fn title_of(&self, workflow: &str) -> Option<String> {
-        self.listing
-            .as_ref()?
-            .workflows
-            .iter()
-            .find(|w| w.id == workflow)
-            .map(|w| w.title.clone())
+        self.listing.as_ref()?.workflows.iter().find(|w| w.id == workflow).map(|w| w.title.clone())
     }
 
     /// The strip's lines: the machines that do not answer, or the whole call's failure when no machine answered.
@@ -358,10 +256,7 @@ impl WorkflowsPanel {
         if let Some(error) = &self.error {
             return vec![ui::connection_strip::line("Workflows", error)];
         }
-        self.listing
-            .as_ref()
-            .map(Listing::strip_lines)
-            .unwrap_or_default()
+        self.listing.as_ref().map(Listing::strip_lines).unwrap_or_default()
     }
 
     fn row(&self, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
@@ -378,95 +273,46 @@ impl WorkflowsPanel {
             PanelRow::Workflow(workflow) => {
                 let selected = self.selected.as_deref() == Some(workflow.id.as_str());
                 let selector = format!("workflows-panel-row-{}", workflow.id);
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as i64);
+                let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                 let note = workflow.note(now_ms);
                 let id = workflow.id.clone();
                 let el = ui::tree::SESSIONS
-                    .row(
-                        0,
-                        None,
-                        ui::icon(ui::Icon::GitBranch, ui::sidebar_icons::ROW_ICON, c("dim")),
-                        workflow.title.clone(),
-                    )
+                    .row(0, None, ui::icon(ui::Icon::GitBranch, ui::sidebar_icons::ROW_ICON, c("dim")), workflow.title.clone())
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .group(ROW)
                     .cursor_pointer()
-                    .when_some(note, |d, note| {
-                        d.tooltip(move |_, cx| cx.new(|_| ui::Tip(note.clone().into())).into())
-                    });
-                let el = if selected {
-                    ui::quiet_selection(el)
-                } else {
-                    el.hover(|s| s.bg(c("hover")))
-                };
+                    .when_some(note, |d, note| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(note.clone().into())).into()));
+                let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let (open, menu, button) = (id.clone(), id.clone(), id.clone());
                 let anchors = self.anchors.clone();
                 let anchor = format!("workflows-more-{id}");
                 el.on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = Some(open.clone());
-                    cx.emit(PanelEvent::Open {
-                        workflow: open.clone(),
-                    });
+                    cx.emit(PanelEvent::Open { workflow: open.clone() });
                     cx.notify();
                 }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(PanelEvent::Menu {
-                            workflow: menu.clone(),
-                            anchor: None,
-                        });
-                    }),
-                )
+                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PanelEvent::Menu { workflow: menu.clone(), anchor: None });
+                }))
                 // The marks keep their places whether or not there are tags or an error, and give them to the menu button while the row is hovered.
                 .child(ui::hidden_on_hover(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(z(6.0))
-                        .child(tag_slot(&workflow.tags))
-                        .child(div().flex_none().size(z(ui::sidebar_icons::ROW_ICON)).when(
-                            workflow.problem().is_some(),
-                            |d| {
-                                d.child(ui::icon(
-                                    ui::Icon::Alert,
-                                    ui::sidebar_icons::ROW_ICON,
-                                    c("danger"),
-                                ))
-                            },
-                        )),
+                    div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&workflow.tags)).child(
+                        div().flex_none().size(z(ui::sidebar_icons::ROW_ICON)).when(workflow.problem().is_some(), |d| d.child(ui::icon(ui::Icon::Alert, ui::sidebar_icons::ROW_ICON, c("danger")))),
+                    ),
                     ROW,
                 ))
                 .child(ui::hover_only(
-                    div()
-                        .absolute()
-                        .right(z(8.0))
-                        .top_0()
-                        .bottom_0()
-                        .flex()
-                        .items_center()
-                        .child(
-                            ui::sidebar_icons::row_button(
-                                SharedString::from(anchor.clone()),
-                                ui::Icon::MoreVertical,
-                            )
+                    div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+                        ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
                             .child(self.anchors.track(anchor.clone()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.emit(PanelEvent::Menu {
-                                        workflow: button.clone(),
-                                        anchor: anchors.bounds(&anchor),
-                                    });
-                                },
-                            )),
-                        ),
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(PanelEvent::Menu { workflow: button.clone(), anchor: anchors.bounds(&anchor) });
+                            })),
+                    ),
                     ROW,
                 ))
                 .into_any_element()
@@ -477,26 +323,12 @@ impl WorkflowsPanel {
 
 impl Render for WorkflowsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
-            .listing
-            .as_ref()
-            .map(|l| rows(l, &self.filter))
-            .unwrap_or_default();
-        let filtered_out = self
-            .listing
-            .as_ref()
-            .is_some_and(|l| !l.workflows.is_empty())
-            && !self.filter.is_empty()
-            && !rows.iter().any(|r| matches!(r, PanelRow::Workflow(_)));
+        let rows = self.listing.as_ref().map(|l| rows(l, &self.filter)).unwrap_or_default();
+        let filtered_out = self.listing.as_ref().is_some_and(|l| !l.workflows.is_empty()) && !self.filter.is_empty() && !rows.iter().any(|r| matches!(r, PanelRow::Workflow(_)));
         let empty = if filtered_out {
             Some("No workflow matches the filter.")
         } else {
-            self.listing
-                .as_ref()
-                .is_some_and(|l| l.workflows.is_empty() && l.strip_lines().is_empty())
-                .then_some(
-                    "No workflows yet. Make one with the + button, or with ktrl workflow create.",
-                )
+            self.listing.as_ref().is_some_and(|l| l.workflows.is_empty() && l.strip_lines().is_empty()).then_some("No workflows yet. Make one with the + button, or with ktrl workflow create.")
         };
         let stale = self.error.is_some();
         let lines = self.strip_lines();
@@ -506,19 +338,8 @@ impl Render for WorkflowsPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("workflows-panel-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pb(z(8.0))
-                    .when(stale, |d| d.opacity(tokens::fade::INACTIVE))
-                    .children(rows),
-            )
-            .when_some(empty, |d, t| {
-                d.child(ui::empty_hint(t).debug_selector(|| "workflows-panel-empty".into()))
-            })
+            .child(div().id("workflows-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
+            .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "workflows-panel-empty".into())))
             .children(ui::connection_strip::strip("workflows-panel-error", lines))
     }
 }
@@ -527,8 +348,8 @@ impl Render for WorkflowsPanel {
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
     use super::{Listing, PanelRow, WorkflowEntry, WorkflowsPanel, rows};
-    use crate::inbox_view::panel::MachineEntry;
     use crate::sessions::filter::Filter;
+    use crate::inbox_view::panel::MachineEntry;
     use serde_json::Value;
 
     pub(crate) fn reply() -> Value {
@@ -560,171 +381,68 @@ mod tests {
     }
 
     fn entry<'a>(listing: &'a Listing, id: &str) -> &'a WorkflowEntry {
-        listing
-            .workflows
-            .iter()
-            .find(|w| w.id == id)
-            .unwrap_or_else(|| panic!("no {id}"))
+        listing.workflows.iter().find(|w| w.id == id).unwrap_or_else(|| panic!("no {id}"))
     }
 
     #[test]
     fn the_list_reads_each_workflow_with_its_nodes_errors_and_newest_poll() {
         let listing = Listing::from_reply(&reply());
         let triage = entry(&listing, "local/wf-triage");
-        assert_eq!(
-            (
-                triage.error.clone(),
-                triage.node_errors.clone(),
-                triage.last_poll_at
-            ),
-            (None, vec![], Some(5000)),
-            "the newest poll of its nodes"
-        );
+        assert_eq!((triage.error.clone(), triage.node_errors.clone(), triage.last_poll_at), (None, vec![], Some(5000)), "the newest poll of its nodes");
         let polls = entry(&listing, "local/wf-polls");
-        assert_eq!(
-            polls.node_errors,
-            ["prs: rate limited", "out: no inbox `in-x` on this machine"]
-        );
-        assert_eq!(
-            polls.problem().as_deref(),
-            Some("prs: rate limited (and 1 more)")
-        );
+        assert_eq!(polls.node_errors, ["prs: rate limited", "out: no inbox `in-x` on this machine"]);
+        assert_eq!(polls.problem().as_deref(), Some("prs: rate limited (and 1 more)"));
         let alpha = entry(&listing, "local/wf-alpha");
-        assert_eq!(
-            alpha.problem().as_deref(),
-            Some("bad wire"),
-            "the file's own error comes first"
-        );
+        assert_eq!(alpha.problem().as_deref(), Some("bad wire"), "the file's own error comes first");
         assert_eq!(alpha.last_poll_at, None);
-        assert_eq!(
-            entry(&listing, "box/wf-nightly").last_poll_at,
-            Some(9000),
-            "a node of another machine's workflow of the same name is not mixed in"
-        );
+        assert_eq!(entry(&listing, "box/wf-nightly").last_poll_at, Some(9000), "a node of another machine's workflow of the same name is not mixed in");
     }
 
     #[test]
     fn a_workflow_without_a_title_shows_its_id_and_a_bare_id_gets_its_machine() {
         let reply: Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "wf-a", "machine": "local", "title": "", "error": null}], "sources": []}"#).unwrap();
         let listing = Listing::from_reply(&reply);
-        assert_eq!(
-            (
-                listing.workflows[0].id.as_str(),
-                listing.workflows[0].title.as_str()
-            ),
-            ("local/wf-a", "wf-a")
-        );
+        assert_eq!((listing.workflows[0].id.as_str(), listing.workflows[0].title.as_str()), ("local/wf-a", "wf-a"));
     }
 
     #[test]
     fn the_list_reads_each_workflows_tags_and_a_row_without_them_has_none() {
         let listing = Listing::from_reply(&reply());
-        assert_eq!(
-            entry(&listing, "local/wf-triage").tags,
-            ["project/demo", "ci"]
-        );
-        assert!(
-            entry(&listing, "box/wf-nightly").tags.is_empty(),
-            "an older daemon sends no tags"
-        );
+        assert_eq!(entry(&listing, "local/wf-triage").tags, ["project/demo", "ci"]);
+        assert!(entry(&listing, "box/wf-nightly").tags.is_empty(), "an older daemon sends no tags");
         assert_eq!(listing.known_tags(), ["project/demo", "ci"]);
-        assert_eq!(
-            listing.facts().iter().map(|f| f.tags.len()).sum::<usize>(),
-            2
-        );
+        assert_eq!(listing.facts().iter().map(|f| f.tags.len()).sum::<usize>(), 2);
     }
 
     #[test]
     fn the_filter_keeps_the_workflows_it_matches_and_drops_machines_with_none_left() {
         let listing = Listing::from_reply(&reply());
-        let shown = |q: &str| {
-            rows(&listing, &Filter::parse(q))
-                .iter()
-                .map(at)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            shown("tag:project/demo"),
-            ["machine local", "local/wf-triage", "machine gone"],
-            "a machine with no match loses its label, but one that is down keeps it for the strip"
-        );
-        assert_eq!(
-            shown("kind:workflow machine:box"),
-            ["machine box", "box/wf-nightly"]
-        );
-        assert_eq!(
-            shown("nightly"),
-            ["machine box", "box/wf-nightly", "machine gone"],
-            "words match the title"
-        );
-        assert_eq!(
-            shown("kind:inbox"),
-            Vec::<String>::new(),
-            "another kind hides every workflow"
-        );
-        assert_eq!(
-            shown("machine:gone"),
-            ["machine gone"],
-            "an unreachable machine the filter names keeps its label for the strip"
-        );
-        assert_eq!(
-            rows(&listing, &Filter::default()).len(),
-            7,
-            "an empty filter lists everything"
-        );
+        let shown = |q: &str| rows(&listing, &Filter::parse(q)).iter().map(at).collect::<Vec<_>>();
+        assert_eq!(shown("tag:project/demo"), ["machine local", "local/wf-triage", "machine gone"], "a machine with no match loses its label, but one that is down keeps it for the strip");
+        assert_eq!(shown("kind:workflow machine:box"), ["machine box", "box/wf-nightly"]);
+        assert_eq!(shown("nightly"), ["machine box", "box/wf-nightly", "machine gone"], "words match the title");
+        assert_eq!(shown("kind:inbox"), Vec::<String>::new(), "another kind hides every workflow");
+        assert_eq!(shown("machine:gone"), ["machine gone"], "an unreachable machine the filter names keeps its label for the strip");
+        assert_eq!(rows(&listing, &Filter::default()).len(), 7, "an empty filter lists everything");
     }
 
     #[test]
     fn the_tooltip_says_the_error_else_the_last_poll() {
         let listing = Listing::from_reply(&reply());
         let now = 5000 + 3 * 60_000;
-        assert_eq!(
-            entry(&listing, "local/wf-triage").note(now).as_deref(),
-            Some("Last polled 3m ago")
-        );
-        assert_eq!(
-            entry(&listing, "local/wf-triage")
-                .note(5000 + 10_000)
-                .as_deref(),
-            Some("Last polled just now")
-        );
-        assert_eq!(
-            entry(&listing, "local/wf-alpha").note(now).as_deref(),
-            Some("bad wire")
-        );
-        let fresh = WorkflowEntry {
-            id: "local/wf-new".into(),
-            machine: "local".into(),
-            title: "New".into(),
-            error: None,
-            node_errors: vec![],
-            last_poll_at: None,
-            tags: vec![],
-        };
-        assert_eq!(
-            fresh.note(now),
-            None,
-            "a workflow that never polled has no tooltip"
-        );
+        assert_eq!(entry(&listing, "local/wf-triage").note(now).as_deref(), Some("Last polled 3m ago"));
+        assert_eq!(entry(&listing, "local/wf-triage").note(5000 + 10_000).as_deref(), Some("Last polled just now"));
+        assert_eq!(entry(&listing, "local/wf-alpha").note(now).as_deref(), Some("bad wire"));
+        let fresh = WorkflowEntry { id: "local/wf-new".into(), machine: "local".into(), title: "New".into(), error: None, node_errors: vec![], last_poll_at: None, tags: vec![] };
+        assert_eq!(fresh.note(now), None, "a workflow that never polled has no tooltip");
     }
 
     #[test]
     fn the_panel_lists_each_machine_then_its_workflows_by_title() {
-        let shown: Vec<String> = rows(&Listing::from_reply(&reply()), &Filter::default())
-            .iter()
-            .map(at)
-            .collect();
+        let shown: Vec<String> = rows(&Listing::from_reply(&reply()), &Filter::default()).iter().map(at).collect();
         assert_eq!(
             shown,
-            [
-                "machine local",
-                "local/wf-alpha",
-                "local/wf-polls",
-                "local/wf-triage",
-                "machine box",
-                "box/wf-nightly",
-                "machine gone"
-            ],
+            ["machine local", "local/wf-alpha", "local/wf-polls", "local/wf-triage", "machine box", "box/wf-nightly", "machine gone"],
             "titles sort without case, and a machine that is down keeps its label"
         );
     }
@@ -735,72 +453,25 @@ mod tests {
         listing.workflows.retain(|w| w.machine != "box");
         let shown: Vec<String> = rows(&listing, &Filter::default()).iter().map(at).collect();
         assert!(!shown.contains(&"machine box".to_owned()), "{shown:?}");
-        assert_eq!(
-            listing.strip_lines(),
-            ["Couldn't connect to gone: ssh timed out"]
-        );
-        let down: Vec<bool> = rows(&listing, &Filter::default())
-            .into_iter()
-            .filter_map(|r| {
-                if let PanelRow::Machine { unreachable, .. } = r {
-                    Some(unreachable)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        assert_eq!(listing.strip_lines(), ["Couldn't connect to gone: ssh timed out"]);
+        let down: Vec<bool> = rows(&listing, &Filter::default()).into_iter().filter_map(|r| if let PanelRow::Machine { unreachable, .. } = r { Some(unreachable) } else { None }).collect();
         assert_eq!(down, [false, true]);
-        assert_eq!(
-            MachineEntry {
-                name: "x".into(),
-                state: "connected".into(),
-                error: None
-            }
-            .problem(),
-            None
-        );
+        assert_eq!(MachineEntry { name: "x".into(), state: "connected".into(), error: None }.problem(), None);
     }
 
     #[gpui::test]
     fn a_failed_read_says_so_and_keeps_the_last_list(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (panel, visual) = cx.add_window_view(|_, cx| WorkflowsPanel::new(cx));
-        panel.update(visual, |p, cx| {
-            p.apply(Ok(Listing::from_reply(&reply())), cx)
-        });
+        panel.update(visual, |p, cx| p.apply(Ok(Listing::from_reply(&reply())), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual
-                .debug_bounds("workflows-panel-row-local/wf-triage")
-                .is_some()
-        );
-        assert!(
-            visual
-                .debug_bounds("workflows-panel-row-box/wf-nightly")
-                .is_some()
-        );
-        panel.update(visual, |p, cx| {
-            p.apply(Err("connection refused".into()), cx)
-        });
+        assert!(visual.debug_bounds("workflows-panel-row-local/wf-triage").is_some());
+        assert!(visual.debug_bounds("workflows-panel-row-box/wf-nightly").is_some());
+        panel.update(visual, |p, cx| p.apply(Err("connection refused".into()), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("workflows-panel-error").is_some(),
-            "the message shows"
-        );
-        panel.update(visual, |p, _| {
-            assert!(p.read_again(), "a failed read tries again on the next news")
-        });
-        assert!(
-            visual
-                .debug_bounds("workflows-panel-row-local/wf-triage")
-                .is_some(),
-            "the last list stays"
-        );
-        panel.read_with(visual, |p, _| {
-            assert_eq!(
-                p.strip_lines(),
-                ["Couldn't connect to Workflows: connection refused"]
-            )
-        });
+        assert!(visual.debug_bounds("workflows-panel-error").is_some(), "the message shows");
+        panel.update(visual, |p, _| assert!(p.read_again(), "a failed read tries again on the next news"));
+        assert!(visual.debug_bounds("workflows-panel-row-local/wf-triage").is_some(), "the last list stays");
+        panel.read_with(visual, |p, _| assert_eq!(p.strip_lines(), ["Couldn't connect to Workflows: connection refused"]));
     }
 }

@@ -27,14 +27,7 @@ impl Anchors {
     /// A child for the button (which must be `relative()`) that records its bounds as `key`.
     pub fn track(&self, key: impl Into<SharedString>) -> impl IntoElement {
         let (map, key) = (self.0.clone(), key.into());
-        canvas(
-            move |bounds, _, _| _ = map.borrow_mut().insert(key, bounds),
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+        canvas(move |bounds, _, _| _ = map.borrow_mut().insert(key, bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
     }
 
     /// Where `key` was last drawn.
@@ -44,10 +37,7 @@ impl Anchors {
 
     /// Below the button `key`, else at `pointer` (it was never drawn).
     pub fn below(&self, key: &str, pointer: Point<Pixels>) -> MenuAt {
-        self.0
-            .borrow()
-            .get(key)
-            .map_or(MenuAt::Pointer(pointer), |b| MenuAt::Below(*b))
+        self.0.borrow().get(key).map_or(MenuAt::Pointer(pointer), |b| MenuAt::Below(*b))
     }
 }
 
@@ -55,13 +45,8 @@ impl Anchors {
 /// window's bottom (gpui does that for an attached anchor). Both shapes snap inside the window.
 pub fn place(at: MenuAt) -> Anchored {
     let frame = match at {
-        MenuAt::Below(button) => anchored()
-            .anchor(Anchor::TopLeft)
-            .attach(button, Anchor::BottomLeft)
-            .offset(point(px(0.0), z(GAP))),
-        MenuAt::Pointer(pointer) => {
-            anchored().position(point(pointer.x.max(z(MARGIN)), pointer.y.max(z(MARGIN))))
-        }
+        MenuAt::Below(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), z(GAP))),
+        MenuAt::Pointer(pointer) => anchored().position(point(pointer.x.max(z(MARGIN)), pointer.y.max(z(MARGIN)))),
     };
     frame.snap_to_window_with_margin(z(MARGIN))
 }
@@ -69,12 +54,7 @@ pub fn place(at: MenuAt) -> Anchored {
 /// How tall a popover may be: what it `asked` for, inside the window's margins. Hanging from a
 /// `button` (the side with more room, matching where `place` puts it) or `top`, only the room it
 /// has there, so a list scrolls instead of running past the window.
-pub fn room(
-    asked: Pixels,
-    viewport: Size<Pixels>,
-    button: Option<Bounds<Pixels>>,
-    top: Option<Pixels>,
-) -> Pixels {
+pub fn room(asked: Pixels, viewport: Size<Pixels>, button: Option<Bounds<Pixels>>, top: Option<Pixels>) -> Pixels {
     let (gap, margin) = (z(GAP), z(MARGIN));
     let room = match (button, top) {
         (Some(b), _) => (viewport.height - b.bottom() - gap - margin).max(b.top() - gap - margin),

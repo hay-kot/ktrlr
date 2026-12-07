@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::unread_label;
 use crate::daemon;
+use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::new_session::machine_label;
 use crate::run_view::text;
-use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{color as c, z};
 use crate::ui;
 
@@ -33,11 +33,7 @@ impl MachineEntry {
         if self.error.is_none() && self.state == "connected" {
             return None;
         }
-        Some(
-            self.error
-                .clone()
-                .unwrap_or_else(|| self.state.replace('_', " ")),
-        )
+        Some(self.error.clone().unwrap_or_else(|| self.state.replace('_', " ")))
     }
 }
 
@@ -91,35 +87,13 @@ pub struct Listing {
 
 impl Listing {
     pub fn from_reply(reply: &Value) -> Listing {
-        let non_empty =
-            |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let list = |key: &str| {
-            reply[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-        };
+        let non_empty = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let list = |key: &str| reply[key].as_array().into_iter().flatten().collect::<Vec<_>>();
         let tags = |v: &Value| crate::session_tags::tags_of(&v["tags"]);
         // The app keeps this machine's ids bare (`daemon::own_ids`), but the panel's ids are `<machine>/<id>` everywhere: inbox.open, tag.edit and the tab props take that form.
-        let qualified = |v: &Value, key: &str| {
-            non_empty(v, key).map(|id| {
-                if id.contains('/') {
-                    id
-                } else {
-                    format!("{}/{id}", text(v, "machine"))
-                }
-            })
-        };
+        let qualified = |v: &Value, key: &str| non_empty(v, key).map(|id| if id.contains('/') { id } else { format!("{}/{id}", text(v, "machine")) });
         Listing {
-            machines: list("machines")
-                .into_iter()
-                .map(|m| MachineEntry {
-                    name: text(m, "name").to_owned(),
-                    state: text(m, "state").to_owned(),
-                    error: non_empty(m, "error"),
-                })
-                .collect(),
+            machines: list("machines").into_iter().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: non_empty(m, "error") }).collect(),
             inboxes: list("inboxes")
                 .into_iter()
                 .map(|i| InboxEntry {
@@ -135,57 +109,30 @@ impl Listing {
                 .collect(),
             folders: list("folders")
                 .into_iter()
-                .map(|f| FolderEntry {
-                    id: qualified(f, "id").unwrap_or_default(),
-                    machine: text(f, "machine").to_owned(),
-                    name: text(f, "name").to_owned(),
-                    position: f["position"].as_i64().unwrap_or(0),
-                    tags: tags(f),
-                })
+                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
                 .collect(),
         }
     }
 
     /// The connection strip's lines, one per machine that gives no live rows.
     pub fn strip_lines(&self) -> Vec<String> {
-        self.machines
-            .iter()
-            .filter_map(|m| {
-                m.problem()
-                    .map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))
-            })
-            .collect()
+        self.machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
     }
 
     /// The unread items of the inboxes `filter` lets through.
     pub fn total_unread(&self, filter: &Filter) -> u64 {
-        self.inboxes
-            .iter()
-            .filter(|i| i.passes(filter))
-            .map(|i| i.unread)
-            .sum()
+        self.inboxes.iter().filter(|i| i.passes(filter)).map(|i| i.unread).sum()
     }
 
     /// Every inbox, for the Filter dropdown's counts: whatever the filter says now.
     pub fn facts(&self) -> Vec<InboxFacts> {
-        self.inboxes
-            .iter()
-            .map(|i| InboxFacts {
-                machine: i.machine.clone(),
-                tags: i.all_tags(),
-            })
-            .collect()
+        self.inboxes.iter().map(|i| InboxFacts { machine: i.machine.clone(), tags: i.all_tags() }).collect()
     }
 
     /// The tags on every inbox and folder, each once, for tag suggestions.
     fn known_tags(&self) -> Vec<String> {
         let mut known: Vec<String> = Vec::new();
-        for tag in self
-            .inboxes
-            .iter()
-            .flat_map(|i| i.tags.iter())
-            .chain(self.folders.iter().flat_map(|f| f.tags.iter()))
-        {
+        for tag in self.inboxes.iter().flat_map(|i| i.tags.iter()).chain(self.folders.iter().flat_map(|f| f.tags.iter())) {
             if !known.iter().any(|k| k.eq_ignore_ascii_case(tag)) {
                 known.push(tag.clone());
             }
@@ -195,11 +142,7 @@ impl Listing {
 
     /// The machines that answered, each a `machine` target of `workflow.refresh`.
     pub fn answering_machines(&self) -> Vec<String> {
-        self.machines
-            .iter()
-            .filter(|m| m.problem().is_none())
-            .map(|m| m.name.clone())
-            .collect()
+        self.machines.iter().filter(|m| m.problem().is_none()).map(|m| m.name.clone()).collect()
     }
 }
 
@@ -207,18 +150,8 @@ impl Listing {
 pub enum PanelRow {
     /// `unreachable` dims the heading; the reason is in the connection strip.
     Machine { name: String, unreachable: bool },
-    Folder {
-        name: String,
-        id: String,
-        tags: Vec<String>,
-    },
-    Inbox {
-        id: String,
-        title: String,
-        unread: u64,
-        depth: usize,
-        tags: Vec<String>,
-    },
+    Folder { name: String, id: String, tags: Vec<String> },
+    Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
 }
 
 /// The rows top to bottom: per machine its label, then the inboxes with no folder, then each folder with
@@ -229,83 +162,36 @@ pub enum PanelRow {
 /// hide why an inbox is missing. Without a filter an empty folder shows, so it can be filled.
 pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     let filtering = !filter.is_empty();
-    let problems_show =
-        |machine: &str| filter.shows(Kind::Inbox) && filter.shows_machine(Some(machine));
+    let problems_show = |machine: &str| filter.shows(Kind::Inbox) && filter.shows_machine(Some(machine));
     let mut names: Vec<&str> = listing.machines.iter().map(|m| m.name.as_str()).collect();
-    for machine in listing
-        .folders
-        .iter()
-        .map(|f| f.machine.as_str())
-        .chain(listing.inboxes.iter().map(|i| i.machine.as_str()))
-    {
+    for machine in listing.folders.iter().map(|f| f.machine.as_str()).chain(listing.inboxes.iter().map(|i| i.machine.as_str())) {
         if !names.contains(&machine) {
             names.push(machine);
         }
     }
     let mut out = Vec::new();
     for name in names {
-        let unreachable = listing
-            .machines
-            .iter()
-            .find(|m| m.name == name)
-            .and_then(MachineEntry::problem)
-            .is_some();
-        let mut mine: Vec<&InboxEntry> = listing
-            .inboxes
-            .iter()
-            .filter(|i| i.machine == name && i.passes(filter))
-            .collect();
+        let unreachable = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem).is_some();
+        let mut mine: Vec<&InboxEntry> = listing.inboxes.iter().filter(|i| i.machine == name && i.passes(filter)).collect();
         if filtering && mine.is_empty() && !(unreachable && problems_show(name)) {
             continue;
         }
-        if !filtering
-            && mine.is_empty()
-            && !unreachable
-            && !listing.folders.iter().any(|f| f.machine == name)
-        {
+        if !filtering && mine.is_empty() && !unreachable && !listing.folders.iter().any(|f| f.machine == name) {
             continue;
         }
         mine.sort_by_key(|i| i.position);
-        out.push(PanelRow::Machine {
-            name: name.to_owned(),
-            unreachable,
-        });
-        let inbox = |i: &InboxEntry, depth| PanelRow::Inbox {
-            id: i.id.clone(),
-            title: i.title.clone(),
-            unread: i.unread,
-            depth,
-            tags: i.all_tags(),
-        };
-        let known_folder = |i: &&&InboxEntry| {
-            i.folder
-                .as_ref()
-                .is_some_and(|f| listing.folders.iter().any(|folder| &folder.id == f))
-        };
-        out.extend(
-            mine.iter()
-                .filter(|i| !known_folder(i))
-                .map(|i| inbox(i, 0)),
-        );
-        let mut folders: Vec<&FolderEntry> = listing
-            .folders
-            .iter()
-            .filter(|f| f.machine == name)
-            .collect();
+        out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
+        let inbox = |i: &InboxEntry, depth| PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() };
+        let known_folder = |i: &&&InboxEntry| i.folder.as_ref().is_some_and(|f| listing.folders.iter().any(|folder| &folder.id == f));
+        out.extend(mine.iter().filter(|i| !known_folder(i)).map(|i| inbox(i, 0)));
+        let mut folders: Vec<&FolderEntry> = listing.folders.iter().filter(|f| f.machine == name).collect();
         folders.sort_by_key(|f| f.position);
         for folder in folders {
-            let inside: Vec<&&InboxEntry> = mine
-                .iter()
-                .filter(|i| i.folder.as_deref() == Some(folder.id.as_str()))
-                .collect();
+            let inside: Vec<&&InboxEntry> = mine.iter().filter(|i| i.folder.as_deref() == Some(folder.id.as_str())).collect();
             if filtering && inside.is_empty() {
                 continue;
             }
-            out.push(PanelRow::Folder {
-                name: folder.name.clone(),
-                id: folder.id.clone(),
-                tags: folder.tags.clone(),
-            });
+            out.push(PanelRow::Folder { name: folder.name.clone(), id: folder.id.clone(), tags: folder.tags.clone() });
             out.extend(inside.into_iter().map(|i| inbox(i, 1)));
         }
     }
@@ -313,16 +199,10 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
 }
 
 pub enum PanelEvent {
-    Open {
-        inbox: String,
-    },
+    Open { inbox: String },
     /// The menu of an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes. `anchor` is the row's menu
     /// button, which the menu hangs from; None for a right-click, which opens at the pointer.
-    Menu {
-        kind: &'static str,
-        id: String,
-        anchor: Option<Bounds<Pixels>>,
-    },
+    Menu { kind: &'static str, id: String, anchor: Option<Bounds<Pixels>> },
 }
 
 impl EventEmitter<PanelEvent> for InboxPanel {}
@@ -344,15 +224,7 @@ impl InboxPanel {
                 this.load(cx);
             }
         });
-        let panel = InboxPanel {
-            listing: None,
-            filter: Filter::default(),
-            error: None,
-            selected: None,
-            events_seen: daemon::inbox_changes(),
-            anchors: ui::Anchors::default(),
-            _watch: watch,
-        };
+        let panel = InboxPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
         panel.load(cx);
         panel
     }
@@ -363,29 +235,15 @@ impl InboxPanel {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { daemon::call("inbox.list", json!({})) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.apply(
-                    result
-                        .map(|r| Listing::from_reply(&r))
-                        .map_err(|e| e.message),
-                    cx,
-                )
-            });
+            let result = cx.background_executor().spawn(async { daemon::call("inbox.list", json!({})) }).await;
+            let _ = this.update(cx, |this, cx| this.apply(result.map(|r| Listing::from_reply(&r)).map_err(|e| e.message), cx));
         })
         .detach();
     }
 
     /// The inboxes read again when one changed, and on any news while the last read failed (`daemon::read_again`).
     fn read_again(&mut self) -> bool {
-        daemon::read_again(
-            &mut self.events_seen,
-            daemon::inbox_changes(),
-            self.error.is_some(),
-        )
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
     }
 
     /// Takes the reply of a read. A failed read keeps the last list, faded under the error.
@@ -402,9 +260,7 @@ impl InboxPanel {
     }
 
     pub fn total_unread(&self) -> u64 {
-        self.listing
-            .as_ref()
-            .map_or(0, |l| l.total_unread(&self.filter))
+        self.listing.as_ref().map_or(0, |l| l.total_unread(&self.filter))
     }
 
     /// The Code tab's filter, which decides which inboxes the panel lists.
@@ -417,30 +273,15 @@ impl InboxPanel {
 
     /// Every inbox as the Filter dropdown counts it.
     pub fn facts(&self) -> Vec<InboxFacts> {
-        self.listing
-            .as_ref()
-            .map(Listing::facts)
-            .unwrap_or_default()
+        self.listing.as_ref().map(Listing::facts).unwrap_or_default()
     }
 
     /// An inbox's or a folder's tags now, for the Edit dialog.
     pub fn tags_of(&self, kind: &str, id: &str) -> Vec<String> {
-        let Some(listing) = &self.listing else {
-            return Vec::new();
-        };
+        let Some(listing) = &self.listing else { return Vec::new() };
         match kind {
-            "folder" => listing
-                .folders
-                .iter()
-                .find(|f| f.id == id)
-                .map(|f| f.tags.clone())
-                .unwrap_or_default(),
-            _ => listing
-                .inboxes
-                .iter()
-                .find(|i| i.id == id)
-                .map(|i| i.tags.clone())
-                .unwrap_or_default(),
+            "folder" => listing.folders.iter().find(|f| f.id == id).map(|f| f.tags.clone()).unwrap_or_default(),
+            _ => listing.inboxes.iter().find(|i| i.id == id).map(|i| i.tags.clone()).unwrap_or_default(),
         }
     }
 
@@ -456,74 +297,41 @@ impl InboxPanel {
     /// The inbox `inbox.open` shows without a name: the selected one, else the first in the panel's order.
     pub fn default_inbox(&self) -> Option<String> {
         let listing = self.listing.as_ref()?;
-        self.selected
-            .clone()
-            .filter(|id| listing.inboxes.iter().any(|i| &i.id == id))
-            .or_else(|| {
-                rows(listing, &self.filter)
-                    .into_iter()
-                    .find_map(|row| match row {
-                        PanelRow::Inbox { id, .. } => Some(id),
-                        _ => None,
-                    })
+        self.selected.clone().filter(|id| listing.inboxes.iter().any(|i| &i.id == id)).or_else(|| {
+            rows(listing, &self.filter).into_iter().find_map(|row| match row {
+                PanelRow::Inbox { id, .. } => Some(id),
+                _ => None,
             })
+        })
     }
 
     /// The machines that answered the last read, for a refresh of everything.
     pub fn answering_machines(&self) -> Vec<String> {
-        self.listing
-            .as_ref()
-            .map(Listing::answering_machines)
-            .unwrap_or_default()
+        self.listing.as_ref().map(Listing::answering_machines).unwrap_or_default()
     }
 
     pub fn title_of(&self, inbox: &str) -> Option<String> {
-        self.listing
-            .as_ref()?
-            .inboxes
-            .iter()
-            .find(|i| i.id == inbox)
-            .map(|i| i.title.clone())
+        self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).map(|i| i.title.clone())
     }
 
     pub fn inbox(&self, inbox: &str) -> Option<InboxEntry> {
-        self.listing
-            .as_ref()?
-            .inboxes
-            .iter()
-            .find(|i| i.id == inbox)
-            .cloned()
+        self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).cloned()
     }
 
     pub fn folder(&self, folder: &str) -> Option<FolderEntry> {
-        self.listing
-            .as_ref()?
-            .folders
-            .iter()
-            .find(|f| f.id == folder)
-            .cloned()
+        self.listing.as_ref()?.folders.iter().find(|f| f.id == folder).cloned()
     }
 
     /// The folders of one machine, in the panel's order.
     pub fn folders_on(&self, machine: &str) -> Vec<FolderEntry> {
-        let mut folders: Vec<FolderEntry> = self
-            .listing
-            .iter()
-            .flat_map(|l| l.folders.iter())
-            .filter(|f| f.machine == machine)
-            .cloned()
-            .collect();
+        let mut folders: Vec<FolderEntry> = self.listing.iter().flat_map(|l| l.folders.iter()).filter(|f| f.machine == machine).cloned().collect();
         folders.sort_by_key(|f| f.position);
         folders
     }
 
     /// The inboxes that sit in `folder`, for the words of its delete confirm.
     pub fn inbox_count_in(&self, folder: &str) -> usize {
-        self.listing
-            .iter()
-            .flat_map(|l| l.inboxes.iter())
-            .filter(|i| i.folder.as_deref() == Some(folder))
-            .count()
+        self.listing.iter().flat_map(|l| l.inboxes.iter()).filter(|i| i.folder.as_deref() == Some(folder)).count()
     }
 
     /// The strip's lines: the machines that do not answer, or the whole call's failure when no machine answered.
@@ -531,10 +339,7 @@ impl InboxPanel {
         if let Some(error) = &self.error {
             return vec![ui::connection_strip::line("Inbox", error)];
         }
-        self.listing
-            .as_ref()
-            .map(Listing::strip_lines)
-            .unwrap_or_default()
+        self.listing.as_ref().map(Listing::strip_lines).unwrap_or_default()
     }
 
     fn row(&self, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
@@ -552,92 +357,42 @@ impl InboxPanel {
                 let selector = format!("inbox-panel-folder-{id}");
                 let menu = id.clone();
                 ui::tree::SESSIONS
-                    .row(
-                        0,
-                        None,
-                        ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")),
-                        name,
-                    )
+                    .row(0, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .group(ROW)
                     .text_color(c("muted"))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(PanelEvent::Menu {
-                                kind: "folder",
-                                id: menu.clone(),
-                                anchor: None,
-                            });
-                        }),
-                    )
-                    .child(ui::hidden_on_hover(
-                        div().flex_none().child(tag_slot(&tags)),
-                        ROW,
-                    ))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PanelEvent::Menu { kind: "folder", id: menu.clone(), anchor: None });
+                    }))
+                    .child(ui::hidden_on_hover(div().flex_none().child(tag_slot(&tags)), ROW))
                     .child(self.more_button("folder", id, cx))
                     .into_any_element()
             }
-            PanelRow::Inbox {
-                id,
-                title,
-                unread,
-                depth,
-                tags,
-            } => {
+            PanelRow::Inbox { id, title, unread, depth, tags } => {
                 let selected = self.selected.as_deref() == Some(id.as_str());
                 let selector = format!("inbox-panel-row-{id}");
                 let el = ui::tree::SESSIONS
-                    .row(
-                        depth,
-                        None,
-                        ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")),
-                        title,
-                    )
+                    .row(depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), title)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .cursor_pointer();
-                let el = if selected {
-                    ui::quiet_selection(el)
-                } else {
-                    el.hover(|s| s.bg(c("hover")))
-                };
+                let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let open = id.clone();
                 let menu = id.clone();
                 el.group(ROW)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(open.clone());
-                        cx.emit(PanelEvent::Open {
-                            inbox: open.clone(),
-                        });
+                        cx.emit(PanelEvent::Open { inbox: open.clone() });
                         cx.notify();
                     }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(PanelEvent::Menu {
-                                kind: "inbox",
-                                id: menu.clone(),
-                                anchor: None,
-                            });
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone(), anchor: None });
+                    }))
                     .child(ui::hidden_on_hover(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(z(6.0))
-                            .child(tag_slot(&tags))
-                            .child(
-                                div()
-                                    .text_size(z(tokens::text::DETAIL))
-                                    .text_color(c("dim"))
-                                    .child(unread_label(unread)),
-                            ),
+                        div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(unread_label(unread))),
                         ROW,
                     ))
                     .child(self.more_button("inbox", id, cx))
@@ -649,38 +404,19 @@ impl InboxPanel {
 
 impl InboxPanel {
     /// The row's menu button, in the trailing slot while the row is hovered. The same menu opens from a right-click.
-    fn more_button(
-        &self,
-        kind: &'static str,
-        id: String,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn more_button(&self, kind: &'static str, id: String, cx: &mut Context<Self>) -> impl IntoElement {
         let anchors = self.anchors.clone();
         let anchor = format!("inbox-panel-more-{id}");
         ui::hover_only(
-            div()
-                .absolute()
-                .right(z(8.0))
-                .top_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .child(
-                    ui::sidebar_icons::row_button(
-                        SharedString::from(anchor.clone()),
-                        ui::Icon::MoreVertical,
-                    )
+            div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+                ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
                     .child(self.anchors.track(anchor.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(PanelEvent::Menu {
-                            kind,
-                            id: id.clone(),
-                            anchor: anchors.bounds(&anchor),
-                        });
+                        cx.emit(PanelEvent::Menu { kind, id: id.clone(), anchor: anchors.bounds(&anchor) });
                     })),
-                ),
+            ),
             ROW,
         )
     }
@@ -691,29 +427,11 @@ pub type MenuRow = (String, &'static str, &'static str, Value, bool);
 
 /// The right-click and ⋮ menu of an inbox. Move to folder is there only when it has somewhere to go: the machine has a folder, or the inbox sits in one.
 pub fn inbox_menu(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
-    let mut rows: Vec<MenuRow> = vec![(
-        "Edit...".to_owned(),
-        "square-pen",
-        "inbox.edit",
-        json!({ "kind": "inbox", "id": inbox.id }),
-        false,
-    )];
+    let mut rows: Vec<MenuRow> = vec![("Edit...".to_owned(), "square-pen", "inbox.edit", json!({ "kind": "inbox", "id": inbox.id }), false)];
     if inbox.folder.is_some() || folders.iter().any(|f| f.machine == inbox.machine) {
-        rows.push((
-            "Move to folder...".to_owned(),
-            "folder",
-            "inbox.move",
-            json!({ "inbox": inbox.id }),
-            false,
-        ));
+        rows.push(("Move to folder...".to_owned(), "folder", "inbox.move", json!({ "inbox": inbox.id }), false));
     }
-    rows.push((
-        "Delete inbox".to_owned(),
-        "x",
-        "inbox.delete",
-        json!({ "inbox": inbox.id }),
-        true,
-    ));
+    rows.push(("Delete inbox".to_owned(), "x", "inbox.delete", json!({ "inbox": inbox.id }), true));
     rows
 }
 
@@ -722,44 +440,18 @@ pub fn folder_choices(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRo
     let mut rows: Vec<MenuRow> = folders
         .iter()
         .filter(|f| f.machine == inbox.machine && inbox.folder.as_deref() != Some(f.id.as_str()))
-        .map(|f| {
-            (
-                f.name.clone(),
-                "folder",
-                "inbox.move",
-                json!({ "inbox": inbox.id, "folder": f.id }),
-                false,
-            )
-        })
+        .map(|f| (f.name.clone(), "folder", "inbox.move", json!({ "inbox": inbox.id, "folder": f.id }), false))
         .collect();
     if inbox.folder.is_some() {
-        rows.push((
-            "No folder".to_owned(),
-            "x",
-            "inbox.move",
-            json!({ "inbox": inbox.id, "folder": "" }),
-            !rows.is_empty(),
-        ));
+        rows.push(("No folder".to_owned(), "x", "inbox.move", json!({ "inbox": inbox.id, "folder": "" }), !rows.is_empty()));
     }
     rows
 }
 
 pub fn folder_menu(folder: &FolderEntry) -> Vec<MenuRow> {
     vec![
-        (
-            "Edit...".to_owned(),
-            "square-pen",
-            "inbox.edit",
-            json!({ "kind": "folder", "id": folder.id }),
-            false,
-        ),
-        (
-            "Delete folder".to_owned(),
-            "x",
-            "inbox_folder.delete",
-            json!({ "folder": folder.id }),
-            true,
-        ),
+        ("Edit...".to_owned(), "square-pen", "inbox.edit", json!({ "kind": "folder", "id": folder.id }), false),
+        ("Delete folder".to_owned(), "x", "inbox_folder.delete", json!({ "folder": folder.id }), true),
     ]
 }
 
@@ -771,28 +463,14 @@ pub(crate) fn tag_slot(tags: &[String]) -> impl IntoElement {
         .flex_none()
         .size(z(ui::sidebar_icons::ROW_ICON))
         .opacity(if mark.shown { 1.0 } else { 0.0 })
-        .when_some(mark.tooltip, |d, text| {
-            d.tooltip(move |_, cx| cx.new(|_| ui::Tip(text.clone().into())).into())
-        })
-        .child(
-            svg()
-                .data(TAG)
-                .size(z(ui::sidebar_icons::ROW_ICON))
-                .flex_none()
-                .text_color(c("dim")),
-        )
+        .when_some(mark.tooltip, |d, text| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(text.clone().into())).into()))
+        .child(svg().data(TAG).size(z(ui::sidebar_icons::ROW_ICON)).flex_none().text_color(c("dim")))
 }
 
 impl Render for InboxPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
-            .listing
-            .as_ref()
-            .map(|l| rows(l, &self.filter))
-            .unwrap_or_default();
-        let filtered_out = self.listing.is_some()
-            && !self.filter.is_empty()
-            && !rows.iter().any(|r| matches!(r, PanelRow::Inbox { .. }));
+        let rows = self.listing.as_ref().map(|l| rows(l, &self.filter)).unwrap_or_default();
+        let filtered_out = self.listing.is_some() && !self.filter.is_empty() && !rows.iter().any(|r| matches!(r, PanelRow::Inbox { .. }));
         let empty = if filtered_out {
             Some("No inbox matches the filter.")
         } else {
@@ -806,23 +484,8 @@ impl Render for InboxPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("inbox-panel-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pb(z(if empty.is_some() {
-                        tokens::size::SECTION_HINT_END
-                    } else {
-                        tokens::size::SECTION_ROWS_END
-                    }))
-                    .when(stale, |d| d.opacity(tokens::fade::INACTIVE))
-                    .children(rows),
-            )
-            .when_some(empty, |d, t| {
-                d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into()))
-            })
+            .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END })).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
+            .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
             .children(ui::connection_strip::strip("inbox-panel-error", lines))
     }
 }
@@ -834,34 +497,12 @@ mod tests {
     use crate::sessions::filter::Filter;
     use serde_json::Value;
 
-    fn inbox(
-        machine: &str,
-        id: &str,
-        title: &str,
-        folder: Option<&str>,
-        unread: u64,
-        position: i64,
-    ) -> InboxEntry {
-        InboxEntry {
-            id: format!("{machine}/{id}"),
-            machine: machine.into(),
-            title: title.into(),
-            folder: folder.map(|f| format!("{machine}/{f}")),
-            position,
-            unread,
-            tags: Vec::new(),
-            folder_tags: Vec::new(),
-        }
+    fn inbox(machine: &str, id: &str, title: &str, folder: Option<&str>, unread: u64, position: i64) -> InboxEntry {
+        InboxEntry { id: format!("{machine}/{id}"), machine: machine.into(), title: title.into(), folder: folder.map(|f| format!("{machine}/{f}")), position, unread, tags: Vec::new(), folder_tags: Vec::new() }
     }
 
     fn folder(machine: &str, id: &str, name: &str, position: i64) -> FolderEntry {
-        FolderEntry {
-            id: format!("{machine}/{id}"),
-            machine: machine.into(),
-            name: name.into(),
-            position,
-            tags: Vec::new(),
-        }
+        FolderEntry { id: format!("{machine}/{id}"), machine: machine.into(), name: name.into(), position, tags: Vec::new() }
     }
 
     fn tagged(mut entry: InboxEntry, own: &[&str], folder: &[&str]) -> InboxEntry {
@@ -871,30 +512,19 @@ mod tests {
     }
 
     fn machine(name: &str, state: &str, error: Option<&str>) -> MachineEntry {
-        MachineEntry {
-            name: name.into(),
-            state: state.into(),
-            error: error.map(str::to_owned),
-        }
+        MachineEntry { name: name.into(), state: state.into(), error: error.map(str::to_owned) }
     }
 
     fn listing() -> Listing {
         Listing {
-            machines: vec![
-                machine("local", "connected", None),
-                machine("box", "connected", None),
-                machine("gone", "offline", Some("ssh timed out")),
-            ],
+            machines: vec![machine("local", "connected", None), machine("box", "connected", None), machine("gone", "offline", Some("ssh timed out"))],
             inboxes: vec![
                 inbox("local", "in-review", "Review me", Some("fo-prs"), 3, 2),
                 inbox("local", "in-mine", "Mine", None, 0, 0),
                 inbox("local", "in-team", "Team", Some("fo-prs"), 120, 1),
                 inbox("box", "in-mine", "Mine", None, 4, 0),
             ],
-            folders: vec![
-                folder("local", "fo-prs", "Pull requests", 0),
-                folder("local", "fo-empty", "Later", 1),
-            ],
+            folders: vec![folder("local", "fo-prs", "Pull requests", 0), folder("local", "fo-empty", "Later", 1)],
         }
     }
 
@@ -911,45 +541,18 @@ mod tests {
         // Raw JSON: a json! literal this deep passes the macro recursion limit of the test harness.
         let reply: Value = serde_json::from_str(r#"{"machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "error": "down"}], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "", "folder": null, "position": 3, "unread": 2}], "folders": []}"#).unwrap();
         let listing = Listing::from_reply(&reply);
-        assert_eq!(
-            listing.machines,
-            [
-                machine("local", "connected", None),
-                machine("box", "offline", Some("down"))
-            ]
-        );
-        assert_eq!(
-            listing.inboxes,
-            [inbox("local", "in-a", "local/in-a", None, 2, 3)],
-            "an inbox with no title shows its id"
-        );
+        assert_eq!(listing.machines, [machine("local", "connected", None), machine("box", "offline", Some("down"))]);
+        assert_eq!(listing.inboxes, [inbox("local", "in-a", "local/in-a", None, 2, 3)], "an inbox with no title shows its id");
         assert!(listing.folders.is_empty());
-        assert_eq!(
-            listing.answering_machines(),
-            ["local"],
-            "a refresh of everything asks only the machines that answer"
-        );
+        assert_eq!(listing.answering_machines(), ["local"], "a refresh of everything asks only the machines that answer");
     }
 
     #[test]
     fn the_panel_lists_each_machine_then_its_loose_inboxes_then_its_folders() {
-        let shown: Vec<String> = rows(&listing(), &Filter::default())
-            .iter()
-            .map(at)
-            .collect();
+        let shown: Vec<String> = rows(&listing(), &Filter::default()).iter().map(at).collect();
         assert_eq!(
             shown,
-            [
-                "machine local",
-                "0 local/in-mine",
-                "folder Pull requests",
-                "1 local/in-team",
-                "1 local/in-review",
-                "folder Later",
-                "machine box",
-                "0 box/in-mine",
-                "machine gone"
-            ],
+            ["machine local", "0 local/in-mine", "folder Pull requests", "1 local/in-team", "1 local/in-review", "folder Later", "machine box", "0 box/in-mine", "machine gone"],
             "no workflow headings, position order, and an empty folder still shows"
         );
     }
@@ -959,46 +562,19 @@ mod tests {
         let mut l = listing();
         l.folders.clear();
         let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
-        assert_eq!(
-            &shown[..4],
-            [
-                "machine local",
-                "0 local/in-mine",
-                "0 local/in-team",
-                "0 local/in-review"
-            ]
-        );
+        assert_eq!(&shown[..4], ["machine local", "0 local/in-mine", "0 local/in-team", "0 local/in-review"]);
     }
 
     #[test]
     fn tags_and_folders_read_from_the_list() {
         let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "A", "folder": "local/fo-prs", "position": 0, "unread": 0, "tags": ["work"], "folder_tags": ["Work", "mail"]}], "folders": [{"id": "local/fo-prs", "machine": "local", "name": "PRs", "position": 0, "tags": ["Work", "mail"]}]}"#).unwrap();
         let listing = Listing::from_reply(&reply);
-        assert_eq!(
-            listing.inboxes[0].all_tags(),
-            ["work", "mail"],
-            "its own tags, then its folder's that it does not repeat"
-        );
-        assert_eq!(
-            listing.folders,
-            [FolderEntry {
-                id: "local/fo-prs".into(),
-                machine: "local".into(),
-                name: "PRs".into(),
-                position: 0,
-                tags: vec!["Work".into(), "mail".into()]
-            }]
-        );
+        assert_eq!(listing.inboxes[0].all_tags(), ["work", "mail"], "its own tags, then its folder's that it does not repeat");
+        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), position: 0, tags: vec!["Work".into(), "mail".into()] }]);
         assert_eq!(listing.known_tags(), ["work", "mail"]);
         let shown = rows(&listing, &Filter::default());
-        assert!(
-            matches!(&shown[1], PanelRow::Folder { id, tags, .. } if id == "local/fo-prs" && tags.len() == 2),
-            "{shown:?}"
-        );
-        assert!(
-            matches!(&shown[2], PanelRow::Inbox { tags, depth: 1, .. } if tags == &["work", "mail"]),
-            "{shown:?}"
-        );
+        assert!(matches!(&shown[1], PanelRow::Folder { id, tags, .. } if id == "local/fo-prs" && tags.len() == 2), "{shown:?}");
+        assert!(matches!(&shown[2], PanelRow::Inbox { tags, depth: 1, .. } if tags == &["work", "mail"]), "{shown:?}");
     }
 
     #[test]
@@ -1007,51 +583,13 @@ mod tests {
         l.inboxes[0] = tagged(l.inboxes[0].clone(), &[], &["work"]);
         l.inboxes[3] = tagged(l.inboxes[3].clone(), &["work"], &[]);
         l.folders[0].tags = vec!["work".into()];
-        let shown = |q: &str| {
-            rows(&l, &Filter::parse(q))
-                .iter()
-                .map(at)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            shown("tag:work machine:local"),
-            ["machine local", "folder Pull requests", "1 local/in-review"],
-            "a folder's tag reaches its inboxes; Mine, Team and the empty folder drop"
-        );
-        assert_eq!(
-            shown("tag:work kind:inbox"),
-            [
-                "machine local",
-                "folder Pull requests",
-                "1 local/in-review",
-                "machine box",
-                "0 box/in-mine",
-                "machine gone"
-            ]
-        );
-        assert_eq!(
-            shown("tag:work machine:box"),
-            ["machine box", "0 box/in-mine"]
-        );
-        assert_eq!(
-            shown("tag:nothing"),
-            ["machine gone"],
-            "only the unreachable machine stays when nothing matches"
-        );
-        assert!(
-            shown("kind:session").is_empty(),
-            "a filter that leaves out the inbox kind hides every heading, problems too"
-        );
-        assert_eq!(
-            shown("review"),
-            [
-                "machine local",
-                "folder Pull requests",
-                "1 local/in-review",
-                "machine gone"
-            ],
-            "words match titles"
-        );
+        let shown = |q: &str| rows(&l, &Filter::parse(q)).iter().map(at).collect::<Vec<_>>();
+        assert_eq!(shown("tag:work machine:local"), ["machine local", "folder Pull requests", "1 local/in-review"], "a folder's tag reaches its inboxes; Mine, Team and the empty folder drop");
+        assert_eq!(shown("tag:work kind:inbox"), ["machine local", "folder Pull requests", "1 local/in-review", "machine box", "0 box/in-mine", "machine gone"]);
+        assert_eq!(shown("tag:work machine:box"), ["machine box", "0 box/in-mine"]);
+        assert_eq!(shown("tag:nothing"), ["machine gone"], "only the unreachable machine stays when nothing matches");
+        assert!(shown("kind:session").is_empty(), "a filter that leaves out the inbox kind hides every heading, problems too");
+        assert_eq!(shown("review"), ["machine local", "folder Pull requests", "1 local/in-review", "machine gone"], "words match titles");
     }
 
     #[test]
@@ -1065,37 +603,15 @@ mod tests {
 
     #[test]
     fn only_the_machine_that_does_not_answer_says_so() {
-        let unreachable: Vec<bool> = rows(&listing(), &Filter::default())
-            .into_iter()
-            .filter_map(|r| {
-                if let PanelRow::Machine { unreachable, .. } = r {
-                    Some(unreachable)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(
-            unreachable,
-            [false, false, true],
-            "the heading carries no error text, only that it is down"
-        );
-        assert_eq!(
-            listing().strip_lines(),
-            ["Couldn't connect to gone: ssh timed out"],
-            "the strip names the machine that does not answer"
-        );
-        assert_eq!(
-            machine("box", "offline", None).problem().as_deref(),
-            Some("offline")
-        );
+        let unreachable: Vec<bool> = rows(&listing(), &Filter::default()).into_iter().filter_map(|r| if let PanelRow::Machine { unreachable, .. } = r { Some(unreachable) } else { None }).collect();
+        assert_eq!(unreachable, [false, false, true], "the heading carries no error text, only that it is down");
+        assert_eq!(listing().strip_lines(), ["Couldn't connect to gone: ssh timed out"], "the strip names the machine that does not answer");
+        assert_eq!(machine("box", "offline", None).problem().as_deref(), Some("offline"));
         assert_eq!(machine("local", "connected", None).problem(), None);
     }
 
     fn commands(rows: &[super::MenuRow]) -> Vec<(&str, &str)> {
-        rows.iter()
-            .map(|(label, _, command, _, _)| (label.as_str(), *command))
-            .collect()
+        rows.iter().map(|(label, _, command, _, _)| (label.as_str(), *command)).collect()
     }
 
     #[test]
@@ -1103,19 +619,8 @@ mod tests {
         let l = listing();
         let review = &l.inboxes[0];
         let rows = super::inbox_menu(review, &l.folders);
-        assert_eq!(
-            commands(&rows),
-            [
-                ("Edit...", "inbox.edit"),
-                ("Move to folder...", "inbox.move"),
-                ("Delete inbox", "inbox.delete")
-            ]
-        );
-        assert_eq!(
-            rows[0].3,
-            serde_json::json!({ "kind": "inbox", "id": "local/in-review" }),
-            "one Edit entry for the name and the tags"
-        );
+        assert_eq!(commands(&rows), [("Edit...", "inbox.edit"), ("Move to folder...", "inbox.move"), ("Delete inbox", "inbox.delete")]);
+        assert_eq!(rows[0].3, serde_json::json!({ "kind": "inbox", "id": "local/in-review" }), "one Edit entry for the name and the tags");
         assert!(rows[2].4, "Delete sits under a rule");
     }
 
@@ -1123,81 +628,28 @@ mod tests {
     fn move_to_folder_shows_only_where_there_is_somewhere_to_go() {
         let l = listing();
         let loose = &l.inboxes[1];
-        assert!(
-            commands(&super::inbox_menu(loose, &l.folders))
-                .iter()
-                .any(|(_, c)| *c == "inbox.move"),
-            "its machine has folders"
-        );
-        assert!(
-            !commands(&super::inbox_menu(loose, &[]))
-                .iter()
-                .any(|(_, c)| *c == "inbox.move"),
-            "no folders and not in one: nothing to move to"
-        );
+        assert!(commands(&super::inbox_menu(loose, &l.folders)).iter().any(|(_, c)| *c == "inbox.move"), "its machine has folders");
+        assert!(!commands(&super::inbox_menu(loose, &[])).iter().any(|(_, c)| *c == "inbox.move"), "no folders and not in one: nothing to move to");
         let elsewhere = &l.inboxes[3];
-        assert!(
-            !commands(&super::inbox_menu(elsewhere, &l.folders))
-                .iter()
-                .any(|(_, c)| *c == "inbox.move"),
-            "the folders are another machine's"
-        );
-        let kept = InboxEntry {
-            folder: Some("local/fo-gone".into()),
-            ..loose.clone()
-        };
-        assert!(
-            commands(&super::inbox_menu(&kept, &[]))
-                .iter()
-                .any(|(_, c)| *c == "inbox.move"),
-            "an inbox in a folder can always leave it"
-        );
+        assert!(!commands(&super::inbox_menu(elsewhere, &l.folders)).iter().any(|(_, c)| *c == "inbox.move"), "the folders are another machine's");
+        let kept = InboxEntry { folder: Some("local/fo-gone".into()), ..loose.clone() };
+        assert!(commands(&super::inbox_menu(&kept, &[])).iter().any(|(_, c)| *c == "inbox.move"), "an inbox in a folder can always leave it");
     }
 
     #[test]
     fn the_folder_choices_are_the_machines_other_folders_and_no_folder_only_when_in_one() {
         let l = listing();
-        let names = |inbox: &InboxEntry| {
-            super::folder_choices(inbox, &l.folders)
-                .iter()
-                .map(|r| (r.0.clone(), r.3["folder"].clone()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names(&l.inboxes[1]),
-            [
-                (
-                    "Pull requests".to_owned(),
-                    serde_json::json!("local/fo-prs")
-                ),
-                ("Later".to_owned(), serde_json::json!("local/fo-empty"))
-            ]
-        );
-        assert_eq!(
-            names(&l.inboxes[0]),
-            [
-                ("Later".to_owned(), serde_json::json!("local/fo-empty")),
-                ("No folder".to_owned(), serde_json::json!(""))
-            ],
-            "not the folder it is in"
-        );
+        let names = |inbox: &InboxEntry| super::folder_choices(inbox, &l.folders).iter().map(|r| (r.0.clone(), r.3["folder"].clone())).collect::<Vec<_>>();
+        assert_eq!(names(&l.inboxes[1]), [("Pull requests".to_owned(), serde_json::json!("local/fo-prs")), ("Later".to_owned(), serde_json::json!("local/fo-empty"))]);
+        assert_eq!(names(&l.inboxes[0]), [("Later".to_owned(), serde_json::json!("local/fo-empty")), ("No folder".to_owned(), serde_json::json!(""))], "not the folder it is in");
         assert!(names(&l.inboxes[3]).is_empty(), "box has no folder");
     }
 
     #[test]
     fn a_folder_menu_has_edit_and_delete() {
         let rows = super::folder_menu(&listing().folders[0]);
-        assert_eq!(
-            commands(&rows),
-            [
-                ("Edit...", "inbox.edit"),
-                ("Delete folder", "inbox_folder.delete")
-            ]
-        );
-        assert_eq!(
-            rows[0].3,
-            serde_json::json!({ "kind": "folder", "id": "local/fo-prs" })
-        );
+        assert_eq!(commands(&rows), [("Edit...", "inbox.edit"), ("Delete folder", "inbox_folder.delete")]);
+        assert_eq!(rows[0].3, serde_json::json!({ "kind": "folder", "id": "local/fo-prs" }));
     }
 
     #[test]
@@ -1205,21 +657,11 @@ mod tests {
         // `daemon::call` strips `local/` from every `id`, but a row's `folder` keeps it.
         let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "in-a", "machine": "local", "title": "A", "folder": "local/fo-1", "position": 0, "unread": 0}, {"id": "box/in-b", "machine": "box", "title": "B", "folder": "fo-2", "position": 0, "unread": 0}], "folders": [{"id": "fo-1", "machine": "local", "name": "One", "position": 0}]}"#).unwrap();
         let l = Listing::from_reply(&reply);
-        assert_eq!(
-            (l.inboxes[0].id.as_str(), l.inboxes[0].folder.as_deref()),
-            ("local/in-a", Some("local/fo-1"))
-        );
-        assert_eq!(
-            (l.inboxes[1].id.as_str(), l.inboxes[1].folder.as_deref()),
-            ("box/in-b", Some("box/fo-2"))
-        );
+        assert_eq!((l.inboxes[0].id.as_str(), l.inboxes[0].folder.as_deref()), ("local/in-a", Some("local/fo-1")));
+        assert_eq!((l.inboxes[1].id.as_str(), l.inboxes[1].folder.as_deref()), ("box/in-b", Some("box/fo-2")));
         assert_eq!(l.folders[0].id, "local/fo-1");
         let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
-        assert_eq!(
-            &shown[..3],
-            ["machine local", "folder One", "1 local/in-a"],
-            "the inbox is found under its folder"
-        );
+        assert_eq!(&shown[..3], ["machine local", "folder One", "1 local/in-a"], "the inbox is found under its folder");
     }
 
     #[gpui::test]
@@ -1230,40 +672,17 @@ mod tests {
         healthy.machines.pop();
         panel.update(visual, |p, cx| p.apply(Ok(healthy), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual
-                .debug_bounds("inbox-panel-row-local/in-mine")
-                .is_some()
-        );
+        assert!(visual.debug_bounds("inbox-panel-row-local/in-mine").is_some());
         assert!(visual.debug_bounds("inbox-panel-row-box/in-mine").is_some());
         assert!(visual.debug_bounds("inbox-panel-error").is_none());
-        panel.update(visual, |p, cx| {
-            p.apply(Err("connection refused".into()), cx)
-        });
+        panel.update(visual, |p, cx| p.apply(Err("connection refused".into()), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            visual.debug_bounds("inbox-panel-error").is_some(),
-            "the message shows"
-        );
-        assert!(
-            visual
-                .debug_bounds("inbox-panel-row-local/in-mine")
-                .is_some(),
-            "the last list stays"
-        );
-        panel.update(visual, |p, _| {
-            assert!(p.read_again(), "a failed read tries again on the next news")
-        });
+        assert!(visual.debug_bounds("inbox-panel-error").is_some(), "the message shows");
+        assert!(visual.debug_bounds("inbox-panel-row-local/in-mine").is_some(), "the last list stays");
+        panel.update(visual, |p, _| assert!(p.read_again(), "a failed read tries again on the next news"));
         panel.read_with(visual, |p, _| {
-            assert_eq!(
-                p.strip_lines(),
-                ["Couldn't connect to Inbox: connection refused"]
-            );
-            assert_eq!(
-                p.default_inbox().as_deref(),
-                Some("local/in-mine"),
-                "the first inbox in the panel's order"
-            );
+            assert_eq!(p.strip_lines(), ["Couldn't connect to Inbox: connection refused"]);
+            assert_eq!(p.default_inbox().as_deref(), Some("local/in-mine"), "the first inbox in the panel's order");
         });
     }
 }

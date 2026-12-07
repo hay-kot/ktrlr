@@ -10,25 +10,14 @@ use serde_json::Value;
 
 use super::query::Query;
 use super::tree::{self, Row};
-use super::{
-    MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon,
-    text, tip,
-};
+use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
 
 const ROW: &str = "tasks-row";
 
 impl TasksView {
-    pub(super) fn list(
-        &self,
-        items: &BTreeMap<String, Value>,
-        query: &Query,
-        loaded: bool,
-        selected: Option<&Value>,
-        progress: &HashMap<String, (usize, usize)>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn list(&self, items: &BTreeMap<String, Value>, query: &Query, loaded: bool, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
         let rows = tree::rows(items, self.segment, query, &self.collapsed);
         let many = many_machines(items, &super::linked_machines());
         let empty = loaded && rows.is_empty();
@@ -47,10 +36,7 @@ impl TasksView {
             })
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
             .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, many, cx))));
-        let target = selected.map_or_else(
-            || "New epic".to_owned(),
-            |s| format!("New task under {}", text(s, "title")),
-        );
+        let target = selected.map_or_else(|| "New epic".to_owned(), |s| format!("New task under {}", text(s, "title")));
         let offline_parent = selected.and_then(offline_reason);
         let left = div()
             .flex()
@@ -68,43 +54,20 @@ impl TasksView {
                     .p(z(10.0))
                     .border_t_1()
                     .border_color(c("border"))
-                    .when_some(offline_parent, |d, why| {
-                        d.opacity(tokens::fade::INACTIVE).tooltip(tip(why))
-                    })
-                    .child(
-                        div()
-                            .text_size(z(tokens::text::DETAIL))
-                            .text_color(c("dim"))
-                            .child(target),
-                    )
+                    .when_some(offline_parent, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
+                    .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(target))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(z(6.0))
-                            .when(self.machine_shown.is_some(), |d| {
-                                d.child(div().w(z(150.0)).flex_none().child(self.machine.clone()))
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(ui::field(&self.new_title, Some(Icon::Plus))),
-                            ),
+                            .when(self.machine_shown.is_some(), |d| d.child(div().w(z(150.0)).flex_none().child(self.machine.clone())))
+                            .child(div().flex_1().min_w_0().child(ui::field(&self.new_title, Some(Icon::Plus)))),
                     ),
             );
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(left)
-            .when_some(selected, |d, item| {
-                d.child(
-                    self.detail_panel(cx)
-                        .child(self.detail(item, items, progress, cx)),
-                )
-            })
+        div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| {
+            d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx)))
+        })
     }
 
     fn row(&self, row: &Row, item: &Value, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -125,57 +88,27 @@ impl TasksView {
                 .w(z(ui::sidebar_icons::CHEVRON))
                 .h_full()
                 .when(row.children > 0, |d| {
-                    d.cursor_pointer()
-                        .child(ui::icon(
-                            if open {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            },
-                            ui::sidebar_icons::CHEVRON,
-                            c("dim"),
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_fold(&id, cx);
-                        }))
+                    d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ui::sidebar_icons::CHEVRON, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_fold(&id, cx);
+                    }))
                 })
         };
         let status_button = {
             let id = id.clone();
             let anchor = format!("status-{id}");
-            let button = div()
-                .id(SharedString::from(format!("tasks-status-{id}")))
-                .relative()
-                .flex_none()
-                .child(status_icon(&status, 15.0))
-                .child(self.anchors.track(anchor.clone()));
+            let button = div().id(SharedString::from(format!("tasks-status-{id}"))).relative().flex_none().child(status_icon(&status, 15.0)).child(self.anchors.track(anchor.clone()));
             match &offline {
                 Some(why) => button.tooltip(tip(why.clone())),
-                None => button.cursor_pointer().on_click(cx.listener(
-                    move |this, event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.open_menu(
-                            MenuFor::Status(id.clone()),
-                            &anchor,
-                            event.position(),
-                            window,
-                            cx,
-                        );
-                    },
-                )),
+                None => button.cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(MenuFor::Status(id.clone()), &anchor, event.position(), window, cx);
+                })),
             }
         };
         let done_button = {
             let (id, status) = (id.clone(), status.clone());
-            let button = ui::hover_only(
-                ui::icon_button(
-                    SharedString::from(format!("tasks-done-{id}")),
-                    Icon::Check,
-                    false,
-                ),
-                ROW,
-            );
+            let button = ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-done-{id}")), Icon::Check, false), ROW);
             match &offline {
                 Some(why) => button.cursor_default().tooltip(tip(why.clone())),
                 None => button.on_click(cx.listener(move |this, _, window, cx| {
@@ -187,133 +120,55 @@ impl TasksView {
         let more_button = {
             let id = id.clone();
             let anchor = format!("more-{id}");
-            ui::hover_only(
-                ui::icon_button(
-                    SharedString::from(format!("tasks-more-{id}")),
-                    Icon::More,
-                    false,
-                )
-                .relative()
-                .child(self.anchors.track(anchor.clone())),
-                ROW,
-            )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_menu(
-                    MenuFor::Actions(id.clone()),
-                    &anchor,
-                    event.position(),
-                    window,
-                    cx,
-                );
+                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
             }))
         };
         let finished = tree::finished(&status);
-        let row_box = ui::list_row(
-            SharedString::from(format!("tasks-row-{id}")),
-            ROW,
-            tokens::size::LIST_ROW,
-            selected,
-        );
-        let at_cursor =
-            self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(id.as_str());
-        (if at_cursor {
-            ui::keyboard_focus(row_box)
-        } else {
-            row_box
-        })
-        .relative()
-        // Indent and chevrons only: Hayden (t-u0z3xytq) didn't want guide lines in the Tasks list.
-        .pl(z(ui::tree::FILES.indent(row.depth)))
-        .on_click(cx.listener({
-            let id = id.clone();
-            move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.clicked(id.clone(), cx);
-            }
-        }))
-        .on_mouse_down(MouseButton::Right, self.task_context_menu(id.clone(), cx))
-        .child(fold)
-        .child(
-            div()
-                .w(z(96.0))
-                .flex_none()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(z(tokens::text::BODY))
-                .font_family(mono())
-                .text_color(c("dim"))
-                .child(id.clone()),
-        )
-        .child(status_button)
-        .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, ui::warm())))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(z(tokens::text::FIELD))
-                .when(finished, |d| d.text_color(c("muted")))
-                .child(text(item, "title").to_owned()),
-        )
-        .when_some(machine_tag(item, many), |d, machine| {
-            d.child(
+        let row_box = ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, tokens::size::LIST_ROW, selected);
+        let at_cursor = self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(id.as_str());
+        (if at_cursor { ui::keyboard_focus(row_box) } else { row_box })
+            .relative()
+            // Indent and chevrons only: Hayden (t-u0z3xytq) didn't want guide lines in the Tasks list.
+            .pl(z(ui::tree::FILES.indent(row.depth)))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.clicked(id.clone(), cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, self.task_context_menu(id.clone(), cx))
+            .child(fold)
+            .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()))
+            .child(status_button)
+            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, ui::warm())))
+            .child(
                 div()
-                    .flex_none()
-                    .text_size(z(tokens::text::BODY))
-                    .text_color(c("dim"))
-                    .child(machine.to_owned()),
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(z(tokens::text::FIELD))
+                    .when(finished, |d| d.text_color(c("muted")))
+                    .child(text(item, "title").to_owned()),
             )
-        })
-        .when(row.total > 0, |d| {
-            d.child(
+            .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine.to_owned())))
+            .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
+            .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
+            .children(super::session_chip(item, &self.sessions))
+            // The time and the row's actions share one slot: hovering swaps them, as in Hive.
+            .child(
                 div()
+                    .relative()
                     .flex_none()
-                    .text_size(z(tokens::text::BODY))
-                    .font_family(mono())
-                    .text_color(c("dim"))
-                    .child(format!("{}/{}", row.done, row.total)),
+                    .w(z(52.0))
+                    .h_full()
+                    .child(div().absolute().inset_0().flex().items_center().justify_end().text_size(z(tokens::text::BODY)).text_color(c("dim")).group_hover(ROW, |s| s.opacity(0.0)).child(ui::ago(text(item, "updated_at"))))
+                    .child(div().absolute().inset_0().flex().items_center().justify_end().gap(z(2.0)).child(done_button).child(more_button)),
             )
-        })
-        .when(blocked(item, row.children), |d| {
-            d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger))
-        })
-        .children(super::session_chip(item, &self.sessions))
-        // The time and the row's actions share one slot: hovering swaps them, as in Hive.
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .w(z(52.0))
-                .h_full()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .text_size(z(tokens::text::BODY))
-                        .text_color(c("dim"))
-                        .group_hover(ROW, |s| s.opacity(0.0))
-                        .child(ui::ago(text(item, "updated_at"))),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(z(2.0))
-                        .child(done_button)
-                        .child(more_button),
-                ),
-        )
-        .when_some(offline, |d, why| {
-            d.opacity(tokens::fade::INACTIVE).tooltip(tip(why))
-        })
+            .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
     }
 }

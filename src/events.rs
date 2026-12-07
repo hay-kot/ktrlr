@@ -9,18 +9,11 @@ use std::collections::HashMap;
 pub const AGENT_SINCE: &str = "agent_since";
 
 pub fn status_word(report: &Value) -> &Value {
-    report.get("state").unwrap_or(if report.is_string() {
-        report
-    } else {
-        &Value::Null
-    })
+    report.get("state").unwrap_or(if report.is_string() { report } else { &Value::Null })
 }
 
 pub fn agent_since(record: &Value) -> Option<u64> {
-    record[AGENT_SINCE]
-        .as_u64()
-        .or_else(|| record["status_ms"].as_u64())
-        .filter(|&ms| ms > 0)
+    record[AGENT_SINCE].as_u64().or_else(|| record["status_ms"].as_u64()).filter(|&ms| ms > 0)
 }
 
 /// Event streams are lines; DATA frame boundaries can fall anywhere in a line.
@@ -50,46 +43,24 @@ pub struct Pushed {
 impl EventLines {
     /// From `events.subscribe`'s reply: its `seq` and `terminals`.
     pub fn new(snapshot: &Value) -> Self {
-        let terminals = snapshot["terminals"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        EventLines {
-            seq: snapshot["seq"].as_u64().unwrap_or(0),
-            terminals,
-            resynced: true,
-            ..Default::default()
-        }
+        let terminals = snapshot["terminals"].as_array().cloned().unwrap_or_default();
+        EventLines { seq: snapshot["seq"].as_u64().unwrap_or(0), terminals, resynced: true, ..Default::default() }
     }
 
     /// The `ktrlr.seen` values that went by, and whether a snapshot replaced everything.
     pub fn take_seen(&mut self) -> (HashMap<String, u64>, bool) {
-        (
-            std::mem::take(&mut self.seen),
-            std::mem::take(&mut self.resynced),
-        )
+        (std::mem::take(&mut self.seen), std::mem::take(&mut self.resynced))
     }
 
     fn note_seen(&mut self, address: &Value, labels: &Value) {
-        let (Some(address), Some(seen)) = (
-            address.as_str(),
-            labels["ktrlr.seen"]
-                .as_str()
-                .and_then(|s| s.parse::<u64>().ok()),
-        ) else {
-            return;
-        };
+        let (Some(address), Some(seen)) = (address.as_str(), labels["ktrlr.seen"].as_str().and_then(|s| s.parse::<u64>().ok())) else { return };
         let high = self.seen.entry(address.to_owned()).or_default();
         *high = (*high).max(seen);
     }
 
     /// The live terminals, as `terminal.list` puts them.
     pub fn live(&self) -> Value {
-        let live: Vec<&Value> = self
-            .terminals
-            .iter()
-            .filter(|t| t["state"] == "live")
-            .collect();
+        let live: Vec<&Value> = self.terminals.iter().filter(|t| t["state"] == "live").collect();
         json!({ "terminals": live })
     }
 
@@ -98,23 +69,16 @@ impl EventLines {
     pub fn live_for(&self, hello: &Value, machines: &Value) -> Value {
         let mut live = self.live();
         for terminal in live["terminals"].as_array_mut().into_iter().flatten() {
-            let Some(parent) = terminal["parent"].as_str() else {
-                continue;
-            };
-            let Some((prefix, id)) = parent.split_once('/') else {
-                continue;
-            };
-            let local = [hello["core"]["id"].as_str(), hello["core"]["name"].as_str()]
-                .contains(&Some(prefix));
+            let Some(parent) = terminal["parent"].as_str() else { continue };
+            let Some((prefix, id)) = parent.split_once('/') else { continue };
+            let local = [hello["core"]["id"].as_str(), hello["core"]["name"].as_str()].contains(&Some(prefix));
             if local {
                 terminal["parent"] = id.into();
                 continue;
             }
             let known = machines["machines"].as_array().into_iter().flatten();
             // Preserve normalized names before considering a core's host name.
-            let machine = known
-                .clone()
-                .find(|m| m["name"] == prefix || m["id"] == prefix)
+            let machine = known.clone().find(|m| m["name"] == prefix || m["id"] == prefix)
                 .or_else(|| {
                     let mut hosts = known.filter(|m| m["host"] == prefix);
                     match (hosts.next(), hosts.next()) {
@@ -122,13 +86,12 @@ impl EventLines {
                         _ => None,
                     }
                 });
-            let Some(name) = machine.and_then(|m| m["name"].as_str()) else {
-                continue;
-            };
+            let Some(name) = machine.and_then(|m| m["name"].as_str()) else { continue };
             terminal["parent"] = format!("{name}/{id}").into();
         }
         live
     }
+
 
     pub fn push(&mut self, bytes: &[u8]) -> Pushed {
         let mut pushed = Pushed::default();
@@ -141,12 +104,7 @@ impl EventLines {
                     pushed.docs = true;
                     pushed.terminals = true;
                 }
-                Some(Notice::Event {
-                    seq,
-                    kind,
-                    terminal,
-                    data,
-                }) if seq.is_none_or(|s| s > self.seq) => {
+                Some(Notice::Event { seq, kind, terminal, data }) if seq.is_none_or(|s| s > self.seq) => {
                     self.seq = seq.unwrap_or(self.seq);
                     if kind == "doc" {
                         pushed.docs = true;
@@ -211,9 +169,7 @@ impl EventLines {
                 } else if changed {
                     t[AGENT_SINCE] = crate::model::now_ms().into();
                 }
-                for key in ["status", "records", "reported"] {
-                    t[key] = data[key].clone();
-                }
+                for key in ["status", "records", "reported"] { t[key] = data[key].clone(); }
             }
             "turn" => set(&["turn"]),
             "title" => set(&["title"]),
@@ -238,89 +194,30 @@ mod tests {
     #[test]
     fn the_event_stream_keeps_the_terminals_as_the_core_has_them() {
         let event = |seq: u64, kind: &str, t: &str, data: Value| {
-            format!(
-                "{}\n",
-                json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}})
-            )
+            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": kind, "terminal": t, "data": data}}))
         };
         let rec = |a: &str| json!({"address": a, "state": "live", "title": "", "labels": {}, "status": null});
         let mut lines = EventLines::new(&json!({"seq": 5, "terminals": [rec("t1")]}));
-        let addresses = |l: &EventLines| {
-            l.live()["terminals"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["address"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
+        let addresses = |l: &EventLines| l.live()["terminals"].as_array().unwrap().iter().map(|t| t["address"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(addresses(&lines), ["t1"]);
-        assert!(
-            !lines
-                .push(event(5, "title", "t1", json!({"title": "old"})).as_bytes())
-                .terminals,
-            "not newer than the snapshot"
-        );
-        let got = lines.push(
-            format!(
-                "{}{}",
-                event(6, "created", "t2", rec("t2")),
-                event(7, "title", "t1", json!({"title": "hi"}))
-            )
-            .as_bytes(),
-        );
+        assert!(!lines.push(event(5, "title", "t1", json!({"title": "old"})).as_bytes()).terminals, "not newer than the snapshot");
+        let got = lines.push(format!("{}{}", event(6, "created", "t2", rec("t2")), event(7, "title", "t1", json!({"title": "hi"}))).as_bytes());
         assert!(got.terminals && !got.docs);
         assert_eq!(addresses(&lines), ["t1", "t2"]);
         assert_eq!(lines.live()["terminals"][0]["title"], "hi");
-        lines.push(
-            event(
-                8,
-                "status",
-                "t2",
-                json!({"status": {"state": "working"}, "records": {}, "reported": true}),
-            )
-            .as_bytes(),
-        );
-        lines.push(
-            event(
-                9,
-                "foreground",
-                "t2",
-                json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"}),
-            )
-            .as_bytes(),
-        );
+        lines.push(event(8, "status", "t2", json!({"status": {"state": "working"}, "records": {}, "reported": true})).as_bytes());
+        lines.push(event(9, "foreground", "t2", json!({"pid": 7, "name": "vim", "argv": ["vim"], "cwd": "/src"})).as_bytes());
         assert_eq!(lines.live()["terminals"][1]["status"]["state"], "working");
         assert_eq!(lines.live()["terminals"][1]["foreground"]["cwd"], "/src");
-        lines.push(
-            event(
-                10,
-                "finished",
-                "t1",
-                json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1}),
-            )
-            .as_bytes(),
-        );
+        lines.push(event(10, "finished", "t1", json!({"reason": "exited", "exit_code": 0, "signal": null, "finished_ms": 1})).as_bytes());
         assert_eq!(addresses(&lines), ["t2"], "finished: no longer live");
         lines.push(event(11, "removed", "t2", json!({})).as_bytes());
         assert!(addresses(&lines).is_empty());
-        let missed = format!(
-            "{}\n",
-            json!({"method": "missed", "params": {"seq": 20, "terminals": [rec("t9")]}})
-        );
+        let missed = format!("{}\n", json!({"method": "missed", "params": {"seq": 20, "terminals": [rec("t9")]}}));
         let got = lines.push(missed.as_bytes());
         assert!(got.terminals && got.docs, "missed: everything again");
         assert_eq!(addresses(&lines), ["t9"]);
-        assert!(
-            lines
-                .push(
-                    format!(
-                        "{}\n",
-                        json!({"method": "event", "params": {"seq": 21, "type": "doc"}})
-                    )
-                    .as_bytes()
-                )
-                .docs
-        );
+        assert!(lines.push(format!("{}\n", json!({"method": "event", "params": {"seq": 21, "type": "doc"}})).as_bytes()).docs);
     }
 
     #[test]
@@ -333,77 +230,38 @@ mod tests {
         assert_eq!(agent_since(&lines.terminals[1]), None);
 
         let status = |lines: &mut EventLines, address: &str, data: Value| {
-            assert!(apply(
-                lines,
-                json!({"terminal": address, "type": "status", "data": data})
-            ));
+            assert!(apply(lines, json!({"terminal": address, "type": "status", "data": data})));
         };
-        status(
-            &mut lines,
-            "t1",
-            json!({"status": {"state": "working", "app": "pi"}}),
-        );
+        status(&mut lines, "t1", json!({"status": {"state": "working", "app": "pi"}}));
         assert_eq!(agent_since(&lines.terminals[0]), Some(123));
-        status(
-            &mut lines,
-            "t1",
-            json!({"status": {"state": "idle"}, "status_ms": 456}),
-        );
+        status(&mut lines, "t1", json!({"status": {"state": "idle"}, "status_ms": 456}));
         assert_eq!(agent_since(&lines.terminals[0]), Some(456));
-        status(
-            &mut lines,
-            "remote/t1",
-            json!({"status": {"state": "blocked"}}),
-        );
+        status(&mut lines, "remote/t1", json!({"status": {"state": "blocked"}}));
         let observed = agent_since(&lines.terminals[1]).unwrap();
         assert!(observed > 0);
-        assert!(apply(
-            &mut lines,
-            json!({"terminal": "remote/t1", "type": "labels", "data": {
-                "record": {"address": "remote/t1", "state": "live", "status": {"state": "blocked"}, "labels": {"ktrlr.seen": "1"}}
-            }})
-        ));
+        assert!(apply(&mut lines, json!({"terminal": "remote/t1", "type": "labels", "data": {
+            "record": {"address": "remote/t1", "state": "live", "status": {"state": "blocked"}, "labels": {"ktrlr.seen": "1"}}
+        }})));
         assert_eq!(agent_since(&lines.terminals[1]), Some(observed));
-        assert!(apply(
-            &mut lines,
-            json!({"terminal": "t1", "type": "labels", "data": {
-                "record": {"address": "t1", "state": "live", "status": {"state": "idle"}, "status_ms": 455, "labels": {"ktrlr.seen": "1"}}
-            }})
-        ));
+        assert!(apply(&mut lines, json!({"terminal": "t1", "type": "labels", "data": {
+            "record": {"address": "t1", "state": "live", "status": {"state": "idle"}, "status_ms": 455, "labels": {"ktrlr.seen": "1"}}
+        }})));
         assert_eq!(agent_since(&lines.terminals[0]), Some(456));
     }
 
     #[test]
     fn a_seen_write_stays_known_under_a_later_lower_one() {
         let labels = |seq: u64, seen: &str| {
-            format!(
-                "{}\n",
-                json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"ktrlr.seen": seen}}}})
-            )
+            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"ktrlr.seen": seen}}}}))
         };
-        let mut lines = EventLines::new(
-            &json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}),
-        );
-        assert_eq!(
-            lines.take_seen(),
-            (HashMap::new(), true),
-            "a snapshot: can't tell"
-        );
+        let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}));
+        assert_eq!(lines.take_seen(), (HashMap::new(), true), "a snapshot: can't tell");
         // Ours (5), then another client's mark unread (4), in one drain.
         lines.push(format!("{}{}", labels(2, "5"), labels(3, "4")).as_bytes());
         assert_eq!(lines.live()["terminals"][0]["labels"]["ktrlr.seen"], "4");
-        assert_eq!(
-            lines.take_seen(),
-            (HashMap::from([("t1".to_owned(), 5)]), false)
-        );
+        assert_eq!(lines.take_seen(), (HashMap::from([("t1".to_owned(), 5)]), false));
         assert_eq!(lines.take_seen(), (HashMap::new(), false));
-        lines.push(
-            format!(
-                "{}\n",
-                json!({"method": "missed", "params": {"seq": 9, "terminals": []}})
-            )
-            .as_bytes(),
-        );
+        lines.push(format!("{}\n", json!({"method": "missed", "params": {"seq": 9, "terminals": []}})).as_bytes());
         assert!(lines.take_seen().1, "missed: can't tell");
     }
 
@@ -429,37 +287,19 @@ mod tests {
             {"name": "delta", "id": "delta-id", "host": "shared-host"},
             {"name": "epsilon", "id": "epsilon-id", "host": "beta"}
         ]});
-        let parents = |machines: &Value| {
-            lines.live_for(&hello, machines)["terminals"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["parent"].clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            parents(&machines),
-            vec![
-                json!("t1"),
-                json!("alpha/t4"),
-                json!("t7"),
-                json!("alpha/t4"),
-                json!("t1"),
-                json!("alpha/t4"),
-                json!("unknown/t1"),
-                Value::Null,
-                json!("shared-host/t4"),
-                json!("beta/t4"),
-            ]
-        );
+        let parents = |machines: &Value| lines.live_for(&hello, machines)["terminals"].as_array().unwrap()
+            .iter().map(|t| t["parent"].clone()).collect::<Vec<_>>();
+        assert_eq!(parents(&machines), vec![
+            json!("t1"), json!("alpha/t4"), json!("t7"), json!("alpha/t4"),
+            json!("t1"), json!("alpha/t4"), json!("unknown/t1"), Value::Null,
+            json!("shared-host/t4"), json!("beta/t4"),
+        ]);
     }
+
 
     #[test]
     fn document_and_missed_events_reach_the_app_at_any_frame_boundary() {
-        for line in [
-            b"{\"method\":\"event\",\"params\":{\"type\":\"doc\"}}\n".as_slice(),
-            b"{\"method\":\"missed\",\"params\":{\"terminals\":[]}}\n".as_slice(),
-        ] {
+        for line in [b"{\"method\":\"event\",\"params\":{\"type\":\"doc\"}}\n".as_slice(), b"{\"method\":\"missed\",\"params\":{\"terminals\":[]}}\n".as_slice()] {
             for at in 1..line.len() {
                 let mut lines = EventLines::default();
                 assert!(!lines.push(&line[..at]).docs);
@@ -467,9 +307,7 @@ mod tests {
             }
             let mut lines = EventLines::default();
             let mut refresh = false;
-            for chunk in line.chunks(3) {
-                refresh |= lines.push(chunk).docs;
-            }
+            for chunk in line.chunks(3) { refresh |= lines.push(chunk).docs; }
             assert!(refresh);
         }
         let mut replacement = EventLines::default();

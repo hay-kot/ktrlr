@@ -72,14 +72,7 @@ pub struct Switch {
 
 impl Switch {
     pub fn new(id: impl Into<ElementId>, on: bool) -> Self {
-        Switch {
-            id: id.into(),
-            on,
-            disabled: false,
-            label: None,
-            focus: None,
-            on_change: None,
-        }
+        Switch { id: id.into(), on, disabled: false, label: None, focus: None, on_change: None }
     }
 
     /// Faded, and neither the pointer nor the keyboard flips it.
@@ -127,10 +120,7 @@ impl RenderOnce for Switch {
             .border_1()
             .border_color(transparent_black())
             .focus_visible(|s| s.border_color(warm()))
-            .when(self.disabled, |s| {
-                s.opacity(tokens::fade::DISABLED)
-                    .cursor(CursorStyle::OperationNotAllowed)
-            })
+            .when(self.disabled, |s| s.opacity(tokens::fade::DISABLED).cursor(CursorStyle::OperationNotAllowed))
             .when(!self.disabled, |s| s.cursor_pointer())
             .child(face(on))
     }
@@ -142,11 +132,7 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     use super::Switch;
-    use gpui::{
-        Context, Entity, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-        ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
-        point, px,
-    };
+    use gpui::{Context, Entity, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px};
 
     struct Harness {
         on: bool,
@@ -157,32 +143,21 @@ pub(crate) mod tests {
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let (changes, view) = (self.changes.clone(), cx.entity());
-            div().size_full().child(
-                Switch::new("sw", self.on)
-                    .disabled(self.disabled)
-                    .on_change(move |next, _, cx| {
-                        changes.set(changes.get() + 1);
-                        view.update(cx, |h, cx| {
-                            h.on = next;
-                            cx.notify();
-                        });
-                    }),
-            )
+            div().size_full().child(Switch::new("sw", self.on).disabled(self.disabled).on_change(move |next, _, cx| {
+                changes.set(changes.get() + 1);
+                view.update(cx, |h, cx| {
+                    h.on = next;
+                    cx.notify();
+                });
+            }))
         }
     }
 
-    fn harness(
-        cx: &mut TestAppContext,
-        disabled: bool,
-    ) -> (Entity<Harness>, Rc<Cell<usize>>, &mut VisualTestContext) {
+    fn harness(cx: &mut TestAppContext, disabled: bool) -> (Entity<Harness>, Rc<Cell<usize>>, &mut VisualTestContext) {
         cx.update(ktrlr_shell::init);
         let changes = Rc::new(Cell::new(0));
         let shared = changes.clone();
-        let (view, cx) = cx.add_window_view(move |_, _| Harness {
-            on: false,
-            disabled,
-            changes: shared,
-        });
+        let (view, cx) = cx.add_window_view(move |_, _| Harness { on: false, disabled, changes: shared });
         cx.run_until_parked();
         (view, changes, cx)
     }
@@ -190,11 +165,7 @@ pub(crate) mod tests {
     /// A whole key press: gpui clicks a focused element on the release of a key it saw go down.
     pub(crate) fn press(cx: &mut VisualTestContext, key: &'static str) {
         let keystroke = Keystroke::parse(key).unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
+        cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
         cx.simulate_event(KeyUpEvent { keystroke });
         cx.run_until_parked();
     }

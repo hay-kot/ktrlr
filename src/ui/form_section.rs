@@ -79,29 +79,14 @@ pub struct Section {
 }
 
 impl Section {
-    pub fn new(
-        id: impl Into<SharedString>,
-        title: impl Into<SharedString>,
-        description: impl Into<SharedString>,
-        body: impl IntoElement,
-    ) -> Self {
-        Section {
-            id: id.into(),
-            title: title.into(),
-            description: description.into(),
-            body: body.into_any_element(),
-        }
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, description: impl Into<SharedString>, body: impl IntoElement) -> Self {
+        Section { id: id.into(), title: title.into(), description: description.into(), body: body.into_any_element() }
     }
 }
 
 /// The sections, a rule between each two, in two columns or stacked.
 pub fn sections(stacked: bool, sections: impl IntoIterator<Item = Section>) -> Div {
-    div().flex().flex_col().w_full().children(
-        sections
-            .into_iter()
-            .enumerate()
-            .map(move |(i, s)| section(s, i == 0, stacked)),
-    )
+    div().flex().flex_col().w_full().children(sections.into_iter().enumerate().map(move |(i, s)| section(s, i == 0, stacked)))
 }
 
 fn section(s: Section, first: bool, stacked: bool) -> Stateful<Div> {
@@ -114,28 +99,9 @@ fn section(s: Section, first: bool, stacked: bool) -> Stateful<Div> {
         .gap(z(4.0))
         .when(stacked, |d| d.w_full())
         .when(!stacked, |d| d.flex_none().w(z(ASIDE)))
-        .child(
-            div()
-                .text_size(z(tokens::text::TITLE))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c("foreground"))
-                .child(s.title),
-        )
-        .child(
-            div()
-                .text_size(z(tokens::text::BODY))
-                .text_color(c("muted"))
-                .child(s.description),
-        );
-    let body = div()
-        .debug_selector(move || body_id)
-        .flex()
-        .flex_col()
-        .gap(z(16.0))
-        .flex_1()
-        .min_w_0()
-        .w_full()
-        .child(s.body);
+        .child(div().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(s.title))
+        .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(s.description));
+    let body = div().debug_selector(move || body_id).flex().flex_col().gap(z(16.0)).flex_1().min_w_0().w_full().child(s.body);
     div()
         .id(s.id)
         .flex()
@@ -151,10 +117,7 @@ fn section(s: Section, first: bool, stacked: bool) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::{BREAKPOINT, Columns, Section, sections, stacks};
-    use gpui::{
-        Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, px, size,
-    };
+    use gpui::{Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px, size};
 
     #[test]
     fn a_form_stacks_below_the_breakpoint_and_not_before_it_is_measured() {
@@ -168,24 +131,16 @@ mod tests {
 
     impl Render for Form {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .relative()
-                .size_full()
-                .child(self.0.probe())
-                .child(sections(
-                    self.0.stacked(),
-                    [
-                        Section::new("one", "One", "The first.", div().h(px(40.0)).child("a")),
-                        Section::new("two", "Two", "The second.", div().h(px(40.0)).child("b")),
-                    ],
-                ))
+            div().relative().size_full().child(self.0.probe()).child(sections(
+                self.0.stacked(),
+                [Section::new("one", "One", "The first.", div().h(px(40.0)).child("a")), Section::new("two", "Two", "The second.", div().h(px(40.0)).child("b"))],
+            ))
         }
     }
 
     fn draw(cx: &mut TestAppContext, width: f32) -> (Bounds<Pixels>, Bounds<Pixels>) {
         cx.update(ktrlr_shell::init);
-        let (_, cx): (_, &mut VisualTestContext) =
-            cx.add_window_view(|_, _| Form(Columns::default()));
+        let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_, _| Form(Columns::default()));
         cx.simulate_resize(size(px(width), px(600.0)));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -193,9 +148,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
-        let aside = cx
-            .debug_bounds("one-aside")
-            .expect("the title column is drawn");
+        let aside = cx.debug_bounds("one-aside").expect("the title column is drawn");
         let body = cx.debug_bounds("one-body").expect("the fields are drawn");
         (aside, body)
     }
@@ -203,20 +156,14 @@ mod tests {
     #[gpui::test]
     fn a_wide_pane_puts_the_title_beside_the_fields(cx: &mut TestAppContext) {
         let (aside, body) = draw(cx, 900.0);
-        assert!(
-            body.left() >= aside.right(),
-            "fields right of the title: {aside:?} {body:?}"
-        );
+        assert!(body.left() >= aside.right(), "fields right of the title: {aside:?} {body:?}");
         assert_eq!(body.top(), aside.top());
     }
 
     #[gpui::test]
     fn a_narrow_pane_puts_the_title_above_the_fields(cx: &mut TestAppContext) {
         let (aside, body) = draw(cx, 480.0);
-        assert!(
-            body.top() >= aside.bottom(),
-            "fields under the title: {aside:?} {body:?}"
-        );
+        assert!(body.top() >= aside.bottom(), "fields under the title: {aside:?} {body:?}");
         assert_eq!(body.left(), aside.left());
     }
 }

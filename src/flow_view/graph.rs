@@ -89,19 +89,11 @@ pub struct Workflow {
 impl Workflow {
     /// What the workflow is called in the top bar: its name in the file, else its id.
     pub fn title(&self) -> &str {
-        self.name
-            .as_deref()
-            .filter(|n| !n.is_empty())
-            .unwrap_or(&self.id)
+        self.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&self.id)
     }
 
     pub fn from_reply(reply: &Value) -> Workflow {
-        let text = |value: &Value| {
-            value
-                .as_str()
-                .filter(|t| !t.trim().is_empty())
-                .map(str::to_owned)
-        };
+        let text = |value: &Value| value.as_str().filter(|t| !t.trim().is_empty()).map(str::to_owned);
         Workflow {
             id: text(&reply["id"]).unwrap_or_default(),
             machine: text(&reply["machine"]).unwrap_or_default(),
@@ -110,10 +102,7 @@ impl Workflow {
             path: text(&reply["path"]).unwrap_or_default(),
             error: text(&reply["error"]),
             graph: reply["graph"].is_object().then(|| graph(reply)),
-            node_errors: reply["node_errors"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
+            node_errors: reply["node_errors"].as_object().cloned().unwrap_or_default(),
         }
     }
 
@@ -134,34 +123,15 @@ fn graph(reply: &Value) -> Graph {
                     let ports = &reply["ports"][id.as_str()];
                     let count = |key: &str| ports[key].as_u64().map_or(1, |n| n as usize);
                     let (inputs, outputs) = (count("inputs"), count("outputs"));
-                    let pos = node["pos"].as_array().and_then(|p| {
-                        Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32))
-                    });
-                    let description = node["description"]
-                        .as_str()
-                        .filter(|d| !d.trim().is_empty())
-                        .map(str::to_owned);
+                    let pos = node["pos"].as_array().and_then(|p| Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32)));
+                    let description = node["description"].as_str().filter(|d| !d.trim().is_empty()).map(str::to_owned);
                     let fields = node["fields"].as_object().cloned().unwrap_or_default();
-                    Node {
-                        id,
-                        node_type,
-                        kind: Kind::of(inputs, outputs),
-                        shape: NodeShape {
-                            pos,
-                            inputs,
-                            outputs,
-                        },
-                        description,
-                        fields,
-                    }
+                    Node { id, node_type, kind: Kind::of(inputs, outputs), shape: NodeShape { pos, inputs, outputs }, description, fields }
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let index = |id: &Value| {
-        id.as_str()
-            .and_then(|id| nodes.iter().position(|n| n.id == id))
-    };
+    let index = |id: &Value| id.as_str().and_then(|id| nodes.iter().position(|n| n.id == id));
     let wires = reply["graph"]["wires"]
         .as_array()
         .map(|wires| {
@@ -169,8 +139,7 @@ fn graph(reply: &Value) -> Graph {
                 .iter()
                 .filter_map(|wire| {
                     let (from, to) = (index(&wire["from"])?, index(&wire["to"])?);
-                    let out = (wire["out"].as_u64().unwrap_or(0) as usize)
-                        .min(nodes[from].shape.outputs.saturating_sub(1));
+                    let out = (wire["out"].as_u64().unwrap_or(0) as usize).min(nodes[from].shape.outputs.saturating_sub(1));
                     Some(Wire { from, out, to })
                 })
                 .collect()
@@ -210,27 +179,13 @@ mod tests {
     #[test]
     fn a_reply_becomes_nodes_with_kinds_ports_and_places() {
         let workflow = Workflow::from_reply(&reply());
-        assert_eq!(
-            (
-                workflow.title(),
-                workflow.machine.as_str(),
-                workflow.error.as_deref()
-            ),
-            ("Work", "box", None)
-        );
+        assert_eq!((workflow.title(), workflow.machine.as_str(), workflow.error.as_deref()), ("Work", "box", None));
         let graph = workflow.graph.unwrap();
         let kinds: Vec<Kind> = graph.nodes.iter().map(|n| n.kind).collect();
-        assert_eq!(
-            kinds,
-            [Kind::Source, Kind::Script, Kind::Sink, Kind::Sink],
-            "kinds follow the ports"
-        );
+        assert_eq!(kinds, [Kind::Source, Kind::Script, Kind::Sink, Kind::Sink], "kinds follow the ports");
         assert_eq!(graph.nodes[0].shape.pos, Some((10.0, 20.0)));
         assert_eq!(graph.nodes[1].shape.pos, None);
-        assert_eq!(
-            (graph.nodes[1].shape.inputs, graph.nodes[1].shape.outputs),
-            (1, 2)
-        );
+        assert_eq!((graph.nodes[1].shape.inputs, graph.nodes[1].shape.outputs), (1, 2));
         assert_eq!(graph.nodes[1].node_type, "script");
     }
 
@@ -243,17 +198,11 @@ mod tests {
         reply["graph"]["nodes"][2]["description"] = json!("  ");
         reply["node_errors"] = json!({ "mine": "no inbox in-gone" });
         let workflow = Workflow::from_reply(&reply);
-        assert_eq!(
-            workflow.description.as_deref(),
-            Some("Triage **my** pull requests.")
-        );
+        assert_eq!(workflow.description.as_deref(), Some("Triage **my** pull requests."));
         assert_eq!(workflow.path, "/home/me/.config/ktrlr/workflows/work.yaml");
         assert_eq!(workflow.node_error("mine"), Some("no inbox in-gone"));
         let graph = workflow.graph.unwrap();
-        assert_eq!(
-            graph.nodes[1].description.as_deref(),
-            Some("Drafts go nowhere.")
-        );
+        assert_eq!(graph.nodes[1].description.as_deref(), Some("Drafts go nowhere."));
         assert_eq!(graph.nodes[2].description, None);
         assert_eq!(graph.nodes[1].fields["outputs"], json!(2));
     }
@@ -261,38 +210,14 @@ mod tests {
     #[test]
     fn a_wire_to_a_missing_node_is_left_out_and_the_output_port_defaults_to_the_first() {
         let graph = Workflow::from_reply(&reply()).graph.unwrap();
-        assert_eq!(
-            graph.wires,
-            [
-                Wire {
-                    from: 0,
-                    out: 0,
-                    to: 1
-                },
-                Wire {
-                    from: 1,
-                    out: 0,
-                    to: 2
-                },
-                Wire {
-                    from: 1,
-                    out: 1,
-                    to: 3
-                }
-            ]
-        );
+        assert_eq!(graph.wires, [Wire { from: 0, out: 0, to: 1 }, Wire { from: 1, out: 0, to: 2 }, Wire { from: 1, out: 1, to: 3 }]);
     }
 
     #[test]
     fn a_workflow_with_no_graph_keeps_its_error_and_titles_itself_by_id() {
-        let workflow = Workflow::from_reply(
-            &json!({ "id": "work", "machine": "box", "text": "x: [", "error": "bad yaml", "graph": null, "ports": {} }),
-        );
+        let workflow = Workflow::from_reply(&json!({ "id": "work", "machine": "box", "text": "x: [", "error": "bad yaml", "graph": null, "ports": {} }));
         assert!(workflow.graph.is_none());
-        assert_eq!(
-            (workflow.title(), workflow.error.as_deref()),
-            ("work", Some("bad yaml"))
-        );
+        assert_eq!((workflow.title(), workflow.error.as_deref()), ("work", Some("bad yaml")));
     }
 
     #[test]
@@ -300,10 +225,7 @@ mod tests {
         let graph = Workflow::from_reply(&reply()).graph.unwrap();
         let places = graph.places();
         assert_eq!(places[0], (10.0, 20.0));
-        assert!(
-            places[2].0 > places[1].0 && places[1].0 > 0.0 - 1.0,
-            "script then inboxes, left to right"
-        );
+        assert!(places[2].0 > places[1].0 && places[1].0 > 0.0 - 1.0, "script then inboxes, left to right");
         assert_eq!(places[2].0, places[3].0, "both inboxes share a column");
     }
 }

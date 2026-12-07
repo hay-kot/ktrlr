@@ -28,8 +28,7 @@ pub fn parse_tags(text: &str) -> Vec<String> {
 
 /// What turns `current` into `typed`. A tag that differs only in case is the same tag, so it is kept as it is.
 pub fn diff(current: &[String], typed: &[String]) -> TagChange {
-    let has =
-        |list: &[String], tag: &str| list.iter().any(|t| t.to_lowercase() == tag.to_lowercase());
+    let has = |list: &[String], tag: &str| list.iter().any(|t| t.to_lowercase() == tag.to_lowercase());
     TagChange {
         add: typed.iter().filter(|t| !has(current, t)).cloned().collect(),
         remove: current.iter().filter(|t| !has(typed, t)).cloned().collect(),
@@ -38,12 +37,7 @@ pub fn diff(current: &[String], typed: &[String]) -> TagChange {
 
 /// The tags in a session record's `tags` field.
 pub fn tags_of(value: &serde_json::Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t.as_str().map(str::to_owned))
-        .collect()
+    value.as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect()
 }
 
 /// How a session row's tag glyph looks: faded with no tooltip when the session has no tags.
@@ -55,15 +49,9 @@ pub struct TagMark {
 
 pub fn tag_mark(tags: &[String]) -> TagMark {
     if tags.is_empty() {
-        return TagMark {
-            shown: false,
-            tooltip: None,
-        };
+        return TagMark { shown: false, tooltip: None };
     }
-    TagMark {
-        shown: true,
-        tooltip: Some(format!("Tags: {}", tags.join(", "))),
-    }
+    TagMark { shown: true, tooltip: Some(format!("Tags: {}", tags.join(", "))) }
 }
 
 #[cfg(test)]
@@ -82,46 +70,16 @@ mod tests {
 
     #[test]
     fn saving_adds_new_tags_removes_missing_ones_and_leaves_a_recased_one() {
-        assert_eq!(
-            diff(&v(&["Bug", "ui"]), &v(&["bug", "release"])),
-            TagChange {
-                add: v(&["release"]),
-                remove: v(&["ui"])
-            }
-        );
+        assert_eq!(diff(&v(&["Bug", "ui"]), &v(&["bug", "release"])), TagChange { add: v(&["release"]), remove: v(&["ui"]) });
         assert!(diff(&v(&["a"]), &v(&["A"])).is_empty());
-        assert_eq!(
-            diff(&[], &v(&["a", "b"])),
-            TagChange {
-                add: v(&["a", "b"]),
-                remove: vec![]
-            }
-        );
-        assert_eq!(
-            diff(&v(&["a"]), &[]),
-            TagChange {
-                add: vec![],
-                remove: v(&["a"])
-            }
-        );
+        assert_eq!(diff(&[], &v(&["a", "b"])), TagChange { add: v(&["a", "b"]), remove: vec![] });
+        assert_eq!(diff(&v(&["a"]), &[]), TagChange { add: vec![], remove: v(&["a"]) });
     }
 
     #[test]
     fn the_glyph_lists_the_tags_and_fades_when_there_are_none() {
-        assert_eq!(
-            tag_mark(&v(&["a", "b"])),
-            TagMark {
-                shown: true,
-                tooltip: Some("Tags: a, b".into())
-            }
-        );
-        assert_eq!(
-            tag_mark(&[]),
-            TagMark {
-                shown: false,
-                tooltip: None
-            }
-        );
+        assert_eq!(tag_mark(&v(&["a", "b"])), TagMark { shown: true, tooltip: Some("Tags: a, b".into()) });
+        assert_eq!(tag_mark(&[]), TagMark { shown: false, tooltip: None });
     }
 
     #[test]

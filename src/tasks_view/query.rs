@@ -58,13 +58,7 @@ enum Qualifier {
 
 fn read(token: &str) -> Option<Qualifier> {
     let (negated, key, value) = shape(token)?;
-    let list = |sep: &[char]| {
-        value
-            .split(sep)
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
+    let list = |sep: &[char]| value.split(sep).filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>();
     match key.as_str() {
         "repo" if !negated => {
             let repos = list(&[',']);
@@ -77,26 +71,15 @@ fn read(token: &str) -> Option<Qualifier> {
         "tag" => {
             let all = !negated && value.contains('+');
             let values = list(if all { &['+'] } else { &[',', '+'] });
-            let op = if negated {
-                TagOp::None
-            } else if all {
-                TagOp::All
-            } else {
-                TagOp::Any
-            };
+            let op = if negated { TagOp::None } else if all { TagOp::All } else { TagOp::Any };
             (!values.is_empty()).then_some(Qualifier::Condition(Condition::Tag { op, values }))
         }
         "status" => {
             let values = list(&[',']);
-            (!values.is_empty() && values.iter().all(|v| STATUSES.contains(&v.as_str())))
-                .then_some(Qualifier::Condition(Condition::Status { negated, values }))
+            (!values.is_empty() && values.iter().all(|v| STATUSES.contains(&v.as_str()))).then_some(Qualifier::Condition(Condition::Status { negated, values }))
         }
-        "type" if !negated && matches!(value, "epic" | "task") => {
-            Some(Qualifier::Condition(Condition::Type(value.to_owned())))
-        }
-        "session" if !negated && !value.is_empty() => {
-            Some(Qualifier::Condition(Condition::Session(value.to_owned())))
-        }
+        "type" if !negated && matches!(value, "epic" | "task") => Some(Qualifier::Condition(Condition::Type(value.to_owned()))),
+        "session" if !negated && !value.is_empty() => Some(Qualifier::Condition(Condition::Session(value.to_owned()))),
         "is" => match value {
             "blocked" => Some(Qualifier::Condition(Condition::Blocked(!negated))),
             "archived" => Some(Qualifier::Condition(Condition::Archived(!negated))),
@@ -130,13 +113,7 @@ fn text<'a>(item: &'a Value, key: &str) -> &'a str {
 fn matches_condition(item: &Value, condition: &Condition) -> bool {
     match condition {
         Condition::Tag { op, values } => {
-            let tags: Vec<String> = item["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_lowercase)
-                .collect();
+            let tags: Vec<String> = item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_lowercase).collect();
             let has = |v: &String| tags.contains(&v.to_lowercase());
             match op {
                 TagOp::All => values.iter().all(has),
@@ -144,16 +121,12 @@ fn matches_condition(item: &Value, condition: &Condition) -> bool {
                 TagOp::None => !values.iter().any(has),
             }
         }
-        Condition::Status { negated, values } => {
-            values.iter().any(|v| v == text(item, "status")) != *negated
-        }
+        Condition::Status { negated, values } => values.iter().any(|v| v == text(item, "status")) != *negated,
         Condition::Assigned(assigned) => !text(item, "session_id").is_empty() == *assigned,
         Condition::Type(kind) => text(item, "type") == kind,
         Condition::Blocked(blocked) => (item["blocked"] == true) == *blocked,
         Condition::Archived(archived) => is_archived(item) == *archived,
-        Condition::Session(session) => {
-            assigned_session(item).is_some_and(|s| this_computer(&s) == this_computer(session))
-        }
+        Condition::Session(session) => assigned_session(item).is_some_and(|s| this_computer(&s) == this_computer(session)),
     }
 }
 
@@ -176,9 +149,7 @@ pub fn assigned_session(item: &Value) -> Option<String> {
 }
 
 pub fn is_archived(item: &Value) -> bool {
-    item["archived_at"]
-        .as_str()
-        .is_some_and(|at| !at.is_empty())
+    item["archived_at"].as_str().is_some_and(|at| !at.is_empty())
 }
 
 impl Query {
@@ -192,33 +163,17 @@ impl Query {
 
     /// Whether a task passes the repo, every qualifier and the search words.
     pub fn matches(&self, item: &Value) -> bool {
-        if !self.repo.is_empty()
-            && !self
-                .repo
-                .iter()
-                .any(|r| text(item, "repo").eq_ignore_ascii_case(r))
-        {
+        if !self.repo.is_empty() && !self.repo.iter().any(|r| text(item, "repo").eq_ignore_ascii_case(r)) {
             return false;
         }
-        if !self.machine.is_empty()
-            && !self
-                .machine
-                .iter()
-                .any(|m| machine_of(item).eq_ignore_ascii_case(m))
-        {
+        if !self.machine.is_empty() && !self.machine.iter().any(|m| machine_of(item).eq_ignore_ascii_case(m)) {
             return false;
         }
         let words = self.search.to_lowercase();
-        if !words.is_empty()
-            && !text(item, "title").to_lowercase().contains(&words)
-            && !text(item, "id").to_lowercase().contains(&words)
-        {
+        if !words.is_empty() && !text(item, "title").to_lowercase().contains(&words) && !text(item, "id").to_lowercase().contains(&words) {
             return false;
         }
-        let asks_archived = self
-            .conditions
-            .iter()
-            .any(|c| matches!(c, Condition::Archived(_)));
+        let asks_archived = self.conditions.iter().any(|c| matches!(c, Condition::Archived(_)));
         if !asks_archived && is_archived(item) {
             return false;
         }
@@ -227,9 +182,7 @@ impl Query {
 
     /// How many qualifiers apply, the repo and machine included: the Filter button's count.
     pub fn active_filters(&self) -> usize {
-        self.conditions.len()
-            + usize::from(!self.repo.is_empty())
-            + usize::from(!self.machine.is_empty())
+        self.conditions.len() + usize::from(!self.repo.is_empty()) + usize::from(!self.machine.is_empty())
     }
 
     /// The values the query lists for a list field (repo, machine or tag), as typed, so
@@ -238,17 +191,10 @@ impl Query {
         match field {
             Field::Repo => self.repo.clone(),
             Field::Machine => self.machine.clone(),
-            Field::Tag => self
-                .conditions
-                .iter()
-                .filter_map(|c| match c {
-                    Condition::Tag { op, values } if *op != TagOp::None => {
-                        Some(values.iter().cloned())
-                    }
-                    _ => None,
-                })
-                .flatten()
-                .collect(),
+            Field::Tag => self.conditions.iter().filter_map(|c| match c {
+                Condition::Tag { op, values } if *op != TagOp::None => Some(values.iter().cloned()),
+                _ => None,
+            }).flatten().collect(),
             _ => Vec::new(),
         }
     }
@@ -261,19 +207,9 @@ impl Query {
             _ => {}
         }
         self.conditions.iter().any(|c| match (field, c) {
-            (Field::Tag, Condition::Tag { op, values }) => {
-                *op != TagOp::None && values.iter().any(|v| v.eq_ignore_ascii_case(value))
-            }
-            (
-                Field::Status,
-                Condition::Status {
-                    negated: false,
-                    values,
-                },
-            ) => values.iter().any(|v| v == value),
-            (Field::Assignee, Condition::Assigned(a)) => {
-                (if *a { "assigned" } else { "unassigned" }) == value
-            }
+            (Field::Tag, Condition::Tag { op, values }) => *op != TagOp::None && values.iter().any(|v| v.eq_ignore_ascii_case(value)),
+            (Field::Status, Condition::Status { negated: false, values }) => values.iter().any(|v| v == value),
+            (Field::Assignee, Condition::Assigned(a)) => (if *a { "assigned" } else { "unassigned" }) == value,
             (Field::Type, Condition::Type(t)) => t == value,
             (Field::Blocked, Condition::Blocked(b)) => (if *b { "yes" } else { "no" }) == value,
             (Field::Archived, Condition::Archived(true)) => value == "yes",
@@ -310,29 +246,13 @@ impl Field {
     }
 
     pub fn from_key(key: &str) -> Option<Field> {
-        [
-            Field::Repo,
-            Field::Machine,
-            Field::Tag,
-            Field::Status,
-            Field::Assignee,
-            Field::Type,
-            Field::Blocked,
-            Field::Archived,
-        ]
-        .into_iter()
-        .find(|f| f.key() == key)
+        [Field::Repo, Field::Machine, Field::Tag, Field::Status, Field::Assignee, Field::Type, Field::Blocked, Field::Archived].into_iter().find(|f| f.key() == key)
     }
 
     fn owns(self, condition: &Condition) -> bool {
         matches!(
             (self, condition),
-            (Field::Tag, Condition::Tag { .. })
-                | (Field::Status, Condition::Status { .. })
-                | (Field::Assignee, Condition::Assigned(_))
-                | (Field::Type, Condition::Type(_))
-                | (Field::Blocked, Condition::Blocked(_))
-                | (Field::Archived, Condition::Archived(_))
+            (Field::Tag, Condition::Tag { .. }) | (Field::Status, Condition::Status { .. }) | (Field::Assignee, Condition::Assigned(_)) | (Field::Type, Condition::Type(_)) | (Field::Blocked, Condition::Blocked(_)) | (Field::Archived, Condition::Archived(_))
         )
     }
 
@@ -353,16 +273,8 @@ impl Field {
 
 fn qualifier_text(condition: &Condition) -> String {
     match condition {
-        Condition::Tag { op, values } => format!(
-            "{}tag:{}",
-            if *op == TagOp::None { "-" } else { "" },
-            values.join(if *op == TagOp::All { "+" } else { "," })
-        ),
-        Condition::Status { negated, values } => format!(
-            "{}status:{}",
-            if *negated { "-" } else { "" },
-            values.join(",")
-        ),
+        Condition::Tag { op, values } => format!("{}tag:{}", if *op == TagOp::None { "-" } else { "" }, values.join(if *op == TagOp::All { "+" } else { "," })),
+        Condition::Status { negated, values } => format!("{}status:{}", if *negated { "-" } else { "" }, values.join(",")),
         Condition::Assigned(a) => format!("is:{}", if *a { "assigned" } else { "unassigned" }),
         Condition::Type(t) => format!("type:{t}"),
         Condition::Blocked(b) => format!("{}is:blocked", if *b { "" } else { "-" }),
@@ -374,10 +286,7 @@ fn qualifier_text(condition: &Condition) -> String {
 /// A qualifier the menu adds goes after the last qualifier already there, so
 /// the words someone typed stay at the end where the caret is.
 fn insert(tokens: &mut Vec<String>, qualifier: String) {
-    let at = tokens
-        .iter()
-        .rposition(|t| read(t).is_some())
-        .map_or(0, |i| i + 1);
+    let at = tokens.iter().rposition(|t| read(t).is_some()).map_or(0, |i| i + 1);
     tokens.insert(at, qualifier);
 }
 
@@ -394,10 +303,7 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
         Some(Qualifier::Condition(c)) => field.owns(&c),
         None => false,
     };
-    if matches!(
-        field,
-        Field::Tag | Field::Status | Field::Repo | Field::Machine
-    ) {
+    if matches!(field, Field::Tag | Field::Status | Field::Repo | Field::Machine) {
         let mut added = false;
         tokens = tokens
             .into_iter()
@@ -449,14 +355,7 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
 }
 
 /// The tasks search box's keys, for `ui::QueryField`.
-pub static GRAMMAR: Grammar = Grammar {
-    keys: &[
-        "status:", "type:", "repo:", "machine:", "tag:", "is:", "session:",
-    ],
-    lists: &["status", "repo", "machine", "tag"],
-    toggle: toggle_key,
-    count: |text| parse(text).active_filters(),
-};
+pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "machine:", "tag:", "is:", "session:"], lists: &["status", "repo", "machine", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
 
 fn toggle_key(text: &str, key: &str, value: &str) -> String {
     Field::from_key(key).map_or_else(|| text.to_owned(), |field| toggle(text, field, value))
@@ -474,70 +373,39 @@ mod tests {
 
     #[test]
     fn qualifiers_and_words_split() {
-        let q =
-            parse("repo:hay-kot/ktrlr tag:ui -is:blocked status:open,in_progress parser nope:x");
+        let q = parse("repo:hay-kot/ktrlr tag:ui -is:blocked status:open,in_progress parser nope:x");
         assert_eq!(q.repo, ["hay-kot/ktrlr"]);
         assert_eq!(q.search, "parser nope:x");
         assert_eq!(
             q.conditions,
             [
-                Condition::Tag {
-                    op: TagOp::Any,
-                    values: vec!["ui".into()]
-                },
+                Condition::Tag { op: TagOp::Any, values: vec!["ui".into()] },
                 Condition::Blocked(false),
-                Condition::Status {
-                    negated: false,
-                    values: vec!["open".into(), "in_progress".into()]
-                }
+                Condition::Status { negated: false, values: vec!["open".into(), "in_progress".into()] }
             ]
         );
         assert_eq!(q.active_filters(), 4);
-        assert_eq!(
-            parse("status:bogus").search,
-            "status:bogus",
-            "an unknown status stays a word"
-        );
+        assert_eq!(parse("status:bogus").search, "status:bogus", "an unknown status stays a word");
     }
 
     #[test]
     fn session_narrows_to_the_tasks_assigned_to_it_on_its_machine() {
         let q = parse("session:c-1 plan");
-        assert_eq!(
-            (q.session(), q.search.as_str(), q.active_filters()),
-            (Some("c-1"), "plan", 1)
-        );
+        assert_eq!((q.session(), q.search.as_str(), q.active_filters()), (Some("c-1"), "plan", 1));
         let on = |session: &str, machine: &str| {
             let mut item = task("open", &[], session);
             item["title"] = "plan it".into();
             item["machine"] = machine.into();
             item
         };
-        assert!(
-            q.matches(&on("c-1", "local")) && q.matches(&on("local/c-1", "local")),
-            "a bare or local/ id is this computer's"
-        );
+        assert!(q.matches(&on("c-1", "local")) && q.matches(&on("local/c-1", "local")), "a bare or local/ id is this computer's");
         assert!(!q.matches(&on("c-2", "local")) && !q.matches(&on("", "local")));
-        assert!(
-            !q.matches(&on("c-1", "box")),
-            "a bare id on box's task is box's session"
-        );
-        assert!(
-            parse("session:local/c-1").matches(&on("c-1", "local")),
-            "either form names this computer's session"
-        );
+        assert!(!q.matches(&on("c-1", "box")), "a bare id on box's task is box's session");
+        assert!(parse("session:local/c-1").matches(&on("c-1", "local")), "either form names this computer's session");
         let remote = parse("session:box/c-1");
-        assert!(
-            remote.matches(&on("c-1", "box"))
-                && remote.matches(&on("box/c-1", "box"))
-                && !remote.matches(&on("c-1", "local"))
-        );
+        assert!(remote.matches(&on("c-1", "box")) && remote.matches(&on("box/c-1", "box")) && !remote.matches(&on("c-1", "local")));
         assert_eq!(parse("-session:c-1").session(), None, "no negation");
-        assert_eq!(
-            parse("session:").search,
-            "session:",
-            "an empty id stays a word"
-        );
+        assert_eq!(parse("session:").search, "session:", "an empty id stays a word");
     }
 
     #[test]
@@ -556,23 +424,10 @@ mod tests {
         assert_eq!(parse("repo:").search, "repo:", "an empty list stays a word");
 
         assert_eq!(toggle("parser", Field::Repo, "a/b"), "repo:a/b parser");
-        assert_eq!(
-            toggle("repo:a/b parser", Field::Repo, "c/d"),
-            "repo:a/b,c/d parser"
-        );
-        assert_eq!(
-            toggle("repo:a/b,c/d parser", Field::Repo, "A/B"),
-            "repo:c/d parser"
-        );
+        assert_eq!(toggle("repo:a/b parser", Field::Repo, "c/d"), "repo:a/b,c/d parser");
+        assert_eq!(toggle("repo:a/b,c/d parser", Field::Repo, "A/B"), "repo:c/d parser");
         assert_eq!(toggle("repo:c/d parser", Field::Repo, "c/d"), "parser");
-        assert_eq!(
-            toggle(
-                &toggle(&toggle("x", Field::Repo, "a/b"), Field::Repo, "c/d"),
-                Field::Repo,
-                "c/d"
-            ),
-            "repo:a/b x"
-        );
+        assert_eq!(toggle(&toggle(&toggle("x", Field::Repo, "a/b"), Field::Repo, "c/d"), Field::Repo, "c/d"), "repo:a/b x");
         assert_eq!(q.listed(Field::Repo), ["hay-kot/ktrlr", "Other/App"]);
     }
 
@@ -590,49 +445,20 @@ mod tests {
             }
             item
         };
-        assert!(
-            q.matches(&on(None)),
-            "a task with no machine is this computer's"
-        );
+        assert!(q.matches(&on(None)), "a task with no machine is this computer's");
         assert!(q.matches(&on(Some("local"))) && q.matches(&on(Some("BOX"))));
         assert!(!q.matches(&on(Some("vps"))));
-        assert!(
-            parse("machine:box").matches(&on(Some("box")))
-                && !parse("machine:box").matches(&on(None))
-        );
+        assert!(parse("machine:box").matches(&on(Some("box"))) && !parse("machine:box").matches(&on(None)));
         assert!(!parse("machine:local").matches(&on(Some("box"))));
-        assert_eq!(
-            parse("-machine:box").search,
-            "-machine:box",
-            "a negated machine stays a word"
-        );
+        assert_eq!(parse("-machine:box").search, "-machine:box", "a negated machine stays a word");
         assert_eq!(parse("machine:").search, "machine:");
 
-        assert_eq!(
-            toggle("parser", Field::Machine, "box"),
-            "machine:box parser"
-        );
-        assert_eq!(
-            toggle("machine:box parser", Field::Machine, "local"),
-            "machine:box,local parser"
-        );
-        assert_eq!(
-            toggle("machine:box,local parser", Field::Machine, "BOX"),
-            "machine:local parser"
-        );
-        assert_eq!(
-            toggle("machine:local repo:a/b", Field::Machine, "local"),
-            "repo:a/b"
-        );
-        assert_eq!(
-            toggle("repo:a/b", Field::Machine, "box"),
-            "repo:a/b machine:box",
-            "repo and machine edit apart"
-        );
-        assert_eq!(
-            toggle("machine:box repo:a/b", Field::Repo, "c/d"),
-            "machine:box repo:a/b,c/d"
-        );
+        assert_eq!(toggle("parser", Field::Machine, "box"), "machine:box parser");
+        assert_eq!(toggle("machine:box parser", Field::Machine, "local"), "machine:box,local parser");
+        assert_eq!(toggle("machine:box,local parser", Field::Machine, "BOX"), "machine:local parser");
+        assert_eq!(toggle("machine:local repo:a/b", Field::Machine, "local"), "repo:a/b");
+        assert_eq!(toggle("repo:a/b", Field::Machine, "box"), "repo:a/b machine:box", "repo and machine edit apart");
+        assert_eq!(toggle("machine:box repo:a/b", Field::Repo, "c/d"), "machine:box repo:a/b,c/d");
         assert_eq!(GRAMMAR.keys.contains(&"machine:"), true);
     }
 
@@ -664,22 +490,10 @@ mod tests {
 
     #[test]
     fn the_filter_menu_toggles_values_in_place() {
-        assert_eq!(
-            toggle("parser", Field::Status, "open"),
-            "status:open parser"
-        );
-        assert_eq!(
-            toggle("status:open parser", Field::Status, "done"),
-            "status:open,done parser"
-        );
-        assert_eq!(
-            toggle("status:open,done parser", Field::Status, "open"),
-            "status:done parser"
-        );
-        assert_eq!(
-            toggle("status:done parser", Field::Status, "done"),
-            "parser"
-        );
+        assert_eq!(toggle("parser", Field::Status, "open"), "status:open parser");
+        assert_eq!(toggle("status:open parser", Field::Status, "done"), "status:open,done parser");
+        assert_eq!(toggle("status:open,done parser", Field::Status, "open"), "status:done parser");
+        assert_eq!(toggle("status:done parser", Field::Status, "done"), "parser");
         assert_eq!(toggle("type:task x", Field::Type, "epic"), "type:epic x");
         assert_eq!(toggle("type:epic x", Field::Type, "epic"), "x");
         assert_eq!(toggle("repo:a/b x", Field::Repo, "c/d"), "repo:a/b,c/d x");
@@ -690,23 +504,8 @@ mod tests {
     #[test]
     fn query_tokens_split_into_keys_values_and_unknown_keys() {
         let text = "repo:a/b parser -is:blocked nope:x status:in";
-        let got: Vec<(&str, Part)> = GRAMMAR
-            .parts(text)
-            .into_iter()
-            .map(|(r, p)| (&text[r], p))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("repo:", Part::Key),
-                ("a/b", Part::Value),
-                ("-is:", Part::Key),
-                ("blocked", Part::Value),
-                ("nope:x", Part::Unknown),
-                ("status:", Part::Key),
-                ("in", Part::Value)
-            ]
-        );
+        let got: Vec<(&str, Part)> = GRAMMAR.parts(text).into_iter().map(|(r, p)| (&text[r], p)).collect();
+        assert_eq!(got, [("repo:", Part::Key), ("a/b", Part::Value), ("-is:", Part::Key), ("blocked", Part::Value), ("nope:x", Part::Unknown), ("status:", Part::Key), ("in", Part::Value)]);
     }
 
     #[test]
@@ -717,40 +516,13 @@ mod tests {
             _ => Vec::new(),
         };
         let at = |t: &str| GRAMMAR.complete(t, t.len(), values);
-        assert_eq!(
-            at("parser st"),
-            Some(Completion {
-                range: 7..9,
-                items: vec!["status:".into()]
-            })
-        );
+        assert_eq!(at("parser st"), Some(Completion { range: 7..9, items: vec!["status:".into()] }));
         assert_eq!(at("-st").unwrap().range, 1..3, "the minus stays");
-        assert_eq!(
-            at("status:in"),
-            Some(Completion {
-                range: 7..9,
-                items: vec!["in_progress".into()]
-            })
-        );
-        assert_eq!(
-            at("status:open,d"),
-            Some(Completion {
-                range: 12..13,
-                items: vec!["done".into(), "cancelled".into()]
-            }),
-            "prefix matches first"
-        );
-        assert_eq!(
-            at("repo:042").unwrap().items,
-            ["org/repo-042"],
-            "a match inside the value counts"
-        );
+        assert_eq!(at("status:in"), Some(Completion { range: 7..9, items: vec!["in_progress".into()] }));
+        assert_eq!(at("status:open,d"), Some(Completion { range: 12..13, items: vec!["done".into(), "cancelled".into()] }), "prefix matches first");
+        assert_eq!(at("repo:042").unwrap().items, ["org/repo-042"], "a match inside the value counts");
         assert_eq!(at("status:open"), None, "a value typed out in full");
         assert_eq!(at("parser "), None);
-        assert_eq!(
-            GRAMMAR.complete("status:o rest", 8, values).unwrap().range,
-            7..8,
-            "completes at the cursor, not the end"
-        );
+        assert_eq!(GRAMMAR.complete("status:o rest", 8, values).unwrap().range, 7..8, "completes at the cursor, not the end");
     }
 }

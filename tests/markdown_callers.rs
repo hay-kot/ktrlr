@@ -35,36 +35,19 @@ fn markdown_views_are_built_in_the_markdown_module() {
     let found: Vec<String> = paths
         .iter()
         .flat_map(|path| {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             bare_markdown(&file, &std::fs::read_to_string(path).unwrap())
         })
         .collect();
-    assert!(
-        found.is_empty(),
-        "build Markdown through src/markdown (markdown::Body or the reader):\n{}",
-        found.join("\n")
-    );
+    assert!(found.is_empty(), "build Markdown through src/markdown (markdown::Body or the reader):\n{}", found.join("\n"));
 }
 
 #[test]
 fn a_planted_bare_markdown_view_fails_the_guard() {
     let planted = "fn view() -> TextView {\n    TextView::markdown(\"id\", \"# Hi\")\n}\n";
     assert_eq!(bare_markdown("src/inbox_view/mod.rs", planted).len(), 1);
-    assert!(
-        bare_markdown("src/markdown/body.rs", planted).is_empty(),
-        "the module itself may"
-    );
+    assert!(bare_markdown("src/markdown/body.rs", planted).is_empty(), "the module itself may");
     let in_tests = "#[cfg(test)]\nmod tests {\n    fn view() {\n        TextViewState::markdown(\"x\", cx);\n    }\n}\n";
-    assert!(
-        bare_markdown("src/terminal.rs", in_tests).is_empty(),
-        "tests may"
-    );
-    assert!(
-        bare_markdown("src/mods/render_tests.rs", planted).is_empty(),
-        "test files may"
-    );
+    assert!(bare_markdown("src/terminal.rs", in_tests).is_empty(), "tests may");
+    assert!(bare_markdown("src/mods/render_tests.rs", planted).is_empty(), "test files may");
 }

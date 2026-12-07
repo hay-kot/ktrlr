@@ -27,10 +27,7 @@ pub fn add_title() -> String {
 }
 
 pub fn external_reason() -> String {
-    format!(
-        "This {} is registered from outside the workspace root, so its manifest is read-only here.",
-        lower()
-    )
+    format!("This {} is registered from outside the workspace root, so its manifest is read-only here.", lower())
 }
 
 pub const MISSING_NOTE: &str = "Not on this machine";
@@ -42,9 +39,7 @@ pub fn delete_title() -> String {
 /// What the delete dialog says: where the folder goes and how many chats go with it.
 pub fn delete_detail(name: &str, machine: &str, external: bool, chats: u64) -> String {
     if external {
-        return format!(
-            "{name} is only unregistered on {machine}. Its folder and files stay where they are."
-        );
+        return format!("{name} is only unregistered on {machine}. Its folder and files stay where they are.");
     }
     let chats = crate::confirm::count(chats as usize, "chat");
     format!("{name}: its folder moves to the Trash on {machine} and {chats} are deleted.")
@@ -83,15 +78,12 @@ pub const SCHEDULES_ABOUT: &str = "Prompts it runs on its own, on a cron schedul
 
 pub const WORKSPACE_ABOUT: &str = "Its name and the agent a chat in it starts.";
 pub const INSTRUCTIONS: &str = "Instructions";
-pub const INSTRUCTIONS_ABOUT: &str =
-    "Standing instructions for the agent, written to the workspace's AGENTS.md.";
+pub const INSTRUCTIONS_ABOUT: &str = "Standing instructions for the agent, written to the workspace's AGENTS.md.";
 pub const TOOLS: &str = "Tools";
 pub const TOOLS_ABOUT: &str = "The MCP servers and skill packages its agent gets.";
 pub const FOLDER: &str = "Folder";
-pub const FOLDER_ABOUT: &str =
-    "A folder outside the root that already has an agent-workspace.yaml.";
-pub const PROBLEMS_ABOUT: &str =
-    "Why the manifest does not load as written. Saving rewrites the fields below.";
+pub const FOLDER_ABOUT: &str = "A folder outside the root that already has an agent-workspace.yaml.";
+pub const PROBLEMS_ABOUT: &str = "Why the manifest does not load as written. Saving rewrites the fields below.";
 pub const NO_SCHEDULES: &str = "No schedules yet.";
 pub const SCHEDULE_ID: &str = "ID";
 pub const SCHEDULE_ID_PLACEHOLDER: &str = "daily-review";

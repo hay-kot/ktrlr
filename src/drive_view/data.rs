@@ -51,10 +51,7 @@ impl Project {
             kind: ProjectKind::parse(v["kind"].as_str().unwrap_or_default()),
             name: v["name"].as_str().unwrap_or_default().to_owned(),
             documents: v["documents"].as_u64().unwrap_or_default(),
-            root: v["root"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
+            root: v["root"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
         })
     }
 }
@@ -126,11 +123,7 @@ impl Entry {
     pub fn label(&self) -> &str {
         match self.kind {
             Kind::Dir => self.name(),
-            _ => self
-                .title
-                .as_deref()
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or(self.name()),
+            _ => self.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(self.name()),
         }
     }
 }
@@ -155,33 +148,16 @@ impl Document {
         let mut doc = Document::from_json(v);
         let full = v["path"].as_str().unwrap_or_default();
         let (dir, name) = full.rsplit_once('/').unwrap_or(("", full));
-        doc.project = file_folder(
-            v["machine"].as_str().unwrap_or_default(),
-            if dir.is_empty() { "/" } else { dir },
-        );
+        doc.project = file_folder(v["machine"].as_str().unwrap_or_default(), if dir.is_empty() { "/" } else { dir });
         doc.path = name.to_owned();
         doc
     }
 
     fn from_json(v: &Value) -> Document {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
-        let pixel = |key: &str| {
-            v[key]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| *n > 0)
-        };
+        let pixel = |key: &str| v[key].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
         let pixels = pixel("width").zip(pixel("height"));
-        Document {
-            project: text("project"),
-            path: text("path"),
-            kind: Kind::parse(v["kind"].as_str().unwrap_or_default()),
-            title: v["title"].as_str().map(str::to_owned),
-            front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(),
-            body: text("body"),
-            modified: text("modified"),
-            pixels,
-        }
+        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body"), modified: text("modified"), pixels }
     }
 }
 
@@ -202,12 +178,7 @@ pub struct Hit {
 impl Hit {
     fn from_json(v: &Value) -> Option<Hit> {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
-        let ranges = v["ranges"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| Some((r[0].as_u64()? as usize, r[1].as_u64()? as usize)))
-            .collect();
+        let ranges = v["ranges"].as_array().into_iter().flatten().filter_map(|r| Some((r[0].as_u64()? as usize, r[1].as_u64()? as usize))).collect();
         Some(Hit {
             project: text("project"),
             machine: text("machine"),
@@ -222,10 +193,7 @@ impl Hit {
 
     /// The title for a document, else its file name.
     pub fn label(&self) -> &str {
-        self.title
-            .as_deref()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| self.path.rsplit('/').next().unwrap_or(&self.path))
+        self.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.path.rsplit('/').next().unwrap_or(&self.path))
     }
 }
 
@@ -254,20 +222,14 @@ impl Resolved {
                 .filter_map(|row| {
                     let link = row["link"].as_str()?.to_owned();
                     let target = match (row["project"].as_str(), row["path"].as_str()) {
-                        (Some(project), Some(path)) => Some(super::doc_links::Target {
-                            project: project.to_owned(),
-                            path: path.to_owned(),
-                        }),
+                        (Some(project), Some(path)) => Some(super::doc_links::Target { project: project.to_owned(), path: path.to_owned() }),
                         _ => None,
                     };
                     Some((link, target))
                 })
                 .collect()
         };
-        Resolved {
-            names: rows("names"),
-            paths: rows("paths"),
-        }
+        Resolved { names: rows("names"), paths: rows("paths") }
     }
 }
 
@@ -346,12 +308,7 @@ pub struct Region {
 impl Region {
     fn from_json(v: &Value) -> Option<Region> {
         let n = |key: &str| u32::try_from(v[key].as_u64()?).ok();
-        Some(Region {
-            x: n("x")?,
-            y: n("y")?,
-            w: n("w").filter(|w| *w > 0)?,
-            h: n("h").filter(|h| *h > 0)?,
-        })
+        Some(Region { x: n("x")?, y: n("y")?, w: n("w").filter(|w| *w > 0)?, h: n("h").filter(|h| *h > 0)? })
     }
 }
 
@@ -373,17 +330,8 @@ fn uncomment_params(project: &str, path: &str, id: &str) -> Value {
 }
 
 fn lines_of(v: &Value) -> Option<(u32, u32)> {
-    let start = u32::try_from(v["start_line"].as_u64()?)
-        .ok()
-        .filter(|l| *l > 0)?;
-    Some((
-        start,
-        v["end_line"]
-            .as_u64()
-            .and_then(|l| u32::try_from(l).ok())
-            .unwrap_or(start)
-            .max(start),
-    ))
+    let start = u32::try_from(v["start_line"].as_u64()?).ok().filter(|l| *l > 0)?;
+    Some((start, v["end_line"].as_u64().and_then(|l| u32::try_from(l).ok()).unwrap_or(start).max(start)))
 }
 
 /// A document's comments: the unsent draft, then those of reviews sent already, newest review first.
@@ -396,27 +344,10 @@ pub struct DocComments {
 impl DocComments {
     /// Reads a `DocState` (`draft`, `sent`) or a `drive.comments` answer (`draft`, `reviews`).
     pub fn from_json(v: &Value) -> DocComments {
-        let comments = |review: &Value, sent: bool| -> Vec<DocComment> {
-            review["comments"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| DocComment::from_json(c, sent))
-                .collect()
-        };
-        let draft = v
-            .get("draft")
-            .filter(|d| !d.is_null())
-            .map(|d| comments(d, false))
-            .unwrap_or_default();
+        let comments = |review: &Value, sent: bool| -> Vec<DocComment> { review["comments"].as_array().into_iter().flatten().filter_map(|c| DocComment::from_json(c, sent)).collect() };
+        let draft = v.get("draft").filter(|d| !d.is_null()).map(|d| comments(d, false)).unwrap_or_default();
         let reviews = v.get("sent").or_else(|| v.get("reviews"));
-        let sent = reviews
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|r| r["status"].as_str().is_none_or(|s| s == "sent"))
-            .flat_map(|r| comments(r, true))
-            .collect();
+        let sent = reviews.and_then(Value::as_array).into_iter().flatten().filter(|r| r["status"].as_str().is_none_or(|s| s == "sent")).flat_map(|r| comments(r, true)).collect();
         DocComments { draft, sent }
     }
 
@@ -499,13 +430,7 @@ pub trait Backend: Send + Sync + 'static {
     /// Makes the folder and every missing one above it; answers each folder made.
     fn mkdir(&self, project: &str, path: &str) -> Result<Vec<String>, WriteError>;
     /// `rename` limits `to` to the item's own folder and one plain name.
-    fn move_to(
-        &self,
-        project: &str,
-        path: &str,
-        to: &str,
-        rename: bool,
-    ) -> Result<Moved, WriteError>;
+    fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError>;
     fn delete(&self, project: &str, path: &str) -> Result<(), WriteError>;
     /// Writes `bytes` as a new file at `path` (`drive.upload`); never replaces one. Answers the path written.
     fn upload(&self, project: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
@@ -524,13 +449,7 @@ pub trait Backend: Send + Sync + 'static {
         Err(ReadError::Other(no_daemon().message))
     }
     /// Where a document's wikilinks (`names`) and relative links (`paths`) point (`drive.resolve`), in order.
-    fn resolve(
-        &self,
-        project: &str,
-        from: &str,
-        names: &[String],
-        paths: &[String],
-    ) -> Result<Resolved, ReadError> {
+    fn resolve(&self, project: &str, from: &str, names: &[String], paths: &[String]) -> Result<Resolved, ReadError> {
         let _ = (project, from, names, paths);
         Err(ReadError::Other(no_daemon().message))
     }
@@ -554,12 +473,7 @@ pub trait Backend: Send + Sync + 'static {
         Err(no_daemon())
     }
     /// Adds a comment to the document's draft, or changes one (`drive.comment`). Answers the document's comments.
-    fn comment(
-        &self,
-        project: &str,
-        path: &str,
-        comment: &NewComment,
-    ) -> Result<DocComments, WriteError> {
+    fn comment(&self, project: &str, path: &str, comment: &NewComment) -> Result<DocComments, WriteError> {
         let _ = (project, path, comment);
         Err(no_daemon())
     }
@@ -570,18 +484,9 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Types the document's draft comments into the agent of `session`, on any machine (`drive.send_comments`), after
     /// `note`, a comment on the whole document that is not kept in the draft.
-    fn send_comments(
-        &self,
-        project: &str,
-        path: &str,
-        session: &str,
-        note: Option<&str>,
-    ) -> Result<SentComments, SendCommentsError> {
+    fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {
         let _ = (project, path, session, note);
-        Err(SendCommentsError {
-            message: no_daemon().message,
-            text: None,
-        })
+        Err(SendCommentsError { message: no_daemon().message, text: None })
     }
     /// The file at the absolute `path` of `machine`, outside Drive (`file.read`). Its `project` is the
     /// file's folder as a `file_folder` id and its `path` the file's name, so a page loads the files beside it.
@@ -624,44 +529,24 @@ fn call(method: &str, params: Value) -> Result<Value, String> {
 }
 
 fn write(method: &str, params: Value) -> Result<Value, WriteError> {
-    crate::daemon::call(method, params).map_err(|e| WriteError {
-        kind: e.data.kind,
-        message: e.message,
-    })
+    crate::daemon::call(method, params).map_err(|e| WriteError { kind: e.data.kind, message: e.message })
 }
 
 impl Backend for DaemonBackend {
     fn projects(&self) -> Result<Projects, String> {
         let reply = call("drive.projects", json!({}))?;
-        let projects = reply["projects"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Project::from_json)
-            .collect();
+        let projects = reply["projects"].as_array().into_iter().flatten().filter_map(Project::from_json).collect();
         let unreachable = reply["machines"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|m| {
-                Some((
-                    m["name"].as_str()?.to_owned(),
-                    m["error"].as_str().filter(|e| !e.is_empty())?.to_owned(),
-                ))
-            })
+            .filter_map(|m| Some((m["name"].as_str()?.to_owned(), m["error"].as_str().filter(|e| !e.is_empty())?.to_owned())))
             .collect();
-        Ok(Projects {
-            projects,
-            unreachable,
-        })
+        Ok(Projects { projects, unreachable })
     }
 
     fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
-        let mut params = if query.mine {
-            json!({ "mine": true })
-        } else {
-            json!({ "scope": query.scope })
-        };
+        let mut params = if query.mine { json!({ "mine": true }) } else { json!({ "scope": query.scope }) };
         if let Some(machine) = &query.machine {
             params["machine"] = json!(machine);
         }
@@ -670,10 +555,7 @@ impl Backend for DaemonBackend {
 
     fn user(&self) -> Result<User, String> {
         let reply = call("user.show", json!({}))?;
-        Ok(User {
-            name: reply["user"].as_str().unwrap_or_default().to_owned(),
-            configured: reply["configured"].as_bool().unwrap_or(false),
-        })
+        Ok(User { name: reply["user"].as_str().unwrap_or_default().to_owned(), configured: reply["configured"].as_bool().unwrap_or(false) })
     }
 
     fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
@@ -683,62 +565,36 @@ impl Backend for DaemonBackend {
 
     fn list(&self, project: &str) -> Result<Vec<Entry>, String> {
         let reply = call("drive.list", json!({ "project": project }))?;
-        Ok(reply["entries"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Entry::from_json)
-            .collect())
+        Ok(reply["entries"].as_array().into_iter().flatten().filter_map(Entry::from_json).collect())
     }
 
     fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
         use ktrlr_proto::ErrorKind;
-        crate::daemon::call("drive.read", json!({ "project": project, "path": path }))
-            .map(|v| Document::from_json(&v))
-            .map_err(|e| match e.data.kind {
-                ErrorKind::NotFound => ReadError::NotFound(e.message),
-                _ => ReadError::Other(e.message),
-            })
+        crate::daemon::call("drive.read", json!({ "project": project, "path": path })).map(|v| Document::from_json(&v)).map_err(|e| match e.data.kind {
+            ErrorKind::NotFound => ReadError::NotFound(e.message),
+            _ => ReadError::Other(e.message),
+        })
     }
 
     fn mkdir(&self, project: &str, path: &str) -> Result<Vec<String>, WriteError> {
         let reply = write("drive.mkdir", json!({ "project": project, "path": path }))?;
-        Ok(reply["created"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|p| p.as_str().map(str::to_owned))
-            .collect())
+        Ok(reply["created"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect())
     }
 
     fn upload(&self, project: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
         use base64::Engine as _;
-        let reply = write(
-            "drive.upload",
-            json!({ "project": project, "path": path, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }),
-        )?;
+        let reply = write("drive.upload", json!({ "project": project, "path": path, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))?;
         Ok(reply["path"].as_str().unwrap_or(path).to_owned())
     }
 
-    fn move_to(
-        &self,
-        project: &str,
-        path: &str,
-        to: &str,
-        rename: bool,
-    ) -> Result<Moved, WriteError> {
+    fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError> {
         let mut params = json!({ "project": project, "path": path, "to": to });
         if rename {
             params["rename"] = json!(true);
         }
         let reply = write("drive.move", params)?;
         let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
-        Ok(Moved {
-            from: text("from"),
-            to: text("to"),
-            kind: Kind::parse(reply["kind"].as_str().unwrap_or_default()),
-            moved: reply["moved"].as_bool().unwrap_or(true),
-        })
+        Ok(Moved { from: text("from"), to: text("to"), kind: Kind::parse(reply["kind"].as_str().unwrap_or_default()), moved: reply["moved"].as_bool().unwrap_or(true) })
     }
 
     fn delete(&self, project: &str, path: &str) -> Result<(), WriteError> {
@@ -750,105 +606,49 @@ impl Backend for DaemonBackend {
     }
 
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
-        let reply = crate::daemon::call(
-            "drive.search",
-            json!({ "query": query, "project": project }),
-        )
-        .map_err(|e| ReadError::Other(e.message))?;
-        Ok(Found {
-            hits: reply["hits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Hit::from_json)
-                .collect(),
-            indexing: reply["indexing"].as_bool().unwrap_or(false),
-        })
+        let reply = crate::daemon::call("drive.search", json!({ "query": query, "project": project })).map_err(|e| ReadError::Other(e.message))?;
+        Ok(Found { hits: reply["hits"].as_array().into_iter().flatten().filter_map(Hit::from_json).collect(), indexing: reply["indexing"].as_bool().unwrap_or(false) })
     }
 
-    fn resolve(
-        &self,
-        project: &str,
-        from: &str,
-        names: &[String],
-        paths: &[String],
-    ) -> Result<Resolved, ReadError> {
-        let reply = crate::daemon::call(
-            "drive.resolve",
-            json!({ "project": project, "from": from, "names": names, "paths": paths }),
-        )
-        .map_err(|e| ReadError::Other(e.message))?;
+    fn resolve(&self, project: &str, from: &str, names: &[String], paths: &[String]) -> Result<Resolved, ReadError> {
+        let reply = crate::daemon::call("drive.resolve", json!({ "project": project, "from": from, "names": names, "paths": paths })).map_err(|e| ReadError::Other(e.message))?;
         Ok(Resolved::from_json(&reply))
     }
 
     fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
-        write(
-            "drive.comments",
-            json!({ "project": project, "path": path }),
-        )
-        .map(|v| DocComments::from_json(&v))
+        write("drive.comments", json!({ "project": project, "path": path })).map(|v| DocComments::from_json(&v))
     }
 
-    fn comment(
-        &self,
-        project: &str,
-        path: &str,
-        comment: &NewComment,
-    ) -> Result<DocComments, WriteError> {
+    fn comment(&self, project: &str, path: &str, comment: &NewComment) -> Result<DocComments, WriteError> {
         write("drive.comment", comment.params(project, path)).map(|v| DocComments::from_json(&v))
     }
 
     fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
-        write("drive.uncomment", uncomment_params(project, path, id))
-            .map(|v| DocComments::from_json(&v))
+        write("drive.uncomment", uncomment_params(project, path, id)).map(|v| DocComments::from_json(&v))
     }
 
-    fn send_comments(
-        &self,
-        project: &str,
-        path: &str,
-        session: &str,
-        note: Option<&str>,
-    ) -> Result<SentComments, SendCommentsError> {
+    fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {
         let mut params = json!({ "project": project, "path": path, "session": session });
         if let Some(note) = note {
             params["note"] = json!(note);
         }
-        let reply =
-            crate::daemon::call("drive.send_comments", params).map_err(|e| SendCommentsError {
-                text: e
-                    .data
-                    .detail
-                    .as_ref()
-                    .and_then(|d| d["text"].as_str())
-                    .map(str::to_owned),
-                message: e.message,
-            })?;
-        Ok(SentComments {
-            sent: reply["sent"].as_u64().unwrap_or_default() as u32,
-            session: reply["session"].as_str().unwrap_or(session).to_owned(),
-        })
+        let reply = crate::daemon::call("drive.send_comments", params)
+            .map_err(|e| SendCommentsError { text: e.data.detail.as_ref().and_then(|d| d["text"].as_str()).map(str::to_owned), message: e.message })?;
+        Ok(SentComments { sent: reply["sent"].as_u64().unwrap_or_default() as u32, session: reply["session"].as_str().unwrap_or(session).to_owned() })
     }
 
     fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
-        let reply = crate::daemon::call("file.read", json!({ "machine": machine, "path": path }))
-            .map_err(read_error)?;
+        let reply = crate::daemon::call("file.read", json!({ "machine": machine, "path": path })).map_err(read_error)?;
         Ok(Document::from_file_json(&reply))
     }
 
     fn watch_file(&self, machine: &str, path: &str) -> Result<(), String> {
-        crate::daemon::call("file.watch", json!({ "machine": machine, "path": path }))
-            .map(drop)
-            .map_err(|e| e.message)
+        crate::daemon::call("file.watch", json!({ "machine": machine, "path": path })).map(drop).map_err(|e| e.message)
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
         if let Some((machine, dir)) = parse_file_folder(project) {
-            let full = if dir.is_empty() {
-                path.to_owned()
-            } else {
-                format!("{}/{path}", dir.trim_end_matches('/'))
-            };
+            let full = if dir.is_empty() { path.to_owned() } else { format!("{}/{path}", dir.trim_end_matches('/')) };
             return file_bytes("file.bytes", json!({ "machine": machine, "path": full }));
         }
         file_bytes("drive.file", json!({ "project": project, "path": path }))
@@ -870,17 +670,8 @@ impl FileBytes {
     fn from_json(v: &Value) -> Result<FileBytes, String> {
         use base64::Engine as _;
         let data = v["data"].as_str().ok_or("the daemon gave no data")?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|e| format!("the daemon's data is not base64: {e}"))?;
-        Ok(FileBytes {
-            bytes,
-            mime: v["mime"]
-                .as_str()
-                .unwrap_or("application/octet-stream")
-                .to_owned(),
-            modified: v["modified"].as_str().unwrap_or_default().to_owned(),
-        })
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| format!("the daemon's data is not base64: {e}"))?;
+        Ok(FileBytes { bytes, mime: v["mime"].as_str().unwrap_or("application/octet-stream").to_owned(), modified: v["modified"].as_str().unwrap_or_default().to_owned() })
     }
 }
 
@@ -888,10 +679,7 @@ impl FileBytes {
 pub struct NoDaemon;
 
 fn no_daemon() -> WriteError {
-    WriteError {
-        kind: ktrlr_proto::ErrorKind::Unavailable,
-        message: "no daemon".to_owned(),
-    }
+    WriteError { kind: ktrlr_proto::ErrorKind::Unavailable, message: "no daemon".to_owned() }
 }
 
 impl Backend for NoDaemon {
@@ -904,9 +692,7 @@ impl Backend for NoDaemon {
     }
 
     fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
-        Err(ReadError::Other(format!(
-            "no daemon to read {path} in {project}"
-        )))
+        Err(ReadError::Other(format!("no daemon to read {path} in {project}")))
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -930,11 +716,7 @@ impl Backend for NoDaemon {
 pub fn recent(entries: &[Entry], n: usize) -> Vec<&Entry> {
     let mut files: Vec<&Entry> = entries.iter().filter(|e| e.kind != Kind::Dir).collect();
     // RFC 3339 in UTC sorts as text; the path breaks ties so the order holds still.
-    files.sort_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
     files.truncate(n);
     files
 }
@@ -945,10 +727,7 @@ pub fn recent(entries: &[Entry], n: usize) -> Vec<&Entry> {
 pub fn tree_rows<'a>(entries: &'a [Entry], folded: &HashSet<String>) -> Vec<&'a Entry> {
     let mut sorted: Vec<&Entry> = entries.iter().collect();
     sorted.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-    sorted
-        .into_iter()
-        .filter(|e| !ancestors(&e.path).any(|dir| folded.contains(dir)))
-        .collect()
+    sorted.into_iter().filter(|e| !ancestors(&e.path).any(|dir| folded.contains(dir))).collect()
 }
 
 /// A tree row as the keyboard cursor sees it: a folder folds, its depth is its indent.
@@ -959,10 +738,7 @@ pub struct NavRow {
 
 impl NavRow {
     pub fn new(entry: &Entry, folded: &HashSet<String>) -> Self {
-        NavRow {
-            depth: entry.depth(),
-            open: (entry.kind == Kind::Dir).then(|| !folded.contains(&entry.path)),
-        }
+        NavRow { depth: entry.depth(), open: (entry.kind == Kind::Dir).then(|| !folded.contains(&entry.path)) }
     }
 }
 
@@ -981,11 +757,7 @@ impl crate::ui::list_nav::NavItem for NavRow {
 fn sort_key(entry: &Entry) -> Vec<(bool, String)> {
     let parts: Vec<&str> = entry.path.split('/').collect();
     let last = parts.len() - 1;
-    parts
-        .iter()
-        .enumerate()
-        .map(|(i, part)| (i == last && entry.kind != Kind::Dir, part.to_lowercase()))
-        .collect()
+    parts.iter().enumerate().map(|(i, part)| (i == last && entry.kind != Kind::Dir, part.to_lowercase())).collect()
 }
 
 fn ancestors(path: &str) -> impl Iterator<Item = &str> {
@@ -1002,14 +774,7 @@ pub fn grouped(projects: &[Project]) -> Vec<&Project> {
         ProjectKind::Personal => 3,
     };
     let mut sorted: Vec<&Project> = projects.iter().collect();
-    sorted.sort_by_key(|p| {
-        (
-            rank(p.kind),
-            p.machine != crate::daemon::LOCAL_MACHINE,
-            &p.machine,
-            &p.name,
-        )
-    });
+    sorted.sort_by_key(|p| (rank(p.kind), p.machine != crate::daemon::LOCAL_MACHINE, &p.machine, &p.name));
     sorted
 }
 
@@ -1018,14 +783,7 @@ mod tests {
     use super::*;
 
     fn project(machine: &str, kind: ProjectKind, name: &str) -> Project {
-        Project {
-            id: format!("{machine}/drive/{name}"),
-            machine: machine.into(),
-            kind,
-            name: name.into(),
-            documents: 0,
-            root: None,
-        }
+        Project { id: format!("{machine}/drive/{name}"), machine: machine.into(), kind, name: name.into(), documents: 0, root: None }
     }
 
     #[test]
@@ -1040,120 +798,37 @@ mod tests {
             project("local", ProjectKind::Workspace, "home"),
             project("alpha", ProjectKind::Repo, "c/c"),
         ];
-        let ids: Vec<&str> = grouped(&projects)
-            .into_iter()
-            .map(|p| p.id.as_str())
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                "local/drive/b/b",
-                "local/drive/z/z",
-                "alpha/drive/c/c",
-                "box/drive/a/a",
-                "local/drive/home",
-                "local/drive/plan",
-                "local/drive/shared",
-                "box/drive/shared"
-            ]
-        );
+        let ids: Vec<&str> = grouped(&projects).into_iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["local/drive/b/b", "local/drive/z/z", "alpha/drive/c/c", "box/drive/a/a", "local/drive/home", "local/drive/plan", "local/drive/shared", "box/drive/shared"]);
     }
 
     #[test]
     fn a_project_kind_comes_from_the_daemon_and_defaults_to_a_repo() {
         let kind = |v: Value| Project::from_json(&v).unwrap().kind;
         let base = |k: &str| json!({"id": "local/drive/x", "machine": "local", "kind": k});
-        assert_eq!(
-            (
-                kind(base("workspace")),
-                kind(base("shared")),
-                kind(base("repo"))
-            ),
-            (
-                ProjectKind::Workspace,
-                ProjectKind::Shared,
-                ProjectKind::Repo
-            )
-        );
-        assert_eq!(
-            kind(json!({"id": "local/drive/x", "machine": "local"})),
-            ProjectKind::Repo
-        );
+        assert_eq!((kind(base("workspace")), kind(base("shared")), kind(base("repo"))), (ProjectKind::Workspace, ProjectKind::Shared, ProjectKind::Repo));
+        assert_eq!(kind(json!({"id": "local/drive/x", "machine": "local"})), ProjectKind::Repo);
     }
 
     #[test]
     fn recent_lists_files_newest_first() {
-        let at = |path: &str, kind: Kind, modified: &str| Entry {
-            modified: modified.into(),
-            ..entry(path, kind)
-        };
-        let entries = vec![
-            at("plans", Kind::Dir, "2026-12-05T10:00:00Z"),
-            at("plans/a.md", Kind::Markdown, "2026-12-01T00:00:00Z"),
-            at("b.rs", Kind::Other, "2026-12-04T00:00:00Z"),
-            at("c.md", Kind::Markdown, "2026-12-04T00:00:00Z"),
-        ];
-        let paths: Vec<&str> = recent(&entries, 2)
-            .into_iter()
-            .map(|e| e.path.as_str())
-            .collect();
+        let at = |path: &str, kind: Kind, modified: &str| Entry { modified: modified.into(), ..entry(path, kind) };
+        let entries = vec![at("plans", Kind::Dir, "2026-12-05T10:00:00Z"), at("plans/a.md", Kind::Markdown, "2026-12-01T00:00:00Z"), at("b.rs", Kind::Other, "2026-12-04T00:00:00Z"), at("c.md", Kind::Markdown, "2026-12-04T00:00:00Z")];
+        let paths: Vec<&str> = recent(&entries, 2).into_iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["b.rs", "c.md"]);
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {
-        Entry {
-            path: path.into(),
-            kind,
-            title: None,
-            modified: String::new(),
-            tags: Vec::new(),
-        }
+        Entry { path: path.into(), kind, title: None, modified: String::new(), tags: Vec::new() }
     }
 
     #[test]
     fn the_tree_puts_folders_first_under_their_parent_and_hides_folded_ones() {
-        let entries = vec![
-            entry("plans", Kind::Dir),
-            entry("research", Kind::Dir),
-            entry("README.md", Kind::Markdown),
-            entry("plans/b.md", Kind::Markdown),
-            entry("plans/old", Kind::Dir),
-            entry("plans/old/a.md", Kind::Markdown),
-            entry("research/x.md", Kind::Markdown),
-        ];
-        let paths = |folded: &[&str]| {
-            tree_rows(&entries, &folded.iter().map(|s| s.to_string()).collect())
-                .iter()
-                .map(|e| e.path.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            paths(&[]),
-            [
-                "plans",
-                "plans/old",
-                "plans/old/a.md",
-                "plans/b.md",
-                "research",
-                "research/x.md",
-                "README.md"
-            ]
-        );
-        assert_eq!(
-            paths(&["plans"]),
-            ["plans", "research", "research/x.md", "README.md"]
-        );
-        assert_eq!(
-            paths(&["plans/old"]),
-            [
-                "plans",
-                "plans/old",
-                "plans/b.md",
-                "research",
-                "research/x.md",
-                "README.md"
-            ]
-        );
+        let entries = vec![entry("plans", Kind::Dir), entry("research", Kind::Dir), entry("README.md", Kind::Markdown), entry("plans/b.md", Kind::Markdown), entry("plans/old", Kind::Dir), entry("plans/old/a.md", Kind::Markdown), entry("research/x.md", Kind::Markdown)];
+        let paths = |folded: &[&str]| tree_rows(&entries, &folded.iter().map(|s| s.to_string()).collect()).iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&[]), ["plans", "plans/old", "plans/old/a.md", "plans/b.md", "research", "research/x.md", "README.md"]);
+        assert_eq!(paths(&["plans"]), ["plans", "research", "research/x.md", "README.md"]);
+        assert_eq!(paths(&["plans/old"]), ["plans", "plans/old", "plans/b.md", "research", "research/x.md", "README.md"]);
     }
 
     #[test]
@@ -1167,14 +842,8 @@ mod tests {
 
     #[test]
     fn a_file_reply_decodes_its_bytes_and_keeps_its_mime() {
-        let file = FileBytes::from_json(
-            &json!({"data": "iVBORw0=", "mime": "image/png", "modified": "2026-12-05T12:00:00Z"}),
-        )
-        .unwrap();
-        assert_eq!(
-            (file.bytes.as_slice(), file.mime.as_str()),
-            (&[0x89, b'P', b'N', b'G', 0x0d][..], "image/png")
-        );
+        let file = FileBytes::from_json(&json!({"data": "iVBORw0=", "mime": "image/png", "modified": "2026-12-05T12:00:00Z"})).unwrap();
+        assert_eq!((file.bytes.as_slice(), file.mime.as_str()), (&[0x89, b'P', b'N', b'G', 0x0d][..], "image/png"));
         assert!(FileBytes::from_json(&json!({"mime": "image/png"})).is_err());
         assert!(FileBytes::from_json(&json!({"data": "not base64!"})).is_err());
     }
@@ -1182,40 +851,12 @@ mod tests {
     #[test]
     fn replies_parse_into_records_with_their_machine() {
         let p = Project::from_json(&json!({"id": "box/drive/shared", "machine": "box", "kind": "shared", "name": "shared", "documents": 3, "root": "/srv/drive/shared"})).unwrap();
-        assert_eq!(
-            p,
-            Project {
-                id: "box/drive/shared".into(),
-                machine: "box".into(),
-                kind: ProjectKind::Shared,
-                name: "shared".into(),
-                documents: 3,
-                root: Some("/srv/drive/shared".into())
-            }
-        );
-        assert_eq!(
-            Project::from_json(&json!({"id": "box/drive/old", "machine": "box"}))
-                .unwrap()
-                .root,
-            None,
-            "an older machine sends no root"
-        );
-        assert_eq!(
-            Project::from_json(&json!({"id": "shared", "name": "shared"})),
-            None,
-            "a project without its machine is not guessed as local"
-        );
-        let d = Document::from_json(
-            &json!({"project": "local/drive/shared", "path": "a.md", "kind": "markdown", "title": "A", "front_matter": null, "body": "# A"}),
-        );
-        assert_eq!(
-            (d.kind, d.front_matter, d.body.as_str()),
-            (Kind::Markdown, None, "# A")
-        );
-        let local = Project {
-            machine: "local".into(),
-            ..p.clone()
-        };
+        assert_eq!(p, Project { id: "box/drive/shared".into(), machine: "box".into(), kind: ProjectKind::Shared, name: "shared".into(), documents: 3, root: Some("/srv/drive/shared".into()) });
+        assert_eq!(Project::from_json(&json!({"id": "box/drive/old", "machine": "box"})).unwrap().root, None, "an older machine sends no root");
+        assert_eq!(Project::from_json(&json!({"id": "shared", "name": "shared"})), None, "a project without its machine is not guessed as local");
+        let d = Document::from_json(&json!({"project": "local/drive/shared", "path": "a.md", "kind": "markdown", "title": "A", "front_matter": null, "body": "# A"}));
+        assert_eq!((d.kind, d.front_matter, d.body.as_str()), (Kind::Markdown, None, "# A"));
+        let local = Project { machine: "local".into(), ..p.clone() };
         let both = [p.clone(), local];
         let order: Vec<&str> = grouped(&both).iter().map(|p| p.machine.as_str()).collect();
         assert_eq!(order, ["local", "box"]);
@@ -1226,97 +867,36 @@ mod tests {
         let comment = |id: &str, quote: &str| json!({ "id": id, "text": format!("on {id}"), "quote": quote, "start_line": 3, "end_line": 3 });
         let state = json!({ "machine": "box", "project": "box/drive/p", "path": "a.md", "draft": { "status": "draft", "comments": [comment("box/rc-1", "alpha"), comment("box/rc-2", "")] }, "sent": [{ "status": "sent", "comments": [comment("box/rc-3", "beta")] }] });
         let read = DocComments::from_json(&state);
-        let ids = |list: &[DocComment]| {
-            list.iter()
-                .map(|c| (c.id.clone(), c.quote.clone(), c.sent))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            ids(&read.draft),
-            [
-                ("box/rc-1".into(), "alpha".into(), false),
-                ("box/rc-2".into(), String::new(), false)
-            ]
-        );
+        let ids = |list: &[DocComment]| list.iter().map(|c| (c.id.clone(), c.quote.clone(), c.sent)).collect::<Vec<_>>();
+        assert_eq!(ids(&read.draft), [("box/rc-1".into(), "alpha".into(), false), ("box/rc-2".into(), String::new(), false)]);
         assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)]);
-        assert_eq!(
-            (read.draft[0].lines, read.draft[1].lines),
-            (Some((3, 3)), Some((3, 3)))
-        );
-        assert_eq!(
-            DocComment::from_json(
-                &json!({ "id": "rc-5", "start_line": 0, "end_line": 0 }),
-                false
-            )
-            .unwrap()
-            .lines,
-            None,
-            "a comment on the whole document has no lines"
-        );
+        assert_eq!((read.draft[0].lines, read.draft[1].lines), (Some((3, 3)), Some((3, 3))));
+        assert_eq!(DocComment::from_json(&json!({ "id": "rc-5", "start_line": 0, "end_line": 0 }), false).unwrap().lines, None, "a comment on the whole document has no lines");
         let answer = json!({ "project": "box/drive/p", "path": "a.md", "reviews": [{ "status": "sent", "comments": [comment("box/rc-3", "beta")] }, { "status": "dismissed", "comments": [comment("box/rc-4", "gone")] }] });
         let read = DocComments::from_json(&answer);
         assert!(read.draft.is_empty());
-        assert_eq!(
-            ids(&read.sent),
-            [("box/rc-3".into(), "beta".into(), true)],
-            "a dismissed review is not a comment to show"
-        );
+        assert_eq!(ids(&read.sent), [("box/rc-3".into(), "beta".into(), true)], "a dismissed review is not a comment to show");
     }
 
     #[test]
     fn an_uncomment_names_the_comment_as_the_op_takes_it() {
-        assert_eq!(
-            super::uncomment_params("box/drive/p", "a.md", "box/rc-1"),
-            json!({ "project": "box/drive/p", "path": "a.md", "comment": "box/rc-1" })
-        );
+        assert_eq!(super::uncomment_params("box/drive/p", "a.md", "box/rc-1"), json!({ "project": "box/drive/p", "path": "a.md", "comment": "box/rc-1" }));
     }
 
     #[test]
     fn a_new_comment_sends_only_what_it_has() {
-        let whole = NewComment {
-            text: "Why?".into(),
-            ..NewComment::default()
-        };
-        assert_eq!(
-            whole.params("local/drive/p", "a.md"),
-            json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?" })
-        );
-        let lined = NewComment {
-            text: "Why?".into(),
-            quote: "alpha".into(),
-            lines: Some((2, 3)),
-            ..NewComment::default()
-        };
-        assert_eq!(
-            lined.params("local/drive/p", "a.md"),
-            json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?", "quote": "alpha", "start_line": 2, "end_line": 3 })
-        );
+        let whole = NewComment { text: "Why?".into(), ..NewComment::default() };
+        assert_eq!(whole.params("local/drive/p", "a.md"), json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?" }));
+        let lined = NewComment { text: "Why?".into(), quote: "alpha".into(), lines: Some((2, 3)), ..NewComment::default() };
+        assert_eq!(lined.params("local/drive/p", "a.md"), json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?", "quote": "alpha", "start_line": 2, "end_line": 3 }));
     }
 
     #[test]
     fn a_region_goes_out_and_comes_back_in_image_pixels() {
-        let region = Region {
-            x: 4,
-            y: 5,
-            w: 60,
-            h: 7,
-        };
-        let boxed = NewComment {
-            text: "this".into(),
-            region: Some(region),
-            ..NewComment::default()
-        };
-        assert_eq!(
-            boxed.params("local/drive/p", "a.png")["region"],
-            json!({ "x": 4, "y": 5, "w": 60, "h": 7 })
-        );
-        let read = DocComments::from_json(
-            &json!({ "draft": { "comments": [{ "id": "rc-1", "text": "this", "quote": "", "region": { "x": 4, "y": 5, "w": 60, "h": 7 } }, { "id": "rc-2", "region": { "x": 0, "y": 0, "w": 0, "h": 1 } }] } }),
-        );
-        assert_eq!(
-            read.draft.iter().map(|c| c.region).collect::<Vec<_>>(),
-            [Some(region), None],
-            "an empty region is no region"
-        );
+        let region = Region { x: 4, y: 5, w: 60, h: 7 };
+        let boxed = NewComment { text: "this".into(), region: Some(region), ..NewComment::default() };
+        assert_eq!(boxed.params("local/drive/p", "a.png")["region"], json!({ "x": 4, "y": 5, "w": 60, "h": 7 }));
+        let read = DocComments::from_json(&json!({ "draft": { "comments": [{ "id": "rc-1", "text": "this", "quote": "", "region": { "x": 4, "y": 5, "w": 60, "h": 7 } }, { "id": "rc-2", "region": { "x": 0, "y": 0, "w": 0, "h": 1 } }] } }));
+        assert_eq!(read.draft.iter().map(|c| c.region).collect::<Vec<_>>(), [Some(region), None], "an empty region is no region");
     }
 }

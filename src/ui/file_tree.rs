@@ -20,63 +20,16 @@ macro_rules! icons {
 }
 
 const ICONS: &[(&str, &[u8])] = icons![
-    "file",
-    "folder",
-    "folder-open",
-    "markdown",
-    "json",
-    "rust",
-    "toml",
-    "typescript",
-    "react_ts",
-    "javascript",
-    "python",
-    "go",
-    "console",
-    "yaml",
-    "html",
-    "css",
-    "image",
-    "svg",
-    "document",
-    "lock",
-    "database",
-    "docker",
-    "makefile",
-    "nodejs",
-    "readme",
-    "folder-tasks",
-    "folder-tasks-open",
-    "folder-docs",
-    "folder-docs-open",
-    "folder-theme",
-    "folder-theme-open",
-    "folder-images",
-    "folder-images-open",
-    "folder-src",
-    "folder-src-open",
-    "folder-test",
-    "folder-test-open",
-    "folder-scripts",
-    "folder-scripts-open",
-    "folder-config",
-    "folder-config-open",
-    "folder-resource",
+    "file", "folder", "folder-open", "markdown", "json", "rust", "toml", "typescript", "react_ts", "javascript", "python", "go", "console", "yaml",
+    "html", "css", "image", "svg", "document", "lock", "database", "docker", "makefile", "nodejs", "readme", "folder-tasks", "folder-tasks-open",
+    "folder-docs", "folder-docs-open", "folder-theme", "folder-theme-open", "folder-images", "folder-images-open", "folder-src", "folder-src-open",
+    "folder-test", "folder-test-open", "folder-scripts", "folder-scripts-open", "folder-config", "folder-config-open", "folder-resource",
     "folder-resource-open",
 ];
 
 // One image per icon for the whole app, so GPUI rasterizes each once.
-static IMAGES: LazyLock<HashMap<&'static str, Arc<Image>>> = LazyLock::new(|| {
-    ICONS
-        .iter()
-        .map(|(name, bytes)| {
-            (
-                *name,
-                Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())),
-            )
-        })
-        .collect()
-});
+static IMAGES: LazyLock<HashMap<&'static str, Arc<Image>>> =
+    LazyLock::new(|| ICONS.iter().map(|(name, bytes)| (*name, Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))).collect());
 
 /// The icon for a file name: by whole name first, then by its suffixes, longest first.
 pub fn for_file(name: &str) -> &'static str {
@@ -88,9 +41,7 @@ pub fn for_file(name: &str) -> &'static str {
         "readme.md" => Some("readme"),
         _ => None,
     };
-    by_name
-        .or_else(|| suffixes(&lower).find_map(by_extension))
-        .unwrap_or("file")
+    by_name.or_else(|| suffixes(&lower).find_map(by_extension)).unwrap_or("file")
 }
 
 fn suffixes(name: &str) -> impl Iterator<Item = &str> {
@@ -140,11 +91,7 @@ pub fn for_folder(name: &str, open: bool) -> &'static str {
     if !open {
         return base;
     }
-    ICONS
-        .iter()
-        .map(|(n, _)| *n)
-        .find(|n| n.strip_suffix("-open") == Some(base))
-        .unwrap_or(base)
+    ICONS.iter().map(|(n, _)| *n).find(|n| n.strip_suffix("-open") == Some(base)).unwrap_or(base)
 }
 
 /// A row's file or folder icon, at the sidebar's row icon size.
@@ -153,11 +100,7 @@ pub fn row_icon(name: &str) -> Img {
 }
 
 pub fn image(name: &str, size: Pixels) -> Img {
-    let image = IMAGES
-        .get(name)
-        .or_else(|| IMAGES.get("file"))
-        .expect("the file icon is shipped")
-        .clone();
+    let image = IMAGES.get(name).or_else(|| IMAGES.get("file")).expect("the file icon is shipped").clone();
     img(image).size(size).flex_none()
 }
 
@@ -182,43 +125,12 @@ mod tests {
     #[test]
     fn every_mapped_icon_is_shipped() {
         let shipped: Vec<&str> = ICONS.iter().map(|(n, _)| *n).collect();
-        let names = [
-            "a.md",
-            "a.json",
-            "a.rs",
-            "a.toml",
-            "a.ts",
-            "a.tsx",
-            "a.js",
-            "a.py",
-            "a.go",
-            "a.sh",
-            "a.yml",
-            "a.html",
-            "a.css",
-            "a.png",
-            "a.svg",
-            "a.txt",
-            "a.lock",
-            "a.sql",
-            "Dockerfile",
-            "Makefile",
-            "package.json",
-            "readme.md",
-            "x",
-        ];
+        let names = ["a.md", "a.json", "a.rs", "a.toml", "a.ts", "a.tsx", "a.js", "a.py", "a.go", "a.sh", "a.yml", "a.html", "a.css", "a.png", "a.svg", "a.txt", "a.lock", "a.sql", "Dockerfile", "Makefile", "package.json", "readme.md", "x"];
         for name in names {
             assert!(shipped.contains(&for_file(name)), "{name}");
         }
-        for folder in [
-            "tasks", "docs", "design", "images", "src", "tests", "scripts", "config", "assets",
-            "other",
-        ] {
-            assert!(
-                shipped.contains(&for_folder(folder, false))
-                    && shipped.contains(&for_folder(folder, true)),
-                "{folder}"
-            );
+        for folder in ["tasks", "docs", "design", "images", "src", "tests", "scripts", "config", "assets", "other"] {
+            assert!(shipped.contains(&for_folder(folder, false)) && shipped.contains(&for_folder(folder, true)), "{folder}");
         }
     }
 }

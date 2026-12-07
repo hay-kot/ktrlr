@@ -158,11 +158,7 @@ pub enum Fence {
         index: usize,
     },
     /// The body did not fit the fence: the reason and the raw YAML.
-    Invalid {
-        lang: String,
-        error: String,
-        source: String,
-    },
+    Invalid { lang: String, error: String, source: String },
     /// The reader's own header, which it puts first in the document (`reader::with_header`).
     Header(super::reader::Header),
 }
@@ -181,11 +177,7 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
             });
         }
     };
-    Some(parsed.unwrap_or_else(|e| Fence::Invalid {
-        lang: lang.to_owned(),
-        error: e.to_string(),
-        source: body.to_owned(),
-    }))
+    Some(parsed.unwrap_or_else(|e| Fence::Invalid { lang: lang.to_owned(), error: e.to_string(), source: body.to_owned() }))
 }
 
 /// A Mermaid fence's text as the cache keys it: trailing blank space does not change a diagram.
@@ -277,11 +269,7 @@ const COMPACT_TREE_ROWS: usize = 8;
 /// The Markdown extensions: the fence parser and its renderer. `column` is the text's width, which
 /// sizes a diagram card. `full_screen` shows a diagram full screen; without it the cards'
 /// full-screen control is disabled.
-pub fn extensions(
-    column: ColumnWidth,
-    full_screen: Option<OpenFullScreen>,
-    density: Density,
-) -> MarkdownExtensions {
+pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .wikilinks(true)
         .block_parser(|node, cx| {
@@ -289,14 +277,8 @@ pub fn extensions(
             // Only the reader's own header block, which it puts on line 1; the same fence further down is code.
             if code.lang.as_deref() == Some(super::reader::HEADER_LANG) {
                 let first = code.position.as_ref().is_some_and(|p| p.start.line == 1);
-                let header = serde_json::from_str::<super::reader::Header>(&code.value)
-                    .ok()
-                    .filter(|_| first)?;
-                return Some(
-                    MarkdownNode::new(NODE, Fence::Header(header))
-                        .text(String::new())
-                        .markdown(String::new()),
-                );
+                let header = serde_json::from_str::<super::reader::Header>(&code.value).ok().filter(|_| first)?;
+                return Some(MarkdownNode::new(NODE, Fence::Header(header)).text(String::new()).markdown(String::new()));
             }
             // Column 1: a fence at the top of the document, not inside a list item or a quote.
             if code.position.as_ref().is_some_and(|p| p.start.column != 1) {
@@ -305,50 +287,28 @@ pub fn extensions(
             let mut fence = parse(code.lang.as_deref()?, &code.value)?;
             if let Fence::Mermaid { index, .. } = &mut fence {
                 let line = code.position.as_ref().map_or(usize::MAX, |p| p.start.line);
-                *index = mermaid_fences(cx.source())
-                    .iter()
-                    .filter(|f| f.line < line)
-                    .count();
+                *index = mermaid_fences(cx.source()).iter().filter(|f| f.line < line).count();
             }
-            Some(
-                MarkdownNode::new(NODE, fence)
-                    .text(code.value.clone())
-                    .markdown(cx.node_source(node).unwrap_or_default()),
-            )
+            Some(MarkdownNode::new(NODE, fence).text(code.value.clone()).markdown(cx.node_source(node).unwrap_or_default()))
         })
         .block_renderer(NODE, move |node, window, cx| {
             let key = node.source_range().map_or(0, |r| r.start);
             match node.data::<Fence>() {
                 Some(Fence::Tree(tree)) => render_tree(tree, key, density, window, cx),
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
-                Some(Fence::Forge(forge)) if density == Density::Compact => {
-                    render_forge_rows(forge, key)
-                }
+                Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
                 Some(Fence::Mermaid { source, index }) => {
                     let full_screen = match &full_screen {
                         Some(open) => {
                             let (open, source, index) = (open.clone(), source.clone(), *index);
-                            FullScreen::Enter(std::rc::Rc::new(move |_, cx| {
-                                open(index, source.clone(), cx)
-                            }))
+                            FullScreen::Enter(std::rc::Rc::new(move |_, cx| open(index, source.clone(), cx)))
                         }
                         None => FullScreen::Unavailable,
                     };
-                    card::render(
-                        source,
-                        key,
-                        Sizing::Column(column.get()),
-                        full_screen,
-                        window,
-                        cx,
-                    )
+                    card::render(source, key, Sizing::Column(column.get()), full_screen, window, cx)
                 }
-                Some(Fence::Invalid {
-                    lang,
-                    error,
-                    source,
-                }) => render_invalid(lang, error, source),
+                Some(Fence::Invalid { lang, error, source }) => render_invalid(lang, error, source),
                 Some(Fence::Header(header)) => super::reader::render_header(header, window, cx),
                 None => div().into_any_element(),
             }
@@ -356,15 +316,7 @@ pub fn extensions(
 }
 
 pub(super) fn frame() -> Div {
-    div()
-        .my(z(6.0))
-        .py(z(6.0))
-        .rounded(z(tokens::radius::LG))
-        .border_1()
-        .border_color(c("border"))
-        .bg(c("chrome"))
-        .text_size(z(tokens::text::BODY))
-        .line_height(relative(1.4))
+    div().my(z(6.0)).py(z(6.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(tokens::text::BODY)).line_height(relative(1.4))
 }
 
 // ---- tree ----
@@ -391,30 +343,17 @@ pub fn tree_rows(tree: &Tree, folded: &HashSet<String>) -> Vec<TreeRow> {
     let mut top = Dir::default();
     for file in &tree.files {
         let parts: Vec<&str> = file.path.split('/').filter(|p| !p.is_empty()).collect();
-        let Some((_, folders)) = parts.split_last() else {
-            continue;
-        };
+        let Some((_, folders)) = parts.split_last() else { continue };
         let mut dir = &mut top;
         for part in folders {
             dir = dir.dirs.entry((*part).to_owned()).or_default();
         }
         dir.files.push(file.clone());
     }
-    fn walk(
-        dir: &Dir,
-        prefix: &str,
-        depth: usize,
-        folded: &HashSet<String>,
-        out: &mut Vec<TreeRow>,
-    ) {
+    fn walk(dir: &Dir, prefix: &str, depth: usize, folded: &HashSet<String>, out: &mut Vec<TreeRow>) {
         for (name, sub) in &dir.dirs {
             let key = format!("{prefix}{name}/");
-            out.push(TreeRow {
-                key: key.clone(),
-                name: name.clone(),
-                depth,
-                file: None,
-            });
+            out.push(TreeRow { key: key.clone(), name: name.clone(), depth, file: None });
             if !folded.contains(&key) {
                 walk(sub, &key, depth + 1, folded, out);
             }
@@ -422,18 +361,8 @@ pub fn tree_rows(tree: &Tree, folded: &HashSet<String>) -> Vec<TreeRow> {
         let mut files: Vec<&File> = dir.files.iter().collect();
         files.sort_by_key(|f| f.path.to_lowercase());
         for file in files {
-            let name = file
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&file.path)
-                .to_owned();
-            out.push(TreeRow {
-                key: file.path.clone(),
-                name,
-                depth,
-                file: Some(file.clone()),
-            });
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+            out.push(TreeRow { key: file.path.clone(), name, depth, file: Some(file.clone()) });
         }
     }
     let mut out = Vec::new();
@@ -441,12 +370,7 @@ pub fn tree_rows(tree: &Tree, folded: &HashSet<String>) -> Vec<TreeRow> {
         Some(root) => {
             let name = root.trim_end_matches('/');
             let key = format!("{name}/");
-            out.push(TreeRow {
-                key: key.clone(),
-                name: name.to_owned(),
-                depth: 0,
-                file: None,
-            });
+            out.push(TreeRow { key: key.clone(), name: name.to_owned(), depth: 0, file: None });
             if folded.contains(&key) {
                 return out;
             }
@@ -476,25 +400,11 @@ pub fn first_folds(tree: &Tree, density: Density) -> HashSet<String> {
         return HashSet::new();
     }
     let top = usize::from(tree.root.is_some());
-    tree_rows(tree, &HashSet::new())
-        .into_iter()
-        .filter(|row| row.file.is_none() && row.depth >= top)
-        .map(|row| row.key)
-        .collect()
+    tree_rows(tree, &HashSet::new()).into_iter().filter(|row| row.file.is_none() && row.depth >= top).map(|row| row.key).collect()
 }
 
-fn render_tree(
-    tree: &Tree,
-    key: usize,
-    density: Density,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let folded = window.use_keyed_state(
-        SharedString::from(format!("fence-tree-{key}")),
-        cx,
-        |_, _| first_folds(tree, density),
-    );
+fn render_tree(tree: &Tree, key: usize, density: Density, window: &mut Window, cx: &mut App) -> AnyElement {
+    let folded = window.use_keyed_state(SharedString::from(format!("fence-tree-{key}")), cx, |_, _| first_folds(tree, density));
     let rows = tree_rows(tree, folded.read(cx));
     frame()
         .flex()
@@ -503,19 +413,7 @@ fn render_tree(
             let state = folded.clone();
             let is_dir = row.file.is_none();
             let open = !folded.read(cx).contains(&row.key);
-            let leading = if is_dir {
-                ui::icon(
-                    if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    11.0,
-                    c("dim"),
-                )
-            } else {
-                ui::icon(Icon::Document, 12.0, c("dim"))
-            };
+            let leading = if is_dir { ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, c("dim")) } else { ui::icon(Icon::Document, 12.0, c("dim")) };
             let toggle = row.key.clone();
             let mut line = div()
                 .id(SharedString::from(format!("fence-tree-{key}-{}", row.key)))
@@ -526,62 +424,25 @@ fn render_tree(
                 .pl(z(10.0 + 14.0 * row.depth as f32))
                 .pr(z(10.0))
                 .child(div().flex_none().child(leading))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_family(mono())
-                        .text_size(z(tokens::text::BODY))
-                        .when(
-                            row.file
-                                .as_ref()
-                                .is_some_and(|f| f.status == Some(Status::Deleted)),
-                            |d| d.line_through().text_color(c("dim")),
-                        )
-                        .child(row.name.clone()),
-                );
+                .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::BODY)).when(row.file.as_ref().is_some_and(|f| f.status == Some(Status::Deleted)), |d| d.line_through().text_color(c("dim"))).child(row.name.clone()));
             if is_dir {
-                line =
-                    line.cursor_pointer()
-                        .hover(|s| s.bg(c("hover")))
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |set, cx| {
-                                if !set.remove(&toggle) {
-                                    set.insert(toggle.clone());
-                                }
-                                cx.notify();
-                            })
-                        });
+                line = line.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| {
+                    state.update(cx, |set, cx| {
+                        if !set.remove(&toggle) {
+                            set.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    })
+                });
             }
             if let Some(file) = &row.file {
                 if let Some(from) = &file.from {
-                    line = line.child(
-                        div()
-                            .flex_none()
-                            .text_size(z(tokens::text::CAPTION))
-                            .text_color(c("dim"))
-                            .child(format!("from {from}")),
-                    );
+                    line = line.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("from {from}")));
                 }
-                line = line.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("muted"))
-                        .child(file.note.clone().unwrap_or_default()),
-                );
+                line = line.child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(file.note.clone().unwrap_or_default()));
                 if let Some(status) = file.status {
                     let (letter, color) = status_mark(status);
-                    line = line.child(
-                        div()
-                            .flex_none()
-                            .w(z(14.0))
-                            .text_size(z(tokens::text::CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(letter),
-                    );
+                    line = line.child(div().flex_none().w(z(14.0)).text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(letter));
                 }
             }
             line.into_any_element()
@@ -613,9 +474,7 @@ pub fn call_kind(call: &Call) -> CallKind {
         return kind;
     }
     match call.at.as_deref() {
-        Some(at) if at.contains(".vue") && call.name.starts_with(char::is_uppercase) => {
-            CallKind::Component
-        }
+        Some(at) if at.contains(".vue") && call.name.starts_with(char::is_uppercase) => CallKind::Component,
         Some(at) if !at.contains('/') && !at.contains('.') => CallKind::External,
         _ => CallKind::Function,
     }
@@ -623,29 +482,15 @@ pub fn call_kind(call: &Call) -> CallKind {
 
 fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> AnyElement {
     let rows = call_rows(root);
-    let first = rows
-        .iter()
-        .find(|(_, _, c)| c.focus)
-        .map(|(p, _, _)| p.clone())
-        .unwrap_or_default();
-    let selected = window.use_keyed_state(
-        SharedString::from(format!("fence-calls-{key}")),
-        cx,
-        move |_, _| first,
-    );
+    let first = rows.iter().find(|(_, _, c)| c.focus).map(|(p, _, _)| p.clone()).unwrap_or_default();
+    let selected = window.use_keyed_state(SharedString::from(format!("fence-calls-{key}")), cx, move |_, _| first);
     let chosen = selected.read(cx).clone();
-    let explain = rows
-        .iter()
-        .find(|(p, _, _)| *p == chosen)
-        .and_then(|(_, _, c)| c.explain.clone().or_else(|| c.note.clone()));
+    let explain = rows.iter().find(|(p, _, _)| *p == chosen).and_then(|(_, _, c)| c.explain.clone().or_else(|| c.note.clone()));
     let mut list = frame().flex().flex_col();
     // A call's "… N more" closes its list of calls, so it shows once the rows under it are done.
     let mut open_mores: Vec<(Vec<usize>, usize, u32)> = Vec::new();
     for (path, depth, call) in &rows {
-        while open_mores
-            .last()
-            .is_some_and(|(p, _, _)| !path.starts_with(p) || path == p)
-        {
+        while open_mores.last().is_some_and(|(p, _, _)| !path.starts_with(p) || path == p) {
             let (_, d, more) = open_mores.pop().expect("checked");
             list = list.child(more_row(d, more));
         }
@@ -663,47 +508,14 @@ fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> A
             .pr(z(10.0))
             .cursor_pointer()
             .when(!is_selected, |d| d.hover(|s| s.bg(c("hover"))))
-            .on_click(move |_, _, cx| {
-                state.update(cx, |s, cx| {
-                    *s = pick.clone();
-                    cx.notify();
-                })
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(mono())
-                    .text_size(z(tokens::text::BODY))
-                    .text_color(if kind == CallKind::External {
-                        c("muted")
-                    } else {
-                        c("foreground")
-                    })
-                    .child(call.name.clone()),
-            )
-            .when_some(call.at.clone(), |d, at| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(z(tokens::text::CAPTION))
-                        .text_color(c("dim"))
-                        .child(at),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("muted"))
-                    .child(call.note.clone().unwrap_or_default()),
-            );
-        list = list.child(if is_selected {
-            ui::quiet_selection(row)
-        } else {
-            row
-        });
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| {
+                *s = pick.clone();
+                cx.notify();
+            }))
+            .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::BODY)).text_color(if kind == CallKind::External { c("muted") } else { c("foreground") }).child(call.name.clone()))
+            .when_some(call.at.clone(), |d, at| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(at)))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(call.note.clone().unwrap_or_default()));
+        list = list.child(if is_selected { ui::quiet_selection(row) } else { row });
         if let Some(more) = call.more.filter(|m| *m > 0) {
             open_mores.push((path.clone(), *depth + 1, more));
         }
@@ -711,31 +523,11 @@ fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> A
     while let Some((_, d, more)) = open_mores.pop() {
         list = list.child(more_row(d, more));
     }
-    list.when_some(explain, |d, text| {
-        d.child(
-            div()
-                .mt(z(6.0))
-                .mx(z(8.0))
-                .px(z(10.0))
-                .py(z(8.0))
-                .rounded(z(tokens::radius::MD))
-                .border_t_1()
-                .border_color(c("border"))
-                .text_size(z(tokens::text::BODY))
-                .text_color(c("foreground"))
-                .child(text),
-        )
-    })
-    .into_any_element()
+    list.when_some(explain, |d, text| d.child(div().mt(z(6.0)).mx(z(8.0)).px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::MD)).border_t_1().border_color(c("border")).text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(text))).into_any_element()
 }
 
 fn more_row(depth: usize, more: u32) -> Div {
-    div()
-        .pl(z(10.0 + 16.0 * depth as f32))
-        .min_h(z(22.0))
-        .text_size(z(tokens::text::DETAIL))
-        .text_color(c("dim"))
-        .child(format!("… {more} more"))
+    div().pl(z(10.0 + 16.0 * depth as f32)).min_h(z(22.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("… {more} more"))
 }
 
 // ---- forge ----
@@ -747,11 +539,7 @@ pub fn forge_url(item: &ForgeItem, host: Option<&str>) -> Option<String> {
     }
     let (repo, number) = item.reference.split_once('#')?;
     let host = host.unwrap_or("github.com");
-    let path = if item.kind == ForgeKind::Pr {
-        "pull"
-    } else {
-        "issues"
-    };
+    let path = if item.kind == ForgeKind::Pr { "pull" } else { "issues" };
     Some(format!("https://{host}/{repo}/{path}/{number}"))
 }
 
@@ -772,10 +560,7 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
         meta.extend(item.author.clone());
         meta.extend(item.checks.as_ref().map(|c| format!("checks {c}")));
         meta.extend(item.diff.clone());
-        meta.extend(
-            item.comments
-                .map(|n| format!("{n} {}", if n == 1 { "comment" } else { "comments" })),
-        );
+        meta.extend(item.comments.map(|n| format!("{n} {}", if n == 1 { "comment" } else { "comments" })));
         meta.extend(item.updated.as_ref().map(|u| format!("updated {u}")));
         div()
             .id(SharedString::from(format!("fence-forge-{key}-{i}")))
@@ -788,65 +573,18 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
             .border_1()
             .border_color(c("border"))
             .bg(c("background"))
-            .when_some(url, |d, url| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c("hover")))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
-            })
+            .when_some(url, |d, url| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| cx.open_url(&url)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(z(8.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(z(tokens::text::CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .child(state),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(z(tokens::text::CAPTION))
-                            .text_color(c("dim"))
-                            .child(format!(
-                                "{} {}",
-                                if item.kind == ForgeKind::Pr {
-                                    "PR"
-                                } else {
-                                    "Issue"
-                                },
-                                item.reference
-                            )),
-                    )
-                    .children(item.labels.iter().map(|l| {
-                        div()
-                            .flex_none()
-                            .px(z(6.0))
-                            .rounded(z(tokens::radius::SM))
-                            .bg(c("chip"))
-                            .text_color(c("chip_foreground"))
-                            .text_size(z(tokens::text::CAPTION))
-                            .child(l.clone())
-                    })),
+                    .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
+                    .child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("{} {}", if item.kind == ForgeKind::Pr { "PR" } else { "Issue" }, item.reference)))
+                    .children(item.labels.iter().map(|l| div().flex_none().px(z(6.0)).rounded(z(tokens::radius::SM)).bg(c("chip")).text_color(c("chip_foreground")).text_size(z(tokens::text::CAPTION)).child(l.clone()))),
             )
-            .child(
-                div()
-                    .text_size(z(tokens::text::FIELD))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c("foreground"))
-                    .child(item.title.clone()),
-            )
-            .when(!meta.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(z(tokens::text::CAPTION))
-                        .text_color(c("dim"))
-                        .child(meta.join(" · ")),
-                )
-            })
+            .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(item.title.clone()))
+            .when(!meta.is_empty(), |d| d.child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(meta.join(" · "))))
     });
     div()
         .my(z(6.0))
@@ -854,14 +592,7 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
         .flex_col()
         .gap(z(6.0))
         .children(cards)
-        .when_some(forge.snapshot.clone(), |d, s| {
-            d.child(
-                div()
-                    .text_size(z(tokens::text::CAPTION))
-                    .text_color(c("dim"))
-                    .child(format!("As of {s}")),
-            )
-        })
+        .when_some(forge.snapshot.clone(), |d, s| d.child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("As of {s}"))))
         .into_any_element()
 }
 
@@ -870,11 +601,7 @@ fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
     let rows = forge.items.iter().enumerate().map(|(i, item)| {
         let (state, color) = state_label(item.state);
         let url = forge_url(item, forge.host.as_deref());
-        let kind = if item.kind == ForgeKind::Pr {
-            "PR"
-        } else {
-            "Issue"
-        };
+        let kind = if item.kind == ForgeKind::Pr { "PR" } else { "Issue" };
         let mut detail = vec![format!("{kind} {}", item.reference)];
         detail.extend(item.author.clone());
         detail.extend(item.checks.as_ref().map(|c| format!("checks {c}")));
@@ -890,44 +617,13 @@ fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
             .h(z(26.0))
             .px(z(8.0))
             .rounded(z(tokens::radius::MD))
-            .when_some(url, |d, url| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(c("hover")))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
-            })
+            .when_some(url, |d, url| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| cx.open_url(&url)))
             .tooltip(ui::tip(detail))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(z(tokens::text::CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color)
-                    .child(state),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(mono())
-                    .text_size(z(tokens::text::CAPTION))
-                    .text_color(c("dim"))
-                    .child(item.reference.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(z(tokens::text::BODY))
-                    .text_color(c("foreground"))
-                    .child(item.title.clone()),
-            )
+            .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
+            .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(item.reference.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(item.title.clone()))
     });
-    frame()
-        .flex()
-        .flex_col()
-        .py(z(2.0))
-        .children(rows)
-        .into_any_element()
+    frame().flex().flex_col().py(z(2.0)).children(rows).into_any_element()
 }
 
 // ---- invalid ----
@@ -940,45 +636,18 @@ fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{
-        CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows,
-        first_folds, forge_url, mermaid_fences, parse, tree_rows,
-    };
+    use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, tree_rows};
 
     #[test]
     fn a_compact_tree_folds_its_folders_only_when_it_runs_long() {
-        let Some(Fence::Tree(short)) = parse("hive-tree", TREE) else {
-            panic!("the example parses")
-        };
-        assert!(
-            first_folds(&short, Density::Compact).is_empty(),
-            "a short tree opens whole"
-        );
-        let files = (0..12)
-            .map(|i| format!("  - path: pkg{}/f{i}.go\n", i % 3))
-            .collect::<String>();
-        let Some(Fence::Tree(long)) = parse("hive-tree", &format!("files:\n{files}")) else {
-            panic!("the long tree parses")
-        };
-        assert_eq!(
-            first_folds(&long, Density::Compact),
-            ["pkg0/", "pkg1/", "pkg2/"]
-                .map(String::from)
-                .into_iter()
-                .collect()
-        );
-        assert!(
-            first_folds(&long, Density::Full).is_empty(),
-            "the reader opens every folder"
-        );
-        let Some(Fence::Tree(rooted)) = parse("hive-tree", &format!("root: src\nfiles:\n{files}"))
-        else {
-            panic!("the rooted tree parses")
-        };
-        assert!(
-            !first_folds(&rooted, Density::Compact).contains("src/"),
-            "the root stays open"
-        );
+        let Some(Fence::Tree(short)) = parse("hive-tree", TREE) else { panic!("the example parses") };
+        assert!(first_folds(&short, Density::Compact).is_empty(), "a short tree opens whole");
+        let files = (0..12).map(|i| format!("  - path: pkg{}/f{i}.go\n", i % 3)).collect::<String>();
+        let Some(Fence::Tree(long)) = parse("hive-tree", &format!("files:\n{files}")) else { panic!("the long tree parses") };
+        assert_eq!(first_folds(&long, Density::Compact), ["pkg0/", "pkg1/", "pkg2/"].map(String::from).into_iter().collect());
+        assert!(first_folds(&long, Density::Full).is_empty(), "the reader opens every folder");
+        let Some(Fence::Tree(rooted)) = parse("hive-tree", &format!("root: src\nfiles:\n{files}")) else { panic!("the rooted tree parses") };
+        assert!(!first_folds(&rooted, Density::Compact).contains("src/"), "the root stays open");
     }
 
     const TREE: &str = "root: internal/auth\nfiles:\n  - path: service.go\n    status: modified\n    note: \"NewService takes a clock; Login checks expiry\"\n  - path: service_test.go\n    status: modified\n  - path: store/sql.go\n    status: added\n  - path: legacy/cookie.go\n    status: deleted\n  - path: tokens.go\n    status: renamed\n    from: token.go\n";
@@ -989,144 +658,54 @@ mod tests {
 
     #[test]
     fn both_names_of_each_fence_parse_and_others_do_not() {
-        for (lang, kind) in [
-            ("ktrlr-tree", Kind::Tree),
-            ("hive-tree", Kind::Tree),
-            ("hive-calls", Kind::Calls),
-            ("ktrlr-forge", Kind::Forge),
-        ] {
+        for (lang, kind) in [("ktrlr-tree", Kind::Tree), ("hive-tree", Kind::Tree), ("hive-calls", Kind::Calls), ("ktrlr-forge", Kind::Forge)] {
             assert_eq!(Kind::of(lang), Some(kind));
         }
-        assert_eq!(
-            Kind::of("hive-graph"),
-            None,
-            "an unknown name stays a code block"
-        );
+        assert_eq!(Kind::of("hive-graph"), None, "an unknown name stays a code block");
         assert_eq!(parse("yaml", "a: 1"), None);
     }
 
     #[test]
     fn the_tree_example_nests_folders_first_and_folds() {
-        let Some(Fence::Tree(tree)) = parse("hive-tree", TREE) else {
-            panic!("the example parses")
-        };
+        let Some(Fence::Tree(tree)) = parse("hive-tree", TREE) else { panic!("the example parses") };
         let rows = tree_rows(&tree, &HashSet::new());
         let shown: Vec<(usize, &str)> = rows.iter().map(|r| (r.depth, r.name.as_str())).collect();
-        assert_eq!(
-            shown,
-            [
-                (0, "internal/auth"),
-                (1, "legacy"),
-                (2, "cookie.go"),
-                (1, "store"),
-                (2, "sql.go"),
-                (1, "service.go"),
-                (1, "service_test.go"),
-                (1, "tokens.go")
-            ]
-        );
-        assert_eq!(
-            rows[7].file.as_ref().map(|f| (f.status, f.from.as_deref())),
-            Some((Some(Status::Renamed), Some("token.go")))
-        );
+        assert_eq!(shown, [(0, "internal/auth"), (1, "legacy"), (2, "cookie.go"), (1, "store"), (2, "sql.go"), (1, "service.go"), (1, "service_test.go"), (1, "tokens.go")]);
+        assert_eq!(rows[7].file.as_ref().map(|f| (f.status, f.from.as_deref())), Some((Some(Status::Renamed), Some("token.go"))));
         let folded: HashSet<String> = ["legacy/".to_owned()].into();
-        assert!(
-            !tree_rows(&tree, &folded)
-                .iter()
-                .any(|r| r.name == "cookie.go")
-        );
+        assert!(!tree_rows(&tree, &folded).iter().any(|r| r.name == "cookie.go"));
         let all: HashSet<String> = ["internal/auth/".to_owned()].into();
-        assert_eq!(
-            tree_rows(&tree, &all).len(),
-            1,
-            "a folded root shows only itself"
-        );
+        assert_eq!(tree_rows(&tree, &all).len(), 1, "a folded root shows only itself");
     }
 
     #[test]
     fn the_calls_example_keeps_order_focus_and_kinds() {
-        let Some(Fence::Calls(root)) = parse("hive-calls", CALLS) else {
-            panic!("the example parses")
-        };
+        let Some(Fence::Calls(root)) = parse("hive-calls", CALLS) else { panic!("the example parses") };
         let rows = call_rows(&root);
-        let names: Vec<(usize, &str)> =
-            rows.iter().map(|(_, d, c)| (*d, c.name.as_str())).collect();
-        assert_eq!(
-            names,
-            [
-                (0, "Handler.Login"),
-                (1, "Service.Login"),
-                (2, "Store.Get"),
-                (2, "issueToken"),
-                (1, "bcrypt.CompareHashAndPassword")
-            ]
-        );
-        assert_eq!(
-            rows.iter()
-                .find(|(_, _, c)| c.focus)
-                .map(|(p, _, _)| p.clone()),
-            Some(vec![0, 1])
-        );
+        let names: Vec<(usize, &str)> = rows.iter().map(|(_, d, c)| (*d, c.name.as_str())).collect();
+        assert_eq!(names, [(0, "Handler.Login"), (1, "Service.Login"), (2, "Store.Get"), (2, "issueToken"), (1, "bcrypt.CompareHashAndPassword")]);
+        assert_eq!(rows.iter().find(|(_, _, c)| c.focus).map(|(p, _, _)| p.clone()), Some(vec![0, 1]));
         assert_eq!(rows[1].2.more, Some(2));
         assert_eq!(call_kind(rows[4].2), CallKind::External);
-        assert_eq!(
-            call_kind(rows[2].2),
-            CallKind::Function,
-            "a path with / is a function when kind is not given"
-        );
+        assert_eq!(call_kind(rows[2].2), CallKind::Function, "a path with / is a function when kind is not given");
     }
 
     #[test]
     fn the_forge_example_builds_links_for_github_and_keeps_a_given_url() {
-        let Some(Fence::Forge(forge)) = parse("hive-forge", FORGE) else {
-            panic!("the example parses")
-        };
-        assert_eq!(
-            (
-                forge.items[0].kind,
-                forge.items[0].state,
-                forge.items[0].title.as_str()
-            ),
-            (
-                ForgeKind::Issue,
-                ForgeState::Open,
-                "Login: tokens never expire in tests"
-            )
-        );
-        assert_eq!(
-            forge_url(&forge.items[0], None).as_deref(),
-            Some("https://github.com/acme/api/issues/412")
-        );
-        assert_eq!(
-            forge_url(&forge.items[1], None).as_deref(),
-            Some("https://gitea.example.com/infra/deploy/pulls/212")
-        );
+        let Some(Fence::Forge(forge)) = parse("hive-forge", FORGE) else { panic!("the example parses") };
+        assert_eq!((forge.items[0].kind, forge.items[0].state, forge.items[0].title.as_str()), (ForgeKind::Issue, ForgeState::Open, "Login: tokens never expire in tests"));
+        assert_eq!(forge_url(&forge.items[0], None).as_deref(), Some("https://github.com/acme/api/issues/412"));
+        assert_eq!(forge_url(&forge.items[1], None).as_deref(), Some("https://gitea.example.com/infra/deploy/pulls/212"));
         assert_eq!(forge.items[1].checks.as_deref(), Some("6/6"));
     }
 
     #[test]
     fn a_body_that_does_not_fit_keeps_its_source_and_says_why() {
-        let Some(Fence::Invalid { error, source, .. }) =
-            parse("hive-forge", "items:\n  - kind: pr\n    ref: a/b#1\n")
-        else {
-            panic!("invalid")
-        };
+        let Some(Fence::Invalid { error, source, .. }) = parse("hive-forge", "items:\n  - kind: pr\n    ref: a/b#1\n") else { panic!("invalid") };
         assert!(error.contains("title"), "{error}");
         assert!(source.contains("a/b#1"));
-        assert!(
-            matches!(
-                parse("hive-tree", "files: [{ path: a.go, status: moved }]"),
-                Some(Fence::Invalid { .. })
-            ),
-            "an unknown status is refused"
-        );
-        assert!(
-            matches!(
-                parse("hive-tree", "files:\n  - path: a.go\n    extra: ignored\n"),
-                Some(Fence::Tree(_))
-            ),
-            "unknown keys are ignored"
-        );
+        assert!(matches!(parse("hive-tree", "files: [{ path: a.go, status: moved }]"), Some(Fence::Invalid { .. })), "an unknown status is refused");
+        assert!(matches!(parse("hive-tree", "files:\n  - path: a.go\n    extra: ignored\n"), Some(Fence::Tree(_))), "unknown keys are ignored");
     }
 
     #[test]
