@@ -4,7 +4,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, pages, views, shell } from "ktrlr";
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, pages, views, shell, features } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -39,6 +39,10 @@ function items(p) {
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
+      // The conversation view is experimental: its pane switches in place, between the agent's terminal and its messages.
+      const shows = features().find((f) => f.id === "conversation")?.enabled
+        ? panes().find((pane) => pane.pane === tg.pane)?.conversation
+        : undefined;
       return [
         ...(inTab
           ? [
@@ -52,6 +56,11 @@ function items(p) {
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
+        ...(shows === "terminal"
+          ? [["Conversation View", "conversation.switch", { pane: tg.pane, view: "conversation" }]]
+          : shows === "conversation"
+            ? [["Terminal View", "conversation.switch", { pane: tg.pane, view: "terminal" }]]
+            : []),
         ...(term
           ? [
               toProgram

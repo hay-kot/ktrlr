@@ -762,6 +762,17 @@ impl Node {
         }
     }
 
+    /// Puts other content in a block, keeping its id, so a pane changes what it shows in place.
+    pub fn set_content(&mut self, new: Content) -> bool {
+        match &mut self.kind {
+            Kind::Block { content } => {
+                *content = new;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn terminal(&self) -> Option<&str> {
         match self.content() {
             Some(Content::Terminal { terminal }) => Some(terminal),

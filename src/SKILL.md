@@ -198,7 +198,7 @@ again when the checkout changes. Review only: no stage or commit.
 ktrlr do diff.open
 ktrlr do diff.open --session box/s-2
 ```
-Experimental (feature `conversation`): `conversation.open {session?}` shows a claude, codex or pi session's agent as messages, and `conversation.switch {session?, view?}` moves it between that view and its terminal.
+Experimental (feature `conversation`): `conversation.switch {pane?, session?, view?}` switches the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view (messages), in place. The pane's right-click menu offers it as "Conversation View" and "Terminal View".
 `file.edit {session, path, line?}` opens a file of the session's checkout at a line
 in the person's editor (settings.json `editor`): by default `$EDITOR +line ./path`
 in a pane beside the diff, on the session's machine; `zed` or `code` by URL.

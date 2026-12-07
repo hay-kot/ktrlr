@@ -1642,19 +1642,20 @@ pi runs its tools without asking, so a pi conversation has no Allow and
 Decline, and an extension's dialogs are cancelled. Only one of the two runs at
 a time.
 
-- `conversation.open {session?}` opens the session's Conversation tab (default:
-  the shown space's session), or shows the one already open. While the agent
-  runs in its terminal, the tab offers "Move the agent here".
-- `conversation.switch {session?, view?}` moves the agent to the conversation
-  view (`view` conversation, the default) or back to its terminal (`terminal`).
-  A working agent is refused.
-- The tab's composer sends with Cmd+Enter (Ctrl+Enter off macOS); Interrupt
-  stops the turn; "Open in terminal" moves the agent back.
+- The pane that shows the session's agent offers "Conversation View" in its
+  right-click menu, and the conversation pane offers "Terminal View". Either
+  switches the same pane in place; the resumed agent terminal goes into it.
+- `conversation.switch {pane?, session?, view?}` does the same from a key or
+  the palette: `view` conversation (the default) or `terminal`. Without `pane`
+  it takes the session's conversation pane, else its agent pane (default: the
+  shown space's session). A working agent is refused.
+- The composer sends with Cmd+Enter (Ctrl+Enter off macOS); Interrupt stops
+  the turn.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt` (see
   "The ktrl daemon").
 
 ```sh
-ktrlr do conversation.open
+ktrlr do conversation.switch
 ktrlr do conversation.switch --view terminal
 ```
 

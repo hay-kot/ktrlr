@@ -423,6 +423,10 @@ export interface PaneInfo {
   movable: boolean;
   /** The terminal is in the Pinned list (`pin.add {terminal}`); false for a mod or view pane. */
   pinned: boolean;
+  /** What `conversation.switch` can do here: "terminal" on a session's agent terminal whose agent has a
+   *  conversation view (switch it to the conversation), "conversation" on the conversation view pane
+   *  (switch it back). Null or absent otherwise. Ignores whether the feature is on. */
+  conversation?: "terminal" | "conversation" | null;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including

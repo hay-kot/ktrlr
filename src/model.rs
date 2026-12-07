@@ -332,6 +332,10 @@ impl Model {
         self.spaces.iter().flat_map(|p| p.tabs.iter())
     }
 
+    pub fn tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut())
+    }
+
     pub fn tab(&self, id: &str) -> Option<&Tab> {
         self.tabs().find(|c| c.id == id)
     }

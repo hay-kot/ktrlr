@@ -88,7 +88,7 @@ async function menuItems(target: { tab: string; target: Record<string, unknown> 
     View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
     run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
     terminals: () => [{ address: "t1", labels: {} }, { address: "t2", labels: {} }], spaces: () => [{ id: "terminals", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
-    panes: () => panes, viewKinds: () => [], setShared() {}, formatShortcut: (await loadUi()).formatShortcut,
+    panes: () => panes, viewKinds: () => [], features: () => [], setShared() {}, formatShortcut: (await loadUi()).formatShortcut,
   };
   const { items } = new Function(...Object.keys(bindings), `${text}\nreturn { items };`)(...Object.values(bindings));
   return items(target) as [string, string, Record<string, unknown>][];

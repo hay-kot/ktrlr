@@ -2,7 +2,7 @@
 //! the `conversation` feature: messages, the agent's answers as Markdown, tool calls as rows that open to their input
 //! and output, and Allow and Decline on a tool that asks. The agent stays its CLI (claude, codex or pi), run by the daemon in its structured
 //! mode (`conversation.*` ops); this view only draws what the daemon holds and sends what the person writes.
-//! "Open in terminal" hands the conversation back to the agent's terminal (`conversation.switch`).
+//! The pane's right-click menu switches it with the agent's terminal in place (`conversation.switch`).
 
 use std::collections::HashSet;
 
@@ -95,7 +95,7 @@ impl ConversationView {
         .detach();
     }
 
-    /// Calls a `conversation.*` op off the main thread. A switch answers the whole conversation, the rest its view.
+    /// Calls a `conversation.*` op off the main thread; it answers the conversation's view.
     fn call(&mut self, method: &'static str, mut params: Value, cx: &mut Context<Self>) {
         params["session"] = json!(self.session);
         let session = self.session.clone();
@@ -103,10 +103,6 @@ impl ConversationView {
             let reply = cx.background_executor().spawn(async move { daemon::call(method, params) }).await;
             let _ = this.update(cx, |this, cx| {
                 match reply {
-                    Ok(reply) if method == "conversation.switch" => {
-                        daemon::set_conversation(&session, reply);
-                        this.error = None;
-                    }
                     Ok(reply) => {
                         daemon::update_conversation_view(&session, reply);
                         this.error = None;
@@ -127,10 +123,6 @@ impl ConversationView {
         }
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         self.call("conversation.send", json!({ "text": message }), cx);
-    }
-
-    pub fn switch(&mut self, view: &str, cx: &mut Context<Self>) {
-        self.call("conversation.switch", json!({ "view": view }), cx);
     }
 
     fn render_item(&mut self, item: &Value, cx: &mut Context<Self>) -> AnyElement {
@@ -248,7 +240,6 @@ impl ConversationView {
             .child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON))).child(words))
             .child(div().flex_1())
             .child(Button::new("conversation-interrupt", "Interrupt", ButtonKind::Secondary).compact().disabled(!(in_conversation && working)).on_click(cx.listener(|this, _, _, cx| this.call("conversation.interrupt", json!({}), cx))))
-            .child(Button::new("conversation-to-terminal", "Open in terminal", ButtonKind::Secondary).compact().disabled(!in_conversation || working).on_click(cx.listener(|this, _, _, cx| this.switch("terminal", cx))))
     }
 }
 
@@ -268,16 +259,7 @@ impl Render for ConversationView {
         let body: AnyElement = if agent.is_empty() {
             ui::empty_state("No conversation view for this agent", Some("Only claude and pi sessions and codex coding sessions can show their agent as a conversation so far.".into())).into_any_element()
         } else if view["view"] != "conversation" {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(z(12.0))
-                .child(ui::empty_state("The agent runs in its terminal", Some("Move it here to read the conversation as messages and answer its tool calls with buttons. It keeps the conversation either way.".into())).size_auto())
-                .child(Button::new("conversation-to-here", "Move the agent here", ButtonKind::Primary).on_click(cx.listener(|this, _, _, cx| this.switch("conversation", cx))))
-                .into_any_element()
+            ui::empty_state("The agent is going back to its terminal", Some("This pane shows it as soon as it runs again.".into())).into_any_element()
         } else {
             if conversation.items.len() != self.shown {
                 self.shown = conversation.items.len();

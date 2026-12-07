@@ -201,20 +201,13 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 |---|---|
 | `session` | no |
 
-## `conversation.open`
-
-Experimental (feature conversation). Open a claude, codex or pi session's conversation view as a tab (default: the shown space's session): its messages, tool calls with Allow and Decline, and a box to write to the agent. A tab that shows it already is shown instead. While the agent runs in its terminal the view offers to move it there.
-
-| Argument | Required |
-|---|---|
-| `session` | no |
-
 ## `conversation.switch`
 
-Experimental (feature conversation). Move a claude, codex or pi session's agent to the conversation view (view conversation, the default) or back to its terminal (view terminal), keeping its conversation, and show the conversation tab. A working agent is refused.
+Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent is refused.
 
 | Argument | Required |
 |---|---|
+| `pane` | no |
 | `session` | no |
 | `view` | no |
 
