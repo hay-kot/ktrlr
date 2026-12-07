@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.121] - 2026-12-07
+
 ### Features
 
 - Mods can import shared helpers from `ktrlr-ui`: inline rename, tab drag-to-reorder, shortcut labels, layout-node lookup and the sidebar width helpers. The shipped mods use it instead of their own copies, and the types are in `ktrlr-ui.d.ts` in the config folder.
