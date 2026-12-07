@@ -101,59 +101,6 @@ pub fn wire_curve(from: Point, to: Point) -> [Point; 4] {
     [from, (from.0 + handle, from.1), (to.0 - handle, to.1), to]
 }
 
-pub fn curve_point(curve: &[Point; 4], t: f32) -> Point {
-    let u = 1.0 - t;
-    let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-    curve.iter().zip(weights).fold((0.0, 0.0), |sum, (p, w)| (sum.0 + p.0 * w, sum.1 + p.1 * w))
-}
-
-/// How close a click is to a wire to pick it, in the screen px of the canvas.
-pub const WIRE_HIT: f32 = 6.0;
-/// How close a press is to a port to take it, in the same px.
-pub const PORT_HIT: f32 = 10.0;
-const CURVE_SAMPLES: usize = 32;
-
-fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length_squared = dx * dx + dy * dy;
-    let t = if length_squared == 0.0 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length_squared).clamp(0.0, 1.0) };
-    ((p.0 - (a.0 + t * dx)).powi(2) + (p.1 - (a.1 + t * dy)).powi(2)).sqrt()
-}
-
-/// How far `p` is from a curve, found on a polyline of samples.
-pub fn distance_to_wire(curve: &[Point; 4], p: Point) -> f32 {
-    let mut last = curve[0];
-    let mut nearest = f32::MAX;
-    for step in 1..=CURVE_SAMPLES {
-        let next = curve_point(curve, step as f32 / CURVE_SAMPLES as f32);
-        nearest = nearest.min(segment_distance(p, last, next));
-        last = next;
-    }
-    nearest
-}
-
-/// The wire nearest to `p`, when one is within `within`. Curves and `p` are in the same space.
-pub fn wire_at(curves: &[[Point; 4]], p: Point, within: f32) -> Option<usize> {
-    curves
-        .iter()
-        .enumerate()
-        .map(|(i, curve)| (i, distance_to_wire(curve, p)))
-        .filter(|(_, distance)| *distance <= within)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
-}
-
-/// The point nearest to `p`, when one is within `within`.
-pub fn nearest_within(points: &[Point], p: Point, within: f32) -> Option<usize> {
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, q)| (i, ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2)).sqrt()))
-        .filter(|(_, distance)| *distance <= within)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
-}
-
 /// The node under a world point. Later nodes are drawn over earlier ones, so they win.
 pub fn node_at(nodes: &[(Point, NodeShape)], p: Point) -> Option<usize> {
     nodes.iter().rposition(|(origin, node)| {
@@ -275,8 +222,6 @@ mod tests {
         assert_eq!(to.0, 400.0);
         let curve = wire_curve(from, to);
         assert_eq!((curve[0], curve[3]), (from, to));
-        assert_eq!(curve_point(&curve, 0.0), from);
-        assert_eq!(curve_point(&curve, 1.0), to);
         assert!(curve[1].0 > from.0 && curve[2].0 < to.0);
     }
 
@@ -318,32 +263,6 @@ mod tests {
         assert!(((left.0 + right.0) / 2.0 - canvas.0 / 2.0).abs() < 1e-3);
         let small = Viewport::fit((0.0, 0.0, 100.0, 50.0), canvas);
         assert_eq!(small.zoom, 1.0);
-    }
-
-    #[test]
-    fn a_click_near_a_wire_picks_it_and_one_far_away_does_not() {
-        let near = wire_curve((0.0, 0.0), (200.0, 100.0));
-        let far = wire_curve((0.0, 300.0), (200.0, 400.0));
-        let on = curve_point(&near, 0.5);
-        assert!(distance_to_wire(&near, on) < 0.5);
-        assert!(distance_to_wire(&near, (on.0 + 3.0, on.1 + 3.0)) < WIRE_HIT);
-        assert_eq!(wire_at(&[far, near], (on.0, on.1 + 2.0), WIRE_HIT), Some(1));
-        assert_eq!(wire_at(&[far, near], (on.0, on.1 + 40.0), WIRE_HIT), None);
-    }
-
-    #[test]
-    fn of_two_wires_the_closer_one_is_picked() {
-        let a = wire_curve((0.0, 0.0), (200.0, 0.0));
-        let b = wire_curve((0.0, 8.0), (200.0, 8.0));
-        assert_eq!(wire_at(&[a, b], (100.0, 6.0), 10.0), Some(1));
-        assert_eq!(wire_at(&[a, b], (100.0, 1.0), 10.0), Some(0));
-    }
-
-    #[test]
-    fn a_point_is_taken_by_the_nearest_port_inside_the_radius() {
-        let ports = [(0.0, 0.0), (0.0, 20.0)];
-        assert_eq!(nearest_within(&ports, (2.0, 14.0), PORT_HIT), Some(1));
-        assert_eq!(nearest_within(&ports, (30.0, 0.0), PORT_HIT), None);
     }
 
     #[test]
