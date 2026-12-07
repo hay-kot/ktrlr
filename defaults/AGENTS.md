@@ -2462,6 +2462,7 @@ import { Rename, formatShortcut } from "ktrlr-ui";
 
 - `Rename`: inline rename of a label where it stands (`init()`, `start(id, value, save, cx)`, `field(theme)`).
 - `Reorder`: drag-to-reorder for a row of tabs (`new Reorder(command, out?)`, `tab`, `down`, `move`, `up`).
+- `SideWidth`: a side panel that resizes from its inner edge, as the app's own panels do (`new SideWidth({ key, side, width, min, maxShare })` in `init`; `.w(nav.width())` on the panel, `nav.edge(id)` as the last child of the view's `relative()` box, and `move`/`up` on the view's `on_window_mouse_move`/`on_window_mouse_up`). The width is kept in shared.json under `key`; a double-click on the edge resets it. Settings' section list uses it.
 - `formatShortcut(keys, mac)`: a key binding as people read it ("ctrl-shift-p" becomes "Ctrl ⇧ P").
 - `findNode(node, id)`: a node in a layout tree, by id.
 - `SIDEBAR`, `DEFAULT_SIDEBAR_WIDTH`, `expanded`, `railWidth`, `sidebarMode`, `sidebarWidthKey`, `resizeSidebar`, `hideSidebar`, `showSidebar`, `rememberWidth`, `toggleSidebar`: the shell sidebar's width and its show and hide.

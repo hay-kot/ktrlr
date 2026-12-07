@@ -3,6 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
 import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, SwitchFace, shell } from "ktrlr";
+import { SideWidth } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -138,6 +139,7 @@ export default class Settings extends View {
     this.loaded = false;
     this.raw = null;
     this.showData = false;
+    this.nav = new SideWidth({ key: "settings.nav", width: 190, min: 140, maxShare: 0.4 });
     this.wslLoading = false;
     this.linger = {}; // machine -> core's facts for a machine whose agents stop at logout
     this.machineBusy = {};
@@ -1494,6 +1496,10 @@ export default class Settings extends View {
       // The dialog's size is the app's (app.settings): a share of the window, held in bounds.
       .size_full()
       .min_h(0)
+      .relative()
+      .on_size_change(({ width }) => { this.nav.width(width / zoom); })
+      .on_window_mouse_move((e, cx) => this.nav.move(e, cx))
+      .on_window_mouse_up("left", (_e, cx) => this.nav.up(cx))
       .items_start()
       .on_key_down((e, cx) => {
         const k = e.key;
@@ -1516,7 +1522,7 @@ export default class Settings extends View {
       .child(div()
         .id("st-nav")
         .flex_none()
-        .w(compact ? 148 : 190)
+        .w(this.nav.width())
         .h_full()
         .min_h(0)
         .border_r(1)
@@ -1570,6 +1576,7 @@ export default class Settings extends View {
               ),
           )
           .child(Scrollbar.vertical("st-body").mode("always").absolute().inset_0()),
-      );
+      )
+      .child(this.nav.edge("st-nav-edge"));
   }
 }

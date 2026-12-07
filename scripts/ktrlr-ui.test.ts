@@ -39,3 +39,90 @@ test("every name a shipped mod imports from ktrlr-ui is exported by it", async (
   );
   expect(missing).toEqual([]);
 });
+
+// A stand-in element: every builder call chains, and the handlers a test needs are kept.
+function element(): any {
+  const handlers: Record<string, Function> = {};
+  const calls: [string, unknown[]][] = [];
+  const el: any = new Proxy({}, {
+    get(_t, name: string) {
+      if (name === "handlers") return handlers;
+      if (name === "calls") return calls;
+      return (...args: unknown[]) => {
+        calls.push([name, args]);
+        if (name === "when") return args[0] ? (args[1] as Function)(el) : el;
+        if (name === "on_hover") handlers.hover = args[0] as Function;
+        if (name === "on_mouse_down") handlers[`down:${args[0]}`] = args[1] as Function;
+        return el;
+      };
+    },
+  });
+  return el;
+}
+
+async function sideWidth(zoom = 1) {
+  const store: Record<string, any> = {};
+  const ui = await loadUi({
+    div: element,
+    shared: (key: string) => store[key],
+    setShared: (key: string, value: unknown) => { store[key] = value; },
+    settings: () => ({ zoom }),
+    theme: () => ({ drag: "#drag" }),
+  });
+  const cx = { notified: 0, notify() { this.notified++; }, stop_propagation() {} };
+  return { ui, store, cx };
+}
+
+const press = (el: any, x: number, click_count = 1, cx: any = { notify() {}, stop_propagation() {} }) =>
+  el.handlers["down:left"]({ position: { x, y: 0 }, click_count }, cx);
+
+test("a mod's side panel drags from its edge, keeps the width, and a double-click resets it", async () => {
+  const { ui, store, cx } = await sideWidth();
+  const nav = new ui.SideWidth({ key: "t.nav", width: 190, min: 140, maxShare: 0.4 });
+  expect(nav.width(1000)).toBe(190);
+
+  press(nav.edge("e"), 190);
+  expect(nav.resizing).toBe(true);
+  nav.move({ position: { x: 250, y: 0 }, pressed_button: "left" }, cx);
+  expect(nav.width()).toBe(250);
+  expect(nav.up(cx)).toBe(true);
+  expect(store["t.nav"]).toEqual({ width: 250 });
+  expect(nav.width()).toBe(250);
+
+  press(nav.edge("e"), 250);
+  nav.move({ position: { x: 900, y: 0 }, pressed_button: "left" }, cx);
+  expect(nav.width()).toBe(400);
+  nav.move({ position: { x: 0, y: 0 }, pressed_button: "left" }, cx);
+  expect(nav.width()).toBe(140);
+  nav.up(cx);
+
+  press(nav.edge("e"), 140, 2);
+  expect(nav.resizing).toBe(false);
+  expect(nav.width()).toBe(190);
+});
+
+test("a released button ends the drag, a right panel grows leftward, and zoom scales the pointer", async () => {
+  const { ui, store, cx } = await sideWidth(2);
+  const right = new ui.SideWidth({ key: "t.right", side: "right", width: 300, min: 200, maxShare: 0.5 });
+  right.width(1000);
+  press(right.edge("e"), 700);
+  right.move({ position: { x: 600, y: 0 }, pressed_button: "left" }, cx);
+  expect(right.width()).toBe(350);
+  right.move({ position: { x: 500, y: 0 } }, cx);
+  expect(right.resizing).toBe(false);
+  expect(store["t.right"]).toEqual({ width: 350 });
+  expect(right.up(cx)).toBe(false);
+});
+
+test("a side panel's edge sits on its inner side and lights only while hovered or held", async () => {
+  const { ui, cx } = await sideWidth();
+  const nav = new ui.SideWidth({ key: "t.lit", width: 190, min: 140 });
+  nav.width(1000);
+  const dark = nav.edge("e");
+  expect(dark.calls).toContainEqual(["left", [187]]);
+  expect(dark.calls.filter(([n]: [string]) => n === "child")).toEqual([]);
+  dark.handlers.hover(true, cx);
+  const lit = nav.edge("e");
+  expect(lit.calls.filter(([n]: [string]) => n === "child").length).toBe(1);
+  expect(lit.calls).toContainEqual(["cursor_col_resize", []]);
+});

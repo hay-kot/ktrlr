@@ -13,6 +13,10 @@
 
 - A pinned terminal of a session now follows its session on a filtered Code page, so a project page (`tag:project/<name>`) no longer shows the pinned terminals of other projects' sessions.
 
+### Improvements
+
+- Settings' section list resizes from its edge, as every side panel does; a double-click on the edge sets it back. Mods get the same resize edge from `ktrlr-ui` (`SideWidth`).
+
 ## [0.1.125] - 2026-12-07
 
 ### Features

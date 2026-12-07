@@ -36,6 +36,27 @@ export class Reorder {
   held(id: string): boolean;
 }
 
+/** `width` held between `min` and `most` (a minimum wins over a smaller most). */
+export function clampWidth(width: number, min: number, most: number): number;
+
+/** A side panel that resizes from its inner edge, as Rust's `ui::side_width::SideWidth`: a 6 px
+ *  grab area, the drag line while hovered or held, a double-click back to `width`. Kept in
+ *  shared.json under `key` as `{ width }` (px at zoom 1). Create one per view in `init`. */
+export class SideWidth {
+  constructor(spec: { key: string; side?: "left" | "right"; width: number; min: number; maxShare?: number });
+  /** The panel's width, px at zoom 1. `room`: the view's width at zoom 1, for `maxShare`. */
+  width(room?: number): number;
+  readonly resizing: boolean;
+  /** The grab area: the last child of the view's `relative()` box that holds the panel. */
+  edge(id: string, cx?: Context): Element;
+  /** On the view's `on_window_mouse_move`. */
+  move(e: MouseMoveEvent, cx: Context): void;
+  /** On the view's `on_window_mouse_up`. True when a drag ended. */
+  up(cx: Context): boolean;
+  /** Back to the default width. */
+  reset(): void;
+}
+
 /** A key binding as people read it: "ctrl-shift-p" becomes "Ctrl ⇧ P", or "⇧⌘P" when `mac`. */
 export function formatShortcut(keys: string | null | undefined, mac: boolean): string;
 

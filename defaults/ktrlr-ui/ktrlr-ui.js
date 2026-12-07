@@ -3,7 +3,7 @@
 // module-level state: a helper that needs a mod's state takes it as a parameter.
 import { div } from "gpui-kit";
 import { InputState, Input } from "gpui-base";
-import { layout, layoutOptions, run, setShared, shared, theme, window } from "ktrlr";
+import { layout, layoutOptions, run, setShared, settings, shared, theme, window } from "ktrlr";
 
 // Inline rename, as in Hive: a double-click makes a label editable where it
 // stands, with the same font and spot, the text selected and no box. Enter or a
@@ -164,6 +164,93 @@ export class Reorder {
 
   get dragging() {
     return Boolean(this.drag);
+  }
+}
+
+// A side panel in a mod resizes from its inner edge, as ui::side_width::SideWidth
+// does in Rust: a 6 px grab area with the resize cursor, a 1 px drag line while
+// hovered or held, a minimum, a largest share of the view, and a double-click
+// back to the default. The width is kept in shared.json under `key` as
+// `{ width }`, in px at zoom 1, the shape the Rust panels keep.
+const EDGE = 6;
+
+export const clampWidth = (width, min, most) => Math.max(min, Math.min(width, Math.max(min, most)));
+
+export class SideWidth {
+  constructor({ key, side = "left", width, min, maxShare = 0.6 }) {
+    this.key = key;
+    this.side = side;
+    this.initial = width;
+    this.min = min;
+    this.maxShare = maxShare;
+    this.room = Infinity;
+    this.hovered = false;
+    this.press = null;
+    this.live = null;
+  }
+
+  // The panel's width in px at zoom 1. `room` is the view's width at zoom 1,
+  // so the panel never takes more than its share of it.
+  width(room = this.room) {
+    this.room = room;
+    const kept = shared(this.key)?.width;
+    const width = this.live ?? (typeof kept === "number" ? kept : this.initial);
+    return clampWidth(width, this.min, room * this.maxShare);
+  }
+
+  get resizing() {
+    return Boolean(this.press);
+  }
+
+  // The grab area. Add it as the last child of the view's relative box that the
+  // panel sits on the edge of, so it paints over the content beside the panel.
+  edge(id, cx) {
+    const at = this.width() - EDGE / 2;
+    const lit = this.hovered || this.resizing;
+    return div()
+      .id(id)
+      .absolute()
+      .top(0)
+      .bottom(0)
+      .when(this.side === "left", (d) => d.left(at))
+      .when(this.side !== "left", (d) => d.right(at))
+      .w(EDGE)
+      .cursor_col_resize()
+      .flex()
+      .justify_center()
+      .when(lit, (d) => d.child(div().w(1).h_full().bg(theme().drag)))
+      .on_hover((over, cx) => { this.hovered = over; cx.notify(); })
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count >= 2) this.reset();
+        else this.press = { x: e.position.x, width: this.width() };
+        cx.notify();
+      });
+  }
+
+  // On the view's on_window_mouse_move: the edge follows the pointer anywhere in the window.
+  move(e, cx) {
+    if (!this.press) return;
+    if (e.pressed_button !== "left") return void this.up(cx);
+    const dx = (e.position.x - this.press.x) / (settings().zoom || 1);
+    this.live = clampWidth(this.press.width + (this.side === "left" ? dx : -dx), this.min, this.room * this.maxShare);
+    cx.notify();
+  }
+
+  // On the view's on_window_mouse_up. True when a drag ended.
+  up(cx) {
+    if (!this.press) return false;
+    if (this.live !== null) setShared(this.key, { width: Math.round(this.live) });
+    this.press = null;
+    this.live = null;
+    cx.notify();
+    return true;
+  }
+
+  reset() {
+    this.press = null;
+    this.live = null;
+    setShared(this.key, { width: null });
   }
 }
 

@@ -2473,7 +2473,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     values3.insert("unavailableLayoutOptions".into(), json!({}));
     values3.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls3 = Rc::new(RefCell::new(Calls::default()));
-    let policy3 = Policy::new().with_host_module(module(values3, calls3.clone())).unwrap();
+    let policy3 = super::with_ui_module(Policy::new()).with_host_module(module(values3, calls3.clone())).unwrap();
     let root3 = staged.wrapper("frame/settings", "this.picking = 'wsl';");
     let window3 = cx.add_window(|_, _| Empty);
     let mut session3 = window3
