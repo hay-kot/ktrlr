@@ -90,7 +90,9 @@ impl RenderOnce for Button {
             (false, false) => (c("foreground"), c("dim"), c("raised")),
         };
         let shade = |by: f32| Hsla { l: (fill.l + by).clamp(0.0, 1.0), ..fill };
+        let selector = self.id.to_string();
         div()
+            .debug_selector(move || selector)
             .id(self.id)
             .flex()
             .items_center()

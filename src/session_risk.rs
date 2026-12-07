@@ -158,7 +158,7 @@ impl SessionRisk {
         // The window's other key handlers must not see Esc or Enter while this is open.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             let k = &event.keystroke;
-            if let Some(answer) = key_answer(&k.key, k.modifiers.modified()) {
+            if let Some(answer) = key_answer(&k.key, &k.modifiers) {
                 weak.update(cx, |this, cx| this.answer(answer, cx)).ok();
                 cx.stop_propagation();
             }
@@ -311,7 +311,6 @@ impl Render for SessionRisk {
                     Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))),
                     Button::new("session-risk-confirm", lifecycle.confirm_label(at_risk), ButtonKind::Primary)
                         .kbd("\u{21b5}")
-                        .grow()
                         .disabled(!self.can_confirm())
                         .on_click(cx.listener(|this, _, _, cx| this.answer(SessionRiskEvent::Confirm, cx))),
                 )
@@ -323,12 +322,11 @@ impl Render for SessionRisk {
 }
 
 /// Esc cancels and Enter takes the primary action, as in every dialog (hc-ikq30o6j).
-fn key_answer(key: &str, modified: bool) -> Option<SessionRiskEvent> {
-    match (key, modified) {
-        ("escape", false) => Some(SessionRiskEvent::Cancel),
-        ("enter", false) => Some(SessionRiskEvent::Confirm),
-        _ => None,
-    }
+fn key_answer(key: &str, modifiers: &Modifiers) -> Option<SessionRiskEvent> {
+    crate::ui::dialog::key_answer(key, modifiers, false).map(|answer| match answer {
+        crate::ui::dialog::Answer::Cancel => SessionRiskEvent::Cancel,
+        crate::ui::dialog::Answer::Confirm => SessionRiskEvent::Confirm,
+    })
 }
 
 #[cfg(test)]
@@ -339,10 +337,10 @@ mod tests {
 
     #[test]
     fn esc_cancels_and_enter_takes_the_primary_action() {
-        assert_eq!(key_answer("escape", false), Some(SessionRiskEvent::Cancel));
-        assert_eq!(key_answer("enter", false), Some(SessionRiskEvent::Confirm));
-        assert_eq!(key_answer("enter", true), None);
-        assert_eq!(key_answer("a", false), None);
+        assert_eq!(key_answer("escape", &gpui::Modifiers::default()), Some(SessionRiskEvent::Cancel));
+        assert_eq!(key_answer("enter", &gpui::Modifiers::default()), Some(SessionRiskEvent::Confirm));
+        assert_eq!(key_answer("enter", &gpui::Modifiers { control: true, ..Default::default() }), None);
+        assert_eq!(key_answer("a", &gpui::Modifiers::default()), None);
     }
 
     #[test]

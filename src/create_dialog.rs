@@ -176,7 +176,7 @@ impl Render for CreateDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateDialogEvent::Cancel))),
-                    Button::new("name-dialog-save", "Create", ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("name-dialog-save", "Create", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(CreateDialogEvent::Cancel)).ok();

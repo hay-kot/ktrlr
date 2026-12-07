@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- The diff's Send with a note dialog shows Cancel at the left and Send across the rest of the footer, like every other form dialog, instead of two small buttons packed at the left.
+
 ## [0.1.112] - 2026-12-07
 
 ### Features

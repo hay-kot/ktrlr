@@ -33,7 +33,7 @@ impl Confirm {
         // The window's other key handlers must not see Esc or Enter while this is open.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             let k = &event.keystroke;
-            if let Some(answer) = key_answer(&k.key, k.modifiers.modified()) {
+            if let Some(answer) = key_answer(&k.key, &k.modifiers) {
                 weak.update(cx, |_, cx| cx.emit(answer)).ok();
                 cx.stop_propagation();
             }
@@ -74,12 +74,11 @@ impl Render for Confirm {
     }
 }
 
-fn key_answer(key: &str, modified: bool) -> Option<ConfirmEvent> {
-    match (key, modified) {
-        ("escape", false) => Some(ConfirmEvent::Cancel),
-        ("enter", false) => Some(ConfirmEvent::Confirm),
-        _ => None,
-    }
+fn key_answer(key: &str, modifiers: &Modifiers) -> Option<ConfirmEvent> {
+    crate::ui::dialog::key_answer(key, modifiers, false).map(|answer| match answer {
+        crate::ui::dialog::Answer::Cancel => ConfirmEvent::Cancel,
+        crate::ui::dialog::Answer::Confirm => ConfirmEvent::Confirm,
+    })
 }
 
 /// "1 terminal", "3 terminals".
@@ -98,10 +97,10 @@ mod tests {
 
     #[test]
     fn enter_confirms_and_esc_cancels() {
-        assert_eq!(key_answer("enter", false), Some(ConfirmEvent::Confirm));
-        assert_eq!(key_answer("escape", false), Some(ConfirmEvent::Cancel));
-        assert_eq!(key_answer("enter", true), None);
-        assert_eq!(key_answer("x", false), None);
+        assert_eq!(key_answer("enter", &gpui::Modifiers::default()), Some(ConfirmEvent::Confirm));
+        assert_eq!(key_answer("escape", &gpui::Modifiers::default()), Some(ConfirmEvent::Cancel));
+        assert_eq!(key_answer("enter", &gpui::Modifiers { control: true, ..Default::default() }), None);
+        assert_eq!(key_answer("x", &gpui::Modifiers::default()), None);
     }
 
     #[test]

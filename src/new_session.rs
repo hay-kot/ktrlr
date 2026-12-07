@@ -1130,7 +1130,7 @@ impl Render for NewSession {
                 .error(band)
                 .actions(
                     Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))),
-                    Button::new("ns-create", label, ButtonKind::Primary).kbd(keys).grow().disabled(self.creating || check != Check::Ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    Button::new("ns-create", label, ButtonKind::Primary).kbd(keys).disabled(self.creating || check != Check::Ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                 )
                 .on_dismiss({
                     let this = cx.entity().downgrade();

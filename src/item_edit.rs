@@ -225,7 +225,7 @@ impl Render for ItemEdit {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("session-edit-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel))),
-                    Button::new("session-edit-save", "Save", ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    Button::new("session-edit-save", "Save", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(ItemEditEvent::Cancel)).ok();

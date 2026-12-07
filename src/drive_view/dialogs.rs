@@ -312,7 +312,7 @@ impl Render for MoveDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").grow().disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
@@ -628,7 +628,7 @@ impl Render for SendToAgentDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary).kbd("\u{21b5}").grow().disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
@@ -661,7 +661,7 @@ impl Render for NameDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", self.button.clone(), ButtonKind::Primary).kbd("\u{21b5}").grow().disabled(self.busy || empty).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", self.button.clone(), ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || empty).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
