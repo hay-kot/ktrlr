@@ -6,6 +6,10 @@
 
 - Drive has a Personal project on each machine. Its Memories row lists your own memories, shared and private, from every scope and machine (`ktrl memory list --mine`). Memories about you that belong to no repository go in your `user/<name>` scope: `ktrl memory add --scope user` files one there. Until daemon.json names you, a line under the Memories row asks for your name.
 
+### Fixes
+
+- The Conversation view's header is tidier: Interrupt and Terminal View are icon buttons with tooltips, Esc in the composer interrupts a working turn, and the pane's drag grip sits in line with the header row instead of above it. Inbox, Workflow and Workspace panes get the same grip fix.
+
 ## [0.1.132] - 2026-12-07
 
 ### Improvements
@@ -18,7 +22,6 @@
 
 ### Fixes
 
-- The Conversation view's header is tidier: Interrupt and Terminal View are icon buttons with tooltips, Esc in the composer interrupts a working turn, and the pane's drag grip sits in line with the header row instead of above it. Inbox, Workflow and Workspace panes get the same grip fix.
 - A workspace chat in the Conversation view goes back to its terminal again: the switch no longer fails with "no workspace local/workspace/local/workspace/...", and the resumed terminal keeps the workspace command's flags.
 
 ### Improvements
