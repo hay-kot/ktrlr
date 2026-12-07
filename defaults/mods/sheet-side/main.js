@@ -1,13 +1,13 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { checking, keys, layout, openOverlay, props, run, shell, spaces, theme, updates, window } from "ktrlr";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, formatShortcut, sidebarMode, rememberWidth, toggleSidebar } from "ktrlr-ui";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
-import { SidebarMenu, formatShortcut, icon, scopeLabel, scopeOf } from "./menus.js";
+import { SidebarMenu, icon, scopeLabel, scopeOf } from "./menus.js";
 import { emptyHint, ROW_TOP } from "./rows.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 import { sortMenu } from "./sort-menu.js";
 import { CHEVRON, CHROME_BUTTON, CHROME_ICON, HEADER_BUTTON, HEADER_ICON } from "./icons.js";
 

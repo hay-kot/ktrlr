@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { loadUi } from "./ktrlr-ui";
 
 // Lightweight element descriptions: execute conditional builders and retain text,
 // without running input callbacks or pretending to exercise native GPUI layout.
@@ -35,7 +36,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
-      View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
+      formatShortcut: (await loadUi()).formatShortcut, View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -62,7 +63,7 @@ test("the agent menu lists only installed agents", async () => {
     { key: "cursor", name: "Cursor", run: ["agent"], installed: false },
     { key: "opencode", name: "OpenCode", run: ["opencode"], installed: false },
   ];
-  const globals = {
+  const globals = { formatShortcut: (await loadUi()).formatShortcut,
     View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({}), setShared: () => {},
     knownAgents: async () => checked,
     theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
@@ -87,7 +88,7 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false, own: R
   const closed: unknown[] = [];
   const asked: unknown[] = [];
   const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }], new: own };
-  const globals = {
+  const globals = { formatShortcut: (await loadUi()).formatShortcut,
     View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
     // The app's gate: Tasks opens only in a session.
     viewKinds: (id?: string) => { asked.push(id); return id === "s1" && space.session ? [{ kind: "tasks", title: "Tasks", icon: "tasks", where: ["sessions"] }] : []; },

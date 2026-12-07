@@ -624,7 +624,7 @@ fn describe_with_shared(
     }
     let calls = Rc::new(RefCell::new(Calls::default()));
     static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
-    let policy = Policy::new()
+    let policy = super::with_ui_module(Policy::new())
         .with_storage_path(staged.0.join(format!("store-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
         .with_host_module(module(values, calls.clone()))?;
@@ -967,7 +967,7 @@ fn a_notification_entry_dismisses_with_its_x_and_opens_from_its_body(cx: &mut Te
     values.insert("notificationRows".into(), json!(rows));
     values.insert("notifications".into(), json!({ "unread": 3, "changed": 1 }));
     let calls = Rc::new(RefCell::new(Calls::default()));
-    ktrlr_shell::policy::set_default(Policy::new()
+    ktrlr_shell::policy::set_default(super::with_ui_module(Policy::new())
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
         .with_host_module(module(values, calls.clone())).unwrap());
     let runtime = ShellRuntime::new_isolated().unwrap();
@@ -1010,7 +1010,7 @@ fn a_toast_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext)
         "action": { "name": "agent.focus", "args": { "terminal": "t1" } }, "read": { "ids": [7] } });
     let values = fixture(true, toast, updates("current", "current"));
     let calls = Rc::new(RefCell::new(Calls::default()));
-    ktrlr_shell::policy::set_default(Policy::new()
+    ktrlr_shell::policy::set_default(super::with_ui_module(Policy::new())
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
         .with_host_module(module(values, calls.clone())).unwrap());
     let runtime = ShellRuntime::new_isolated().unwrap();
@@ -1105,7 +1105,7 @@ fn the_notifications_popup_says_when_there_is_nothing(cx: &mut TestAppContext) {
 /// The description after the mod's async loads finished.
 fn describe_loaded(cx: &mut TestAppContext, staged: &Staged, entry: &str, values: BTreeMap<String, Value>) -> String {
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new()
+    let policy = super::with_ui_module(Policy::new())
         .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
         .with_host_module(module(values, calls)).unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
@@ -1894,7 +1894,7 @@ fn machine_add_needing_input_keeps_the_picker_and_shows_instructions(cx: &mut Te
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new().with_host_module(module(fixture(false, props(), updates("current", "current")), calls.clone())).unwrap();
+    let policy = super::with_ui_module(Policy::new()).with_host_module(module(fixture(false, props(), updates("current", "current")), calls.clone())).unwrap();
     let root = staged.wrapper("mods/machine-add", "this.typed = 'host'; this.add('host', cx);");
     let window = cx.add_window(|_, _| Empty);
     let mut session = window.update(cx, |_, window, cx| {
@@ -1926,7 +1926,7 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let calls = Rc::new(RefCell::new(Calls::default()));
     let home = staged.0.join("login-home");
     std::fs::create_dir(&home).unwrap();
-    let policy = Policy::new()
+    let policy = super::with_ui_module(Policy::new())
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
         .with_host_module(module(values, calls.clone())).unwrap();
@@ -2438,7 +2438,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     values.insert("unavailableLayoutOptions".into(), json!({}));
     values.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
+    let policy = super::with_ui_module(Policy::new()).with_host_module(module(values, calls.clone())).unwrap();
     let root = staged.wrapper(
         "frame/settings",
         "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadWsl(); this.selectWsl('Debian', cx); });",

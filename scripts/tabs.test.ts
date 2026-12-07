@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { loadUi } from "./ktrlr-ui";
 
 // Exercise the shipped tab bar's (sheet-tabs) wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
@@ -113,8 +114,9 @@ const claude = { program: { name: "Claude Code", key: "claude", agent: true }, t
 test("opening an agent from the + menu starts the tab unnamed, so its label can follow the agent", async () => {
   const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
   const launches: { name?: string; space: string; argv: string[] }[] = [];
+  const { formatShortcut } = await loadUi();
   const globals = {
-    ...values, viewKinds: () => [], commands: () => [], panes: () => [], v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
+    ...values, formatShortcut, viewKinds: () => [], commands: () => [], panes: () => [], v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
     run(command: string, args: typeof launches[number]) {
       expect(command).toBe("tab.new");
       launches.push(args);

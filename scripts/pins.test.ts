@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { loadUi } from "./ktrlr-ui";
 
 type Item = { label: string; icon?: string; action?: () => void };
 type Pane = { pane: string; tab: string; terminal: string | null; pinned?: boolean };
@@ -18,6 +19,7 @@ async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] =
     agents: () => [], closeOverlay() {}, keys: () => [], machines: () => [], props: () => ({}),
     run: (...args: unknown[]) => ran.push(args), spaces: () => spaces, window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
+    formatShortcut: (await loadUi()).formatShortcut,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
   };
   const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
@@ -59,7 +61,7 @@ async function menuItems(target: { tab: string; target: Record<string, unknown> 
     View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
     run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
     terminals: () => [{ address: "t1", labels: {} }, { address: "t2", labels: {} }], spaces: () => [{ id: "terminals", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
-    panes: () => panes, viewKinds: () => [], setShared() {},
+    panes: () => panes, viewKinds: () => [], setShared() {}, formatShortcut: (await loadUi()).formatShortcut,
   };
   const { items } = new Function(...Object.keys(bindings), `${text}\nreturn { items };`)(...Object.values(bindings));
   return items(target) as [string, string, Record<string, unknown>][];

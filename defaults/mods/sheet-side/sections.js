@@ -1,5 +1,5 @@
 import { layout, nodeEnabled, openOverlay, run, setSectionHeight } from "ktrlr";
-import { findNode } from "./sidebar.js";
+import { findNode } from "ktrlr-ui";
 
 // The sidebar's sections are the titled children of this column. A layout or
 // a mod adds one by putting a block with a `title` there; nothing else lists them.

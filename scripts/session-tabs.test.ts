@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { loadUi } from "./ktrlr-ui";
 
 // Renders the shipped session tab bar without a window and clicks its +.
 class Element {
@@ -29,7 +30,7 @@ class Element {
   }
 }
 
-// The text field rename.js drives: what it holds, and its submit and blur handlers.
+// The text field Rename (ktrlr-ui) drives: what it holds, and its submit and blur handlers.
 class FakeInput {
   text = "";
   focused = false;
@@ -54,7 +55,7 @@ async function tabBar(space: Record<string, unknown> | null) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   const element = () => new Element();
-  const Rename = new Function("div", "InputState", "Input", await source("rename.js", "Rename"))(element, FakeInput, { new: element });
+  const { Rename } = await loadUi({ div: element, InputState: FakeInput, Input: { new: element } });
   const values: Record<string, unknown> = {
     View: class {}, div: element, image: element, h_flex: element, Rename,
     svg: (path: string) => { const el = new Element(); el.calls.path = [path]; return el; },

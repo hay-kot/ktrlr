@@ -236,6 +236,10 @@ impl Loader for HostModuleLoader {
             ));
         }
 
+        if let Some(source) = found.source_text() {
+            return Module::declare(ctx.clone(), name, source);
+        }
+
         let mut source = String::new();
         for function in found.function_names() {
             // `function_names` are the keys a host registered from Rust, and a
@@ -286,6 +290,10 @@ impl Loader for HostModuleLoader {
 fn surface_key(module: &host_modules::HostModule) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
+    if let Some(source) = module.source_text() {
+        hash.update([3]);
+        hash.update(source.as_bytes());
+    }
     for name in module.function_names() {
         hash.update([u8::from(module.is_async(name))]);
         hash.update(name.as_bytes());

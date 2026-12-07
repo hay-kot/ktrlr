@@ -423,6 +423,9 @@ pub struct HostModule {
     /// The module's TypeScript face, if the host wrote one. See
     /// [`HostModule::declarations`].
     declarations: Option<String>,
+    /// JavaScript the host ships as the module's body, in place of generated
+    /// forwarding stubs. Set only by [`HostModule::from_source`].
+    source: Option<String>,
 }
 
 impl HostModule {
@@ -440,7 +443,28 @@ impl HostModule {
             components: BTreeMap::new(),
             cancellation_values: BTreeMap::new(),
             declarations: None,
+            source: None,
         }
+    }
+
+    /// A module whose body is JavaScript the host ships, importable by `name`.
+    ///
+    /// The source may import `ktrlr`, `gpui-kit` and the other modules a script
+    /// can import. It resolves ahead of the application's own files, so a file
+    /// of the same name never shadows it. [`Self::validate`] checks that the
+    /// declarations name the same exports as the source.
+    pub(crate) fn from_source(
+        name: impl Into<String>,
+        source: impl Into<String>,
+        declarations: impl Into<String>,
+    ) -> Self {
+        let mut module = Self::new(name).declarations(declarations);
+        module.source = Some(source.into());
+        module
+    }
+
+    pub(crate) fn source_text(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 
     /// Exports one Rust-built element constructor from this module.
@@ -683,7 +707,34 @@ impl HostModule {
                 list(RESERVED_SPECIFIERS)
             )));
         }
-        self.check_declarations()
+        match &self.source {
+            Some(source) => self.check_source_declarations(source),
+            None => self.check_declarations(),
+        }
+    }
+
+    /// The source-module counterpart of [`Self::check_declarations`]: the
+    /// exports the source writes out must be the exports the declarations
+    /// name, so a helper added to one half and not the other fails at start-up.
+    fn check_source_declarations(&self, source: &str) -> Result<(), HostError> {
+        let exported = exported_names(source);
+        let declared = exported_names(self.declared().unwrap_or_default());
+        let missing: Vec<&str> = exported.iter().copied().filter(|it| !declared.contains(it)).collect();
+        let extra: Vec<&str> = declared.iter().copied().filter(|it| !exported.contains(it)).collect();
+        if missing.is_empty() && extra.is_empty() {
+            return Ok(());
+        }
+        let mut message = format!(
+            "source module `{}` declares a different set of exports than it exports",
+            self.name
+        );
+        if !missing.is_empty() {
+            let _ = write!(message, "; exported but not declared: {}", list(&missing));
+        }
+        if !extra.is_empty() {
+            let _ = write!(message, "; declared but not exported: {}", list(&extra));
+        }
+        Err(HostError::new(message))
     }
 
     /// Compares the declared exports with the registered ones.
@@ -878,6 +929,27 @@ impl HostModules {
     ) -> HostResult {
         self.get(module)?.call(function, arguments)
     }
+}
+
+/// The names a source or declaration text exports, by the declaration keywords
+/// at the start of a line. Like [`HostModule::check_declarations`], not a parser.
+fn exported_names(text: &str) -> Vec<&str> {
+    const PREFIXES: &[&str] = &[
+        "export function ",
+        "export async function ",
+        "export declare function ",
+        "export const ",
+        "export declare const ",
+        "export class ",
+        "export declare class ",
+    ];
+    text.lines()
+        .filter_map(|line| {
+            let rest = PREFIXES.iter().find_map(|prefix| line.strip_prefix(prefix))?;
+            let end = rest.find(|it: char| !it.is_ascii_alphanumeric() && it != '_' && it != '$');
+            Some(&rest[..end.unwrap_or(rest.len())])
+        })
+        .collect()
 }
 
 fn list(names: &[&str]) -> String {

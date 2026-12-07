@@ -1,8 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { openOverlay, panes, spaces, run, theme, shell } from "ktrlr";
+import { Rename } from "ktrlr-ui";
 import { appIcon, mark } from "./agents.js";
-import { Rename } from "./rename.js";
 import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 import { ROW_BUTTON, ROW_ICON } from "./icons.js";
 import { scopeOf } from "./menus.js";

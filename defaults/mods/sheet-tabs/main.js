@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { inkOn, spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, modEnabled, shell } from "ktrlr";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "ktrlr-ui";
 import { newTab, newMenu, newTip } from "./new.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.

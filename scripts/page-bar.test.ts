@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
+import { loadUi } from "./ktrlr-ui";
 
 // Renders the shipped page bar without a window: every page tab closes like a session tab.
 class Element {
@@ -29,7 +30,7 @@ class Element {
 }
 const cx = { notify() {}, stop_propagation() {} };
 
-// The text field rename.js drives.
+// The text field Rename (ktrlr-ui) drives.
 class FakeInput {
   text = "";
   focused = false;
@@ -54,9 +55,9 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
   const read = async (file: string) => (await readFile(new URL(`../defaults/mods/page-bar/${file}`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "");
   const text = (await read("main.js")).replace("export default class PageBar", "return class PageBar");
   const element = () => new Element();
-  const Rename = new Function("div", "InputState", "Input", (await read("rename.js")).replace("export class Rename", "return class Rename"))(element, FakeInput, { new: element });
+  const { Rename, findNode } = await loadUi({ div: element, InputState: FakeInput, Input: { new: element } });
   const values: Record<string, unknown> = {
-    View: class {}, div: element, svg: element, h_flex: element, Rename,
+    View: class {}, div: element, svg: element, h_flex: element, Rename, findNode,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
     pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
     nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(), window: () => win, settings: () => ({ zoom: 1 }),

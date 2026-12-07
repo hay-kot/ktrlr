@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { loadUi } from "./ktrlr-ui";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 class Element {
@@ -71,7 +72,9 @@ const body = source
   .replace("export default class Palette", "class Palette")
   .replace("export async function modPalettes", "async function modPalettes")
   .replace("export async function paletteMods", "async function paletteMods");
-const { Palette, modPalettes, paletteMods, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, formatShortcut };`)(...Object.values(values));
+const { formatShortcut } = await loadUi();
+Object.assign(values, { formatShortcut });
+const { Palette, modPalettes, paletteMods, keyOf } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf };`)(...Object.values(values));
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {

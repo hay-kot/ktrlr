@@ -162,6 +162,82 @@ fn javascript_imports_a_host_registered_module(cx: &mut TestAppContext) {
     crate::clear_exported_modules();
 }
 
+const SOURCE_MODULE: &str = r#"
+import { increment } from "calculator";
+export function shout(text) { return text.toUpperCase() + "!" + increment(1); }
+"#;
+
+const SOURCE_MODULE_DECLARATIONS: &str = "export function shout(text: string): string;";
+
+const SOURCE_MODULE_PROBE: &str = r#"
+import { View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { shout } from "helpers";
+
+export default class Probe extends View {
+  render() { return v_flex().child(`says:${shout("hi")}`); }
+}
+"#;
+
+/// A module the host ships as JavaScript is importable by name, may import host
+/// modules itself, and wins over an application file that shares its name.
+#[gpui::test]
+fn javascript_imports_a_host_source_module_that_a_same_named_file_cannot_shadow(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::init);
+    crate::policy::set_default(
+        crate::policy::Policy::new()
+            .with_host_module(HostModule::new("calculator").function("increment", |arguments| {
+                Ok(HostValue::from(arguments.number(0)? + 1.))
+            }))
+            .expect("`calculator` is not a reserved name")
+            .with_source_module("helpers", SOURCE_MODULE, SOURCE_MODULE_DECLARATIONS)
+            .expect("`helpers` is not a reserved name"),
+    );
+    let directory = std::env::temp_dir().join(format!("gpui-shell-source-module-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("application directory");
+    std::fs::write(directory.join("main.js"), SOURCE_MODULE_PROBE).expect("main.js");
+    std::fs::write(
+        directory.join("helpers.js"),
+        "export function shout() { return \"shadowed\"; }",
+    )
+    .expect("helpers.js");
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let view_type = runtime.load_app(&directory, "main.js").expect("load");
+    let view = context
+        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
+        .expect("instantiate script view");
+
+    draw(&mut context, &view);
+    let rendered = snapshot_text(&mut context, &view);
+    assert!(rendered.contains("says:HI!2"), "the source module did not answer: {rendered}");
+
+    crate::policy::set_default(crate::policy::Policy::new());
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn a_source_module_cannot_take_a_reserved_name_or_disagree_with_its_declarations() {
+    let policy = crate::policy::Policy::new();
+    let error = policy
+        .with_source_module("path", "export const a = 1;", "export const a: number;")
+        .err()
+        .expect("a reserved name is refused");
+    assert!(error.message().contains("`path`"), "{}", error.message());
+
+    let error = crate::policy::Policy::new()
+        .with_source_module("helpers", "export const a = 1;\nexport class B {}", "export const a: number;")
+        .err()
+        .expect("a mismatch is refused");
+    assert!(error.message().contains("exported but not declared: B"), "{}", error.message());
+}
+
 /// An asynchronous host function answers with a promise, and its work runs off
 /// the main thread.
 ///

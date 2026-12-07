@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { loadUi } from "./ktrlr-ui";
 
 // Renders the sidebar's Terminals rows without a window and drives their handlers.
 class Element {
@@ -68,7 +69,7 @@ async function list() {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   const element = () => new Element();
-  const Rename = new Function("div", "InputState", "Input", await source("rename.js", "Rename"))(element, FakeInput, { new: element });
+  const { Rename } = await loadUi({ div: element, InputState: FakeInput, Input: { new: element } });
   const shape = new Function("div", "shell", `${await source("rows.js", "")}\nreturn { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection };`)(element, () => shellStub());
   const icons = new Function("shell", `${await source("icons.js", "")}\nreturn { ROW_BUTTON, ROW_ICON };`)(() => shellStub());
   const values: Record<string, unknown> = {

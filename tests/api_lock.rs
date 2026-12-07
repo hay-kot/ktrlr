@@ -1,4 +1,4 @@
-//! Gate 1 of the mod API lock: ensures `api/gpui-kit.d.ts` and `api/ktrlr.d.ts`
+//! Gate 1 of the mod API lock: ensures `api/gpui-kit.d.ts`, `api/ktrlr.d.ts` and `api/ktrlr-ui.d.ts`
 //! stay in sync with what the current build generates (ignoring comment-only
 //! edits, which are not API).
 //!
@@ -20,6 +20,12 @@ fn current_gpui_kit_dts() -> String {
 fn current_ktrlr_dts() -> String {
     std::fs::read_to_string(repo_root().join("defaults/ktrlr.d.ts"))
         .expect("read defaults/ktrlr.d.ts")
+        .replace("\r\n", "\n")
+}
+
+fn current_ktrlr_ui_dts() -> String {
+    std::fs::read_to_string(repo_root().join("defaults/ktrlr-ui/ktrlr-ui.d.ts"))
+        .expect("read defaults/ktrlr-ui/ktrlr-ui.d.ts")
         .replace("\r\n", "\n")
 }
 
@@ -94,6 +100,7 @@ fn api_baseline_matches_generated() {
     for (name, current) in [
         ("gpui-kit.d.ts", current_gpui_kit_dts()),
         ("ktrlr.d.ts", current_ktrlr_dts()),
+        ("ktrlr-ui.d.ts", current_ktrlr_ui_dts()),
     ] {
         let path = api_dir.join(name);
         let committed = std::fs::read_to_string(&path)
@@ -128,7 +135,8 @@ fn update_api_baseline() {
     std::fs::create_dir_all(&api_dir).expect("create api/");
     write_lf(&api_dir.join("gpui-kit.d.ts"), &current_gpui_kit_dts());
     write_lf(&api_dir.join("ktrlr.d.ts"), &current_ktrlr_dts());
-    println!("Updated api/gpui-kit.d.ts and api/ktrlr.d.ts");
+    write_lf(&api_dir.join("ktrlr-ui.d.ts"), &current_ktrlr_ui_dts());
+    println!("Updated api/gpui-kit.d.ts, api/ktrlr.d.ts and api/ktrlr-ui.d.ts");
 }
 
 /// Advances the locked compatibility floor in `api/released/` (requires Can's OK).
@@ -144,5 +152,8 @@ fn bless_api_baseline() {
     write_lf(&api_dir.join("ktrlr.d.ts"), &ktrlr);
     write_lf(&released_dir.join("gpui-kit.d.ts"), &kit);
     write_lf(&released_dir.join("ktrlr.d.ts"), &ktrlr);
+    let ui = current_ktrlr_ui_dts();
+    write_lf(&api_dir.join("ktrlr-ui.d.ts"), &ui);
+    write_lf(&released_dir.join("ktrlr-ui.d.ts"), &ui);
     println!("Blessed api/ and api/released/ baselines");
 }

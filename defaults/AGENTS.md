@@ -2399,6 +2399,20 @@ Mods are trusted code: commands and network access (including `fetch`) are unres
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/ktrlr`).
 
+### The `ktrlr-ui` module
+
+Helpers every mod and frame mod can import, so a mod does not carry its own copy. The types are in `ktrlr-ui.d.ts` next to this file. Keep module-level state out of your own use of them: one copy serves every mod.
+
+```js
+import { Rename, formatShortcut } from "ktrlr-ui";
+```
+
+- `Rename`: inline rename of a label where it stands (`init()`, `start(id, value, save, cx)`, `field(theme)`).
+- `Reorder`: drag-to-reorder for a row of tabs (`new Reorder(command, out?)`, `tab`, `down`, `move`, `up`).
+- `formatShortcut(keys, mac)`: a key binding as people read it ("ctrl-shift-p" becomes "Ctrl ⇧ P").
+- `findNode(node, id)`: a node in a layout tree, by id.
+- `SIDEBAR`, `DEFAULT_SIDEBAR_WIDTH`, `expanded`, `railWidth`, `sidebarMode`, `sidebarWidthKey`, `resizeSidebar`, `hideSidebar`, `showSidebar`, `rememberWidth`, `toggleSidebar`: the shell sidebar's width and its show and hide.
+
 ## herdr-core (`hc`)
 
 `ktrlr --skill` prints the manual for driving this window;

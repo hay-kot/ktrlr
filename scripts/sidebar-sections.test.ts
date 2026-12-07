@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadUi } from "./ktrlr-ui";
 
 async function load(file: string, names: string[], bindings: Record<string, unknown>) {
   const url = new URL("../defaults/mods/sheet-side/" + file, import.meta.url);
@@ -11,9 +12,7 @@ async function sections(root: unknown, off: string[] = []) {
   const actions: unknown[] = [];
   const overlays: unknown[] = [];
   const heights: number[] = [];
-  const { findNode } = await load("sidebar.js", ["findNode"], {
-    layout: () => root, layoutOptions: () => ({}), run() {}, setShared() {}, shared() {}, window: () => null,
-  });
+  const { findNode } = await loadUi();
   const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),

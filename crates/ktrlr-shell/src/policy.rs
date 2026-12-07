@@ -198,6 +198,25 @@ impl Policy {
         Ok(self.with_module_unchecked(module))
     }
 
+    /// Adds a module written in JavaScript, importable by `name` from any file
+    /// of this application.
+    ///
+    /// The source resolves ahead of the application's own files, so a file with
+    /// the same name never shadows it, and it may import `ktrlr`, `gpui-kit` and
+    /// the other modules a script can import. Keep it free of module-level
+    /// state: one evaluated copy serves every application in a runtime.
+    ///
+    /// Fails on a name the runtime owns, or when `declarations` and the source
+    /// export different names.
+    pub fn with_source_module(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        declarations: impl Into<String>,
+    ) -> Result<Self, crate::HostError> {
+        self.with_host_module(HostModule::from_source(name, source, declarations))
+    }
+
     /// Adds a module whose name and declarations have already been checked.
     pub(crate) fn with_module_unchecked(self, module: HostModule) -> Self {
         // Cloned out and put back rather than edited in place: the registry is

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
+import { loadUi } from "./ktrlr-ui";
 
 async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
@@ -40,7 +41,7 @@ async function harness() {
 }
 
 test("the sidebar formats shortcut chords and secondary modifiers like the key guide", async () => {
-  const formatShortcut = await load("sheet-side", "menus.js", "formatShortcut", { shell: () => shellStub() });
+  const { formatShortcut } = await loadUi();
   const chord = "secondary-shift-PageDown ctrl--";
   expect(formatShortcut(chord, false)).toBe("Ctrl ⇧ Page Down, Ctrl -");
   expect(formatShortcut(chord, true)).toBe("⇧⌘Page Down, ⌃-");

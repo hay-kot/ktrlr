@@ -1,0 +1,267 @@
+// The helpers every shipped mod shares, built in as `import { ... } from "ktrlr-ui"`.
+// One evaluated copy serves every mod in a runtime, so nothing here may hold
+// module-level state: a helper that needs a mod's state takes it as a parameter.
+import { div } from "gpui-kit";
+import { InputState, Input } from "gpui-base";
+import { layout, layoutOptions, run, setShared, shared, theme, window } from "ktrlr";
+
+// Inline rename, as in Hive: a double-click makes a label editable where it
+// stands, with the same font and spot, the text selected and no box. Enter or a
+// click elsewhere saves, Esc keeps the old name. Keep it in step with
+// ui::inline_edit in src/ui/mod.rs.
+export class Rename {
+  // One state for the view's life: releasing it inside its own blur or
+  // submit handler would free it while the host still holds it.
+  init() {
+    this.input = InputState.new({});
+    this.id = null;
+    this.save = null;
+    this.input.on("submit", (_e, cx) => this.commit(cx));
+    this.input.on("blur", (_e, cx) => this.commit(cx));
+    // The field is as wide as its text.
+    this.input.on("change", (_e, cx) => cx.notify());
+  }
+
+  start(id, value, save, cx) {
+    this.id = id;
+    this.save = save;
+    this.input.set_value(value);
+    this.input.set_selected_range({ start: 0, end: value.length });
+    this.input.focus();
+    cx.notify();
+  }
+
+  editing(id) {
+    return this.id === id;
+  }
+
+  get active() {
+    return this.id !== null;
+  }
+
+  commit(cx) {
+    if (this.id === null) return;
+    const save = this.save, name = this.input.value().trim();
+    this.id = null;
+    this.input.blur();
+    save(name);
+    cx.notify();
+  }
+
+  cancel(cx) {
+    if (this.id === null) return;
+    this.id = null;
+    this.input.blur();
+    cx.notify();
+  }
+
+  // The label's own text, editable: the text drawn once invisibly gives the
+  // field its width, so nothing beside the label moves, and the input sits on
+  // top in the label's font. The input reaches 14 px past the text: it scrolls
+  // once its text plus a 10 px margin passes its width, which hid the first
+  // letter. The label's container must not clip while editing.
+  field(t) {
+    const text = this.input.value() || " ";
+    return div().relative().min_w(0).text_color(t.foreground)
+      .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); this.cancel(cx); } })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(div().invisible().whitespace_nowrap().overflow_hidden().pr(2).child(text))
+      .child(div().absolute().top(0).bottom(0).left(0).right(-14).child(Input.new(this.input)));
+  }
+}
+
+// Drag a tab to reorder it: the tab follows the pointer, the others slide
+// out of its way (a native `left` transition), and the drop runs
+// `command { id, index }` (1 = first). With `out` (session-tabs: "tab.drag"),
+// a tab pulled down off the bar is handed to the window, which carries it
+// into another tab's split.
+const SLIDE = { duration: 140, easing: "ease-out" };
+// How far below or above the bar a tab goes before it leaves it.
+const OUT = 28;
+
+export class Reorder {
+  constructor(command, out = null) {
+    this.command = command;
+    this.out = out;
+    this.widths = {};
+    this.press = null;
+    this.drag = null;
+  }
+
+  // Where the dragged tab would land among `ids`, and how far each other tab moves aside.
+  plan(ids, gap) {
+    const d = this.drag;
+    const from = d ? ids.indexOf(d.id) : -1;
+    if (from < 0) return null;
+    const w = id => this.widths[id] ?? 0;
+    let x = 0;
+    const lefts = ids.map(id => { const l = x; x += w(id) + gap; return l; });
+    const center = lefts[from] + w(d.id) / 2 + d.dx;
+    const to = ids.filter((id, i) => i !== from && lefts[i] + w(id) / 2 < center).length;
+    const span = w(d.id) + gap;
+    const shift = {};
+    ids.forEach((id, i) => {
+      if (i === from) return;
+      shift[id] = from < to && i > from && i <= to ? -span : to < from && i >= to && i < from ? span : 0;
+    });
+    return { from, to, shift };
+  }
+
+  // Applied to each tab (an element with a stable id).
+  tab(el, id, plan) {
+    el = el.relative().on_size_change(({ width }) => { this.widths[id] = width; });
+    if (!plan) return el;
+    // The tab in hand wears the drag color, as every drag surface does.
+    if (id === this.drag.id) return el.left(this.drag.dx).opacity(0.9).border_1().border_color(theme().drag);
+    // The transition only while dragging: after the drop the tabs take their
+    // new places at once, or each would slide back from where it was shifted.
+    return el.left(plan.shift[id] ?? 0).transition("left", SLIDE);
+  }
+
+  down(id, e) {
+    this.press = { id, x: e.position?.x ?? 0, y: e.position?.y ?? 0 };
+  }
+
+  // On the bar's on_window_mouse_move.
+  move(e, cx) {
+    if (!this.press) return;
+    if (e.pressed_button !== "left") return this.cancel(cx);
+    const dx = e.position.x - this.press.x;
+    if (this.out && Math.abs(e.position.y - this.press.y) > OUT) {
+      const id = this.press.id;
+      this.cancel(cx);
+      run(this.out, { id });
+      return;
+    }
+    if (!this.drag && Math.abs(dx) < 5) return;
+    this.drag = { id: this.press.id, dx };
+    cx.notify();
+  }
+
+  // On the bar's on_window_mouse_up. True when a drag ended (not a click).
+  up(ids, gap, cx) {
+    const plan = this.plan(ids, gap);
+    const dragged = Boolean(this.drag);
+    this.press = null;
+    this.drag = null;
+    if (plan && plan.to !== plan.from) run(this.command, { id: ids[plan.from], index: plan.to + 1 });
+    if (dragged) cx.notify();
+    return dragged;
+  }
+
+  cancel(cx) {
+    this.press = null;
+    if (this.drag) {
+      this.drag = null;
+      cx.notify();
+    }
+  }
+
+  // The tab in hand, for a bar that sets its own border after tab().
+  held(id) {
+    return this.drag?.id === id;
+  }
+
+  get dragging() {
+    return Boolean(this.drag);
+  }
+}
+
+export function formatShortcut(keys, mac) {
+  const labels = mac
+    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+  const modifier = new Map([
+    ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
+    ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
+    ["secondary", mac ? "platform" : "control"],
+  ]);
+  const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
+  const lowerAscii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+
+  return (keys ?? "").split(/\p{White_Space}+/u).filter(Boolean).map(stroke => {
+    const parts = stroke.split("-");
+    const held = new Set();
+    let key;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const lower = lowerAscii(part);
+      const mod = modifier.get(lower);
+      if (mod) {
+        held.add(mod);
+      } else if (i === parts.length - 1) {
+        if (/^[A-Z]$/.test(part)) held.add("shift");
+        key = lower;
+      } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
+        key = "-";
+        break;
+      } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
+        key = part;
+        i++;
+      } else {
+        return stroke;
+      }
+    }
+    // A modifier-only stroke presses the first held key in GPUI's priority order.
+    if (key === undefined) {
+      key = ["shift", "control", "alt", "platform", "function"].find(mod => held.has(mod));
+      if (key === undefined) return stroke;
+      held.delete(key);
+    }
+    const first = [...key][0] ?? "";
+    const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
+    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(mac ? "" : " ");
+  }).join(", ");
+}
+
+export const SIDEBAR = { id: "sidebar" };
+export const DEFAULT_SIDEBAR_WIDTH = 268;
+export const expanded = width => typeof width === "number" && width >= 160;
+export const railWidth = () => window()?.platform === "macos" ? 76 : 44;
+export const sidebarMode = () => layoutOptions().sidebar_button === "hide" ? "hide" : "rail";
+export const sidebarWidthKey = (name = shared("layout")) => JSON.stringify(["sidebar.width", name]);
+export const resizeSidebar = px => run("layout.resize", { ...SIDEBAR, px });
+// A hidden sidebar leaves the sheet at the window's edge, so a margin takes its place.
+// Both changes go out together: one resize for the terminals, not two.
+const MARGIN = { id: "sheet-left-margin" };
+export const hideSidebar = () => { run("layout.hide", SIDEBAR); run("layout.show", MARGIN); };
+export const showSidebar = () => { run("layout.show", SIDEBAR); run("layout.hide", MARGIN); };
+
+export function rememberWidth(root, sidebar) {
+  if (!sidebar || (!sidebar.hidden && expanded(sidebar.size?.px))) return;
+  const key = sidebarWidthKey();
+  if (expanded(shared(key))) return;
+  const source = root?.cloned_from?.name;
+  const inherited = [
+    sidebar.size?.px,
+    source ? shared(sidebarWidthKey(source)) : null,
+    shared("sidebar.width"),
+  ].find(expanded);
+  if (inherited !== undefined) setShared(key, inherited);
+}
+
+export function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function toggleSidebar() {
+  const root = layout();
+  const sidebar = findNode(root, SIDEBAR.id);
+  if (!sidebar) return;
+  const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+  if (sidebar.hidden || !expanded(width)) {
+    rememberWidth(root, sidebar);
+    const remembered = shared(sidebarWidthKey());
+    resizeSidebar(expanded(width) ? width : expanded(remembered) ? remembered : DEFAULT_SIDEBAR_WIDTH);
+    if (sidebar.hidden) showSidebar();
+    return;
+  }
+  setShared(sidebarWidthKey(), width);
+  if (sidebarMode() === "hide") hideSidebar();
+  else resizeSidebar(railWidth());
+}

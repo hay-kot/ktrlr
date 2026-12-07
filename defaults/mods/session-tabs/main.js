@@ -3,8 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, shell } from "ktrlr";
-import { Reorder } from "./reorder.js";
-import { Rename } from "./rename.js";
+import { Reorder, Rename } from "ktrlr-ui";
 import { newTab, newMenu, newTip } from "./new.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.

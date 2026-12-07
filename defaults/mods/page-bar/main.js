@@ -9,8 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { pages, layout, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, BarButton } from "ktrlr";
-import { Reorder } from "./reorder.js";
-import { Rename } from "./rename.js";
+import { Reorder, Rename, findNode } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -26,15 +25,6 @@ const SIDEBAR_SIDE = "page-bar.sidebar-side";
 // layout runs one page-bar. The field opens from the command, not in render,
 // because an input can only take the keyboard outside render.
 const RENAME = "page-bar.rename";
-
-function findNode(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = findNode(child, id);
-    if (found) return found;
-  }
-  return null;
-}
 
 // Tabs shown (ids), oldest first, and where back/forward stand in them.
 // Shared so it outlives the switch: the new layout runs a new copy of this mod.

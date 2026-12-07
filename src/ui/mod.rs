@@ -372,7 +372,7 @@ pub fn list_row(id: impl Into<ElementId>, group: &'static str, height: f32, sele
 /// wide as its text (drawn once invisibly to take the space) and stops where
 /// the row runs out, so nothing next to the label moves. The owner notifies
 /// on the input's Change so the width follows the typing. The mods'
-/// `rename.js` copies draw the same field.
+/// `Rename` in `defaults/ktrlr-ui/ktrlr-ui.js` draws the same field.
 pub fn inline_edit(input: &Entity<InputState>, cx: &App) -> Div {
     let text = input.read(cx).value().to_string();
     div()

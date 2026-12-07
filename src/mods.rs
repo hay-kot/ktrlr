@@ -168,6 +168,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
     write_if_changed(&dir.join("ktrlr.d.ts"), DECLARATIONS)?;
+    write_if_changed(&dir.join("ktrlr-ui.d.ts"), UI_DECLARATIONS)?;
     let types = ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
@@ -1161,6 +1162,15 @@ pub fn from_host(v: &HostValue) -> Value {
 
 pub const DECLARATIONS: &str = include_str!("../defaults/ktrlr.d.ts");
 
+const UI_MODULE: &str = "ktrlr-ui";
+const UI_SOURCE: &str = include_str!("../defaults/ktrlr-ui/ktrlr-ui.js");
+pub const UI_DECLARATIONS: &str = include_str!("../defaults/ktrlr-ui/ktrlr-ui.d.ts");
+
+/// Gives a mod's policy the shared `ktrlr-ui` helpers, importable from any of its files.
+fn with_ui_module(policy: ktrlr_shell::policy::Policy) -> ktrlr_shell::policy::Policy {
+    policy.with_source_module(UI_MODULE, UI_SOURCE, UI_DECLARATIONS).expect("ktrlr-ui module is valid")
+}
+
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
 }
@@ -2078,9 +2088,11 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `ktrlr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     ktrlr_shell::policy::update_default(|p| {
-        p.with_capabilities(capabilities())
-            .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
-            .expect("ktrlr module is valid")
+        with_ui_module(
+            p.with_capabilities(capabilities())
+                .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
+                .expect("ktrlr module is valid"),
+        )
     });
     let (tx, rx) = async_channel::unbounded();
     let _ = REQUESTS.set(tx);
@@ -2112,6 +2124,7 @@ fn mod_policy(inst: &Instance) -> (u64, ktrlr_shell::policy::Policy) {
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
         .expect("ktrlr module is valid");
+    let policy = with_ui_module(policy);
     (copy, policy)
 }
 

@@ -162,8 +162,8 @@ mod tests {
         }
         let px = find(&code, "sidebar").and_then(|s| s.pointer("/size/px")).and_then(Value::as_f64).unwrap();
         assert_eq!(px as f32, SIDEBAR, "code.json sidebar");
-        let js = include_str!("../../defaults/mods/sheet-side/sidebar.js");
-        assert!(js.contains(&format!("DEFAULT_SIDEBAR_WIDTH = {SIDEBAR};")), "sheet-side's DEFAULT_SIDEBAR_WIDTH is {SIDEBAR}");
+        let js = include_str!("../../defaults/ktrlr-ui/ktrlr-ui.js");
+        assert!(js.contains(&format!("DEFAULT_SIDEBAR_WIDTH = {SIDEBAR};")), "ktrlr-ui's DEFAULT_SIDEBAR_WIDTH is {SIDEBAR}");
     }
 
     #[test]
