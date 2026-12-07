@@ -8,7 +8,9 @@
 //! tracking is not here.
 
 use crate::ui::tokens;
-use gpui::{FontWeight, Pixels, Rems, StyleRefinement, Styled as _, px, relative, rems, transparent_black};
+use gpui::{
+    FontWeight, Pixels, Rems, StyleRefinement, Styled as _, px, relative, rems, transparent_black,
+};
 use gpui_base::TextViewStyle;
 
 use crate::settings::{Reader, color as c, z};
@@ -76,12 +78,31 @@ pub fn style(base: TextViewStyle, reader: &Reader) -> TextViewStyle {
                 .rounded(px(tokens::radius::SM)),
         )
         .with_list_style(StyleRefinement::default().text_color(c("dim")))
-        .with_blockquote_style(StyleRefinement::default().border_l(px(3.0)).text_color(c("dim")))
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .border_l(px(3.0))
+                .text_color(c("dim")),
+        )
         // Hive's tables are rules between rows, not a boxed grid: no frame but the last rule, no
         // column lines, no header fill, and a quiet header.
-        .with_table(StyleRefinement::default().bg(transparent_black()).border_0().border_b_1())
-        .with_table_head(StyleRefinement::default().bg(transparent_black()).text_color(c("dim")).font_weight(FontWeight::MEDIUM))
-        .with_table_cell(StyleRefinement::default().pl(px(0.0)).pr(z(14.0)).border_color(transparent_black()))
+        .with_table(
+            StyleRefinement::default()
+                .bg(transparent_black())
+                .border_0()
+                .border_b_1(),
+        )
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(transparent_black())
+                .text_color(c("dim"))
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .with_table_cell(
+            StyleRefinement::default()
+                .pl(px(0.0))
+                .pr(z(14.0))
+                .border_color(transparent_black()),
+        )
 }
 
 #[cfg(test)]
@@ -90,21 +111,47 @@ mod tests {
 
     #[test]
     fn headings_step_down_from_h1_and_never_drop_below_the_body() {
-        let sizes: Vec<f32> = (1..=6).map(|level| f32::from(heading_size(level, 14.0))).collect();
+        let sizes: Vec<f32> = (1..=6)
+            .map(|level| f32::from(heading_size(level, 14.0)))
+            .collect();
         assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]), "{sizes:?}");
-        assert!(sizes.iter().all(|&size| size >= f32::from(z(14.0))), "{sizes:?}");
-        assert!(sizes[0] < f32::from(z(14.0 * 1.5)), "h1 stays close to the body, as in Hive: {sizes:?}");
+        assert!(
+            sizes.iter().all(|&size| size >= f32::from(z(14.0))),
+            "{sizes:?}"
+        );
+        assert!(
+            sizes[0] < f32::from(z(14.0 * 1.5)),
+            "h1 stays close to the body, as in Hive: {sizes:?}"
+        );
     }
 
     #[test]
     fn the_reader_style_follows_the_reader_settings() {
-        let reader = Reader { text_size: 18.0, paragraph_spacing: 1.0, ..Reader::default() };
+        let reader = Reader {
+            text_size: 18.0,
+            paragraph_spacing: 1.0,
+            ..Reader::default()
+        };
         let style = style(TextViewStyle::default(), &reader);
         let rem = crate::settings::get().ui_font_size;
-        assert!((style.paragraph_gap().0 * rem - 18.0).abs() < 1e-3, "one body size under a paragraph: {:?}", style.paragraph_gap());
-        assert_eq!(style.heading(1).text.font_size, Some(heading_size(1, 18.0).into()));
-        assert_eq!(style.inline_code_style().text.font_size, Some(z(18.0 * CODE_SCALE).into()));
-        assert_eq!(style.inline_code_style().background, Some(c("inline_code").into()), "inline code is a tinted chip");
+        assert!(
+            (style.paragraph_gap().0 * rem - 18.0).abs() < 1e-3,
+            "one body size under a paragraph: {:?}",
+            style.paragraph_gap()
+        );
+        assert_eq!(
+            style.heading(1).text.font_size,
+            Some(heading_size(1, 18.0).into())
+        );
+        assert_eq!(
+            style.inline_code_style().text.font_size,
+            Some(z(18.0 * CODE_SCALE).into())
+        );
+        assert_eq!(
+            style.inline_code_style().background,
+            Some(c("inline_code").into()),
+            "inline code is a tinted chip"
+        );
     }
 
     #[test]

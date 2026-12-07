@@ -21,16 +21,25 @@ pub fn unix_seconds(stamp: &str) -> Option<i64> {
 
 /// Milliseconds since the Unix epoch, keeping the stamp's fraction.
 pub fn unix_millis(stamp: &str) -> Option<i64> {
-    let fraction = stamp.get(19..).and_then(|rest| rest.strip_prefix('.')).map_or(0, |rest| {
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).take(3).collect();
-        format!("{digits:0<3}").parse::<i64>().unwrap_or(0)
-    });
+    let fraction = stamp
+        .get(19..)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .map_or(0, |rest| {
+            let digits: String = rest
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .take(3)
+                .collect();
+            format!("{digits:0<3}").parse::<i64>().unwrap_or(0)
+        });
     Some(unix_seconds(stamp)? * 1000 + fraction)
 }
 
 /// `HH:MM:SS` on this computer's clock, for the times a log line and a run's start show.
 pub fn clock(stamp: &str) -> String {
-    let Some(seconds) = unix_seconds(stamp) else { return String::new() };
+    let Some(seconds) = unix_seconds(stamp) else {
+        return String::new();
+    };
     let local = seconds + local_offset(seconds);
     let day = local.rem_euclid(86_400);
     format!("{:02}:{:02}:{:02}", day / 3600, day % 3600 / 60, day % 60)
@@ -44,11 +53,17 @@ pub fn local_minutes() -> u32 {
 
 /// `2026-12-05 14:30` on this computer's clock, for a time that may fall on another day.
 pub fn local_date_time(stamp: &str) -> String {
-    let Some(seconds) = unix_seconds(stamp) else { return String::new() };
+    let Some(seconds) = unix_seconds(stamp) else {
+        return String::new();
+    };
     let local = seconds + local_offset(seconds);
     let (y, m, d) = civil_from_days(local.div_euclid(86_400));
     let day = local.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", day / 3600, day % 3600 / 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        day / 3600,
+        day % 3600 / 60
+    )
 }
 
 /// Howard Hinnant's civil_from_days: the inverse of the count `unix_seconds` makes.
@@ -111,13 +126,18 @@ pub fn elapsed(started: &str, ended: Option<&str>) -> Option<String> {
     let start = unix_millis(started)?;
     let end = match ended {
         Some(ended) => unix_millis(ended)?,
-        None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis() as i64,
     };
     Some(duration(end - start))
 }
 
 fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn span(seconds: i64) -> Option<(i64, &'static str)> {
@@ -194,7 +214,10 @@ mod tests {
     #[test]
     fn stamps_read_as_unix_seconds() {
         assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(unix_seconds("2026-12-05T02:21:49.170000000Z"), Some(1_796_437_309));
+        assert_eq!(
+            unix_seconds("2026-12-05T02:21:49.170000000Z"),
+            Some(1_796_437_309)
+        );
         assert_eq!(unix_seconds("2000-02-29T12:00:00Z"), Some(951_825_600));
         assert_eq!(unix_seconds("garbage"), None);
     }
@@ -208,13 +231,19 @@ mod tests {
 
     #[test]
     fn durations_and_fractions() {
-        assert_eq!(unix_millis("2026-12-05T02:21:49.170000000Z"), Some(1_796_437_309_170));
+        assert_eq!(
+            unix_millis("2026-12-05T02:21:49.170000000Z"),
+            Some(1_796_437_309_170)
+        );
         assert_eq!(unix_millis("2026-12-05T02:21:49Z"), Some(1_796_437_309_000));
         assert_eq!(duration(2_240), "2.2s");
         assert_eq!(duration(42_000), "42s");
         assert_eq!(duration(63_000), "1m 03s");
         assert_eq!(duration(3_720_000), "1h 02m");
-        assert_eq!(elapsed("2026-12-05T02:21:49.5Z", Some("2026-12-05T02:21:52Z")).as_deref(), Some("2.5s"));
+        assert_eq!(
+            elapsed("2026-12-05T02:21:49.5Z", Some("2026-12-05T02:21:52Z")).as_deref(),
+            Some("2.5s")
+        );
     }
 
     #[test]

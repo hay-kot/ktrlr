@@ -22,7 +22,12 @@ pub enum AgentStatus {
 }
 
 impl AgentStatus {
-    pub const ALL: [AgentStatus; 4] = [AgentStatus::Working, AgentStatus::Blocked, AgentStatus::Done, AgentStatus::Idle];
+    pub const ALL: [AgentStatus; 4] = [
+        AgentStatus::Working,
+        AgentStatus::Blocked,
+        AgentStatus::Done,
+        AgentStatus::Idle,
+    ];
 
     /// A shown status word (`model::State::status`, a daemon terminal's `status`). An agent in error
     /// needs the person as much as a blocked one, so `error` is `Blocked`.
@@ -87,7 +92,8 @@ impl AgentStatus {
 
 /// The rank of a status word, 0 for none or a word that is not a status.
 pub fn rank(word: Option<&str>) -> u8 {
-    word.and_then(AgentStatus::parse).map_or(0, AgentStatus::rank)
+    word.and_then(AgentStatus::parse)
+        .map_or(0, AgentStatus::rank)
 }
 
 /// How loud a notification or a toast is. Needing the person and something failing are different
@@ -102,7 +108,13 @@ pub enum Level {
 }
 
 impl Level {
-    pub const ALL: [Level; 5] = [Level::NeedsYou, Level::Error, Level::Warning, Level::Info, Level::Success];
+    pub const ALL: [Level; 5] = [
+        Level::NeedsYou,
+        Level::Error,
+        Level::Warning,
+        Level::Info,
+        Level::Success,
+    ];
 
     pub fn parse(word: &str) -> Option<Level> {
         Some(match word {
@@ -155,7 +167,12 @@ pub enum PrState {
 }
 
 impl PrState {
-    pub const ALL: [PrState; 4] = [PrState::Open, PrState::Draft, PrState::Merged, PrState::Closed];
+    pub const ALL: [PrState; 4] = [
+        PrState::Open,
+        PrState::Draft,
+        PrState::Merged,
+        PrState::Closed,
+    ];
 
     /// The daemon's `state`, and its `review` when that says draft.
     pub fn parse(state: &str, review: &str) -> Option<PrState> {
@@ -276,7 +293,12 @@ pub enum Check {
 }
 
 impl Check {
-    pub const ALL: [Check; 4] = [Check::Passing, Check::Failing, Check::Pending, Check::Skipped];
+    pub const ALL: [Check; 4] = [
+        Check::Passing,
+        Check::Failing,
+        Check::Pending,
+        Check::Skipped,
+    ];
 
     pub fn parse(word: &str) -> Option<Check> {
         Some(match word {
@@ -341,7 +363,15 @@ pub enum Review {
 }
 
 impl Review {
-    pub const ALL: [Review; 7] = [Review::Approved, Review::ChangesRequested, Review::Required, Review::Draft, Review::Commented, Review::Dismissed, Review::Requested];
+    pub const ALL: [Review; 7] = [
+        Review::Approved,
+        Review::ChangesRequested,
+        Review::Required,
+        Review::Draft,
+        Review::Commented,
+        Review::Dismissed,
+        Review::Requested,
+    ];
 
     pub fn parse(word: &str) -> Option<Review> {
         Some(match word {
@@ -422,7 +452,12 @@ pub enum FileChange {
 }
 
 impl FileChange {
-    pub const ALL: [FileChange; 4] = [FileChange::Added, FileChange::Modified, FileChange::Deleted, FileChange::Renamed];
+    pub const ALL: [FileChange; 4] = [
+        FileChange::Added,
+        FileChange::Modified,
+        FileChange::Deleted,
+        FileChange::Renamed,
+    ];
 
     /// A git status letter. Untracked counts as added and a type change as renamed, as the diff view
     /// shows them.
@@ -475,7 +510,13 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
-    pub const ALL: [RunStatus; 5] = [RunStatus::Queued, RunStatus::Running, RunStatus::Succeeded, RunStatus::Failed, RunStatus::Cancelled];
+    pub const ALL: [RunStatus; 5] = [
+        RunStatus::Queued,
+        RunStatus::Running,
+        RunStatus::Succeeded,
+        RunStatus::Failed,
+        RunStatus::Cancelled,
+    ];
 
     pub fn parse(word: &str) -> Option<RunStatus> {
         Some(match word {
@@ -600,7 +641,11 @@ fn tone_name(tone: Tone) -> &'static str {
 }
 
 fn table<T: Copy>(all: &[T], key: impl Fn(T) -> &'static str, entry: impl Fn(T) -> Value) -> Value {
-    Value::Object(all.iter().map(|&s| (key(s).to_owned(), entry(s))).collect::<Map<_, _>>())
+    Value::Object(
+        all.iter()
+            .map(|&s| (key(s).to_owned(), entry(s)))
+            .collect::<Map<_, _>>(),
+    )
 }
 
 /// The status tables as `shell().status` gives them to a mod: each family keyed by its word, with
@@ -636,7 +681,15 @@ mod tests {
         }
         let mut by_rank = AgentStatus::ALL;
         by_rank.sort_by_key(|s| std::cmp::Reverse(s.rank()));
-        assert_eq!(by_rank, [AgentStatus::Blocked, AgentStatus::Done, AgentStatus::Working, AgentStatus::Idle]);
+        assert_eq!(
+            by_rank,
+            [
+                AgentStatus::Blocked,
+                AgentStatus::Done,
+                AgentStatus::Working,
+                AgentStatus::Idle
+            ]
+        );
         assert_eq!(rank(None), 0);
         assert_eq!(rank(Some("sleeping")), 0);
     }
@@ -690,7 +743,10 @@ mod tests {
         assert_eq!(spec["level"]["error"]["token"], "danger");
         assert_eq!(spec["file"]["M"]["token"], "git_modified");
         for family in ["agent", "level", "pr", "ci", "file", "run", "link"] {
-            assert!(spec[family].as_object().is_some_and(|m| !m.is_empty()), "{family}");
+            assert!(
+                spec[family].as_object().is_some_and(|m| !m.is_empty()),
+                "{family}"
+            );
         }
     }
 }

@@ -82,7 +82,11 @@ fn response(status: u16, mime: &str, body: Vec<u8>) -> Response {
         ("X-Content-Type-Options", "nosniff".to_owned()),
         ("Referrer-Policy", "no-referrer".to_owned()),
     ];
-    Response { status, headers, body }
+    Response {
+        status,
+        headers,
+        body,
+    }
 }
 
 /// The scheme tasks a web view has open. WebKit raises an Objective-C exception, an abort across
@@ -144,7 +148,9 @@ fn decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive_view::data::{Document, Entry, FileBytes, Moved, Projects, ReadError, WriteError};
+    use crate::drive_view::data::{
+        Document, Entry, FileBytes, Moved, Projects, ReadError, WriteError,
+    };
 
     struct Files(Result<FileBytes, FileError>);
 
@@ -173,53 +179,103 @@ mod tests {
     }
 
     fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
-        response.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+        response
+            .headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
     }
 
     #[test]
     fn only_the_document_host_is_answered() {
-        assert_eq!(request_path("doc", "/plans/x.html"), Ok("plans/x.html".into()));
+        assert_eq!(
+            request_path("doc", "/plans/x.html"),
+            Ok("plans/x.html".into())
+        );
         assert_eq!(request_path("bundle", "/mermaid.js"), Err(404));
         assert_eq!(request_path("doc", "/"), Err(400));
         assert_eq!(request_path("doc", ""), Err(400));
         assert_eq!(request_path("doc", "/a/../b"), Err(400));
-        assert_eq!(request_path("doc", "/my notes/a b.png"), Ok("my notes/a b.png".into()), "a decoded space stays");
+        assert_eq!(
+            request_path("doc", "/my notes/a b.png"),
+            Ok("my notes/a b.png".into()),
+            "a decoded space stays"
+        );
     }
 
     #[test]
     fn a_document_url_encodes_each_segment_and_reads_back() {
         let path = "plans/my notes/a#b?c%d é.html";
         let url = document_url(path);
-        assert_eq!(url, "ktrlr-drive://doc/plans/my%20notes/a%23b%3Fc%25d%20%C3%A9.html");
+        assert_eq!(
+            url,
+            "ktrlr-drive://doc/plans/my%20notes/a%23b%3Fc%25d%20%C3%A9.html"
+        );
         assert_eq!(document_path(&url).as_deref(), Some(path));
     }
 
     #[test]
     fn a_url_names_a_path_without_its_query_or_fragment() {
-        assert_eq!(document_path("ktrlr-drive://doc/x.html#top").as_deref(), Some("x.html"));
-        assert_eq!(document_path("ktrlr-drive://doc/x.html?v=2#top").as_deref(), Some("x.html"));
-        assert_eq!(document_path("KTRLR-DRIVE://doc/x.html").as_deref(), Some("x.html"));
+        assert_eq!(
+            document_path("ktrlr-drive://doc/x.html#top").as_deref(),
+            Some("x.html")
+        );
+        assert_eq!(
+            document_path("ktrlr-drive://doc/x.html?v=2#top").as_deref(),
+            Some("x.html")
+        );
+        assert_eq!(
+            document_path("KTRLR-DRIVE://doc/x.html").as_deref(),
+            Some("x.html")
+        );
         assert_eq!(document_path("ktrlr-drive://other/x.html"), None);
         assert_eq!(document_path("ktrlr-drive://doc/"), None);
         assert_eq!(document_path("https://doc/x.html"), None);
-        assert_eq!(document_path("ktrlr-drive://doc/%ZZ"), None, "a broken escape names nothing");
-        assert_eq!(document_path("ktrlr-drive://doc/%FF.html"), None, "bytes that are not UTF-8 name nothing");
+        assert_eq!(
+            document_path("ktrlr-drive://doc/%ZZ"),
+            None,
+            "a broken escape names nothing"
+        );
+        assert_eq!(
+            document_path("ktrlr-drive://doc/%FF.html"),
+            None,
+            "bytes that are not UTF-8 name nothing"
+        );
     }
 
     #[test]
     fn a_reply_maps_to_a_status_and_every_response_carries_the_sandbox_headers() {
-        let ok = Files(Ok(FileBytes { bytes: vec![1, 2, 3], mime: "image/png".into(), modified: String::new() }));
+        let ok = Files(Ok(FileBytes {
+            bytes: vec![1, 2, 3],
+            mime: "image/png".into(),
+            modified: String::new(),
+        }));
         let answer = respond(&ok, "local/drive/p", "a.png");
-        assert_eq!((answer.status, answer.body.as_slice(), header(&answer, "Content-Type")), (200, &[1u8, 2, 3][..], Some("image/png")));
+        assert_eq!(
+            (
+                answer.status,
+                answer.body.as_slice(),
+                header(&answer, "Content-Type")
+            ),
+            (200, &[1u8, 2, 3][..], Some("image/png"))
+        );
         assert_eq!(header(&answer, "Content-Length"), Some("3"));
 
-        let cases = [(FileError::NotFound("x".into()), 404), (FileError::Invalid("x".into()), 403), (FileError::Unavailable("x".into()), 502)];
+        let cases = [
+            (FileError::NotFound("x".into()), 404),
+            (FileError::Invalid("x".into()), 403),
+            (FileError::Unavailable("x".into()), 502),
+        ];
         for (error, status) in cases {
             let answer = respond(&Files(Err(error)), "local/drive/p", "a.png");
             assert_eq!((answer.status, answer.body.is_empty()), (status, true));
         }
 
-        for answer in [answer, refusal(404), respond(&Files(Err(FileError::NotFound("x".into()))), "p", "a")] {
+        for answer in [
+            answer,
+            refusal(404),
+            respond(&Files(Err(FileError::NotFound("x".into()))), "p", "a"),
+        ] {
             assert_eq!(header(&answer, "Content-Security-Policy"), Some(CSP));
             assert_eq!(header(&answer, "Cache-Control"), Some("no-store"));
             assert_eq!(header(&answer, "X-Content-Type-Options"), Some("nosniff"));
@@ -230,8 +286,15 @@ mod tests {
     #[test]
     fn the_policy_keeps_a_page_to_https_and_its_own_files() {
         assert!(!CSP.contains("'self'") && !CSP.contains("file:") && !CSP.contains("http:"));
-        assert!(CSP.contains("connect-src https:;"), "a script cannot fetch the project's other files");
-        assert!(CSP.contains("frame-src 'none'") && CSP.contains("form-action 'none'") && CSP.contains("base-uri 'none'"));
+        assert!(
+            CSP.contains("connect-src https:;"),
+            "a script cannot fetch the project's other files"
+        );
+        assert!(
+            CSP.contains("frame-src 'none'")
+                && CSP.contains("form-action 'none'")
+                && CSP.contains("base-uri 'none'")
+        );
         assert!(CSP.starts_with("default-src 'none';"));
     }
 

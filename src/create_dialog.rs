@@ -29,7 +29,10 @@ pub struct CreateSpec {
 pub enum CreateDialogEvent {
     Cancel,
     /// `machine` is Some only when the dialog showed the picker.
-    Submit { name: String, machine: Option<String> },
+    Submit {
+        name: String,
+        machine: Option<String>,
+    },
 }
 
 pub struct CreateDialog {
@@ -66,27 +69,44 @@ impl CreateDialog {
                 let mut select = Select::new("name-dialog-machine", window, cx);
                 select.set_leading_icon(Some(Icon::Terminal));
                 select.set_items(spec.machines.clone(), cx);
-                select.set_selected(spec.machines.iter().find(|m| m.value == LOCAL_MACHINE).cloned(), cx);
+                select.set_selected(
+                    spec.machines
+                        .iter()
+                        .find(|m| m.value == LOCAL_MACHINE)
+                        .cloned(),
+                    cx,
+                );
                 select
             })
         });
-        let mut subscriptions = vec![cx.subscribe_in(&name, window, |this, _, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => this.submit(cx),
-            InputEvent::Change => {
-                this.error = None;
-                cx.notify();
-            }
-            _ => {}
-        })];
+        let mut subscriptions = vec![cx.subscribe_in(
+            &name,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit(cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )];
         if let Some(picker) = &picker {
-            subscriptions.push(cx.subscribe(picker, |this, _, SelectEvent::Change(item), cx| {
-                this.machine = item.value.to_string();
-                cx.notify();
-            }));
+            subscriptions.push(
+                cx.subscribe(picker, |this, _, SelectEvent::Change(item), cx| {
+                    this.machine = item.value.to_string();
+                    cx.notify();
+                }),
+            );
         }
         let weak = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
-            if weak.update(cx, |this, cx| this.on_keystroke(&event.keystroke, window, cx)).unwrap_or(false) {
+            if weak
+                .update(cx, |this, cx| {
+                    this.on_keystroke(&event.keystroke, window, cx)
+                })
+                .unwrap_or(false)
+            {
                 cx.stop_propagation();
             }
         }));
@@ -110,7 +130,8 @@ impl CreateDialog {
 
     #[cfg(test)]
     pub fn type_name(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.name.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+        self.name
+            .update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
     }
 
     #[cfg(test)]
@@ -129,11 +150,19 @@ impl CreateDialog {
             self.error = Some(format!("A {} needs a name", self.noun));
             return cx.notify();
         }
-        cx.emit(CreateDialogEvent::Submit { name, machine: self.picker.is_some().then(|| self.machine.clone()) });
+        cx.emit(CreateDialogEvent::Submit {
+            name,
+            machine: self.picker.is_some().then(|| self.machine.clone()),
+        });
     }
 
     /// Esc closes unless the picker's list is open (it closes first), and Tab moves between the name and the picker.
-    fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn on_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(picker) = self.picker.clone() {
             if picker.update(cx, |s, cx| s.handle_key(keystroke, window, cx)) {
                 return true;
@@ -160,7 +189,8 @@ impl CreateDialog {
 
 impl Render for CreateDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
+        self.name
+            .update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
             // Selected after the focus, which puts the caret back at the end.
             self.name.update(cx, |s, cx| {
@@ -170,19 +200,32 @@ impl Render for CreateDialog {
         }
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let weak = cx.entity().downgrade();
-        div().id("name-dialog").absolute().inset_0().track_focus(&self.focus).child(
-            Dialog::new("name-dialog-panel", self.title.clone(), self.icon)
-                .child(text_field("Name", false, &self.name, name_focused))
-                .when_some(self.picker.clone(), |d, picker| d.child(form_field("Machine", false, picker)))
-                .error(self.error.clone().map(|e| error_band(e, None)))
-                .actions(
-                    Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateDialogEvent::Cancel))),
-                    Button::new("name-dialog-save", "Create", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                )
-                .on_dismiss(move |_, cx| {
-                    weak.update(cx, |_, cx| cx.emit(CreateDialogEvent::Cancel)).ok();
-                }),
-        )
+        div()
+            .id("name-dialog")
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
+            .child(
+                Dialog::new("name-dialog-panel", self.title.clone(), self.icon)
+                    .child(text_field("Name", false, &self.name, name_focused))
+                    .when_some(self.picker.clone(), |d, picker| {
+                        d.child(form_field("Machine", false, picker))
+                    })
+                    .error(self.error.clone().map(|e| error_band(e, None)))
+                    .actions(
+                        Button::new("name-dialog-cancel", "Cancel", ButtonKind::Secondary)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(CreateDialogEvent::Cancel)),
+                            ),
+                        Button::new("name-dialog-save", "Create", ButtonKind::Primary)
+                            .kbd("\u{21b5}")
+                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    )
+                    .on_dismiss(move |_, cx| {
+                        weak.update(cx, |_, cx| cx.emit(CreateDialogEvent::Cancel))
+                            .ok();
+                    }),
+            )
     }
 }
 
@@ -194,11 +237,25 @@ mod tests {
 
     #[test]
     fn the_picker_exists_only_with_more_than_this_computer() {
-        assert!(machine_choices(&[]).is_empty(), "this computer alone needs no picker");
-        let linked = [json!({ "name": "box", "link": "connected" }), json!({ "name": "vps", "link": "offline", "error": "ssh timed out" }), json!({ "name": "tmp", "link": "connected", "temporary": true })];
+        assert!(
+            machine_choices(&[]).is_empty(),
+            "this computer alone needs no picker"
+        );
+        let linked = [
+            json!({ "name": "box", "link": "connected" }),
+            json!({ "name": "vps", "link": "offline", "error": "ssh timed out" }),
+            json!({ "name": "tmp", "link": "connected", "temporary": true }),
+        ];
         let items = machine_choices(&linked);
-        let shown: Vec<(&str, bool)> = items.iter().map(|i| (i.value.as_ref(), i.disabled)).collect();
-        assert_eq!(shown, [("local", false), ("box", false), ("vps", true)], "this computer first, a machine that is not connected is listed faded, a temporary one is not listed");
+        let shown: Vec<(&str, bool)> = items
+            .iter()
+            .map(|i| (i.value.as_ref(), i.disabled))
+            .collect();
+        assert_eq!(
+            shown,
+            [("local", false), ("box", false), ("vps", true)],
+            "this computer first, a machine that is not connected is listed faded, a temporary one is not listed"
+        );
         assert_eq!(items[2].note.as_deref(), Some("offline: ssh timed out"));
     }
 }

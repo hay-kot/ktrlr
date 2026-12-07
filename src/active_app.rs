@@ -41,7 +41,10 @@ pub struct Reporter {
 impl Reporter {
     /// True when a report is due at `now`, and counts it as sent.
     pub fn due(&mut self, now: Instant) -> bool {
-        if self.last.is_some_and(|last| now.duration_since(last) < REPORT_EVERY) {
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < REPORT_EVERY)
+        {
             return false;
         }
         self.last = Some(now);
@@ -53,7 +56,8 @@ impl Reporter {
 pub fn report_input() {
     #[cfg(not(test))]
     std::thread::spawn(|| {
-        if let Err(e) = crate::daemon::call("input.active", serde_json::json!({ "app": app_id() })) {
+        if let Err(e) = crate::daemon::call("input.active", serde_json::json!({ "app": app_id() }))
+        {
             tracing::debug!("input.active: {}", e.message);
         }
     });
@@ -66,7 +70,10 @@ pub fn shows_here(row: &Value, own_app: &str, now_ms: i64) -> bool {
         return false;
     }
     if row["kind"].as_str() == Some("inbox") {
-        let age = row["at"].as_str().and_then(crate::ui::time::unix_millis).map(|at| now_ms - at);
+        let age = row["at"]
+            .as_str()
+            .and_then(crate::ui::time::unix_millis)
+            .map(|at| now_ms - at);
         return age.is_none_or(|age| age <= INBOX_MAX_AGE_MS);
     }
     true
@@ -93,14 +100,24 @@ mod tests {
         let d = doy - (153 * mp + 2) / 5 + 1;
         let m = if mp < 10 { mp + 3 } else { mp - 9 };
         let y = yoe + era * 400 + i64::from(m <= 2);
-        format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000000000Z", rest / 3600, rest % 3600 / 60, rest % 60)
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000000000Z",
+            rest / 3600,
+            rest % 3600 / 60,
+            rest % 60
+        )
     }
 
     #[test]
     fn an_id_has_the_shape_the_daemon_accepts() {
         let id = app_id();
         assert_eq!(id.len(), 12, "{id}");
-        assert!(id.strip_prefix("app-").is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())), "{id}");
+        assert!(
+            id.strip_prefix("app-").is_some_and(|tail| tail
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())),
+            "{id}"
+        );
         assert_eq!(id, app_id(), "one id for the whole process");
     }
 
@@ -120,12 +137,17 @@ mod tests {
         assert!(!shows_here(&row(json!("app-other")), "app-mine", NOW));
         assert!(shows_here(&row(json!("app-mine")), "app-mine", NOW));
         assert!(shows_here(&row(Value::Null), "app-mine", NOW));
-        assert!(shows_here(&json!({ "kind": "inbox", "at": stamp(1000) }), "app-mine", NOW));
+        assert!(shows_here(
+            &json!({ "kind": "inbox", "at": stamp(1000) }),
+            "app-mine",
+            NOW
+        ));
     }
 
     #[test]
     fn an_inbox_row_older_than_ten_minutes_is_hidden() {
-        let inbox = |age_ms: i64| json!({ "kind": "inbox", "at": stamp(age_ms), "deliver_to": "app-mine" });
+        let inbox =
+            |age_ms: i64| json!({ "kind": "inbox", "at": stamp(age_ms), "deliver_to": "app-mine" });
         assert!(shows_here(&inbox(9 * 60 * 1000), "app-mine", NOW));
         assert!(!shows_here(&inbox(11 * 60 * 1000), "app-mine", NOW));
     }

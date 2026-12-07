@@ -15,19 +15,39 @@ pub fn ring(focused: bool) -> Hsla {
 }
 
 /// A label above a control. `optional` adds a dim "(optional)" after it.
-pub fn form_field(label: impl Into<SharedString>, optional: bool, control: impl IntoElement) -> Div {
+pub fn form_field(
+    label: impl Into<SharedString>,
+    optional: bool,
+    control: impl IntoElement,
+) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(z(8.0))
-        .child(div().flex().items_baseline().gap(z(5.0)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(label.into()).when(optional, |d| d.child(div().text_color(c("dim")).child("(optional)"))))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(z(5.0))
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("muted"))
+                .child(label.into())
+                .when(optional, |d| {
+                    d.child(div().text_color(c("dim")).child("(optional)"))
+                }),
+        )
         .child(control)
 }
 
 /// A one-line text input with its label. Pass whether the input has the
 /// keyboard (`focus_handle(cx).is_focused(window)`) for the ring. The caller
 /// sets `ui::input_style()` on the state.
-pub fn text_field(label: impl Into<SharedString>, optional: bool, state: &Entity<InputState>, focused: bool) -> Div {
+pub fn text_field(
+    label: impl Into<SharedString>,
+    optional: bool,
+    state: &Entity<InputState>,
+    focused: bool,
+) -> Div {
     form_field(
         label,
         optional,
@@ -47,7 +67,13 @@ pub fn text_field(label: impl Into<SharedString>, optional: bool, state: &Entity
 
 /// A multi-line text input with its label, `height` tall (in unzoomed
 /// pixels). Clicking anywhere in the box puts the caret in the text.
-pub fn text_area_field(label: impl Into<SharedString>, optional: bool, state: &Entity<TextareaState>, focused: bool, height: f32) -> Div {
+pub fn text_area_field(
+    label: impl Into<SharedString>,
+    optional: bool,
+    state: &Entity<TextareaState>,
+    focused: bool,
+    height: f32,
+) -> Div {
     let target = state.clone();
     form_field(
         label,
@@ -82,9 +108,14 @@ pub fn error_band(message: impl Into<SharedString>, hint: Option<SharedString>) 
         .py(z(10.0))
         .rounded(z(tokens::radius::LG))
         .border_1()
-        .border_color(Hsla { a: 0.35, ..danger() })
+        .border_color(Hsla {
+            a: 0.35,
+            ..danger()
+        })
         .bg(Hsla { a: 0.1, ..danger() })
         .text_size(z(tokens::text::BODY))
         .child(div().text_color(c("foreground")).child(message.into()))
-        .when_some(hint.filter(|h| !h.is_empty()), |d, hint| d.child(div().text_color(c("muted")).child(hint)))
+        .when_some(hint.filter(|h| !h.is_empty()), |d, hint| {
+            d.child(div().text_color(c("muted")).child(hint))
+        })
 }

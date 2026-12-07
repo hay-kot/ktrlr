@@ -14,7 +14,10 @@ use crate::ui::{Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectIte
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActionDialogEvent {
     Cancel,
-    Run { inputs: Map<String, Value>, run_on: Option<String> },
+    Run {
+        inputs: Map<String, Value>,
+        run_on: Option<String>,
+    },
 }
 
 enum Field {
@@ -36,7 +39,11 @@ impl Field {
         match self {
             Field::Text(s) => s.read(cx).value().to_string(),
             Field::Area(s) => s.read(cx).value().to_string(),
-            Field::Pick(s) => s.read(cx).selected().map(|i| i.value.to_string()).unwrap_or_default(),
+            Field::Pick(s) => s
+                .read(cx)
+                .selected()
+                .map(|i| i.value.to_string())
+                .unwrap_or_default(),
         }
     }
 }
@@ -58,7 +65,13 @@ impl EventEmitter<ActionDialogEvent> for ActionDialog {}
 
 impl ActionDialog {
     /// `machines` are the linked machines as `machine.list` has them; `local` is added first.
-    pub fn new(action: Action, subject: Subject, machines: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        action: Action,
+        subject: Subject,
+        machines: &[Value],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut subscriptions = Vec::new();
         let mut fields = Vec::new();
         for input in &action.inputs {
@@ -67,12 +80,27 @@ impl ActionDialog {
             let field = match input.kind.as_str() {
                 "select" => {
                     let select = cx.new(|cx| {
-                        let mut select = Select::new(SharedString::from(format!("action-input-{}", input.name)), window, cx);
-                        let items: Vec<SelectItem> = input.options.iter().map(|o| SelectItem::new(o.clone(), o.clone())).collect();
+                        let mut select = Select::new(
+                            SharedString::from(format!("action-input-{}", input.name)),
+                            window,
+                            cx,
+                        );
+                        let items: Vec<SelectItem> = input
+                            .options
+                            .iter()
+                            .map(|o| SelectItem::new(o.clone(), o.clone()))
+                            .collect();
                         let chosen = items.iter().find(|i| i.value.as_ref() == default).cloned();
                         select.set_items(items, cx);
                         select.set_selected(chosen, cx);
-                        select.set_placeholder(if placeholder.is_empty() { "Choose".to_owned() } else { placeholder.clone() }, cx);
+                        select.set_placeholder(
+                            if placeholder.is_empty() {
+                                "Choose".to_owned()
+                            } else {
+                                placeholder.clone()
+                            },
+                            cx,
+                        );
                         select
                     });
                     subscriptions.push(cx.subscribe(&select, |this, _, _: &SelectEvent, cx| {
@@ -83,7 +111,9 @@ impl ActionDialog {
                 }
                 "multiline" => {
                     let area = cx.new(|cx| {
-                        let mut state = TextareaState::new(window, cx).placeholder(placeholder.clone()).rows(4);
+                        let mut state = TextareaState::new(window, cx)
+                            .placeholder(placeholder.clone())
+                            .rows(4);
                         state.set_value(default.clone(), window, cx);
                         state
                     });
@@ -97,7 +127,8 @@ impl ActionDialog {
                 }
                 _ => {
                     let text = cx.new(|cx| {
-                        let mut state = InputState::new(window, cx).placeholder(placeholder.clone());
+                        let mut state =
+                            InputState::new(window, cx).placeholder(placeholder.clone());
                         state.set_value(default.clone(), window, cx);
                         state
                     });
@@ -114,23 +145,43 @@ impl ActionDialog {
         }
         // As in New Session: with no other machine there is nothing to pick, and the session starts here.
         let items = crate::new_session::machine_items(machines);
-        let machine = (action.kind == LAUNCH_SESSION && matches!(subject, Subject::Item(_)) && items.len() > 1).then(|| {
-            cx.new(|cx| {
-                let mut select = Select::new("action-machine", window, cx);
-                let local = items.iter().find(|i| i.value.as_ref() == LOCAL_MACHINE).cloned();
-                select.set_items(items, cx);
-                select.set_selected(local, cx);
-                select
-            })
-        });
+        let machine = (action.kind == LAUNCH_SESSION
+            && matches!(subject, Subject::Item(_))
+            && items.len() > 1)
+            .then(|| {
+                cx.new(|cx| {
+                    let mut select = Select::new("action-machine", window, cx);
+                    let local = items
+                        .iter()
+                        .find(|i| i.value.as_ref() == LOCAL_MACHINE)
+                        .cloned();
+                    select.set_items(items, cx);
+                    select.set_selected(local, cx);
+                    select
+                })
+            });
         let weak = cx.entity().downgrade();
         // The inputs take Tab, Enter and Esc as their own actions, so the dialog's keys run ahead of them.
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
-            if weak.update(cx, |this, cx| this.on_keystroke(&event.keystroke, window, cx)).unwrap_or(false) {
+            if weak
+                .update(cx, |this, cx| {
+                    this.on_keystroke(&event.keystroke, window, cx)
+                })
+                .unwrap_or(false)
+            {
                 cx.stop_propagation();
             }
         }));
-        ActionDialog { action, subject, fields, machine, error: None, focus: cx.focus_handle(), opened: false, _subscriptions: subscriptions }
+        ActionDialog {
+            action,
+            subject,
+            fields,
+            machine,
+            error: None,
+            focus: cx.focus_handle(),
+            opened: false,
+            _subscriptions: subscriptions,
+        }
     }
 
     pub fn subject(&self) -> &Subject {
@@ -142,18 +193,43 @@ impl ActionDialog {
     }
 
     fn selects(&self) -> Vec<Entity<Select>> {
-        self.fields.iter().filter_map(|f| if let Field::Pick(s) = f { Some(s.clone()) } else { None }).chain(self.machine.clone()).collect()
+        self.fields
+            .iter()
+            .filter_map(|f| {
+                if let Field::Pick(s) = f {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
+            .chain(self.machine.clone())
+            .collect()
     }
 
     fn handles(&self, cx: &App) -> Vec<FocusHandle> {
-        self.fields.iter().map(|f| f.focus_handle(cx)).chain(self.machine.as_ref().map(|m| m.read(cx).focus_handle().clone())).collect()
+        self.fields
+            .iter()
+            .map(|f| f.focus_handle(cx))
+            .chain(
+                self.machine
+                    .as_ref()
+                    .map(|m| m.read(cx).focus_handle().clone()),
+            )
+            .collect()
     }
 
     fn in_text_area(&self, window: &Window, cx: &App) -> bool {
-        self.fields.iter().any(|f| matches!(f, Field::Area(_)) && f.focus_handle(cx).is_focused(window))
+        self.fields
+            .iter()
+            .any(|f| matches!(f, Field::Area(_)) && f.focus_handle(cx).is_focused(window))
     }
 
-    fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn on_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.focus.contains_focused(window, cx) {
             return false;
         }
@@ -193,10 +269,19 @@ impl ActionDialog {
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
-        let values: Vec<(String, String)> = self.action.inputs.iter().zip(&self.fields).map(|(input, field)| (input.name.clone(), field.value(cx))).collect();
+        let values: Vec<(String, String)> = self
+            .action
+            .inputs
+            .iter()
+            .zip(&self.fields)
+            .map(|(input, field)| (input.name.clone(), field.value(cx)))
+            .collect();
         match check_inputs(&self.action.inputs, &values) {
             Ok(inputs) => {
-                let run_on = self.machine.as_ref().and_then(|m| m.read(cx).selected().map(|i| i.value.to_string()));
+                let run_on = self
+                    .machine
+                    .as_ref()
+                    .and_then(|m| m.read(cx).selected().map(|i| i.value.to_string()));
                 cx.emit(ActionDialogEvent::Run { inputs, run_on });
             }
             Err(e) => {
@@ -217,7 +302,15 @@ impl Render for ActionDialog {
                 self.focus.focus(window, cx);
             }
         }
-        let mut panel = Dialog::new("action-dialog-panel", self.action.label.clone(), if self.action.kind == LAUNCH_SESSION { Icon::Play } else { Icon::Terminal });
+        let mut panel = Dialog::new(
+            "action-dialog-panel",
+            self.action.label.clone(),
+            if self.action.kind == LAUNCH_SESSION {
+                Icon::Play
+            } else {
+                Icon::Terminal
+            },
+        );
         for (input, field) in self.action.inputs.iter().zip(&self.fields) {
             let focused = field.focus_handle(cx).is_focused(window);
             let optional = !input.required;
@@ -226,27 +319,52 @@ impl Render for ActionDialog {
                     state.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
                     text_field(input.label.clone(), optional, state, focused)
                 }
-                Field::Area(state) => text_area_field(input.label.clone(), optional, state, focused, 110.0),
+                Field::Area(state) => {
+                    text_area_field(input.label.clone(), optional, state, focused, 110.0)
+                }
                 Field::Pick(select) => form_field(input.label.clone(), optional, select.clone()),
             };
-            panel = panel.child(div().id(SharedString::from(format!("action-field-{}", input.name))).child(body));
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("action-field-{}", input.name)))
+                    .child(body),
+            );
         }
         if let Some(machine) = &self.machine {
             panel = panel.child(form_field("Machine", false, machine.clone()));
         }
-        let key = if self.in_text_area(window, cx) { if cfg!(target_os = "macos") { "\u{2318}\u{21b5}" } else { "Ctrl \u{21b5}" } } else { "\u{21b5}" };
+        let key = if self.in_text_area(window, cx) {
+            if cfg!(target_os = "macos") {
+                "\u{2318}\u{21b5}"
+            } else {
+                "Ctrl \u{21b5}"
+            }
+        } else {
+            "\u{21b5}"
+        };
         let weak = cx.entity().downgrade();
-        div().id("action-dialog").absolute().inset_0().track_focus(&self.focus).child(
-            panel
-                .error(self.error.clone().map(|e| error_band(e, None)))
-                .actions(
-                    Button::new("action-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ActionDialogEvent::Cancel))),
-                    Button::new("action-dialog-run", "Run", ButtonKind::Primary).kbd(key).on_click(cx.listener(|this, _, _, cx| this.run(cx))),
-                )
-                .on_dismiss(move |_, cx| {
-                    weak.update(cx, |_, cx| cx.emit(ActionDialogEvent::Cancel)).ok();
-                }),
-        )
+        div()
+            .id("action-dialog")
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
+            .child(
+                panel
+                    .error(self.error.clone().map(|e| error_band(e, None)))
+                    .actions(
+                        Button::new("action-dialog-cancel", "Cancel", ButtonKind::Secondary)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ActionDialogEvent::Cancel)),
+                            ),
+                        Button::new("action-dialog-run", "Run", ButtonKind::Primary)
+                            .kbd(key)
+                            .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                    )
+                    .on_dismiss(move |_, cx| {
+                        weak.update(cx, |_, cx| cx.emit(ActionDialogEvent::Cancel))
+                            .ok();
+                    }),
+            )
     }
 }
 
@@ -256,7 +374,10 @@ mod tests {
     use std::rc::Rc;
 
     // Not `gpui::*`: it brings gpui's `test` attribute, which makes `#[gpui::test]` expand into itself.
-    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, Window, div};
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+        Subscription, TestAppContext, Window, div,
+    };
     use serde_json::json;
 
     use super::{ActionDialog, ActionDialogEvent};
@@ -270,7 +391,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn enter_names_a_missing_required_input_then_runs_with_the_typed_values_and_the_machine(cx: &mut TestAppContext) {
+    fn enter_names_a_missing_required_input_then_runs_with_the_typed_values_and_the_machine(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(ktrlr_shell::init);
         let action = Action::from_row(&json!({
             "id": "work-on", "label": "Work on it", "type": "launch-session",
@@ -281,22 +404,47 @@ mod tests {
         let seen = events.clone();
         let machines = vec![json!({ "name": "box", "link": "connected" })];
         let (host, cx) = cx.add_window_view(|window, cx| {
-            let dialog = cx.new(|cx| ActionDialog::new(action, crate::actions::Subject::Item("box/i-1".into()), &machines, window, cx));
-            let subscription = cx.subscribe(&dialog, move |_, _, event: &ActionDialogEvent, _| seen.borrow_mut().push(event.clone()));
+            let dialog = cx.new(|cx| {
+                ActionDialog::new(
+                    action,
+                    crate::actions::Subject::Item("box/i-1".into()),
+                    &machines,
+                    window,
+                    cx,
+                )
+            });
+            let subscription = cx.subscribe(&dialog, move |_, _, event: &ActionDialogEvent, _| {
+                seen.borrow_mut().push(event.clone())
+            });
             Host(dialog, subscription)
         });
         cx.run_until_parked();
 
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert!(events.borrow().is_empty(), "nothing runs without the required input");
+        assert!(
+            events.borrow().is_empty(),
+            "nothing runs without the required input"
+        );
         let dialog = cx.read(|cx| host.read(cx).0.clone());
-        assert_eq!(cx.read(|cx| dialog.read(cx).error.clone()).as_deref(), Some("Branch is required"));
+        assert_eq!(
+            cx.read(|cx| dialog.read(cx).error.clone()).as_deref(),
+            Some("Branch is required")
+        );
 
         cx.simulate_input("fix-auth");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let inputs = [("branch".to_owned(), json!("fix-auth"))].into_iter().collect();
-        assert_eq!(*events.borrow(), [ActionDialogEvent::Run { inputs, run_on: Some("local".into()) }], "a launch starts on this computer unless the person picks another");
+        let inputs = [("branch".to_owned(), json!("fix-auth"))]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            *events.borrow(),
+            [ActionDialogEvent::Run {
+                inputs,
+                run_on: Some("local".into())
+            }],
+            "a launch starts on this computer unless the person picks another"
+        );
     }
 }

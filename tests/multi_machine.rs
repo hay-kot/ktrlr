@@ -29,7 +29,10 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
 }
 
 fn relative(path: &Path) -> String {
-    path.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/")
+    path.strip_prefix(root())
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// The source without its unit tests: test fixtures may use the disk and git freely.
@@ -42,7 +45,9 @@ fn without_tests(path: &Path) -> Option<String> {
     // Only an inline test module is cut; `#[cfg(test)] mod x;` declares one elsewhere.
     let mut from = 0;
     while let Some(at) = text[from..].find("#[cfg(test)]\nmod ").map(|at| at + from) {
-        let line_end = text[at + 13..].find('\n').map_or(text.len(), |end| at + 13 + end);
+        let line_end = text[at + 13..]
+            .find('\n')
+            .map_or(text.len(), |end| at + 13 + end);
         if text[at..line_end].trim_end().ends_with('{') {
             text.truncate(at);
             break;
@@ -56,98 +61,337 @@ fn without_tests(path: &Path) -> Option<String> {
 
 /// Ops whose target address already carries the machine (`box/t7`).
 const ADDRESSED: &[(&str, &str)] = &[
-    ("memory.copy", "the id carries the machine it copies from (`box/mem-1a2b3c4d`), and `to` names the machine it copies to"),
-    ("memory.delete", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("memory.edit", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("memory.feedback", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("memory.restore", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("memory.retire", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("memory.revisions", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("memory.show", "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it"),
-    ("session.delete", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("conversation.show", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("conversation.switch", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("conversation.send", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("conversation.answer", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("conversation.interrupt", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.open", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.read", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.recycle", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.risk", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.send", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.show", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.start", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.stop", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.update", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("tag.edit", "the item id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("tag.set", "the item id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("session.wait", "each id carries the machine (`box/s-1a2b`); the hub watches every machine's sessions itself"),
-    ("drive.show", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("drive.path", "the project id or the session id carries the machine; the hub routes it"),
-    ("drive.init", "the session id carries the machine (`box/s-1a2b`); without one, cwd is a folder of the daemon ktrl talks to"),
-    ("diff.changes", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("diff.files", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("diff.context", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("diff.branches", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("diff.locate", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.put", "the session id carries the machine (`box/s-1a2b`), and a put without one is the caller's own on the daemon it called; the hub routes it"),
-    ("review.state", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.clear", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.seen", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.dismiss", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.viewed", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.comment", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.uncomment", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
-    ("review.reply", "the session id and the comment id carry the machine (`box/s-1a2b`, `box/rc-1a2b3c4d`); the hub routes it and the reply lands in that machine's store"),
-    ("review.send", "the session id carries the machine (`box/s-1a2b`); the hub routes it, and `to` must be on the same machine"),
-    ("drive.list", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.read", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.file", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.upload", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.mkdir", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.move", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.comments", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.comment", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.uncomment", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.comments_sent", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.send_comments", "the project id and the session id each carry their machine; the daemon asked runs the steps on each"),
-    ("drive.delete", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("drive.resolve", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
-    ("schedule.pause", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("schedule.resume", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("schedule.run", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("schedule.own", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("workspace.delete", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("workspace.show", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("workspace.update", "the id carries the machine (`box/workspace/homelab`); the hub routes it"),
-    ("task.archive", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
-    ("task.comment", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
-    ("task.delete", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
-    ("task.restore", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
-    ("task.show", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
-    ("task.update", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
-    ("terminal.keys", "the terminal address carries the machine; core routes it"),
-    ("terminal.list", "lists every machine's terminals with their address"),
-    ("terminal.read", "the terminal address carries the machine; core routes it"),
-    ("terminal.send", "the terminal address carries the machine; core routes it"),
+    (
+        "memory.copy",
+        "the id carries the machine it copies from (`box/mem-1a2b3c4d`), and `to` names the machine it copies to",
+    ),
+    (
+        "memory.delete",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "memory.edit",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "memory.feedback",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "memory.restore",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "memory.retire",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "memory.revisions",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "memory.show",
+        "the id carries the machine (`box/mem-1a2b3c4d`); the hub routes it",
+    ),
+    (
+        "session.delete",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "conversation.show",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "conversation.switch",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "conversation.send",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "conversation.answer",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "conversation.interrupt",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.open",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.read",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.recycle",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.risk",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.send",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.show",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.start",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.stop",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.update",
+        "the id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "tag.edit",
+        "the item id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "tag.set",
+        "the item id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "session.wait",
+        "each id carries the machine (`box/s-1a2b`); the hub watches every machine's sessions itself",
+    ),
+    (
+        "drive.show",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "drive.path",
+        "the project id or the session id carries the machine; the hub routes it",
+    ),
+    (
+        "drive.init",
+        "the session id carries the machine (`box/s-1a2b`); without one, cwd is a folder of the daemon ktrl talks to",
+    ),
+    (
+        "diff.changes",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "diff.files",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "diff.context",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "diff.branches",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "diff.locate",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.put",
+        "the session id carries the machine (`box/s-1a2b`), and a put without one is the caller's own on the daemon it called; the hub routes it",
+    ),
+    (
+        "review.state",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.clear",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.seen",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.dismiss",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.viewed",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.comment",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.uncomment",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it",
+    ),
+    (
+        "review.reply",
+        "the session id and the comment id carry the machine (`box/s-1a2b`, `box/rc-1a2b3c4d`); the hub routes it and the reply lands in that machine's store",
+    ),
+    (
+        "review.send",
+        "the session id carries the machine (`box/s-1a2b`); the hub routes it, and `to` must be on the same machine",
+    ),
+    (
+        "drive.list",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.read",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.file",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.upload",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.mkdir",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.move",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.comments",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.comment",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.uncomment",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.comments_sent",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.send_comments",
+        "the project id and the session id each carry their machine; the daemon asked runs the steps on each",
+    ),
+    (
+        "drive.delete",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "drive.resolve",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it",
+    ),
+    (
+        "schedule.pause",
+        "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "schedule.resume",
+        "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "schedule.run",
+        "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "schedule.own",
+        "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "workspace.delete",
+        "the id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "workspace.show",
+        "the id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "workspace.update",
+        "the id carries the machine (`box/workspace/homelab`); the hub routes it",
+    ),
+    (
+        "task.archive",
+        "the id carries the machine (`box/t-1a2b`); the hub routes it",
+    ),
+    (
+        "task.comment",
+        "the id carries the machine (`box/t-1a2b`); the hub routes it",
+    ),
+    (
+        "task.delete",
+        "the id carries the machine (`box/t-1a2b`); the hub routes it",
+    ),
+    (
+        "task.restore",
+        "the id carries the machine (`box/t-1a2b`); the hub routes it",
+    ),
+    (
+        "task.show",
+        "the id carries the machine (`box/t-1a2b`); the hub routes it",
+    ),
+    (
+        "task.update",
+        "the id carries the machine (`box/t-1a2b`); the hub routes it",
+    ),
+    (
+        "terminal.keys",
+        "the terminal address carries the machine; core routes it",
+    ),
+    (
+        "terminal.list",
+        "lists every machine's terminals with their address",
+    ),
+    (
+        "terminal.read",
+        "the terminal address carries the machine; core routes it",
+    ),
+    (
+        "terminal.send",
+        "the terminal address carries the machine; core routes it",
+    ),
 ];
 
 /// Ops that take neither a machine nor a qualified target yet.
 const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
-    ("machine.add", "machine-free: it adds a machine to the hub's list, so there is no machine yet to name"),
-    ("machine.list", "machine-free: it lists every machine of the hub"),
-    ("input.active", "machine-free: it is about where the person sits, not about a machine's data; the daemon passes it to every machine it links to"),
+    (
+        "machine.add",
+        "machine-free: it adds a machine to the hub's list, so there is no machine yet to name",
+    ),
+    (
+        "machine.list",
+        "machine-free: it lists every machine of the hub",
+    ),
+    (
+        "input.active",
+        "machine-free: it is about where the person sits, not about a machine's data; the daemon passes it to every machine it links to",
+    ),
     ("run.cancel", "hc-aceg60lv: run ids are bare"),
     ("run.logs", "hc-aceg60lv: run ids are bare"),
     ("run.retry", "hc-aceg60lv: run ids are bare"),
     ("run.show", "hc-aceg60lv: run ids are bare"),
-    ("session.end", "acts on the token-verified caller's own session, on the daemon the caller is connected to"),
+    (
+        "session.end",
+        "acts on the token-verified caller's own session, on the daemon the caller is connected to",
+    ),
 ];
 
 #[test]
 fn every_op_takes_a_machine_or_a_machine_qualified_target() {
-    let catalog: serde_json::Value = serde_json::from_str(&read(&root().join("api/ktrl-ops.json"))).unwrap();
-    let known: BTreeMap<&str, &str> = ADDRESSED.iter().chain(OPS_WITHOUT_MACHINE).copied().collect();
+    let catalog: serde_json::Value =
+        serde_json::from_str(&read(&root().join("api/ktrl-ops.json"))).unwrap();
+    let known: BTreeMap<&str, &str> = ADDRESSED
+        .iter()
+        .chain(OPS_WITHOUT_MACHINE)
+        .copied()
+        .collect();
     let mut problems = Vec::new();
     let mut names = Vec::new();
     for op in catalog["ops"].as_array().unwrap() {
@@ -195,7 +439,10 @@ const CHILD_TABLES: &[(&str, &str)] = &[
 ];
 
 const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
-    ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
+    (
+        "files",
+        "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op",
+    ),
     ("meta", "the schema and root of that same index file"),
 ];
 
@@ -211,14 +458,20 @@ fn tables() -> BTreeMap<String, String> {
         let mut rest = text.as_str();
         while let Some(at) = rest.find("CREATE TABLE ") {
             rest = &rest[at + "CREATE TABLE ".len()..];
-            let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+            let name = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
             let body = &rest[..rest.find(");").unwrap_or(rest.len())];
             tables.insert(name.trim_end_matches("_next").to_owned(), body.to_owned());
         }
         let mut rest = text.as_str();
         while let Some(at) = rest.find("ALTER TABLE ") {
             rest = &rest[at + "ALTER TABLE ".len()..];
-            let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+            let name = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
             let statement = &rest[..rest.find(';').unwrap_or(rest.len())];
             if let Some(column) = statement.split_once(" ADD COLUMN ").map(|(_, c)| c) {
                 if let Some(body) = tables.get_mut(name) {
@@ -236,15 +489,22 @@ fn every_persisted_record_has_a_machine() {
     let children: BTreeMap<_, _> = CHILD_TABLES.iter().copied().collect();
     let without: BTreeMap<_, _> = TABLES_WITHOUT_MACHINE.iter().copied().collect();
     let tables = tables();
-    assert!(tables.contains_key("sessions") && tables.contains_key("runs"), "found no store tables: {tables:?}");
+    assert!(
+        tables.contains_key("sessions") && tables.contains_key("runs"),
+        "found no store tables: {tables:?}"
+    );
     let mut problems = Vec::new();
     for (name, body) in &tables {
-        let has_machine = body.split([',', '(', '\n']).any(|column| column.trim().starts_with("machine "));
+        let has_machine = body
+            .split([',', '(', '\n'])
+            .any(|column| column.trim().starts_with("machine "));
         if children.contains_key(name.as_str()) {
             continue;
         }
         match (has_machine, without.contains_key(name.as_str())) {
-            (true, true) => problems.push(format!("{name} has a machine column now: remove it from the exception list")),
+            (true, true) => problems.push(format!(
+                "{name} has a machine column now: remove it from the exception list"
+            )),
             (false, false) => problems.push(format!(
                 "table {name} has no `machine` column. Every record names its machine; \
                  a table whose rows belong to a parent row goes in CHILD_TABLES"
@@ -259,15 +519,28 @@ fn every_persisted_record_has_a_machine() {
 
 /// Files that run git, with how many calls each may have.
 const GIT_CALLS: &[(&str, usize, &str)] = &[
-    ("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"),
-    ("src/folder_git.rs", 3, "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
+    (
+        "src/files.rs",
+        2,
+        "home-only: watchFolder watches a folder on this computer",
+    ),
+    (
+        "src/folder_git.rs",
+        3,
+        "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj",
+    ),
 ];
 
 fn git_calls(text: &str) -> usize {
-    ["Command::new(\"git\")", "command(\"git\"", "\"git\", args", "exec(\"git\""]
-        .iter()
-        .map(|pattern| text.matches(pattern).count())
-        .sum()
+    [
+        "Command::new(\"git\")",
+        "command(\"git\"",
+        "\"git\", args",
+        "exec(\"git\"",
+    ]
+    .iter()
+    .map(|pattern| text.matches(pattern).count())
+    .sum()
 }
 
 #[test]
@@ -275,11 +548,16 @@ fn the_app_and_shipped_mods_run_git_only_where_listed() {
     let mut sources = Vec::new();
     files(&root().join("src"), "rs", &mut sources);
     files(&root().join("defaults"), "js", &mut sources);
-    let allowed: BTreeMap<&str, (usize, &str)> = GIT_CALLS.iter().map(|(f, n, why)| (*f, (*n, *why))).collect();
+    let allowed: BTreeMap<&str, (usize, &str)> = GIT_CALLS
+        .iter()
+        .map(|(f, n, why)| (*f, (*n, *why)))
+        .collect();
     let mut problems = Vec::new();
     let mut counted = BTreeMap::new();
     for source in sources {
-        let Some(text) = without_tests(&source) else { continue };
+        let Some(text) = without_tests(&source) else {
+            continue;
+        };
         let name = relative(&source);
         let calls = git_calls(&text);
         counted.insert(name.clone(), calls);
@@ -305,36 +583,78 @@ fn the_app_and_shipped_mods_run_git_only_where_listed() {
 const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/bench.rs", "app state: bench log"),
     ("src/control.rs", "app state: the app's control socket"),
-    ("src/core_bin.rs", "home-only: installs the local core binary"),
+    (
+        "src/core_bin.rs",
+        "home-only: installs the local core binary",
+    ),
     ("src/core_bin/cli_link.rs", "home-only: links the local hc"),
-    ("src/desktop_notify.rs", "home-only: notifications on the computer the user sits at"),
+    (
+        "src/desktop_notify.rs",
+        "home-only: notifications on the computer the user sits at",
+    ),
     ("src/features.rs", "app state: features.json"),
-    ("src/files.rs", "home-only: watchFolder for mods, this computer only"),
-    ("src/folder_git.rs", "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
+    (
+        "src/files.rs",
+        "home-only: watchFolder for mods, this computer only",
+    ),
+    (
+        "src/folder_git.rs",
+        "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj",
+    ),
     ("src/keys.rs", "app state: keys.json"),
-    ("src/links.rs", "home-only: opens links on this computer; guarded for remote terminals"),
-    ("src/drive_view/export.rs", "home-only: writes the Markdown bytes the daemon sent to a file the person chose in the save dialog on this computer"),
-    ("src/drive_view/browser.rs", "home-only: writes a temp copy of a document the daemon sent and opens it in this computer's browser"),
+    (
+        "src/links.rs",
+        "home-only: opens links on this computer; guarded for remote terminals",
+    ),
+    (
+        "src/drive_view/export.rs",
+        "home-only: writes the Markdown bytes the daemon sent to a file the person chose in the save dialog on this computer",
+    ),
+    (
+        "src/drive_view/browser.rs",
+        "home-only: writes a temp copy of a document the daemon sent and opens it in this computer's browser",
+    ),
     ("src/macos_check.rs", "home-only: the app's launchd job"),
     ("src/mod_files.rs", "app state: mods' own storage"),
-    ("src/mods.rs", "app state: installs shipped mods; exec routes by `on` through core"),
-    ("src/mods/spawned.rs", "home-only: spawn runs mods' long programs on this computer; remote work goes through exec's `on`"),
+    (
+        "src/mods.rs",
+        "app state: installs shipped mods; exec routes by `on` through core",
+    ),
+    (
+        "src/mods/spawned.rs",
+        "home-only: spawn runs mods' long programs on this computer; remote work goes through exec's `on`",
+    ),
     ("src/persist.rs", "app state: atomic writes for app files"),
     ("src/place.rs", "app state: window placement"),
-    ("src/process_cwd.rs", "home-only: cwd of a local terminal's process"),
+    (
+        "src/process_cwd.rs",
+        "home-only: cwd of a local terminal's process",
+    ),
     ("src/programs.rs", "app state: programs.json"),
     ("src/record.rs", "home-only: records this window"),
-    ("src/remote_shell.rs", "home-only: scratch shells for tests of remote terminals"),
+    (
+        "src/remote_shell.rs",
+        "home-only: scratch shells for tests of remote terminals",
+    ),
     ("src/settings.rs", "app state: settings, themes, fonts"),
     ("src/sound.rs", "app state: sound files"),
     ("src/spawn.rs", "helper for the listed callers"),
     ("src/telemetry.rs", "app state: telemetry queue"),
-    ("src/terminal.rs", "home-only: drop and paste staging on this computer"),
-    ("src/terminal/drag_paths.rs", "home-only: packs a dropped folder on this computer for hc put"),
+    (
+        "src/terminal.rs",
+        "home-only: drop and paste staging on this computer",
+    ),
+    (
+        "src/terminal/drag_paths.rs",
+        "home-only: packs a dropped folder on this computer for hc put",
+    ),
     ("src/update.rs", "app state: self-update of the app bundle"),
     ("src/update_notes.rs", "app state: notes cache"),
     ("src/window.rs", "app state: layouts"),
-    ("src/window/layout_facts.rs", "app state: layout files, parsed once per version"),
+    (
+        "src/window/layout_facts.rs",
+        "app state: layout files, parsed once per version",
+    ),
     ("src/window/movable.rs", "app state: movable window state"),
     ("src/wsl.rs", "home-only: the Windows host"),
 ];
@@ -347,9 +667,19 @@ fn the_app_touches_the_disk_and_processes_only_in_classified_files() {
     let mut problems = Vec::new();
     let mut seen = Vec::new();
     for source in sources {
-        let Some(text) = without_tests(&source) else { continue };
+        let Some(text) = without_tests(&source) else {
+            continue;
+        };
         let name = relative(&source);
-        let touches = ["std::fs", "fs::", "process::Command", "Command::new", "spawn::command"].iter().any(|p| text.contains(p));
+        let touches = [
+            "std::fs",
+            "fs::",
+            "process::Command",
+            "Command::new",
+            "spawn::command",
+        ]
+        .iter()
+        .any(|p| text.contains(p));
         if !touches {
             continue;
         }
@@ -363,7 +693,9 @@ fn the_app_touches_the_disk_and_processes_only_in_classified_files() {
     }
     for name in allowed.keys() {
         if !seen.iter().any(|s| s == name) {
-            problems.push(format!("{name} no longer uses the disk: remove it from DISK_AND_PROCESS"));
+            problems.push(format!(
+                "{name} no longer uses the disk: remove it from DISK_AND_PROCESS"
+            ));
         }
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));

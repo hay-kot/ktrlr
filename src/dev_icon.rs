@@ -11,7 +11,9 @@ const BAND: f32 = 0.2;
 
 /// The icon as tinted PNG bytes. Transparent pixels stay transparent, so the icon keeps its shape.
 pub fn tinted(png: &[u8]) -> Option<Vec<u8>> {
-    let mut img = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+    let mut img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .ok()?
+        .to_rgba8();
     let band_from = (img.height() as f32 * (1.0 - BAND)) as u32;
     for (_, y, px) in img.enumerate_pixels_mut() {
         let t = if y >= band_from { 1.0 } else { TINT };
@@ -33,7 +35,9 @@ pub fn apply() {
     if crate::build_info::dev().is_none() {
         return;
     }
-    let (Some(mtm), Some(png)) = (MainThreadMarker::new(), tinted(ICON)) else { return };
+    let (Some(mtm), Some(png)) = (MainThreadMarker::new(), tinted(ICON)) else {
+        return;
+    };
     let data = NSData::with_bytes(&png);
     if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
         // SAFETY: on the main thread, as AppKit requires; the image stays alive while AppKit holds it.
@@ -48,15 +52,27 @@ mod tests {
     #[test]
     fn the_dev_icon_keeps_its_shape_and_turns_amber_at_the_bottom() {
         let before = image::load_from_memory(ICON).unwrap().to_rgba8();
-        let after = image::load_from_memory(&tinted(ICON).unwrap()).unwrap().to_rgba8();
+        let after = image::load_from_memory(&tinted(ICON).unwrap())
+            .unwrap()
+            .to_rgba8();
         assert_eq!(before.dimensions(), after.dimensions());
-        assert!(before.pixels().zip(after.pixels()).all(|(a, b)| a.0[3] == b.0[3]), "alpha is unchanged");
+        assert!(
+            before
+                .pixels()
+                .zip(after.pixels())
+                .all(|(a, b)| a.0[3] == b.0[3]),
+            "alpha is unchanged"
+        );
         let (w, h) = after.dimensions();
         let bottom = after.get_pixel(w / 2, h - 2);
         if bottom.0[3] > 0 {
             assert_eq!(&bottom.0[..3], &AMBER, "the band is solid amber");
         }
-        let changed = before.pixels().zip(after.pixels()).filter(|(a, b)| a.0[3] > 0 && a.0[..3] != b.0[..3]).count();
+        let changed = before
+            .pixels()
+            .zip(after.pixels())
+            .filter(|(a, b)| a.0[3] > 0 && a.0[..3] != b.0[..3])
+            .count();
         assert!(changed > 0, "the icon is tinted");
     }
 }

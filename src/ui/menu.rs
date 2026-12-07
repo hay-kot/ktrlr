@@ -13,15 +13,36 @@ use crate::settings::{color as c, z};
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuEntry {
     Label(SharedString),
-    Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool, hint: Option<SharedString> },
+    Item {
+        id: SharedString,
+        label: SharedString,
+        icon: Option<Icon>,
+        checked: bool,
+        hint: Option<SharedString>,
+    },
     /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
-    Disabled { label: SharedString, icon: Option<Icon>, why: SharedString },
+    Disabled {
+        label: SharedString,
+        icon: Option<Icon>,
+        why: SharedString,
+    },
     Separator,
 }
 
 impl MenuEntry {
-    pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
-        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None }
+    pub fn item(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        icon: Option<Icon>,
+        checked: bool,
+    ) -> Self {
+        MenuEntry::Item {
+            id: id.into(),
+            label: label.into(),
+            icon,
+            checked,
+            hint: None,
+        }
     }
 
     /// A quiet note after the label, such as the key that does the same.
@@ -32,8 +53,16 @@ impl MenuEntry {
         self
     }
 
-    pub fn disabled(label: impl Into<SharedString>, icon: Option<Icon>, why: impl Into<SharedString>) -> Self {
-        MenuEntry::Disabled { label: label.into(), icon, why: why.into() }
+    pub fn disabled(
+        label: impl Into<SharedString>,
+        icon: Option<Icon>,
+        why: impl Into<SharedString>,
+    ) -> Self {
+        MenuEntry::Disabled {
+            label: label.into(),
+            icon,
+            why: why.into(),
+        }
     }
 }
 
@@ -82,7 +111,9 @@ impl MenuList {
             }
             return MenuKey::Handled;
         }
-        let Some(key) = list_nav::nav_key(&keystroke.key) else { return MenuKey::Ignored };
+        let Some(key) = list_nav::nav_key(&keystroke.key) else {
+            return MenuKey::Ignored;
+        };
         match key {
             NavKey::Left | NavKey::Right => MenuKey::Ignored,
             NavKey::Enter => match self.cursor.and_then(|at| entries.get(at)) {
@@ -95,7 +126,9 @@ impl MenuList {
                 MenuKey::Handled
             }
             key => {
-                if let Nav::Move(to) = list_nav::step(self.cursor, key, entries, list_nav::PAGE, Edge::Wrap) {
+                if let Nav::Move(to) =
+                    list_nav::step(self.cursor, key, entries, list_nav::PAGE, Edge::Wrap)
+                {
                     self.cursor = Some(to);
                 }
                 MenuKey::Handled
@@ -112,16 +145,28 @@ impl MenuList {
     fn next_starting_with(&self, letter: char, entries: &[MenuEntry]) -> Option<usize> {
         let after = self.cursor.map_or(0, |at| at + 1);
         let starts = |entry: &MenuEntry| match entry {
-            MenuEntry::Item { label, .. } => label.chars().next().is_some_and(|first| first.to_lowercase().eq(letter.to_lowercase())),
+            MenuEntry::Item { label, .. } => label
+                .chars()
+                .next()
+                .is_some_and(|first| first.to_lowercase().eq(letter.to_lowercase())),
             _ => false,
         };
-        (after..entries.len()).chain(0..after.min(entries.len())).find(|&i| starts(&entries[i]))
+        (after..entries.len())
+            .chain(0..after.min(entries.len()))
+            .find(|&i| starts(&entries[i]))
     }
 }
 
 /// A popover menu at a window position. A pick, by click or by Enter in `MenuList::handle_key`, calls
 /// `on_select` with the item's id and then `on_dismiss`; a click outside calls `on_dismiss` alone.
-pub fn menu<Id, Select, Dismiss>(id: Id, at: MenuAt, list: &MenuList, entries: Vec<MenuEntry>, on_select: Select, on_dismiss: Dismiss) -> impl IntoElement + use<Id, Select, Dismiss>
+pub fn menu<Id, Select, Dismiss>(
+    id: Id,
+    at: MenuAt,
+    list: &MenuList,
+    entries: Vec<MenuEntry>,
+    on_select: Select,
+    on_dismiss: Dismiss,
+) -> impl IntoElement + use<Id, Select, Dismiss>
 where
     Id: Into<ElementId>,
     Select: Fn(&SharedString, &mut Window, &mut App) + 'static,
@@ -147,45 +192,80 @@ where
         .shadow_lg()
         .text_size(z(tokens::text::BODY))
         .on_mouse_down_out(move |_, window, cx| dismiss_outside(window, cx))
-        .children(entries.into_iter().enumerate().map(|(n, entry)| match entry {
-            MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text).into_any_element(),
-            MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
-            MenuEntry::Disabled { label, icon: kind, why } => div()
-                .id(("menu-item", n))
-                .flex()
-                .items_center()
-                .gap(z(8.0))
-                .h(z(tokens::size::MENU_ROW))
-                .px(z(8.0))
-                .opacity(tokens::fade::DISABLED)
-                .text_color(c("foreground"))
-                .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
-                .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
-                .child(div().flex_1().whitespace_nowrap().child(label))
-                .into_any_element(),
-            MenuEntry::Item { id, label, icon: kind, checked, hint } => {
-                let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
-                div()
+        .children(entries.into_iter().enumerate().map(|(n, entry)| {
+            match entry {
+                MenuEntry::Label(text) => div()
+                    .px(z(8.0))
+                    .pt(z(6.0))
+                    .pb(z(2.0))
+                    .text_size(z(tokens::text::CAPTION))
+                    .text_color(c("dim"))
+                    .child(text)
+                    .into_any_element(),
+                MenuEntry::Separator => div()
+                    .my(z(4.0))
+                    .h(px(1.0))
+                    .bg(c("border"))
+                    .into_any_element(),
+                MenuEntry::Disabled {
+                    label,
+                    icon: kind,
+                    why,
+                } => div()
                     .id(("menu-item", n))
                     .flex()
                     .items_center()
                     .gap(z(8.0))
                     .h(z(tokens::size::MENU_ROW))
                     .px(z(8.0))
-                    .rounded(z(tokens::radius::CONTROL_SM))
-                    .cursor_pointer()
+                    .opacity(tokens::fade::DISABLED)
                     .text_color(c("foreground"))
-                    .when(cursor == Some(n), |d| d.bg(c("selected")))
-                    .hover(|s| s.bg(c("hover")))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
-                    .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
-                    .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
-                    .on_click(move |_, window, cx| {
-                        on_select(&id, window, cx);
-                        on_dismiss(window, cx);
-                    })
-                    .into_any_element()
+                    .into_any_element(),
+                MenuEntry::Item {
+                    id,
+                    label,
+                    icon: kind,
+                    checked,
+                    hint,
+                } => {
+                    let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
+                    div()
+                        .id(("menu-item", n))
+                        .flex()
+                        .items_center()
+                        .gap(z(8.0))
+                        .h(z(tokens::size::MENU_ROW))
+                        .px(z(8.0))
+                        .rounded(z(tokens::radius::CONTROL_SM))
+                        .cursor_pointer()
+                        .text_color(c("foreground"))
+                        .when(cursor == Some(n), |d| d.bg(c("selected")))
+                        .hover(|s| s.bg(c("hover")))
+                        .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
+                        .child(div().flex_1().whitespace_nowrap().child(label))
+                        .when_some(hint, |d, hint| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(z(tokens::text::CAPTION))
+                                    .text_color(c("dim"))
+                                    .child(hint),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w(z(14.0))
+                                .when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))),
+                        )
+                        .on_click(move |_, window, cx| {
+                            on_select(&id, window, cx);
+                            on_dismiss(window, cx);
+                        })
+                        .into_any_element()
+                }
             }
         }));
     deferred(popover::place(at).child(body)).with_priority(2)
@@ -197,11 +277,19 @@ mod tests {
     use super::*;
 
     fn press(key: &str) -> Keystroke {
-        Keystroke { modifiers: Modifiers::default(), key: key.into(), key_char: (key.chars().count() == 1).then(|| key.to_owned()), ..Keystroke::default() }
+        Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.into(),
+            key_char: (key.chars().count() == 1).then(|| key.to_owned()),
+            ..Keystroke::default()
+        }
     }
 
     fn with(key: &str, modifiers: Modifiers) -> Keystroke {
-        Keystroke { modifiers, ..press(key) }
+        Keystroke {
+            modifiers,
+            ..press(key)
+        }
     }
 
     /// 0 label, 1 Apple, 2 disabled, 3 separator, 4 Banana, 5 Avocado
@@ -224,12 +312,24 @@ mod tests {
     fn down_and_up_skip_rows_that_are_not_items_and_wrap() {
         let (mut list, rows) = (MenuList::default(), entries());
         assert_eq!(list.handle_key(&press("down"), &rows), MenuKey::Handled);
-        assert_eq!(at(&list), Some(1), "the first key places the cursor on the first item");
+        assert_eq!(
+            at(&list),
+            Some(1),
+            "the first key places the cursor on the first item"
+        );
         list.handle_key(&press("down"), &rows);
-        assert_eq!(at(&list), Some(4), "the disabled entry and the separator are skipped");
+        assert_eq!(
+            at(&list),
+            Some(4),
+            "the disabled entry and the separator are skipped"
+        );
         list.handle_key(&press("down"), &rows);
         list.handle_key(&press("down"), &rows);
-        assert_eq!(at(&list), Some(1), "Down on the last item wraps to the first");
+        assert_eq!(
+            at(&list),
+            Some(1),
+            "Down on the last item wraps to the first"
+        );
         list.handle_key(&press("up"), &rows);
         assert_eq!(at(&list), Some(5), "Up on the first item wraps to the last");
     }
@@ -254,7 +354,11 @@ mod tests {
         assert_eq!(at(&list), Some(1), "then back round");
         list.handle_key(&with("B", Modifiers::shift()), &rows);
         assert_eq!(at(&list), Some(4), "shift and case do not matter");
-        assert_eq!(list.handle_key(&press("c"), &rows), MenuKey::Handled, "a disabled entry is no target, and the letter stays the menu's");
+        assert_eq!(
+            list.handle_key(&press("c"), &rows),
+            MenuKey::Handled,
+            "a disabled entry is no target, and the letter stays the menu's"
+        );
         assert_eq!(at(&list), Some(4));
     }
 
@@ -265,23 +369,48 @@ mod tests {
         assert_eq!(at(&list), None, "Enter does not place the cursor");
         list.handle_key(&press("down"), &rows);
         list.handle_key(&press("down"), &rows);
-        assert_eq!(list.handle_key(&press("enter"), &rows), MenuKey::Pick("banana".into()));
+        assert_eq!(
+            list.handle_key(&press("enter"), &rows),
+            MenuKey::Pick("banana".into())
+        );
     }
 
     #[core::prelude::v1::test]
     fn escape_dismisses() {
-        assert_eq!(MenuList::default().handle_key(&press("escape"), &entries()), MenuKey::Dismiss);
+        assert_eq!(
+            MenuList::default().handle_key(&press("escape"), &entries()),
+            MenuKey::Dismiss
+        );
     }
 
     #[core::prelude::v1::test]
     fn a_modified_key_and_other_keys_are_left_to_the_owner() {
         let (mut list, rows) = (MenuList::default(), entries());
-        let command = Modifiers { platform: true, ..Modifiers::default() };
-        for key in [with("down", command), with("a", command), with("a", Modifiers { control: true, ..Modifiers::default() }), with("down", Modifiers::shift()), with("escape", Modifiers::shift())] {
+        let command = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        for key in [
+            with("down", command),
+            with("a", command),
+            with(
+                "a",
+                Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+            ),
+            with("down", Modifiers::shift()),
+            with("escape", Modifiers::shift()),
+        ] {
             assert_eq!(list.handle_key(&key, &rows), MenuKey::Ignored, "{key:?}");
         }
         for key in ["tab", "left", "right", "f2"] {
-            assert_eq!(list.handle_key(&press(key), &rows), MenuKey::Ignored, "{key}");
+            assert_eq!(
+                list.handle_key(&press(key), &rows),
+                MenuKey::Ignored,
+                "{key}"
+            );
         }
         assert_eq!(at(&list), None);
     }

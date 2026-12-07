@@ -18,14 +18,21 @@ fn files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             files(&path, exts, out);
-        } else if path.extension().is_some_and(|e| exts.iter().any(|x| e == *x)) && !path.to_string_lossy().ends_with(".d.ts") {
+        } else if path
+            .extension()
+            .is_some_and(|e| exts.iter().any(|x| e == *x))
+            && !path.to_string_lossy().ends_with(".d.ts")
+        {
             out.push(path);
         }
     }
 }
 
 fn relative(path: &Path) -> String {
-    path.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/")
+    path.strip_prefix(root())
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 // ---- Op names: the app and mods call only catalog ops ------------------------
@@ -38,13 +45,27 @@ const CORE_RECEIVERS: &[&str] = &["core.", "connected."];
 
 /// herdr-core calls made through a passed-in closure, which the receiver check cannot see.
 const CORE_CALLS: &[(&str, &str, &str)] = &[
-    ("src/window.rs", "terminal.get", "`ready_to_adopt` takes the core call as a closure so tests can stub it"),
-    ("src/window.rs", "terminal.keep", "`ready_to_adopt` takes the core call as a closure so tests can stub it"),
+    (
+        "src/window.rs",
+        "terminal.get",
+        "`ready_to_adopt` takes the core call as a closure so tests can stub it",
+    ),
+    (
+        "src/window.rs",
+        "terminal.keep",
+        "`ready_to_adopt` takes the core call as a closure so tests can stub it",
+    ),
 ];
 
 fn catalog_ops() -> BTreeSet<String> {
-    let catalog: serde_json::Value = serde_json::from_str(&read(&root().join("api/ktrl-ops.json"))).unwrap();
-    catalog["ops"].as_array().unwrap().iter().map(|op| op["name"].as_str().unwrap().to_owned()).collect()
+    let catalog: serde_json::Value =
+        serde_json::from_str(&read(&root().join("api/ktrl-ops.json"))).unwrap();
+    catalog["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// Each `<something>call("a.b"` or `<something>Call("a.b"` in `text` whose
@@ -54,19 +75,32 @@ fn daemon_call_names(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     for (at, _) in text.match_indices('(') {
         let before = &text[..at];
-        let ident_start = before.char_indices().rev().find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_')).map_or(0, |(i, c)| i + c.len_utf8());
+        let ident_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let ident = &before[ident_start..];
-        if !(ident.ends_with("call") || ident.ends_with("Call") || ident.ends_with("call_timeout")) {
+        if !(ident.ends_with("call") || ident.ends_with("Call") || ident.ends_with("call_timeout"))
+        {
             continue;
         }
-        if CORE_RECEIVERS.iter().any(|r| before[..ident_start].ends_with(r)) {
+        if CORE_RECEIVERS
+            .iter()
+            .any(|r| before[..ident_start].ends_with(r))
+        {
             continue;
         }
         let rest = text[at + 1..].trim_start();
-        let Some(rest) = rest.strip_prefix('"') else { continue };
+        let Some(rest) = rest.strip_prefix('"') else {
+            continue;
+        };
         let Some(end) = rest.find('"') else { continue };
         let name = &rest[..end];
-        let shaped = name.contains('.') && name.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_');
+        let shaped = name.contains('.')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '.' || c == '_');
         if shaped {
             names.push(name.to_owned());
         }
@@ -76,7 +110,10 @@ fn daemon_call_names(text: &str) -> Vec<String> {
 
 #[test]
 fn the_app_and_mods_call_only_catalog_ops() {
-    let known: BTreeSet<String> = catalog_ops().into_iter().chain(PROTOCOL_METHODS.iter().map(|m| (*m).to_owned())).collect();
+    let known: BTreeSet<String> = catalog_ops()
+        .into_iter()
+        .chain(PROTOCOL_METHODS.iter().map(|m| (*m).to_owned()))
+        .collect();
     let mut sources = Vec::new();
     files(&root().join("src"), &["rs"], &mut sources);
     files(&root().join("defaults"), &["js", "ts"], &mut sources);
@@ -85,20 +122,31 @@ fn the_app_and_mods_call_only_catalog_ops() {
     for path in &sources {
         for name in daemon_call_names(&read(path)) {
             seen += 1;
-            let core_call = CORE_CALLS.iter().any(|(file, method, _)| *file == relative(path) && *method == name);
+            let core_call = CORE_CALLS
+                .iter()
+                .any(|(file, method, _)| *file == relative(path) && *method == name);
             if !known.contains(&name) && !core_call {
                 unknown.entry(name).or_default().insert(relative(path));
             }
         }
     }
-    assert!(seen > 50, "found only {seen} daemon calls: the scan is broken");
-    assert!(unknown.is_empty(), "these methods are not catalog ops (api/ktrl-ops.json) or protocol methods: {unknown:#?}");
+    assert!(
+        seen > 50,
+        "found only {seen} daemon calls: the scan is broken"
+    );
+    assert!(
+        unknown.is_empty(),
+        "these methods are not catalog ops (api/ktrl-ops.json) or protocol methods: {unknown:#?}"
+    );
 }
 
 #[test]
 fn daemon_call_names_skip_core_handles_and_variables() {
     let text = r#"daemon::call("task.list", json!({})); core.call("terminal.get", p); daemonCall(op, input); daemonCall( "run.show", {}); self.call("conversation.send", v); x.call("nodot")"#;
-    assert_eq!(daemon_call_names(text), ["task.list", "run.show", "conversation.send"]);
+    assert_eq!(
+        daemon_call_names(text),
+        ["task.list", "run.show", "conversation.send"]
+    );
 }
 
 // ---- Crate direction: each workspace crate links only the crates its role allows ----
@@ -107,14 +155,66 @@ fn daemon_call_names_skip_core_handles_and_variables() {
 /// dependencies too). A crate missing here fails until someone places it.
 /// `.hive/design-docs/ktrlr-architecture.md`, "Repo layout", gives the roles.
 /// What a domain crate may link.
-const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel"];
+const DOMAIN: &[&str] = &[
+    "ktrlr-proto",
+    "ktrlr-spawn",
+    "ktrlr-gitdiff",
+    "ktrlr-kernel",
+];
 
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
-    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys"]),
-    ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
-    ("ktrlr-daemon", &["ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
-    ("ktrlr-ops", &["ktrlr-proto", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    (
+        "ktrlr",
+        &[
+            "ktrlr-client",
+            "ktrlr-proto",
+            "ktrlr-core-client",
+            "ktrlr-shell",
+            "ghostty-sys",
+        ],
+    ),
+    (
+        "ktrl",
+        &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"],
+    ),
+    (
+        "ktrlr-daemon",
+        &[
+            "ktrlr-core-client",
+            "ktrlr-ops",
+            "ktrlr-proto",
+            "ktrlr-spawn",
+            "ktrlr-drive",
+            "ktrlr-flows",
+            "ktrlr-gitdiff",
+            "ktrlr-inbox",
+            "ktrlr-kernel",
+            "ktrlr-memories",
+            "ktrlr-reviews",
+            "ktrlr-runs",
+            "ktrlr-sessions",
+            "ktrlr-tasks",
+            "ktrlr-workspaces",
+        ],
+    ),
+    (
+        "ktrlr-ops",
+        &[
+            "ktrlr-proto",
+            "ktrlr-drive",
+            "ktrlr-flows",
+            "ktrlr-gitdiff",
+            "ktrlr-inbox",
+            "ktrlr-kernel",
+            "ktrlr-memories",
+            "ktrlr-reviews",
+            "ktrlr-runs",
+            "ktrlr-sessions",
+            "ktrlr-tasks",
+            "ktrlr-workspaces",
+        ],
+    ),
     ("ktrlr-client", &["ktrlr-proto"]),
     ("ktrlr-core-client", &["ktrlr-spawn"]),
     ("ktrlr-shell", &[]),
@@ -133,7 +233,16 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-runs", DOMAIN),
     ("ktrlr-sessions", DOMAIN),
     // Inbox items come from flows: the one domain-to-domain edge.
-    ("ktrlr-inbox", &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
+    (
+        "ktrlr-inbox",
+        &[
+            "ktrlr-proto",
+            "ktrlr-spawn",
+            "ktrlr-gitdiff",
+            "ktrlr-kernel",
+            "ktrlr-flows",
+        ],
+    ),
 ];
 
 /// Outside crates that open a store. The app links none of them.
@@ -158,17 +267,33 @@ fn manifest(path: &Path) -> Manifest {
             table = line.trim_matches(|c| c == '[' || c == ']').to_owned();
             continue;
         }
-        let Some((key, _)) = line.split_once('=') else { continue };
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
         let key = key.trim().trim_matches('"').to_owned();
         if table == "package" && key == "name" {
-            name = line.split_once('=').unwrap().1.trim().trim_matches('"').to_owned();
-        } else if table == "dependencies" || (table.starts_with("target.") && table.ends_with(".dependencies")) {
+            name = line
+                .split_once('=')
+                .unwrap()
+                .1
+                .trim()
+                .trim_matches('"')
+                .to_owned();
+        } else if table == "dependencies"
+            || (table.starts_with("target.") && table.ends_with(".dependencies"))
+        {
             deps.insert(package_name(line, key));
-        } else if table == "dev-dependencies" || (table.starts_with("target.") && table.ends_with(".dev-dependencies")) {
+        } else if table == "dev-dependencies"
+            || (table.starts_with("target.") && table.ends_with(".dev-dependencies"))
+        {
             dev_deps.insert(package_name(line, key));
         }
     }
-    Manifest { name, deps, dev_deps }
+    Manifest {
+        name,
+        deps,
+        dev_deps,
+    }
 }
 
 /// The package a dependency line names: `alias = { package = "real", ... }` links `real`.
@@ -203,21 +328,37 @@ fn every_crate_links_only_the_workspace_crates_its_role_allows() {
             continue;
         };
         // The app's tests run in its process: a domain crate there is still one the app links.
-        let checked = if m.name == "ktrlr" { m.deps.union(&m.dev_deps).cloned().collect() } else { m.deps.clone() };
+        let checked = if m.name == "ktrlr" {
+            m.deps.union(&m.dev_deps).cloned().collect()
+        } else {
+            m.deps.clone()
+        };
         for dep in checked.iter().filter(|d| members.contains(d.as_str())) {
             if !ok.contains(&dep.as_str()) {
                 wrong.push(format!("{} links {dep}", m.name));
             }
         }
     }
-    let app = crates.iter().find(|m| m.name == "ktrlr").expect("the root crate");
+    let app = crates
+        .iter()
+        .find(|m| m.name == "ktrlr")
+        .expect("the root crate");
     for store in APP_DENIED_EXTERNAL {
         if app.deps.contains(*store) || app.dev_deps.contains(*store) {
-            wrong.push(format!("ktrlr links {store}: the app reads domain data through daemon ops, never a store"));
+            wrong.push(format!(
+                "ktrlr links {store}: the app reads domain data through daemon ops, never a store"
+            ));
         }
     }
-    assert!(members.len() > 15, "found only {} workspace crates: the scan is broken", members.len());
-    assert!(wrong.is_empty(), "crate direction (tests/architecture.rs ALLOWED_DEPS): {wrong:#?}");
+    assert!(
+        members.len() > 15,
+        "found only {} workspace crates: the scan is broken",
+        members.len()
+    );
+    assert!(
+        wrong.is_empty(),
+        "crate direction (tests/architecture.rs ALLOWED_DEPS): {wrong:#?}"
+    );
 }
 
 // ---- Ratchets: known exceptions that may shrink, never grow ------------------
@@ -225,20 +366,43 @@ fn every_crate_links_only_the_workspace_crates_its_role_allows() {
 /// The source up to its inline `mod tests`, whatever `cfg(... test ...)` gates it.
 fn without_unit_tests(path: &Path) -> String {
     let text = read(path);
-    let Some(module) = text.find("\nmod tests {") else { return text };
-    let attribute = text[..module].rfind("\n#[cfg(").filter(|at| text[*at..module].contains("test"));
+    let Some(module) = text.find("\nmod tests {") else {
+        return text;
+    };
+    let attribute = text[..module]
+        .rfind("\n#[cfg(")
+        .filter(|at| text[*at..module].contains("test"));
     text[..attribute.unwrap_or(module)].to_owned()
 }
 
 /// Daemon modules of the controller core (`.hive/design-docs/ktrlr-architecture.md`, "Controller core").
-const CORE_MODULES: &[&str] = &["drive.rs", "drive_comments.rs", "drive_tags.rs", "events.rs", "inbox.rs", "item_tags.rs", "kv.rs", "notifications.rs", "pins.rs", "tasks.rs", "terminals.rs", "machines/tasks.rs"];
+const CORE_MODULES: &[&str] = &[
+    "drive.rs",
+    "drive_comments.rs",
+    "drive_tags.rs",
+    "events.rs",
+    "inbox.rs",
+    "item_tags.rs",
+    "kv.rs",
+    "notifications.rs",
+    "pins.rs",
+    "tasks.rs",
+    "terminals.rs",
+    "machines/tasks.rs",
+];
 
 /// Core modules that still reach into the agent layer, and why. Pay these down when the file
 /// changes; the list may only shrink. The ops keep the boundary (`core/` imports nothing from `agent/`).
 const CORE_TO_AGENT: &[(&str, &str)] = &[
-    ("drive.rs", "checkout Drive paths resolve a session reference"),
+    (
+        "drive.rs",
+        "checkout Drive paths resolve a session reference",
+    ),
     ("events.rs", "the snapshot carries sessions and workspaces"),
-    ("item_tags.rs", "workspace and schedule tags check the workspace exists and publish its change"),
+    (
+        "item_tags.rs",
+        "workspace and schedule tags check the workspace exists and publish its change",
+    ),
     ("terminals.rs", "terminal.hc is addressed by session"),
 ];
 
@@ -268,26 +432,51 @@ fn raw_spawns(text: &str) -> usize {
 #[test]
 fn the_daemon_starts_processes_only_through_ktrlr_spawn() {
     let mut sources = Vec::new();
-    files(&root().join("crates/ktrlr-daemon/src"), &["rs"], &mut sources);
+    files(
+        &root().join("crates/ktrlr-daemon/src"),
+        &["rs"],
+        &mut sources,
+    );
     let found: Vec<String> = sources
         .iter()
         .filter(|p| !p.to_string_lossy().ends_with("tests.rs"))
         .filter(|p| raw_spawns(&without_unit_tests(p)) > 0)
         .map(|p| relative(p))
         .collect();
-    assert!(found.is_empty(), "start the process with spawn::spawn, spawn::output or capture_command: {found:#?}");
+    assert!(
+        found.is_empty(),
+        "start the process with spawn::spawn, spawn::output or capture_command: {found:#?}"
+    );
 }
 
 /// Mods that run a shell, and how many times. A mod that scans folders or repos asks the daemon
 /// instead; these may only shrink.
 const MOD_SHELLS: &[(&str, usize, &str)] = &[
-    ("defaults/mods/files/main.js", 2, "the sh and PowerShell fallbacks of file.list, for machines with no daemon (Windows)"),
-    ("defaults/mods/machine-add/main.js", 2, "probes a machine before ktrl is installed on it"),
-    ("defaults/mods/win98/taskbar.js", 2, "local uptime and installed-program probes for the theme"),
+    (
+        "defaults/mods/files/main.js",
+        2,
+        "the sh and PowerShell fallbacks of file.list, for machines with no daemon (Windows)",
+    ),
+    (
+        "defaults/mods/machine-add/main.js",
+        2,
+        "probes a machine before ktrl is installed on it",
+    ),
+    (
+        "defaults/mods/win98/taskbar.js",
+        2,
+        "local uptime and installed-program probes for the theme",
+    ),
 ];
 
 fn shell_execs(text: &str) -> usize {
-    ["sh", "powershell", "pwsh", "cmd", "bash"].iter().map(|s| text.matches(&format!("exec(\"{s}\"")).count() + text.matches(&format!("exec('{s}'")).count()).sum()
+    ["sh", "powershell", "pwsh", "cmd", "bash"]
+        .iter()
+        .map(|s| {
+            text.matches(&format!("exec(\"{s}\"")).count()
+                + text.matches(&format!("exec('{s}'")).count()
+        })
+        .sum()
 }
 
 #[test]
@@ -298,9 +487,14 @@ fn mods_run_a_shell_only_where_listed() {
     for path in &sources {
         let file = relative(path);
         let count = shell_execs(&read(path));
-        let cap = MOD_SHELLS.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        let cap = MOD_SHELLS
+            .iter()
+            .find(|(f, _, _)| *f == file)
+            .map_or(0, |(_, n, _)| *n);
         if count != cap {
-            wrong.push(format!("{file}: {count} shell exec calls, listed {cap} (lower the entry when it shrinks)"));
+            wrong.push(format!(
+                "{file}: {count} shell exec calls, listed {cap} (lower the entry when it shrinks)"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

@@ -713,6 +713,9 @@ export function shell(): {
   badge: { height: number; text: number; top: number; left: number };
   /** A switch's track (`width` by `height`) and its round knob, inset `pad`; `SwitchFace` draws it. */
   switch: { width: number; height: number; knob: number; pad: number };
+  /** A settings row in its card, as Settings > Features draws it: least height, padding, the gap
+   *  before the control, the gap under the title, the description's line height and the card's radius. */
+  setting: { rowMin: number; padX: number; padY: number; gap: number; textGap: number; aboutLine: number; radius: number };
   /** Text sizes, smallest first: `body` for rows, menus and buttons, `field` for what a person types,
    *  `title` for a dialog's title. Name a step instead of writing a number. */
   text: { caption: number; detail: number; body: number; field: number; title: number; heading: number };

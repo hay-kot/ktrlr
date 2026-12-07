@@ -45,7 +45,11 @@ fn find_root() -> Option<PathBuf> {
 }
 
 /// The folder or bundle name inside a release tarball.
-const PACKED: &str = if cfg!(target_os = "macos") { "Ktrlr.app" } else { "ktrlr" };
+const PACKED: &str = if cfg!(target_os = "macos") {
+    "Ktrlr.app"
+} else {
+    "ktrlr"
+};
 
 fn beside(root: &Path, suffix: &str) -> PathBuf {
     let mut name = root.file_name().unwrap_or_default().to_os_string();
@@ -72,7 +76,8 @@ fn target() -> String {
 /// Laid out like GitHub Releases: `<base>/latest/download/<file>` for the
 /// newest release, `<base>/download/v<version>/<file>` for one release.
 fn releases() -> String {
-    std::env::var("KTRLR_RELEASES_URL").unwrap_or_else(|_| "https://github.com/hay-kot/ktrlr/releases".into())
+    std::env::var("KTRLR_RELEASES_URL")
+        .unwrap_or_else(|_| "https://github.com/hay-kot/ktrlr/releases".into())
 }
 
 fn latest_url(releases: &str) -> String {
@@ -101,7 +106,13 @@ pub struct CoreInfo {
     pub error: Option<String>,
 }
 
-static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo { version: None, managed: None, ready: None, updating: false, error: None });
+static CORE: Mutex<CoreInfo> = Mutex::new(CoreInfo {
+    version: None,
+    managed: None,
+    ready: None,
+    updating: false,
+    error: None,
+});
 /// When the last check succeeded (unix seconds); a failed check clears it.
 static CHECKED: Mutex<Option<u64>> = Mutex::new(None);
 /// "Check now" wakes the checker early.
@@ -131,7 +142,10 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
 
 /// A release build checks; a source build only when pointed at a test release server.
 fn checks_app() -> Option<PathBuf> {
-    root().filter(|_| option_env!("KTRLR_APP_RELEASE").is_some() || std::env::var_os("KTRLR_RELEASES_URL").is_some())
+    root().filter(|_| {
+        option_env!("KTRLR_APP_RELEASE").is_some()
+            || std::env::var_os("KTRLR_RELEASES_URL").is_some()
+    })
 }
 
 /// For the settings screen: both programs, what's waiting, when we last looked.
@@ -188,7 +202,10 @@ pub fn start() {
                     succeeded = false;
                 }
             }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             *CHECKED.lock().unwrap() = checked_at(succeeded, now);
             CHECKING.store(false, Ordering::Relaxed);
             sleep(wait);
@@ -236,8 +253,11 @@ fn check(root: &Path) -> Result<Option<String>, String> {
 fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
     let path = "latest.json";
     let text = curl_text(&latest_url(releases))?;
-    let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let version = manifest["version"]
+        .as_str()
+        .ok_or(format!("{path}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
@@ -267,7 +287,11 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
         let _ = std::fs::remove_dir_all(&staged);
         std::fs::rename(&unpacked, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
         // Outside the bundle: writing a receipt must not change its signature.
-        std::fs::write(beside(root, ".new.json"), serde_json::json!({ "version": version }).to_string()).map_err(|e| e.to_string())
+        std::fs::write(
+            beside(root, ".new.json"),
+            serde_json::json!({ "version": version }).to_string(),
+        )
+        .map_err(|e| e.to_string())
     });
     let _ = std::fs::remove_dir_all(&work);
     result.map(|()| Some(version.to_owned()))
@@ -276,44 +300,75 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
 /// Downloads, checks and unpacks a release into `work`; returns the app inside.
 fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     let tarball = work.join("app.tar.gz");
-    run(crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(url))?;
+    run(crate::spawn::command(system("curl"))
+        .args(["-fsSL", "--max-time", "600", "-o"])
+        .arg(&tarball)
+        .arg(url))?;
     let bytes = std::fs::read(&tarball).map_err(|e| e.to_string())?;
     if sha256(&bytes) != sha.to_ascii_lowercase() {
         return Err("the download is damaged (checksum mismatch)".into());
     }
-    run(crate::spawn::command(system("tar")).arg("-xzf").arg(&tarball).arg("-C").arg(work))?;
+    run(crate::spawn::command(system("tar"))
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(work))?;
     let app = work.join(PACKED);
     if cfg!(target_os = "macos") {
         // Authority is absent at -dv, even for a Developer ID release.
-        let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().map_err(|e| format!("codesign: {e}"))?;
+        let signature = Command::new("/usr/bin/codesign")
+            .arg("-dvv")
+            .arg(&app)
+            .output()
+            .map_err(|e| format!("codesign: {e}"))?;
         prepare_macos_bundle(&app, &signature)?;
     }
     Ok(app)
 }
 
 fn prepare_macos_bundle(app: &Path, signature: &std::process::Output) -> Result<(), String> {
-    if release_signature(signature.status.success(), &String::from_utf8_lossy(&signature.stderr))? {
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(app))?;
+    if release_signature(
+        signature.status.success(),
+        &String::from_utf8_lossy(&signature.stderr),
+    )? {
+        run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(app))?;
     } else {
         // Only known dev builds may change the plist and lose their signature.
         let home = std::env::var("HOME").unwrap_or_default();
         let path = format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
         let plist = app.join("Contents/Info.plist");
-        run(Command::new("/usr/libexec/PlistBuddy").arg("-c").arg(format!("Add :LSEnvironment:PATH string {path}")).arg(&plist))?;
-        run(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(app))?;
+        run(Command::new("/usr/libexec/PlistBuddy")
+            .arg("-c")
+            .arg(format!("Add :LSEnvironment:PATH string {path}"))
+            .arg(&plist))?;
+        run(Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app))?;
     }
     Ok(())
 }
 
 fn release_signature(success: bool, signature: &str) -> Result<bool, String> {
-    if success && signature.lines().any(|line| line.starts_with("Authority=Developer ID Application:")) {
+    if success
+        && signature
+            .lines()
+            .any(|line| line.starts_with("Authority=Developer ID Application:"))
+    {
         Ok(true)
     } else if (success && signature.lines().any(|line| line == "Signature=adhoc"))
-        || (!success && signature.lines().any(|line| line.ends_with(": code object is not signed at all")))
+        || (!success
+            && signature
+                .lines()
+                .any(|line| line.ends_with(": code object is not signed at all")))
     {
         Ok(false)
     } else {
-        Err(format!("cannot determine app signature: {}", signature.trim()))
+        Err(format!(
+            "cannot determine app signature: {}",
+            signature.trim()
+        ))
     }
 }
 
@@ -321,30 +376,49 @@ fn release_signature(success: bool, signature: &str) -> Result<bool, String> {
 /// on PATH, takes `C:\...` for a remote host.
 pub fn system(name: &str) -> PathBuf {
     match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
-        Some(root) => PathBuf::from(root).join("System32").join(format!("{name}.exe")),
+        Some(root) => PathBuf::from(root)
+            .join("System32")
+            .join(format!("{name}.exe")),
         None => PathBuf::from(name),
     }
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub(crate) fn curl_text(url: &str) -> Result<String, String> {
-    let out = crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+    let out = crate::spawn::command(system("curl"))
+        .args(["-fsSL", "--max-time", "30", url])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "{url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
 pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("{:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "{:?}: {}",
+            cmd.get_program(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -358,7 +432,12 @@ fn exe_in(app: &Path) -> PathBuf {
 
 /// What `ktrlr --version` says in this folder or bundle (`0.2.0`).
 fn version_of(app: &Path) -> Option<String> {
-    let out = crate::spawn::command(exe_in(app)).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = crate::spawn::command(exe_in(app))
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return None;
@@ -369,8 +448,14 @@ fn version_of(app: &Path) -> Option<String> {
 /// `a` is a later version than `b` (semver; `0.2.0-rc.1` comes before `0.2.0`).
 pub(crate) fn newer(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> (Vec<u64>, Option<&str>) {
-        let (core, pre) = v.trim_start_matches('v').split_once('-').map_or((v.trim_start_matches('v'), None), |(c, p)| (c, Some(p)));
-        (core.split('.').map(|n| n.parse().unwrap_or(0)).collect(), pre)
+        let (core, pre) = v
+            .trim_start_matches('v')
+            .split_once('-')
+            .map_or((v.trim_start_matches('v'), None), |(c, p)| (c, Some(p)));
+        (
+            core.split('.').map(|n| n.parse().unwrap_or(0)).collect(),
+            pre,
+        )
     }
     let ((ca, pa), (cb, pb)) = (parts(a), parts(b));
     match ca.cmp(&cb) {
@@ -388,11 +473,15 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
 fn staged_version(root: &Path) -> Option<String> {
     let staged = beside(root, ".new");
     let receipt = beside(root, ".new.json");
-    let version = std::fs::read(&receipt).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    let version = std::fs::read(&receipt)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| value["version"].as_str().map(str::to_owned));
     let version = version?;
     if version_of(&staged).as_deref() != Some(&version) {
-        tracing::warn!("update: staged executable does not match its verified manifest; discarding it");
+        tracing::warn!(
+            "update: staged executable does not match its verified manifest; discarding it"
+        );
         let _ = std::fs::remove_file(receipt);
         let _ = std::fs::remove_dir_all(staged);
         return None;
@@ -400,7 +489,11 @@ fn staged_version(root: &Path) -> Option<String> {
     Some(version)
 }
 
-fn startup_target<'a>(running: &str, staged: Option<&'a str>, relaunched: Option<&str>) -> Option<&'a str> {
+fn startup_target<'a>(
+    running: &str,
+    staged: Option<&'a str>,
+    relaunched: Option<&str>,
+) -> Option<&'a str> {
     if relaunched.is_some() {
         return None;
     }
@@ -414,12 +507,17 @@ pub fn leave_install_folder() {
     if !cfg!(windows) {
         return;
     }
-    let (Some(root), Ok(cwd)) = (root(), std::env::current_dir()) else { return };
+    let (Some(root), Ok(cwd)) = (root(), std::env::current_dir()) else {
+        return;
+    };
     if cwd.canonicalize().is_ok_and(|cwd| cwd.starts_with(&root))
         && let Some(home) = std::env::home_dir()
         && let Err(e) = std::env::set_current_dir(&home)
     {
-        tracing::warn!("update: cannot leave the install folder for {}: {e}", home.display());
+        tracing::warn!(
+            "update: cannot leave the install folder for {}: {e}",
+            home.display()
+        );
     }
 }
 
@@ -432,13 +530,24 @@ pub fn apply_on_startup() -> bool {
         // into the core's environment and every terminal it later starts.
         unsafe { std::env::remove_var("KTRLR_APP_UPDATE_EXPECTED") };
         if expected != env!("CARGO_PKG_VERSION") {
-            tracing::warn!("update: relaunched as {}, expected {expected}; not retrying", env!("CARGO_PKG_VERSION"));
+            tracing::warn!(
+                "update: relaunched as {}, expected {expected}; not retrying",
+                env!("CARGO_PKG_VERSION")
+            );
         }
         return false;
     }
-    let Some(root) = checks_app() else { return false };
+    let Some(root) = checks_app() else {
+        return false;
+    };
     let staged = staged_version(&root);
-    let Some(version) = startup_target(env!("CARGO_PKG_VERSION"), staged.as_deref(), expected.as_deref()) else { return false };
+    let Some(version) = startup_target(
+        env!("CARGO_PKG_VERSION"),
+        staged.as_deref(),
+        expected.as_deref(),
+    ) else {
+        return false;
+    };
     if swap(&root).is_err() {
         return false;
     }
@@ -452,7 +561,11 @@ pub fn apply_on_startup() -> bool {
 pub fn apply() -> std::io::Result<bool> {
     let Some(root) = root() else { return Ok(false) };
     let staged = staged_version(&root);
-    if ready().as_deref() != staged.as_deref() || !staged.as_deref().is_some_and(|version| newer(version, env!("CARGO_PKG_VERSION"))) {
+    if ready().as_deref() != staged.as_deref()
+        || !staged
+            .as_deref()
+            .is_some_and(|version| newer(version, env!("CARGO_PKG_VERSION")))
+    {
         return Ok(false);
     }
     swap(&root).map(|()| true)
@@ -464,11 +577,16 @@ const NOT_APP_FILES: &[&str] = &["machine_id", "core", "bin", "run", "drive", "r
 /// Refuses a folder that holds daemon data or a core: the updater replaces and deletes whole
 /// folders, and an app installed in the data home once took every database with it (t-erw08upb).
 fn only_app(dir: &Path) -> std::io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if NOT_APP_FILES.contains(&name.as_str()) || name.ends_with(".db") {
-            return Err(std::io::Error::other(format!("{} holds {name}: it is not only the app, so the update leaves it alone", dir.display())));
+            return Err(std::io::Error::other(format!(
+                "{} holds {name}: it is not only the app, so the update leaves it alone",
+                dir.display()
+            )));
         }
     }
     Ok(())
@@ -522,9 +640,14 @@ fn relaunch_exe(root: Option<PathBuf>, expected: Option<&str>) -> Option<PathBuf
 
 #[cfg(windows)]
 fn relaunch_expected(expected: Option<&str>) -> bool {
-    let Some(exe) = relaunch_exe(root(), expected) else { return false };
+    let Some(exe) = relaunch_exe(root(), expected) else {
+        return false;
+    };
     let exe = exe.to_string_lossy().replace('\'', "''");
-    let script = format!("Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'", std::process::id());
+    let script = format!(
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process '{exe}'",
+        std::process::id()
+    );
     let mut command = crate::spawn::command("powershell");
     if let Some(expected) = expected {
         command.env("KTRLR_APP_UPDATE_EXPECTED", expected);
@@ -549,9 +672,17 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
 fn relaunch_expected(expected: Option<&str>) -> bool {
     let root = root();
     let bundle = cfg!(target_os = "macos") && expected.is_none() && root.is_some();
-    let target = if bundle { root } else { relaunch_exe(root, expected) };
+    let target = if bundle {
+        root
+    } else {
+        relaunch_exe(root, expected)
+    };
     let Some(target) = target else { return false };
-    let open = if bundle { r#"open "$1""# } else { r#"exec "$1""# };
+    let open = if bundle {
+        r#"open "$1""#
+    } else {
+        r#"exec "$1""#
+    };
     let script = format!("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; {open}");
     let spawned = {
         use std::os::unix::process::CommandExt;
@@ -591,7 +722,11 @@ pub fn after_update(connected: std::sync::Arc<core_client::Core>) {
         return;
     }
     std::thread::spawn(move || {
-        if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string())) {
+        if after_update_managed(
+            connected
+                .call("server.status", serde_json::json!({}))
+                .map_err(|e| e.to_string()),
+        ) {
             return;
         }
         CORE.lock().unwrap().updating = true;
@@ -621,11 +756,16 @@ fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
     match status {
         Ok(status) => {
             let text = |key: &str| status[key].as_str().map(str::to_owned);
-            set_core(text("version").map(|v| v.trim_start_matches("hc ").to_owned()), text("installed_by"));
+            set_core(
+                text("version").map(|v| v.trim_start_matches("hc ").to_owned()),
+                text("installed_by"),
+            );
             core().managed.is_some()
         }
         Err(e) => {
-            tracing::warn!("cannot check core ownership after app update: {e}; attempting the core update");
+            tracing::warn!(
+                "cannot check core ownership after app update: {e}; attempting the core update"
+            );
             false
         }
     }
@@ -650,10 +790,20 @@ mod tests {
         const CHILD: &str = "KTRLR_TEST_MANAGED_CORE_UPDATE";
         if std::env::var_os(CHILD).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "update::tests::managed_cores_report_new_releases_without_running_updates", "--nocapture"])
+                .args([
+                    "--exact",
+                    "update::tests::managed_cores_report_new_releases_without_running_updates",
+                    "--nocapture",
+                ])
                 .env(CHILD, "1")
-                .output().unwrap();
-            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
         crate::core_bin::use_core(PathBuf::from("/nonexistent/herdr-core"));
@@ -667,10 +817,17 @@ mod tests {
             assert!(!state.updating);
             assert!(state.error.is_none());
             assert_eq!(state.ready.as_deref(), Some("0.1.20"));
-            assert!(after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":manager}))));
-            assert!(!after_update_managed(Err("connection closed".into())), "a failed ownership lookup must still attempt the update");
+            assert!(after_update_managed(Ok(
+                serde_json::json!({"version":"0.1.18", "installed_by":manager})
+            )));
+            assert!(
+                !after_update_managed(Err("connection closed".into())),
+                "a failed ownership lookup must still attempt the update"
+            );
         }
-        assert!(!after_update_managed(Ok(serde_json::json!({"version":"0.1.18", "installed_by":null}))));
+        assert!(!after_update_managed(Ok(
+            serde_json::json!({"version":"0.1.18", "installed_by":null})
+        )));
     }
 
     #[test]
@@ -685,7 +842,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             for recover in [false, true] {
                 let (mut stream, _) = listener.accept().unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
                     let mut byte = [0];
@@ -695,7 +854,12 @@ mod tests {
                 assert!(request.starts_with(b"GET /latest/download/latest.json HTTP/1.1\r\n"));
                 if recover {
                     let body = format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
-                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
                 }
             }
         });
@@ -703,7 +867,10 @@ mod tests {
         let mut checked = checked_at(true, 100);
         assert_eq!(checked, Some(100));
         let failed = check_from(&home, &url);
-        assert!(failed.is_err(), "a dropped connection must fail: {failed:?}");
+        assert!(
+            failed.is_err(),
+            "a dropped connection must fail: {failed:?}"
+        );
         checked = checked_at(failed.is_ok(), 200);
         assert_eq!(checked, None);
         let recovered = check_from(&home, &url);
@@ -756,7 +923,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn failed_swap_keeps_the_download_and_reports_the_os_error() {
-        let work = std::env::temp_dir().join(format!("ktrlr-update-blocked-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("ktrlr-update-blocked-{}", std::process::id()));
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let receipt = beside(&root, ".new.json");
@@ -777,14 +945,18 @@ mod tests {
 
     #[test]
     fn failed_install_restores_the_previous_version() {
-        let work = std::env::temp_dir().join(format!("ktrlr-update-rollback-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("ktrlr-update-rollback-{}", std::process::id()));
         let root = work.join(PACKED);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("previous"), "keep me").unwrap();
         // The missing stage fails only after the installed folder was moved.
         let error = swap(&root).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-        assert_eq!(std::fs::read_to_string(root.join("previous")).unwrap(), "keep me");
+        assert_eq!(
+            std::fs::read_to_string(root.join("previous")).unwrap(),
+            "keep me"
+        );
         assert!(!beside(&root, ".old").exists());
         std::fs::remove_dir_all(work).unwrap();
     }
@@ -792,7 +964,8 @@ mod tests {
     #[test]
     fn a_folder_holding_daemon_data_or_a_core_is_never_swapped_or_deleted() {
         for kept in ["machine_id", "sessions.db", "core", "bin"] {
-            let work = std::env::temp_dir().join(format!("ktrlr-update-data-{kept}-{}", std::process::id()));
+            let work = std::env::temp_dir()
+                .join(format!("ktrlr-update-data-{kept}-{}", std::process::id()));
             let root = work.join(PACKED);
             let staged = beside(&root, ".new");
             std::fs::create_dir_all(&root).unwrap();
@@ -805,7 +978,10 @@ mod tests {
             }
             let error = swap(&root).unwrap_err();
             assert!(error.to_string().contains(kept), "{error}");
-            assert!(root.join(kept).exists() && root.join("app-file").exists(), "{kept}: the folder stays as it was");
+            assert!(
+                root.join(kept).exists() && root.join("app-file").exists(),
+                "{kept}: the folder stays as it was"
+            );
             assert!(staged.is_dir(), "{kept}: the download stays for later");
             assert!(!beside(&root, ".old").exists());
 
@@ -817,14 +993,18 @@ mod tests {
             std::fs::write(old.join("machine_id"), "data").unwrap();
             assert!(swap(&root).is_err());
             assert!(remove_old(&old).is_err());
-            assert!(old.join("machine_id").is_file(), "{kept}: data in .old is never deleted");
+            assert!(
+                old.join("machine_id").is_file(),
+                "{kept}: data in .old is never deleted"
+            );
             std::fs::remove_dir_all(work).unwrap();
         }
     }
 
     #[test]
     fn an_app_only_folder_still_swaps_and_drops_the_old_one() {
-        let work = std::env::temp_dir().join(format!("ktrlr-update-app-only-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("ktrlr-update-app-only-{}", std::process::id()));
         let root = work.join(PACKED);
         let staged = beside(&root, ".new");
         let old = beside(&root, ".old");
@@ -835,7 +1015,10 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("version"), "older").unwrap();
         swap(&root).unwrap();
-        assert_eq!(std::fs::read_to_string(root.join("version")).unwrap(), "new");
+        assert_eq!(
+            std::fs::read_to_string(root.join("version")).unwrap(),
+            "new"
+        );
         assert_eq!(std::fs::read_to_string(old.join("version")).unwrap(), "old");
         remove_old(&old).unwrap();
         assert!(!old.exists());
@@ -851,8 +1034,19 @@ mod tests {
         assert_eq!(release_signature(true, release), Ok(true));
         assert_eq!(release_signature(true, adhoc), Ok(false));
         assert_eq!(release_signature(false, unsigned), Ok(false));
-        for (success, output) in [(false, release), (false, adhoc), (true, unsigned), (true, ""), (false, "codesign: internal error"), (true, "Authority=Apple Development: Someone")] {
-            assert!(release_signature(success, output).unwrap_err().starts_with("cannot determine app signature:"));
+        for (success, output) in [
+            (false, release),
+            (false, adhoc),
+            (true, unsigned),
+            (true, ""),
+            (false, "codesign: internal error"),
+            (true, "Authority=Apple Development: Someone"),
+        ] {
+            assert!(
+                release_signature(success, output)
+                    .unwrap_err()
+                    .starts_with("cannot determine app signature:")
+            );
         }
     }
 
@@ -860,7 +1054,8 @@ mod tests {
     #[test]
     fn unknown_signature_does_not_modify_the_bundle() {
         use std::os::unix::process::ExitStatusExt;
-        let work = std::env::temp_dir().join(format!("ktrlr-unknown-signature-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("ktrlr-unknown-signature-{}", std::process::id()));
         let plist = work.join("Contents/Info.plist");
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "unchanged plist").unwrap();
@@ -869,7 +1064,10 @@ mod tests {
             stdout: Vec::new(),
             stderr: b"codesign: internal error".to_vec(),
         };
-        assert_eq!(prepare_macos_bundle(&work, &signature), Err("cannot determine app signature: codesign: internal error".into()));
+        assert_eq!(
+            prepare_macos_bundle(&work, &signature),
+            Err("cannot determine app signature: codesign: internal error".into())
+        );
         assert_eq!(std::fs::read_to_string(plist).unwrap(), "unchanged plist");
         assert_eq!(std::fs::read_dir(work.join("Contents")).unwrap().count(), 1);
         std::fs::remove_dir_all(work).unwrap();
@@ -880,20 +1078,55 @@ mod tests {
     #[ignore = "downloads the current release; runs real codesign on isolated bundles"]
     fn macos_unpack_preserves_release_signature_and_prepares_dev_builds() {
         let version = env!("CARGO_PKG_VERSION");
-        let manifest: serde_json::Value = serde_json::from_str(&curl_text(&asset_url(&releases(), version, "latest.json")).unwrap()).unwrap();
-        let work = std::env::temp_dir().join(format!("ktrlr-signature-test-{}", std::process::id()));
+        let manifest: serde_json::Value = serde_json::from_str(
+            &curl_text(&asset_url(&releases(), version, "latest.json")).unwrap(),
+        )
+        .unwrap();
+        let work =
+            std::env::temp_dir().join(format!("ktrlr-signature-test-{}", std::process::id()));
         let signed = work.join("signed");
         let reference = work.join("reference");
         std::fs::create_dir_all(&signed).unwrap();
         std::fs::create_dir_all(&reference).unwrap();
         let entry = &manifest["targets"][target()];
-        let app = unpack(entry["url"].as_str().unwrap(), entry["sha256"].as_str().unwrap(), &signed).unwrap();
-        let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().unwrap();
-        assert_eq!(release_signature(signature.status.success(), &String::from_utf8_lossy(&signature.stderr)), Ok(true));
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).unwrap();
-        run(Command::new("tar").arg("-xzf").arg(signed.join("app.tar.gz")).arg("-C").arg(&reference)).unwrap();
-        for file in ["Contents/Info.plist", "Contents/MacOS/Ktrlr", "Contents/_CodeSignature/CodeResources"] {
-            assert_eq!(std::fs::read(app.join(file)).unwrap(), std::fs::read(reference.join(PACKED).join(file)).unwrap(), "{file} was modified");
+        let app = unpack(
+            entry["url"].as_str().unwrap(),
+            entry["sha256"].as_str().unwrap(),
+            &signed,
+        )
+        .unwrap();
+        let signature = Command::new("/usr/bin/codesign")
+            .arg("-dvv")
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert_eq!(
+            release_signature(
+                signature.status.success(),
+                &String::from_utf8_lossy(&signature.stderr)
+            ),
+            Ok(true)
+        );
+        run(Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&app))
+        .unwrap();
+        run(Command::new("tar")
+            .arg("-xzf")
+            .arg(signed.join("app.tar.gz"))
+            .arg("-C")
+            .arg(&reference))
+        .unwrap();
+        for file in [
+            "Contents/Info.plist",
+            "Contents/MacOS/Ktrlr",
+            "Contents/_CodeSignature/CodeResources",
+        ] {
+            assert_eq!(
+                std::fs::read(app.join(file)).unwrap(),
+                std::fs::read(reference.join(PACKED).join(file)).unwrap(),
+                "{file} was modified"
+            );
         }
         for kind in ["adhoc", "unsigned"] {
             let source = reference.join(PACKED);
@@ -905,18 +1138,35 @@ mod tests {
             }
             run(codesign.arg(&source)).unwrap();
             let archive = work.join(format!("{kind}.tar.gz"));
-            run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&reference).arg(PACKED)).unwrap();
+            run(Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&reference)
+                .arg(PACKED))
+            .unwrap();
             let dev = work.join(kind);
             std::fs::create_dir_all(&dev).unwrap();
             let sha = sha256(&std::fs::read(&archive).unwrap());
             let app = unpack(&format!("file://{}", archive.display()), &sha, &dev).unwrap();
-            let signature = Command::new("/usr/bin/codesign").arg("-dvv").arg(&app).output().unwrap();
+            let signature = Command::new("/usr/bin/codesign")
+                .arg("-dvv")
+                .arg(&app)
+                .output()
+                .unwrap();
             assert!(signature.status.success());
             let signature = String::from_utf8_lossy(&signature.stderr);
             assert_eq!(release_signature(true, &signature), Ok(false));
             assert!(signature.lines().any(|line| line == "Signature=adhoc"));
-            run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).unwrap();
-            let path = Command::new("/usr/libexec/PlistBuddy").args(["-c", "Print :LSEnvironment:PATH"]).arg(app.join("Contents/Info.plist")).output().unwrap();
+            run(Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(&app))
+            .unwrap();
+            let path = Command::new("/usr/libexec/PlistBuddy")
+                .args(["-c", "Print :LSEnvironment:PATH"])
+                .arg(app.join("Contents/Info.plist"))
+                .output()
+                .unwrap();
             assert!(path.status.success());
             assert!(String::from_utf8_lossy(&path.stdout).contains("/opt/homebrew/bin"));
         }
@@ -935,6 +1185,9 @@ mod tests {
 
     #[test]
     fn sha256_is_hex() {
-        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

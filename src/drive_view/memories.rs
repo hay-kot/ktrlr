@@ -16,7 +16,13 @@ use crate::ui::list_nav::{self, Edge, Nav, NavKey, PAGE, nav_key, step};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, sidebar_icons, tokens};
 
-const LIST: Spec = Spec { key: "drive.memories.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
+const LIST: Spec = Spec {
+    key: "drive.memories.list",
+    side: Side::Left,
+    default: Size::Px(ui::shell::SIDEBAR),
+    min: 180.0,
+    max_share: 0.6,
+};
 const LIST_ROW_GROUP: &str = "drive-memory-row";
 
 pub(super) struct Memories {
@@ -36,7 +42,16 @@ pub(super) struct Memories {
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0) }
+        Memories {
+            open: false,
+            list: None,
+            selected: None,
+            detail: None,
+            width: SideWidth::load(LIST),
+            scroll: ScrollHandle::new(),
+            user: None,
+            seen: (0, 0, 0),
+        }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -55,7 +70,8 @@ impl Memories {
 impl DriveView {
     /// The query for the shown project, once its record has come with the project list.
     fn memory_query(&self) -> Option<MemoryQuery> {
-        self.project_record(self.project.as_deref()?).map(MemoryQuery::of)
+        self.project_record(self.project.as_deref()?)
+            .map(MemoryQuery::of)
     }
 
     /// Reads the shown project's memories again, or for the first time. Nothing to read before the project's record is known.
@@ -66,10 +82,15 @@ impl DriveView {
         };
         self.memories.seen = seen();
         if query.mine {
-            self.load(window, cx, |b| b.user(), |this, user, _, cx| {
-                this.memories.user = user.ok();
-                cx.notify();
-            });
+            self.load(
+                window,
+                cx,
+                |b| b.user(),
+                |this, user, _, cx| {
+                    this.memories.user = user.ok();
+                    cx.notify();
+                },
+            );
         } else {
             self.memories.user = None;
         }
@@ -89,25 +110,32 @@ impl DriveView {
             None => self.memories.list = Some((query.clone(), Load::Loading)),
         }
         let asked = query.clone();
-        self.load(window, cx, move |b| b.memories(&query), move |this, result, window, cx| {
-            let Some((query, load)) = &mut this.memories.list else { return };
-            if *query != asked {
-                return;
-            }
-            *load = Load::from_result(result.map_err(SharedString::from));
-            let ready = matches!(load, Load::Ready(_));
-            // A memory that left the list (deleted, retired, moved to another scope) is not shown on.
-            let selected = this.memories.selected.clone();
-            match selected {
-                Some(id) if ready && !this.memories.rows().iter().any(|r| r.id == id) => {
-                    this.memories.selected = None;
-                    this.memories.detail = None;
+        self.load(
+            window,
+            cx,
+            move |b| b.memories(&query),
+            move |this, result, window, cx| {
+                let Some((query, load)) = &mut this.memories.list else {
+                    return;
+                };
+                if *query != asked {
+                    return;
                 }
-                Some(id) => this.read_memory(id, window, cx),
-                None => {}
-            }
-            cx.notify();
-        });
+                *load = Load::from_result(result.map_err(SharedString::from));
+                let ready = matches!(load, Load::Ready(_));
+                // A memory that left the list (deleted, retired, moved to another scope) is not shown on.
+                let selected = this.memories.selected.clone();
+                match selected {
+                    Some(id) if ready && !this.memories.rows().iter().any(|r| r.id == id) => {
+                        this.memories.selected = None;
+                        this.memories.detail = None;
+                    }
+                    Some(id) => this.read_memory(id, window, cx),
+                    None => {}
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// A memory event, a reconnect, a failed read or a machine back since the list was read: read the list again.
@@ -125,7 +153,12 @@ impl DriveView {
     }
 
     /// Shows the page in the reader's place, with `memory` selected when given.
-    pub fn open_memories(&mut self, memory: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_memories(
+        &mut self,
+        memory: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.memories.open = true;
         if self.memories.list.is_none() {
             self.load_memories(window, cx);
@@ -152,7 +185,9 @@ impl DriveView {
     }
 
     fn select_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.memories.selected.as_deref() == Some(id.as_str()) && matches!(self.memories.detail, Some(Load::Ready(_))) {
+        if self.memories.selected.as_deref() == Some(id.as_str())
+            && matches!(self.memories.detail, Some(Load::Ready(_)))
+        {
             return;
         }
         self.memories.selected = Some(id.clone());
@@ -163,30 +198,55 @@ impl DriveView {
 
     fn read_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let asked = id.clone();
-        self.load(window, cx, move |b| b.memory(&id), move |this, result, _, cx| {
-            if this.memories.selected.as_deref() != Some(asked.as_str()) {
-                return;
-            }
-            // A read again that fails keeps the memory that was shown: the list marks its machine as unreachable.
-            if result.is_ok() || !matches!(this.memories.detail, Some(Load::Ready(_))) {
-                this.memories.detail = Some(Load::from_result(result.map_err(SharedString::from)));
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.memory(&id),
+            move |this, result, _, cx| {
+                if this.memories.selected.as_deref() != Some(asked.as_str()) {
+                    return;
+                }
+                // A read again that fails keeps the memory that was shown: the list marks its machine as unreachable.
+                if result.is_ok() || !matches!(this.memories.detail, Some(Load::Ready(_))) {
+                    this.memories.detail =
+                        Some(Load::from_result(result.map_err(SharedString::from)));
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Up, Down, Home, End and the Page keys move the selection itself while the page has the keyboard: the
     /// list has a detail pane, so the row that is selected is the row that is open (as in Runs and the Inbox).
-    pub(super) fn memories_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.memories.open || keystroke.modifiers.modified() || self.tree_focus.contains_focused(window, cx) {
+    pub(super) fn memories_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.memories.open
+            || keystroke.modifiers.modified()
+            || self.tree_focus.contains_focused(window, cx)
+        {
             return false;
         }
         let key = match nav_key(&keystroke.key) {
-            Some(key @ (NavKey::Up | NavKey::Down | NavKey::Home | NavKey::End | NavKey::PageUp | NavKey::PageDown)) => key,
+            Some(
+                key @ (NavKey::Up
+                | NavKey::Down
+                | NavKey::Home
+                | NavKey::End
+                | NavKey::PageUp
+                | NavKey::PageDown),
+            ) => key,
             _ => return false,
         };
         let ids = self.listed_memories();
-        let at = self.memories.selected.as_ref().and_then(|id| ids.iter().position(|i| i == id));
+        let at = self
+            .memories
+            .selected
+            .as_ref()
+            .and_then(|id| ids.iter().position(|i| i == id));
         if let Nav::Move(to) = step(at, key, &list_nav::flat(ids.len()), PAGE, Edge::Clamp) {
             self.select_memory(ids[to].clone(), window, cx);
             self.memories.scroll.scroll_to_item(to);
@@ -218,9 +278,23 @@ impl DriveView {
             .child(ui::icon(Icon::Bookmark, sidebar_icons::ROW_ICON, c("dim")))
             .child(div().flex_1().min_w_0().truncate().child("Memories"))
             // The count keeps its place while the list loads, so the label never moves.
-            .child(div().flex_none().min_w(z(sidebar_icons::ROW_BUTTON)).flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(count))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(z(sidebar_icons::ROW_BUTTON))
+                    .flex()
+                    .justify_end()
+                    .text_size(z(tokens::text::CAPTION))
+                    .text_color(c("dim"))
+                    .child(count),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.open_memories(None, window, cx)));
-        if self.memories.open { ui::quiet_selection(row) } else { row }.into_any_element()
+        if self.memories.open {
+            ui::quiet_selection(row)
+        } else {
+            row
+        }
+        .into_any_element()
     }
 
     /// Under the personal project's Memories row while this machine's daemon.json names no user: its memories are
@@ -228,7 +302,10 @@ impl DriveView {
     /// whose first step sets the name.
     pub(super) fn name_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let user = self.memories.user.as_ref().filter(|u| !u.configured)?;
-        let why = format!("Your memories are filed as {}, this computer's login name, until you set a name", user.name);
+        let why = format!(
+            "Your memories are filed as {}, this computer's login name, until you set a name",
+            user.name
+        );
         Some(
             div()
                 .id("drive-personal-name")
@@ -243,16 +320,31 @@ impl DriveView {
                 .text_color(c("dim"))
                 .cursor_pointer()
                 .hover(|s| s.text_color(c("foreground")))
-                .child(div().min_w_0().truncate().child("Set your name to own these memories"))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child("Set your name to own these memories"),
+                )
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into())
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::DriveEvent::Run { name: "app.welcome", args: serde_json::json!({}) })))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(super::DriveEvent::Run {
+                        name: "app.welcome",
+                        args: serde_json::json!({}),
+                    })
+                }))
                 .into_any_element(),
         )
     }
 
     /// The page's top bar, in the reader's: the tree toggle, "Memories" and the scope.
     pub(super) fn memories_top_bar(&self, toggle: Option<Stateful<Div>>) -> Div {
-        let scope = self.memories.list.as_ref().map(|(q, _)| q.label()).unwrap_or_default();
+        let scope = self
+            .memories
+            .list
+            .as_ref()
+            .map(|(q, _)| q.label())
+            .unwrap_or_default();
         let mono = crate::settings::get().font_family.clone();
         div()
             .flex()
@@ -265,8 +357,22 @@ impl DriveView {
             .border_b_1()
             .border_color(c("border"))
             .children(toggle)
-            .child(div().flex_none().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child("Memories"))
-            .child(div().min_w_0().truncate().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(scope))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(z(tokens::text::FIELD))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Memories"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono)
+                    .text_size(z(tokens::text::DETAIL))
+                    .text_color(c("dim"))
+                    .child(scope),
+            )
             .child(div().flex_1())
     }
 
@@ -279,12 +385,32 @@ impl DriveView {
         };
         let note = match &self.memories.list {
             None => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
-            Some((_, Load::Failed(e))) => Some(ui::failed_note("drive-memories-failed", e.clone(), ui::Place::List, Some(retry_button("drive-memories-retry", cx)))),
-            Some((_, load)) => ui::load_note("drive-memories-note", load, |list| list.rows.is_empty(), &empty_text, ui::Place::List),
+            Some((_, Load::Failed(e))) => Some(ui::failed_note(
+                "drive-memories-failed",
+                e.clone(),
+                ui::Place::List,
+                Some(retry_button("drive-memories-retry", cx)),
+            )),
+            Some((_, load)) => ui::load_note(
+                "drive-memories-note",
+                load,
+                |list| list.rows.is_empty(),
+                &empty_text,
+                ui::Place::List,
+            ),
         };
-        let rows: Vec<AnyElement> = self.memories.rows().iter().map(|row| self.memory_row(row, cx)).collect();
+        let rows: Vec<AnyElement> = self
+            .memories
+            .rows()
+            .iter()
+            .map(|row| self.memory_row(row, cx))
+            .collect();
         let strip_lines = match &self.memories.list {
-            Some((_, Load::Ready(list))) => list.unreachable.iter().map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
+            Some((_, Load::Ready(list))) => list
+                .unreachable
+                .iter()
+                .map(|(m, e)| ui::connection_strip::line(m, e))
+                .collect(),
             _ => Vec::new(),
         };
         let list = div()
@@ -299,15 +425,28 @@ impl DriveView {
         let left = self
             .memories
             .width
-            .panel("drive-memories-edge", |v: &mut Self| &mut v.memories.width, cx)
+            .panel(
+                "drive-memories-edge",
+                |v: &mut Self| &mut v.memories.width,
+                cx,
+            )
             .flex()
             .flex_col()
             .child(list)
-            .children(ui::connection_strip::strip("drive-memories-machine-errors", strip_lines));
+            .children(ui::connection_strip::strip(
+                "drive-memories-machine-errors",
+                strip_lines,
+            ));
         let right = match &self.memories.detail {
-            None => ui::empty_state("No memory selected", Some("Pick one in the list to read it here.".into())).into_any_element(),
+            None => ui::empty_state(
+                "No memory selected",
+                Some("Pick one in the list to read it here.".into()),
+            )
+            .into_any_element(),
             Some(Load::Loading) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
-            Some(Load::Failed(e)) => ui::failed_note("drive-memory-failed", e.clone(), ui::Place::Pane, None),
+            Some(Load::Failed(e)) => {
+                ui::failed_note("drive-memory-failed", e.clone(), ui::Place::Pane, None)
+            }
             Some(Load::Ready(memory)) => memory_detail(memory),
         };
         div()
@@ -315,32 +454,76 @@ impl DriveView {
             .flex()
             .size_full()
             .child(left)
-            .child(div().debug_selector(|| "drive-memory-detail".into()).flex_1().min_w_0().h_full().child(right))
+            .child(
+                div()
+                    .debug_selector(|| "drive-memory-detail".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(right),
+            )
             .into_any_element()
     }
 
     fn memory_row(&self, row: &MemoryRow, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.memories.selected.as_deref() == Some(row.id.as_str());
         let selector = format!("drive-memory-{}", row.id);
-        let meta = [row.scope.clone(), row.author.clone(), score(row.score)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        let offline = row.stale.then(|| format!("{} is offline: this is the memory as it was last seen", row.machine));
-        let id = row.id.clone();
-        ui::list_row(SharedString::from(selector.clone()), LIST_ROW_GROUP, tokens::size::LIST_ROW_TALL, selected)
-            .debug_selector(move || selector.clone())
-            .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_memory(id.clone(), window, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(z(2.0))
-                    .child(div().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(row.title.clone()))
-                    .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
+        let meta = [row.scope.clone(), row.author.clone(), score(row.score)]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+        let offline = row.stale.then(|| {
+            format!(
+                "{} is offline: this is the memory as it was last seen",
+                row.machine
             )
-            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::time::ago(&row.updated_at)))
-            .into_any_element()
+        });
+        let id = row.id.clone();
+        ui::list_row(
+            SharedString::from(selector.clone()),
+            LIST_ROW_GROUP,
+            tokens::size::LIST_ROW_TALL,
+            selected,
+        )
+        .debug_selector(move || selector.clone())
+        .when_some(offline, |d, why| {
+            d.opacity(tokens::fade::INACTIVE)
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into())
+        })
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.select_memory(id.clone(), window, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(z(2.0))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(z(tokens::text::FIELD))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(z(tokens::text::DETAIL))
+                        .text_color(c("dim"))
+                        .child(meta),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("dim"))
+                .child(ui::time::ago(&row.updated_at)),
+        )
+        .into_any_element()
     }
 }
 
@@ -350,16 +533,41 @@ fn score(score: i64) -> String {
 
 /// The selected memory: its title, who wrote it and where it applies, its tags and paths, then its body.
 fn memory_detail(memory: &MemoryDetail) -> AnyElement {
-    let facts = [memory.kind.clone(), memory.author.clone(), score(memory.score), format!("updated {}", ui::time::ago(&memory.updated_at)), memory.machine.clone()]
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
+    let facts = [
+        memory.kind.clone(),
+        memory.author.clone(),
+        score(memory.score),
+        format!("updated {}", ui::time::ago(&memory.updated_at)),
+        memory.machine.clone(),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect::<Vec<_>>()
+    .join(" \u{b7} ");
     let mono = crate::settings::get().font_family.clone();
-    let quiet = |text: String| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text);
-    let tags = (!memory.tags.is_empty()).then(|| div().flex().flex_wrap().gap(z(6.0)).children(memory.tags.iter().map(|t| ui::chip(t.clone(), Some(Icon::Tag), ui::Tone::Neutral))));
-    let paths = (!memory.paths.is_empty()).then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.paths.join("  ")));
-    let retired = (memory.status != "active").then(|| ui::chip(memory.status.clone(), None, ui::Tone::Neutral));
+    let quiet = |text: String| {
+        div()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .child(text)
+    };
+    let tags = (!memory.tags.is_empty()).then(|| {
+        div().flex().flex_wrap().gap(z(6.0)).children(
+            memory
+                .tags
+                .iter()
+                .map(|t| ui::chip(t.clone(), Some(Icon::Tag), ui::Tone::Neutral)),
+        )
+    });
+    let paths = (!memory.paths.is_empty()).then(|| {
+        div()
+            .font_family(mono.clone())
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .child(memory.paths.join("  "))
+    });
+    let retired = (memory.status != "active")
+        .then(|| ui::chip(memory.status.clone(), None, ui::Tone::Neutral));
     div()
         .id("drive-memory-scroll")
         .size_full()
@@ -371,16 +579,53 @@ fn memory_detail(memory: &MemoryDetail) -> AnyElement {
                 .gap(z(10.0))
                 .px(z(32.0))
                 .py(z(24.0))
-                .child(div().flex().items_center().gap(z(8.0)).child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone())).children(retired))
-                .child(div().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.scope.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(z(8.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(z(tokens::text::HEADING))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(memory.title.clone()),
+                        )
+                        .children(retired),
+                )
+                .child(
+                    div()
+                        .font_family(mono)
+                        .text_size(z(tokens::text::DETAIL))
+                        .text_color(c("dim"))
+                        .child(memory.scope.clone()),
+                )
                 .child(quiet(facts))
                 .children(tags)
                 .children(paths)
-                .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)))),
+                .child(
+                    div()
+                        .pt(z(6.0))
+                        .border_t_1()
+                        .border_color(c("border"))
+                        .child(
+                            markdown::Body::new(
+                                SharedString::from(format!("drive-memory-body-{}", memory.id)),
+                                memory.body.clone(),
+                            )
+                            .long_form(markdown::reader::settings_for(
+                                markdown::reader::Surface::Memories,
+                            )),
+                        ),
+                ),
         )
         .into_any_element()
 }
 
 fn seen() -> (u64, u64, u64) {
-    (crate::daemon::memory_changes(), crate::daemon::connects(), crate::daemon::daemon_config_changes())
+    (
+        crate::daemon::memory_changes(),
+        crate::daemon::connects(),
+        crate::daemon::daemon_config_changes(),
+    )
 }

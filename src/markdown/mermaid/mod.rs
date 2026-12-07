@@ -38,7 +38,10 @@ pub struct RenderedSvg {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RenderError {
     /// Mermaid refused the text: its message and, when it names one, the 1-based line.
-    Syntax { message: String, line: Option<usize> },
+    Syntax {
+        message: String,
+        line: Option<usize>,
+    },
     /// The SVG broke a rule `check_svg` enforces, or the renderer failed.
     Failed(String),
 }
@@ -46,7 +49,9 @@ pub enum RenderError {
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RenderError::Syntax { message, .. } | RenderError::Failed(message) => f.write_str(message),
+            RenderError::Syntax { message, .. } | RenderError::Failed(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -152,7 +157,8 @@ pub fn render(renderer: &merman::Renderer, source: &str) -> Result<RenderedSvg, 
         .map_err(|error| render_error(&error, source))?;
     let svg = output.svg().to_string();
     check_svg(&svg).map_err(RenderError::Failed)?;
-    let size = svg_size(&svg).ok_or_else(|| RenderError::Failed("the diagram has no size".into()))?;
+    let size =
+        svg_size(&svg).ok_or_else(|| RenderError::Failed("the diagram has no size".into()))?;
     Ok(RenderedSvg { svg, size })
 }
 
@@ -178,7 +184,10 @@ pub fn error_line(error: &merman::RenderError, source: &str) -> Option<usize> {
         .span
         .filter(|span| span.start <= source.len())
         .map(|span| {
-            let start = (0..=span.start).rev().find(|&i| source.is_char_boundary(i)).unwrap_or(0);
+            let start = (0..=span.start)
+                .rev()
+                .find(|&i| source.is_char_boundary(i))
+                .unwrap_or(0);
             source[..start].matches('\n').count() + 1
         });
     from_span.or_else(|| line_in_message(&diagnostic.to_string()))
@@ -325,7 +334,14 @@ impl Diagrams {
     }
 
     pub fn new(render: RenderFn, theme: Box<dyn Fn() -> Value>) -> Self {
-        Self { render, theme, slots: HashMap::new(), queue: VecDeque::new(), running: 0, clock: 0 }
+        Self {
+            render,
+            theme,
+            slots: HashMap::new(),
+            queue: VecDeque::new(),
+            running: 0,
+            clock: 0,
+        }
     }
 
     /// The entry for `source` in the current theme. A miss starts a render, and `notify` (the
@@ -333,7 +349,10 @@ impl Diagrams {
     pub fn get(cx: &mut App, source: &str, notify: EntityId) -> (Key, Entry) {
         let this = cx.global_mut::<Self>();
         let theme = (this.theme)();
-        let key = Key { source: hash_of(&source), theme: hash_of(&theme.to_string()) };
+        let key = Key {
+            source: hash_of(&source),
+            theme: hash_of(&theme.to_string()),
+        };
         this.clock += 1;
         let clock = this.clock;
         if let Some(slot) = this.slots.get_mut(&key) {
@@ -345,9 +364,18 @@ impl Diagrams {
         }
         this.slots.insert(
             key,
-            Slot { entry: Entry::Pending, last_used: clock, waiting: vec![notify], rasters_pending: HashSet::new() },
+            Slot {
+                entry: Entry::Pending,
+                last_used: clock,
+                waiting: vec![notify],
+                rasters_pending: HashSet::new(),
+            },
         );
-        this.queue.push_back(Job { key, source: source.to_string(), theme });
+        this.queue.push_back(Job {
+            key,
+            source: source.to_string(),
+            theme,
+        });
         this.trim(key);
         Self::pump(cx);
         (key, Entry::Pending)
@@ -362,7 +390,9 @@ impl Diagrams {
             .iter()
             .filter(|(key, _)| key.source == source && **key != current)
             .filter_map(|(_, slot)| match &slot.entry {
-                Entry::Ready { size, rasters, .. } => rasters.last().map(|(_, image)| (slot.last_used, *size, image.clone())),
+                Entry::Ready { size, rasters, .. } => rasters
+                    .last()
+                    .map(|(_, image)| (slot.last_used, *size, image.clone())),
                 _ => None,
             })
             .max_by_key(|(last_used, ..)| *last_used)
@@ -372,20 +402,31 @@ impl Diagrams {
     /// A raster at `scale` (device px per diagram px), made on the background executor. Until
     /// that bucket is ready this returns another bucket's raster of the diagram, or `None` when it
     /// has none.
-    pub fn raster(cx: &mut App, key: Key, scale: f32, notify: EntityId) -> Option<Arc<RenderImage>> {
+    pub fn raster(
+        cx: &mut App,
+        key: Key,
+        scale: f32,
+        notify: EntityId,
+    ) -> Option<Arc<RenderImage>> {
         let this = cx.global_mut::<Self>();
         this.clock += 1;
         let clock = this.clock;
         let slot = this.slots.get_mut(&key)?;
         slot.last_used = clock;
-        let Entry::Ready { svg, size, rasters, .. } = &slot.entry else {
+        let Entry::Ready {
+            svg, size, rasters, ..
+        } = &slot.entry
+        else {
             return None;
         };
         let bucket = scale_bucket(scale, *size);
         if let Some((_, image)) = rasters.iter().find(|(b, _)| *b == bucket) {
             return Some(image.clone());
         }
-        let fallback = rasters.iter().min_by_key(|(b, _)| b.abs_diff(bucket)).map(|(_, image)| image.clone());
+        let fallback = rasters
+            .iter()
+            .min_by_key(|(b, _)| b.abs_diff(bucket))
+            .map(|(_, image)| image.clone());
         if !slot.waiting.contains(&notify) {
             slot.waiting.push(notify);
         }
@@ -395,7 +436,11 @@ impl Diagrams {
             cx.spawn(async move |cx| {
                 let image = cx
                     .background_executor()
-                    .spawn(async move { renderer.render_parsed(&svg, SvgSize::ScaleFactor(scale)).ok() })
+                    .spawn(async move {
+                        renderer
+                            .render_parsed(&svg, SvgSize::ScaleFactor(scale))
+                            .ok()
+                    })
                     .await;
                 cx.update(|cx| Self::raster_settled(cx, key, bucket, image));
             })
@@ -406,7 +451,9 @@ impl Diagrams {
 
     fn raster_settled(cx: &mut App, key: Key, bucket: u32, image: Option<Arc<RenderImage>>) {
         let this = cx.global_mut::<Self>();
-        let Some(slot) = this.slots.get_mut(&key) else { return };
+        let Some(slot) = this.slots.get_mut(&key) else {
+            return;
+        };
         slot.rasters_pending.remove(&bucket);
         if let (Entry::Ready { rasters, .. }, Some(image)) = (&mut slot.entry, image) {
             rasters.push((bucket, image));
@@ -424,7 +471,9 @@ impl Diagrams {
             if this.running >= MAX_RUNNING {
                 return;
             }
-            let Some(job) = this.queue.pop_front() else { return };
+            let Some(job) = this.queue.pop_front() else {
+                return;
+            };
             this.running += 1;
             let (render, renderer) = (this.render.clone(), cx.svg_renderer());
             cx.spawn(async move |cx| {
@@ -485,7 +534,9 @@ impl Diagrams {
             slots
                 .values()
                 .map(|slot| match &slot.entry {
-                    Entry::Ready { rasters, .. } => rasters.iter().map(|(_, image)| raster_bytes(image)).sum(),
+                    Entry::Ready { rasters, .. } => {
+                        rasters.iter().map(|(_, image)| raster_bytes(image)).sum()
+                    }
                     _ => 0,
                 })
                 .sum()
@@ -500,7 +551,9 @@ impl Diagrams {
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(key, _)| *key);
             let Some(oldest) = oldest else { break };
-            if let Some(Entry::Ready { rasters, .. }) = self.slots.get_mut(&oldest).map(|slot| &mut slot.entry) {
+            if let Some(Entry::Ready { rasters, .. }) =
+                self.slots.get_mut(&oldest).map(|slot| &mut slot.entry)
+            {
                 rasters.clear();
             }
         }
@@ -584,13 +637,17 @@ mod tests {
         ] {
             let rendered = merman_render(source).unwrap_or_else(|e| panic!("{source}: {e}"));
             assert!(check_svg(&rendered.svg).is_ok(), "{source}");
-            assert!(rendered.size.width > 0.0 && rendered.size.height > 0.0, "{source}");
+            assert!(
+                rendered.size.width > 0.0 && rendered.size.height > 0.0,
+                "{source}"
+            );
         }
     }
 
     #[test]
     fn multi_line_labels_render_as_svg_text() {
-        let rendered = merman_render("flowchart LR\n  A[\"one\\ntwo\"] --> B[\"x<br/>y\"]").unwrap();
+        let rendered =
+            merman_render("flowchart LR\n  A[\"one\\ntwo\"] --> B[\"x<br/>y\"]").unwrap();
         assert!(!rendered.svg.contains("foreignObject"));
         assert!(rendered.svg.contains("two") && rendered.svg.contains('y'));
     }
@@ -598,7 +655,9 @@ mod tests {
     #[test]
     fn broken_source_is_a_syntax_error_with_its_line() {
         let error = merman_render("flowchart TD\n  A --> B\n  B --> [oops\n  C --> D").unwrap_err();
-        let RenderError::Syntax { line, .. } = error else { panic!("{error:?}") };
+        let RenderError::Syntax { line, .. } = error else {
+            panic!("{error:?}")
+        };
         assert_eq!(line, Some(3));
     }
 
@@ -646,7 +705,9 @@ mod tests {
                     continue;
                 }
                 assert!(
-                    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit()),
+                    text.len() == 7
+                        && text.starts_with('#')
+                        && text[1..].chars().all(|c| c.is_ascii_hexdigit()),
                     "{name}: {text}"
                 );
             }
@@ -666,7 +727,9 @@ mod tests {
         let rendered = merman_render("flowchart LR\n  A[Start] --> B[End]").unwrap();
         let renderer = gpui::SvgRenderer::new(Arc::new(()));
         let parsed = renderer.parse_svg(rendered.svg.as_bytes()).unwrap();
-        let image = renderer.render_parsed(&parsed, SvgSize::ScaleFactor(1.0)).unwrap();
+        let image = renderer
+            .render_parsed(&parsed, SvgSize::ScaleFactor(1.0))
+            .unwrap();
         let pixels = image.as_bytes(0).unwrap();
         assert!(pixels.chunks_exact(4).any(|px| px[3] != 0));
     }
@@ -697,14 +760,23 @@ mod tests {
         let render: RenderFn = Arc::new(move |source, _| {
             log.lock().unwrap().push(source.to_string());
             if source.starts_with("bad") {
-                Err(RenderError::Syntax { message: "bad".into(), line: Some(1) })
+                Err(RenderError::Syntax {
+                    message: "bad".into(),
+                    line: Some(1),
+                })
             } else {
-                Ok(RenderedSvg { svg: TINY_SVG.into(), size: size(10.0, 10.0) })
+                Ok(RenderedSvg {
+                    svg: TINY_SVG.into(),
+                    size: size(10.0, 10.0),
+                })
             }
         });
         let current = theme.clone();
         cx.update(|cx| {
-            cx.set_global(Diagrams::new(render, Box::new(move || json!({ "t": current.load(Ordering::SeqCst) }))))
+            cx.set_global(Diagrams::new(
+                render,
+                Box::new(move || json!({ "t": current.load(Ordering::SeqCst) })),
+            ))
         });
         Fake { requests, theme }
     }
@@ -733,8 +805,14 @@ mod tests {
         fake.theme.store(1, Ordering::SeqCst);
         let (new, entry) = lookup(cx, "a");
         assert!(matches!(entry, Entry::Pending));
-        assert!(cx.update(|cx| Diagrams::stale(cx, "a", new).is_some()), "the old theme's raster stands in");
-        assert!(cx.update(|cx| Diagrams::stale(cx, "a", old).is_none()), "a key is never its own stand-in");
+        assert!(
+            cx.update(|cx| Diagrams::stale(cx, "a", new).is_some()),
+            "the old theme's raster stands in"
+        );
+        assert!(
+            cx.update(|cx| Diagrams::stale(cx, "a", old).is_none()),
+            "a key is never its own stand-in"
+        );
         cx.run_until_parked();
         assert!(is_ready(&lookup(cx, "a").1));
         assert_eq!(fake.requests.lock().unwrap().len(), 2);
@@ -745,7 +823,10 @@ mod tests {
         let fake = install_fake(cx);
         lookup(cx, "bad one");
         cx.run_until_parked();
-        assert!(matches!(lookup(cx, "bad one").1, Entry::Failed(RenderError::Syntax { .. })));
+        assert!(matches!(
+            lookup(cx, "bad one").1,
+            Entry::Failed(RenderError::Syntax { .. })
+        ));
         assert_eq!(fake.requests.lock().unwrap().len(), 1);
     }
 
@@ -770,11 +851,24 @@ mod tests {
         install_fake(cx);
         let (key, _) = lookup(cx, "a");
         cx.run_until_parked();
-        assert!(cx.update(|cx| Diagrams::raster(cx, key, 1.0, EntityId::from(1u64))).is_none());
+        assert!(
+            cx.update(|cx| Diagrams::raster(cx, key, 1.0, EntityId::from(1u64)))
+                .is_none()
+        );
         cx.run_until_parked();
-        let image = cx.update(|cx| Diagrams::raster(cx, key, 1.0, EntityId::from(1u64))).expect("raster");
-        assert!(image.as_bytes(0).unwrap().chunks_exact(4).any(|px| px[3] != 0));
-        let same = cx.update(|cx| Diagrams::raster(cx, key, 0.9, EntityId::from(1u64))).expect("raster");
+        let image = cx
+            .update(|cx| Diagrams::raster(cx, key, 1.0, EntityId::from(1u64)))
+            .expect("raster");
+        assert!(
+            image
+                .as_bytes(0)
+                .unwrap()
+                .chunks_exact(4)
+                .any(|px| px[3] != 0)
+        );
+        let same = cx
+            .update(|cx| Diagrams::raster(cx, key, 0.9, EntityId::from(1u64)))
+            .expect("raster");
         assert!(Arc::ptr_eq(&image, &same));
     }
 
@@ -790,7 +884,12 @@ mod tests {
         let mut stack = vec![std::path::PathBuf::from(root)];
         while let Some(path) = stack.pop() {
             if path.is_dir() {
-                stack.extend(std::fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+                stack.extend(
+                    std::fs::read_dir(&path)
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path()),
+                );
                 continue;
             }
             if path.extension().is_none_or(|e| e != "md") {

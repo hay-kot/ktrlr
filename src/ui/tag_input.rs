@@ -28,7 +28,9 @@ pub fn check_tag(tag: &str) -> Result<String, String> {
     let tag = tag.trim();
     let length = tag.chars().count();
     if length > MAX_TAG_LENGTH {
-        return Err(format!("A tag is at most {MAX_TAG_LENGTH} characters; this one has {length}"));
+        return Err(format!(
+            "A tag is at most {MAX_TAG_LENGTH} characters; this one has {length}"
+        ));
     }
     if tag.contains(',') || tag.chars().any(char::is_control) {
         return Err("A tag can't hold a comma".into());
@@ -66,7 +68,10 @@ impl Tags {
 
     /// Pasted text: every word, split at commas and spaces. Nothing is added when one is invalid.
     pub fn paste(&mut self, text: &str) -> Result<(), String> {
-        let words: Vec<&str> = text.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = text
+            .split(|ch: char| ch == ',' || ch.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .collect();
         for word in &words {
             check_tag(word)?;
         }
@@ -106,19 +111,38 @@ impl Tags {
                 holds.push(tag);
             }
         }
-        starts.into_iter().chain(holds).take(SUGGESTIONS).cloned().collect()
+        starts
+            .into_iter()
+            .chain(holds)
+            .take(SUGGESTIONS)
+            .cloned()
+            .collect()
     }
 }
 
 /// The tags on the sessions, chats, tasks, inboxes, folders and workflows the daemon has sent, every machine's.
 pub fn known_tags() -> Vec<String> {
     let of = |item: &serde_json::Value| crate::session_tags::tags_of(&item["tags"]);
-    let mut known: Vec<String> = crate::daemon::with_sessions(|d| d.items.values().flat_map(of).collect());
-    known.extend(crate::daemon::with_tasks(|t| t.items.values().flat_map(of).collect::<Vec<_>>()));
+    let mut known: Vec<String> =
+        crate::daemon::with_sessions(|d| d.items.values().flat_map(of).collect());
+    known.extend(crate::daemon::with_tasks(|t| {
+        t.items.values().flat_map(of).collect::<Vec<_>>()
+    }));
     known.extend(crate::daemon::with_inbox_tags(<[String]>::to_vec));
     known.extend(crate::daemon::with_workflow_tags(<[String]>::to_vec));
     known.extend(crate::daemon::with_workspaces(|w| {
-        w.items.values().flat_map(|row| of(row).into_iter().chain(row["schedules"].as_array().into_iter().flatten().flat_map(of))).collect::<Vec<_>>()
+        w.items
+            .values()
+            .flat_map(|row| {
+                of(row).into_iter().chain(
+                    row["schedules"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(of),
+                )
+            })
+            .collect::<Vec<_>>()
     }));
     known
 }
@@ -149,7 +173,13 @@ pub struct TagInput {
 impl EventEmitter<TagInputEvent> for TagInput {}
 
 impl TagInput {
-    pub fn new(tags: Vec<String>, known: Vec<String>, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tags: Vec<String>,
+        known: Vec<String>,
+        placeholder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.to_owned()));
         let changes = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
@@ -161,7 +191,13 @@ impl TagInput {
         // the keys are read here first, while this field has the keyboard.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let Some(this) = weak.upgrade() else { return };
-            if !this.read(cx).input.read(cx).focus_handle(cx).is_focused(window) {
+            if !this
+                .read(cx)
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
                 return;
             }
             let k = &event.keystroke;
@@ -172,7 +208,16 @@ impl TagInput {
                 cx.stop_propagation();
             }
         });
-        TagInput { tags: Tags::new(tags), known, input, picked: None, highlighted: None, error: None, typed: String::new(), _subscriptions: vec![changes, keys] }
+        TagInput {
+            tags: Tags::new(tags),
+            known,
+            input,
+            picked: None,
+            highlighted: None,
+            error: None,
+            typed: String::new(),
+            _subscriptions: vec![changes, keys],
+        }
     }
 
     pub fn tags(&self) -> &[String] {
@@ -198,7 +243,8 @@ impl TagInput {
 
     fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.typed = text.to_owned();
-        self.input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+        self.input
+            .update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -225,7 +271,10 @@ impl TagInput {
 
     fn typed_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.input.read(cx).value().to_string();
-        let grew = now.chars().count().saturating_sub(self.typed.chars().count());
+        let grew = now
+            .chars()
+            .count()
+            .saturating_sub(self.typed.chars().count());
         self.typed = now.clone();
         self.picked = None;
         self.highlighted = None;
@@ -309,12 +358,18 @@ impl TagInput {
                 true
             }
             "left" if empty && !self.tags.list.is_empty() => {
-                self.picked = Some(self.picked.map_or(self.tags.list.len() - 1, |i| i.saturating_sub(1)));
+                self.picked = Some(
+                    self.picked
+                        .map_or(self.tags.list.len() - 1, |i| i.saturating_sub(1)),
+                );
                 cx.notify();
                 true
             }
             "right" if self.picked.is_some() => {
-                self.picked = self.picked.map(|i| i + 1).filter(|&i| i < self.tags.list.len());
+                self.picked = self
+                    .picked
+                    .map(|i| i + 1)
+                    .filter(|&i| i < self.tags.list.len());
                 cx.notify();
                 true
             }
@@ -325,9 +380,18 @@ impl TagInput {
 
 impl Render for TagInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.input.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
-        let focused = self.input.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let suggestions = if focused { self.suggestions() } else { Vec::new() };
+        self.input
+            .update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
+        let focused = self
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let suggestions = if focused {
+            self.suggestions()
+        } else {
+            Vec::new()
+        };
         let chips = self.tags.list.iter().enumerate().map(|(i, tag)| {
             let picked = self.picked == Some(i);
             chip(tag.clone(), None, Tone::Neutral)
@@ -408,10 +472,24 @@ impl Render for TagInput {
                     .cursor_text()
                     .on_click(cx.listener(|this, _, window, cx| this.focus(window, cx)))
                     .children(chips)
-                    .child(div().flex_1().min_w(z(80.0)).px(z(4.0)).child(Input::new(&self.input))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(z(80.0))
+                            .px(z(4.0))
+                            .child(Input::new(&self.input)),
+                    ),
             )
             .child(div().h_0().children(list))
-            .when_some(self.error.clone(), |d, e| d.child(div().pt(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(crate::ui::danger()).child(e)))
+            .when_some(self.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .pt(z(6.0))
+                        .text_size(z(tokens::text::DETAIL))
+                        .text_color(crate::ui::danger())
+                        .child(e),
+                )
+            })
     }
 }
 
@@ -457,7 +535,11 @@ mod tests {
         t.commit("  ui ").unwrap();
         t.commit("bug").unwrap();
         t.commit("   ").unwrap();
-        assert_eq!(t.list, ["Bug", "ui"], "trimmed, the first spelling kept, nothing for blank");
+        assert_eq!(
+            t.list,
+            ["Bug", "ui"],
+            "trimmed, the first spelling kept, nothing for blank"
+        );
         assert!(t.commit(&"x".repeat(41)).unwrap_err().contains("40"));
         assert!(t.commit("a,b").is_err());
         t.commit(&"x".repeat(40)).unwrap();
@@ -484,12 +566,31 @@ mod tests {
 
     #[test]
     fn suggestions_start_with_the_query_first_and_skip_tags_already_there() {
-        let known: Vec<String> = ["release", "UI", "ui", "bug", "build", "debug", "rebuild", "bug"].iter().map(|t| (*t).to_owned()).collect();
+        let known: Vec<String> = [
+            "release", "UI", "ui", "bug", "build", "debug", "rebuild", "bug",
+        ]
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect();
         let t = tags(&["release"]);
-        assert_eq!(t.suggestions("bu", &known), ["bug", "build", "debug", "rebuild"], "prefix first, then contains, no repeats");
-        assert_eq!(t.suggestions("U", &known), ["UI", "bug", "build", "debug", "rebuild"], "case-insensitive, the first spelling");
-        assert!(t.suggestions("rel", &known).is_empty(), "release is in the field already");
+        assert_eq!(
+            t.suggestions("bu", &known),
+            ["bug", "build", "debug", "rebuild"],
+            "prefix first, then contains, no repeats"
+        );
+        assert_eq!(
+            t.suggestions("U", &known),
+            ["UI", "bug", "build", "debug", "rebuild"],
+            "case-insensitive, the first spelling"
+        );
+        assert!(
+            t.suggestions("rel", &known).is_empty(),
+            "release is in the field already"
+        );
         assert!(t.suggestions("", &known).is_empty());
-        assert!(t.suggestions("bug", &known).iter().all(|s| s != "bug"), "what is typed already is no suggestion");
+        assert!(
+            t.suggestions("bug", &known).iter().all(|s| s != "bug"),
+            "what is typed already is no suggestion"
+        );
     }
 }

@@ -18,6 +18,7 @@ pub mod menu;
 pub mod popover;
 pub mod query_field;
 pub mod select;
+pub mod setting;
 pub mod shell;
 pub mod side_width;
 pub mod sidebar_icons;
@@ -37,9 +38,9 @@ pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
-pub use popover::{Anchors, MenuAt};
 pub use load::{Load, Place, failed_note, load_note};
 pub use menu::{MenuEntry, MenuKey, MenuList, menu};
+pub use popover::{Anchors, MenuAt};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use status_mark::status_mark;
@@ -122,7 +123,14 @@ pub fn chip(label: impl Into<SharedString>, icon_kind: Option<Icon>, tone: Tone)
         .when_some(bg, |d, bg| d.bg(bg))
         .when_some(border, |d, b| d.border_1().border_color(b))
         .when_some(icon_kind, |d, i| d.child(icon(i, 11.0, fg)))
-        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.into()),
+        )
 }
 
 /// A filled count, for what waits on you (Hive's approvals pill). Nothing
@@ -159,9 +167,25 @@ pub fn mono() -> SharedString {
 /// count and the fold chevron at the far right. The band is `tokens::size::SECTION_HEADER` tall, in
 /// `section_header` over a `border` line. sheet-side's `heading` draws the same in a mod. Clicks,
 /// right-click and drag belong to the caller.
-pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, actions: Vec<AnyElement>, count: Option<usize>, folded: bool) -> Stateful<Div> {
-    let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
-    let count = div().when_some(count.filter(|n| *n > 0), |d, n| d.text_color(c("dim")).child(n.to_string()));
+pub fn section_header(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    actions: Vec<AnyElement>,
+    count: Option<usize>,
+    folded: bool,
+) -> Stateful<Div> {
+    let chevron = icon(
+        if folded {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        sidebar_icons::CHEVRON,
+        c("dim"),
+    );
+    let count = div().when_some(count.filter(|n| *n > 0), |d, n| {
+        d.text_color(c("dim")).child(n.to_string())
+    });
     div()
         .id(id.into())
         .h(z(tokens::size::SECTION_HEADER))
@@ -176,22 +200,54 @@ pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, 
         .text_size(z(tokens::text::BODY))
         .text_color(c("foreground"))
         .child(div().flex_1().min_w_0().truncate().child(title.into()))
-        .child(div().flex_none().flex().items_center().gap(z(2.0)).children(actions))
-        .child(div().flex_none().flex().items_center().gap(z(8.0)).ml(z(8.0)).child(count).child(chevron))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(z(2.0))
+                .children(actions),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .ml(z(8.0))
+                .child(count)
+                .child(chevron),
+        )
 }
 
 /// A section's heading inside a view: sentence case and quiet, never caps.
 pub fn section_label(text: impl Into<SharedString>) -> Div {
-    div().text_size(z(tokens::text::DETAIL)).text_color(c("label")).child(text.into())
+    div()
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("label"))
+        .child(text.into())
 }
 
 /// The box segments sit in.
 pub fn segmented() -> Div {
-    div().flex().flex_none().items_center().gap(z(2.0)).p(z(2.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border"))
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(2.0))
+        .p(z(2.0))
+        .rounded(z(tokens::radius::LG))
+        .border_1()
+        .border_color(c("border"))
 }
 
 /// One segment: a label and an optional count beside it.
-pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, count: Option<usize>, selected: bool) -> Stateful<Div> {
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    count: Option<usize>,
+    selected: bool,
+) -> Stateful<Div> {
     div()
         .id(id.into())
         .flex()
@@ -203,15 +259,35 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, count: 
         .cursor_pointer()
         .text_size(z(tokens::text::BODY))
         .when(selected, |d| d.bg(c("raised")).text_color(c("foreground")))
-        .when(!selected, |d| d.text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
+        .when(!selected, |d| {
+            d.text_color(c("muted"))
+                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+        })
         .child(label.into())
-        .when_some(count, |d, n| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(n.to_string())))
+        .when_some(count, |d, n| {
+            d.child(
+                div()
+                    .text_size(z(tokens::text::DETAIL))
+                    .text_color(c("dim"))
+                    .child(n.to_string()),
+            )
+        })
 }
 
 /// A segment with a leading icon, for toggles in a dialog header. A disabled
 /// one fades and takes no clicks, so it stays visible for what comes later.
-pub fn icon_segment(id: impl Into<ElementId>, kind: Icon, label: impl Into<SharedString>, selected: bool, disabled: bool) -> Stateful<Div> {
-    let tone = if selected { c("foreground") } else { c("muted") };
+pub fn icon_segment(
+    id: impl Into<ElementId>,
+    kind: Icon,
+    label: impl Into<SharedString>,
+    selected: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    let tone = if selected {
+        c("foreground")
+    } else {
+        c("muted")
+    };
     div()
         .id(id.into())
         .flex()
@@ -224,7 +300,10 @@ pub fn icon_segment(id: impl Into<ElementId>, kind: Icon, label: impl Into<Share
         .text_color(tone)
         .when(selected, |d| d.bg(c("raised")))
         .when(disabled, |d| d.opacity(tokens::fade::DISABLED))
-        .when(!disabled && !selected, |d| d.cursor_pointer().hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
+        .when(!disabled && !selected, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+        })
         .child(icon(kind, 13.0, tone))
         .child(label.into())
 }
@@ -242,7 +321,15 @@ pub fn icon_button(id: impl Into<ElementId>, kind: Icon, selected: bool) -> Stat
         .cursor_pointer()
         .when(selected, |d| d.bg(c("raised")))
         .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
-        .child(icon(kind, 14.0, if selected { c("foreground") } else { c("muted") }))
+        .child(icon(
+            kind,
+            14.0,
+            if selected {
+                c("foreground")
+            } else {
+                c("muted")
+            },
+        ))
 }
 
 /// A bordered control that holds a label and an icon: Filter, a status picker.
@@ -270,7 +357,15 @@ pub fn view_switch(id: impl Into<ElementId>, label: SharedString, edited: bool) 
     control(id, false)
         .max_w(z(220.0))
         .child(div().min_w_0().truncate().child(label))
-        .when(edited, |d| d.child(div().flex_none().size(z(6.0)).rounded_full().bg(c("accent"))))
+        .when(edited, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .size(z(6.0))
+                    .rounded_full()
+                    .bg(c("accent")),
+            )
+        })
         .child(icon(Icon::ChevronDown, 12.0, c("dim")))
 }
 
@@ -300,7 +395,13 @@ pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
         .border_color(c("border"))
         .bg(c("canvas"))
         .when_some(leading, |d, i| d.child(icon(i, 13.0, c("dim"))))
-        .child(div().flex_1().min_w_0().text_size(z(tokens::text::BODY)).child(Input::new(state)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(z(tokens::text::BODY))
+                .child(Input::new(state)),
+        )
 }
 
 /// A multi-line field in a bordered box, with a hint under the text (how to
@@ -316,8 +417,19 @@ pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -
         .border_1()
         .border_color(c("border"))
         .bg(c("canvas"))
-        .child(div().text_size(z(tokens::text::FIELD)).child(Textarea::new(state)))
-        .child(div().flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint.into()))
+        .child(
+            div()
+                .text_size(z(tokens::text::FIELD))
+                .child(Textarea::new(state)),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .text_size(z(tokens::text::CAPTION))
+                .text_color(c("dim"))
+                .child(hint.into()),
+        )
 }
 
 /// What a pane shows when it has nothing to show: a title and an optional body, centred. The bundled
@@ -331,15 +443,38 @@ pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -
         .justify_center()
         .gap(z(8.0))
         .p(z(24.0))
-        .child(div().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(title.into()))
-        .when_some(body, |d, body| d.child(div().max_w(z(320.0)).text_size(z(tokens::text::BODY)).text_center().text_color(c("muted")).child(body)))
+        .child(
+            div()
+                .text_size(z(tokens::text::TITLE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c("foreground"))
+                .child(title.into()),
+        )
+        .when_some(body, |d, body| {
+            d.child(
+                div()
+                    .max_w(z(320.0))
+                    .text_size(z(tokens::text::BODY))
+                    .text_center()
+                    .text_color(c("muted"))
+                    .child(body),
+            )
+        })
 }
 
 /// An empty sidebar list's one line, in the place and box of its first row: the session tree's sections, the
 /// sheet-side mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
 pub fn empty_hint(text: impl Into<SharedString>) -> Div {
-    div().mt(z(tree::SESSIONS.gap_above())).py(z(6.0)).pl(z(tree::SESSIONS.indent(0))).pr(z(tree::SESSIONS.right()))
-        .text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text.into())
+    div()
+        .mt(z(tree::SESSIONS.gap_above()))
+        .py(z(6.0))
+        .pl(z(tree::SESSIONS.indent(0)))
+        .pr(z(tree::SESSIONS.right()))
+        .text_size(z(tokens::text::BODY))
+        .line_height(z(18.0))
+        .text_color(c("dim"))
+        .whitespace_normal()
+        .child(text.into())
 }
 
 /// The search box: a field with a magnifier.
@@ -351,7 +486,12 @@ pub fn search_field(state: &Entity<InputState>) -> Div {
 /// or `LIST_ROW_TALL`), a divider under it, the hover fill, and the trees' quiet selection (Hayden:
 /// one selection look for every list). Children marked `hover_only` with `group` show while the
 /// row is hovered.
-pub fn list_row(id: impl Into<ElementId>, group: &'static str, height: f32, selected: bool) -> Stateful<Div> {
+pub fn list_row(
+    id: impl Into<ElementId>,
+    group: &'static str,
+    height: f32,
+    selected: bool,
+) -> Stateful<Div> {
     let row = div()
         .id(id.into())
         .group(group)
@@ -364,7 +504,11 @@ pub fn list_row(id: impl Into<ElementId>, group: &'static str, height: f32, sele
         .border_b_1()
         .border_color(c("border"))
         .cursor_pointer();
-    if selected { quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) }
+    if selected {
+        quiet_selection(row)
+    } else {
+        row.hover(|s| s.bg(c("hover")))
+    }
 }
 
 /// A label being renamed, edited where it stands (Hive's inline rename): the
@@ -379,19 +523,43 @@ pub fn inline_edit(input: &Entity<InputState>, cx: &App) -> Div {
         .relative()
         .min_w_0()
         // Room for the cursor after the last letter, and for an empty name.
-        .child(div().debug_selector(|| "inline-edit-text".into()).invisible().whitespace_nowrap().overflow_hidden().pr(px(2.0)).child(if text.is_empty() { " ".to_owned() } else { text }))
+        .child(
+            div()
+                .debug_selector(|| "inline-edit-text".into())
+                .invisible()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .pr(px(2.0))
+                .child(if text.is_empty() {
+                    " ".to_owned()
+                } else {
+                    text
+                }),
+        )
         // The field scrolls once its text plus a 10 px right margin
         // (gpui-kit's RIGHT_MARGIN) passes its width, which hid the first
         // letter ("hive-1" as "ive-1"). It reaches past the text into the
         // row's gap instead, so the row doesn't move.
-        .child(div().debug_selector(|| "inline-edit-field".into()).absolute().top_0().bottom_0().left_0().right(px(-14.0)).child(gpui_base::input::Input::new(input)))
+        .child(
+            div()
+                .debug_selector(|| "inline-edit-field".into())
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right(px(-14.0))
+                .child(gpui_base::input::Input::new(input)),
+        )
 }
 
 /// A list row in hand during a drag: the row itself, lifted, with a `drag`
 /// border. Every list drag looks like this; the Terminals section draws its
 /// held row the same way (`defaults/mods/sheet-side/terminals.js`).
 pub fn lifted_row<E: Styled>(row: E) -> E {
-    row.opacity(tokens::fade::HELD).border_1().border_color(c(crate::settings::DRAG)).bg(c("chrome"))
+    row.opacity(tokens::fade::HELD)
+        .border_1()
+        .border_color(c(crate::settings::DRAG))
+        .bg(c("chrome"))
 }
 
 /// A row's trailing status, which gives its place to the row's hover X: only
@@ -414,7 +582,15 @@ pub fn keyboard_focus(row: Stateful<Div>) -> Stateful<Div> {
 }
 
 fn left_bar(row: Stateful<Div>, bar: Hsla, tint: Hsla) -> Stateful<Div> {
-    row.relative().bg(tint).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(bar))
+    row.relative().bg(tint).child(
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(2.0))
+            .bg(bar),
+    )
 }
 
 /// Shows an element only while its row (`group`) is hovered. It keeps its

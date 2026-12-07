@@ -61,13 +61,24 @@ impl SideWidth {
     pub fn load(spec: Spec) -> Self {
         let kept = crate::mods::shared(spec.key).unwrap_or(Value::Null);
         let width = kept["width"].as_f64().map(|w| (w as f32).max(spec.min));
-        SideWidth { spec, width, hidden: kept["hidden"].as_bool().unwrap_or(false), resizing: None, hovered: false, drawn: Rc::default() }
+        SideWidth {
+            spec,
+            width,
+            hidden: kept["hidden"].as_bool().unwrap_or(false),
+            resizing: None,
+            hovered: false,
+            drawn: Rc::default(),
+        }
     }
 
     /// Takes the kept width again, for a panel that several views share by key, unless this one is being dragged.
     pub fn reload(&mut self) {
         if self.resizing.is_none() {
-            *self = SideWidth { drawn: self.drawn.clone(), hovered: self.hovered, ..SideWidth::load(self.spec) };
+            *self = SideWidth {
+                drawn: self.drawn.clone(),
+                hovered: self.hovered,
+                ..SideWidth::load(self.spec)
+            };
         }
     }
 
@@ -87,7 +98,10 @@ impl SideWidth {
 
     #[cfg(test)]
     pub fn hold_edge_for_test(&mut self) {
-        self.resizing = Some(Resizing { from_x: px(0.0), from_width: self.drawn.get() });
+        self.resizing = Some(Resizing {
+            from_x: px(0.0),
+            from_width: self.drawn.get(),
+        });
     }
 
     /// The kept width (unzoomed px) and the width as drawn.
@@ -97,7 +111,10 @@ impl SideWidth {
     }
 
     fn save(&self) {
-        crate::mods::set_shared(self.spec.key.to_owned(), json!({ "width": self.width.map(f32::round), "hidden": self.hidden }));
+        crate::mods::set_shared(
+            self.spec.key.to_owned(),
+            json!({ "width": self.width.map(f32::round), "hidden": self.hidden }),
+        );
     }
 
     fn finish(&mut self) -> bool {
@@ -115,7 +132,12 @@ impl SideWidth {
 
     /// The panel's box at its kept width, with its resize edge (`edge_id`) on its inner side and
     /// its border there. `get` finds this panel in the view.
-    pub fn panel<V: 'static>(&self, edge_id: &'static str, get: fn(&mut V) -> &mut SideWidth, cx: &mut Context<V>) -> Div {
+    pub fn panel<V: 'static>(
+        &self,
+        edge_id: &'static str,
+        get: fn(&mut V) -> &mut SideWidth,
+        cx: &mut Context<V>,
+    ) -> Div {
         let drawn = self.drawn.clone();
         let lit = self.hovered || self.resizing.is_some();
         let edge = div()
@@ -132,7 +154,9 @@ impl SideWidth {
             .cursor_col_resize()
             .flex()
             .justify_center()
-            .when(lit, |d| d.child(div().w(px(1.0)).h_full().bg(c(settings::DRAG))))
+            .when(lit, |d| {
+                d.child(div().w(px(1.0)).h_full().bg(c(settings::DRAG)))
+            })
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 get(this).hovered = *over;
                 cx.notify();
@@ -147,7 +171,10 @@ impl SideWidth {
                         side.resizing = None;
                         side.save();
                     } else {
-                        side.resizing = Some(Resizing { from_x: event.position.x, from_width: drawn.get() });
+                        side.resizing = Some(Resizing {
+                            from_x: event.position.x,
+                            from_width: drawn.get(),
+                        });
                     }
                     cx.notify();
                 }),
@@ -169,7 +196,14 @@ impl SideWidth {
             })
             .border_color(c("border"))
             // The canvas fills the box inside the border; a drag starts from the whole width.
-            .child(canvas(move |bounds, _, _| measured.set(bounds.size.width + px(BORDER)), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                canvas(
+                    move |bounds, _, _| measured.set(bounds.size.width + px(BORDER)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             // The caller adds the panel's content after this, and the view beside it paints later
             // still: painted in place, the rows' separators and hover fills cover the drag line and
             // the outer half of the grab area. Deferred, the edge paints and takes the pointer on top.
@@ -178,38 +212,51 @@ impl SideWidth {
 
     /// Follows the pointer while the edge is held, from the window's capture phase, so a pointer
     /// anywhere in the window still drives it. Draw it over the view only while `resizing`.
-    pub fn drag_listener<V: 'static>(get: fn(&mut V) -> &mut SideWidth, cx: &mut Context<V>) -> AnyElement {
+    pub fn drag_listener<V: 'static>(
+        get: fn(&mut V) -> &mut SideWidth,
+        cx: &mut Context<V>,
+    ) -> AnyElement {
         let view = cx.entity().downgrade();
-        canvas(|_, _, _| {}, move |_, _, window, _| {
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                let _ = v.update(cx, |this, cx| {
-                    let side = get(this);
-                    let Some(r) = &side.resizing else { return };
-                    if ev.pressed_button != Some(MouseButton::Left) {
-                        if side.finish() {
-                            cx.notify();
-                        }
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
-                    side.width = Some(dragged(side.spec.side, r.from_width, r.from_x, ev.position.x, settings::zoom(), side.spec.min));
-                    cx.notify();
-                });
-            });
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = v.update(cx, |this, cx| {
-                        if get(this).finish() {
-                            cx.notify();
+                        let side = get(this);
+                        let Some(r) = &side.resizing else { return };
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            if side.finish() {
+                                cx.notify();
+                            }
+                            return;
                         }
+                        side.width = Some(dragged(
+                            side.spec.side,
+                            r.from_width,
+                            r.from_x,
+                            ev.position.x,
+                            settings::zoom(),
+                            side.spec.min,
+                        ));
+                        cx.notify();
                     });
-                }
-            });
-        })
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = v.update(cx, |this, cx| {
+                            if get(this).finish() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
         .absolute()
         .size_full()
         .into_any_element()
@@ -234,7 +281,13 @@ mod tests {
     #[test]
     fn views_sharing_a_key_see_each_others_width_and_a_held_edge_keeps_its_own() {
         crate::mods::install_check_policy();
-        let spec = Spec { key: "test.shared", side: Side::Left, default: Size::Px(260.0), min: 180.0, max_share: 0.6 };
+        let spec = Spec {
+            key: "test.shared",
+            side: Side::Left,
+            default: Size::Px(260.0),
+            min: 180.0,
+            max_share: 0.6,
+        };
         let (mut one, mut other) = (SideWidth::load(spec), SideWidth::load(spec));
         one.width = Some(333.0);
         one.save();
@@ -244,17 +297,40 @@ mod tests {
         other.hold_edge_for_test();
         other.width = Some(400.0);
         other.reload();
-        assert_eq!(other.widths().0, Some(400.0), "a drag in progress is not overwritten");
+        assert_eq!(
+            other.widths().0,
+            Some(400.0),
+            "a drag in progress is not overwritten"
+        );
     }
 
     #[test]
     fn dragging_away_from_the_panels_side_widens_it_and_it_never_goes_under_the_minimum() {
-        assert_eq!(dragged(Side::Left, px(260.0), px(260.0), px(300.0), 1.0, 180.0), 300.0);
-        assert_eq!(dragged(Side::Left, px(260.0), px(260.0), px(100.0), 1.0, 180.0), 180.0);
-        assert_eq!(dragged(Side::Left, px(520.0), px(500.0), px(600.0), 2.0, 180.0), 310.0, "zoomed px are stored unzoomed");
-        assert_eq!(dragged(Side::Right, px(400.0), px(500.0), px(450.0), 1.0, 320.0), 450.0);
-        assert_eq!(dragged(Side::Right, px(400.0), px(500.0), px(560.0), 1.0, 320.0), 340.0);
-        assert_eq!(dragged(Side::Right, px(400.0), px(500.0), px(900.0), 1.0, 320.0), 320.0);
+        assert_eq!(
+            dragged(Side::Left, px(260.0), px(260.0), px(300.0), 1.0, 180.0),
+            300.0
+        );
+        assert_eq!(
+            dragged(Side::Left, px(260.0), px(260.0), px(100.0), 1.0, 180.0),
+            180.0
+        );
+        assert_eq!(
+            dragged(Side::Left, px(520.0), px(500.0), px(600.0), 2.0, 180.0),
+            310.0,
+            "zoomed px are stored unzoomed"
+        );
+        assert_eq!(
+            dragged(Side::Right, px(400.0), px(500.0), px(450.0), 1.0, 320.0),
+            450.0
+        );
+        assert_eq!(
+            dragged(Side::Right, px(400.0), px(500.0), px(560.0), 1.0, 320.0),
+            340.0
+        );
+        assert_eq!(
+            dragged(Side::Right, px(400.0), px(500.0), px(900.0), 1.0, 320.0),
+            320.0
+        );
     }
 
     /// Hayden asked for a resizable edge on nearly every new side panel (t-epxb6xua). A column
@@ -270,16 +346,24 @@ mod tests {
                 let path = entry.path();
                 if path.is_dir() {
                     stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("ui/side_width.rs") {
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("ui/side_width.rs")
+                {
                     let text = std::fs::read_to_string(&path).unwrap();
                     for line in fixed_side_columns(&text) {
-                        fixed.push(format!("{}:{line}", path.strip_prefix(&src).unwrap().display()));
+                        fixed.push(format!(
+                            "{}:{line}",
+                            path.strip_prefix(&src).unwrap().display()
+                        ));
                     }
                 }
             }
         }
         fixed.sort();
-        assert!(fixed.is_empty(), "side panels at a fixed width; build them with ui::side_width::SideWidth::panel: {fixed:?}");
+        assert!(
+            fixed.is_empty(),
+            "side panels at a fixed width; build them with ui::side_width::SideWidth::panel: {fixed:?}"
+        );
     }
 
     /// The lines where a `div()` sets a full height, a fixed width and a left or right border
@@ -288,9 +372,15 @@ mod tests {
         let mut found = Vec::new();
         for (at, _) in text.match_indices("div()") {
             let rest = &text[at..];
-            let end = ["child(", "children(", ";"].iter().filter_map(|stop| rest.find(stop)).min().unwrap_or(rest.len());
+            let end = ["child(", "children(", ";"]
+                .iter()
+                .filter_map(|stop| rest.find(stop))
+                .min()
+                .unwrap_or(rest.len());
             let head: String = rest[..end].split_whitespace().collect();
-            let bordered = [".border_l_1()", ".border_r_1()", ".border_l(", ".border_r("].iter().any(|b| head.contains(b));
+            let bordered = [".border_l_1()", ".border_r_1()", ".border_l(", ".border_r("]
+                .iter()
+                .any(|b| head.contains(b));
             if bordered && head.contains(".h_full()") && fixed_width(&head) {
                 found.push(text[..at].matches('\n').count() + 1);
             }
@@ -310,10 +400,20 @@ mod tests {
 
     #[test]
     fn the_guard_finds_a_fixed_side_column_and_passes_narrow_strips() {
-        let fixed = "let a = 1;\ndiv().flex_none().w(z(COLUMN_WIDTH)).h_full().border_l_1().child(x);";
+        let fixed =
+            "let a = 1;\ndiv().flex_none().w(z(COLUMN_WIDTH)).h_full().border_l_1().child(x);";
         assert_eq!(fixed_side_columns(fixed), [2]);
-        assert!(fixed_side_columns("div().h_full().w(z(24.0)).border_l_1().child(x)").is_empty(), "a button strip");
-        assert!(fixed_side_columns("div().h_full().border_l_1().child(div().w(z(300.0)))").is_empty(), "a child's width is the child's");
-        assert!(fixed_side_columns("div().flex_1().h_full().border_l_1()").is_empty(), "no fixed width");
+        assert!(
+            fixed_side_columns("div().h_full().w(z(24.0)).border_l_1().child(x)").is_empty(),
+            "a button strip"
+        );
+        assert!(
+            fixed_side_columns("div().h_full().border_l_1().child(div().w(z(300.0)))").is_empty(),
+            "a child's width is the child's"
+        );
+        assert!(
+            fixed_side_columns("div().flex_1().h_full().border_l_1()").is_empty(),
+            "no fixed width"
+        );
     }
 }

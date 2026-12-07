@@ -47,8 +47,11 @@ pub fn spec() -> serde_json::Value {
         "badge": { "height": BADGE, "text": BADGE_TEXT, "top": BADGE_TOP, "left": BADGE_LEFT },
         "status": crate::status::spec(),
         "switch": super::switch::spec(),
+        "setting": super::setting::spec(),
     });
-    if let (Some(spec), serde_json::Value::Object(scales)) = (spec.as_object_mut(), super::tokens::spec()) {
+    if let (Some(spec), serde_json::Value::Object(scales)) =
+        (spec.as_object_mut(), super::tokens::spec())
+    {
         spec.extend(scales);
     }
     spec
@@ -58,7 +61,16 @@ pub fn spec() -> serde_json::Value {
 /// holds, so its bottom line meets the next column's. It never grows: a row that can run out of room
 /// scrolls or truncates instead of wrapping.
 pub fn bar() -> Div {
-    div().flex().flex_none().items_center().gap(z(8.0)).h(z(BAR)).px(z(BAR_PAD)).border_b_1().border_color(c("border")).overflow_hidden()
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(8.0))
+        .h(z(BAR))
+        .px(z(BAR_PAD))
+        .border_b_1()
+        .border_color(c("border"))
+        .overflow_hidden()
 }
 
 /// How a bar button's icon reads: muted, or the theme's `danger` red for something that is wrong.
@@ -70,7 +82,14 @@ pub enum ButtonTone {
 
 /// The page bar's one icon button. `icon` is an asset path (`mods/<mod>/<name>.svg`). The count's badge is always
 /// there and fades out at 0, so a count that comes and goes never moves the bar. Clicks belong to the caller.
-pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<SharedString>, count: usize, enabled: bool, tone: ButtonTone) -> Stateful<Div> {
+pub fn bar_button(
+    id: impl Into<SharedString>,
+    icon: &str,
+    label: impl Into<SharedString>,
+    count: usize,
+    enabled: bool,
+    tone: ButtonTone,
+) -> Stateful<Div> {
     let id: SharedString = id.into();
     let label: SharedString = label.into();
     let ink = match tone {
@@ -96,7 +115,9 @@ pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<Shar
                 .path(ktrlr_shell::AppAssets::cache_key(icon))
                 .size(z(BUTTON_ICON))
                 .text_color(ink)
-                .when(enabled && tone == ButtonTone::Plain, |s| s.group_hover(group, |s| s.text_color(c("foreground")))),
+                .when(enabled && tone == ButtonTone::Plain, |s| {
+                    s.group_hover(group, |s| s.text_color(c("foreground")))
+                }),
         )
         .child(badge(count))
 }
@@ -123,7 +144,11 @@ pub fn badge(count: usize) -> Div {
 }
 
 pub(crate) fn badge_text(count: usize) -> String {
-    if count > 99 { "99+".to_owned() } else { count.to_string() }
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -134,36 +159,56 @@ mod tests {
 
     #[test]
     fn a_badge_shows_up_to_two_digits_then_99_plus() {
-        assert_eq!([0, 7, 42, 99, 100, 250].map(badge_text), ["0", "7", "42", "99", "99+", "99+"]);
+        assert_eq!(
+            [0, 7, 42, 99, 100, 250].map(badge_text),
+            ["0", "7", "42", "99", "99+", "99+"]
+        );
     }
 
     /// Every block of a shipped page layout that is a bar of the shell: the top bar, a sidebar's scope row, a column's
     /// tab bar, and the footers along the bottom edge.
     fn bars(node: &Value, out: &mut Vec<(String, f64)>) {
         let id = node.get("id").and_then(Value::as_str).unwrap_or_default();
-        if matches!(id, "topbar" | "scope" | "tabs" | "sidebar-footer" | "session-status")
-            && let Some(px) = node.pointer("/size/px").and_then(Value::as_f64)
+        if matches!(
+            id,
+            "topbar" | "scope" | "tabs" | "sidebar-footer" | "session-status"
+        ) && let Some(px) = node.pointer("/size/px").and_then(Value::as_f64)
         {
             out.push((id.to_owned(), px));
         }
-        for child in node.get("children").and_then(Value::as_array).into_iter().flatten() {
+        for child in node
+            .get("children")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             bars(child, out);
         }
     }
 
     #[test]
     fn the_code_sidebar_and_the_sheet_side_default_are_the_shell_sidebar() {
-        let code: Value = serde_json::from_str(include_str!("../../defaults/layouts/code.json")).unwrap();
+        let code: Value =
+            serde_json::from_str(include_str!("../../defaults/layouts/code.json")).unwrap();
         fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
             if node.get("id").and_then(Value::as_str) == Some(id) {
                 return Some(node);
             }
-            node.get("children").and_then(Value::as_array)?.iter().find_map(|c| find(c, id))
+            node.get("children")
+                .and_then(Value::as_array)?
+                .iter()
+                .find_map(|c| find(c, id))
         }
-        let px = find(&code, "sidebar").and_then(|s| s.pointer("/size/px")).and_then(Value::as_f64).unwrap();
+        let px = find(&code, "sidebar")
+            .and_then(|s| s.pointer("/size/px"))
+            .and_then(Value::as_f64)
+            .unwrap();
         assert_eq!(px as f32, SIDEBAR, "code.json sidebar");
         let js = include_str!("../../defaults/ktrlr-ui/ktrlr-ui.js");
-        assert!(js.contains(&format!("DEFAULT_SIDEBAR_WIDTH = {SIDEBAR};")), "ktrlr-ui's DEFAULT_SIDEBAR_WIDTH is {SIDEBAR}");
+        assert!(
+            js.contains(&format!("DEFAULT_SIDEBAR_WIDTH = {SIDEBAR};")),
+            "ktrlr-ui's DEFAULT_SIDEBAR_WIDTH is {SIDEBAR}"
+        );
     }
 
     #[test]
@@ -177,10 +222,20 @@ mod tests {
         for (name, text) in pages {
             let mut found = Vec::new();
             bars(&serde_json::from_str(text).unwrap(), &mut found);
-            assert!(found.iter().any(|(id, _)| id == "topbar"), "{name} has no topbar");
+            assert!(
+                found.iter().any(|(id, _)| id == "topbar"),
+                "{name} has no topbar"
+            );
             for (id, px) in found {
-                let (want, what) = if matches!(id.as_str(), "sidebar-footer" | "session-status") { (FOOTER, "FOOTER") } else { (BAR, "BAR") };
-                assert_eq!(px as f32, want, "{name}.json {id} is {px}px, not ui::shell::{what}");
+                let (want, what) = if matches!(id.as_str(), "sidebar-footer" | "session-status") {
+                    (FOOTER, "FOOTER")
+                } else {
+                    (BAR, "BAR")
+                };
+                assert_eq!(
+                    px as f32, want,
+                    "{name}.json {id} is {px}px, not ui::shell::{what}"
+                );
             }
         }
     }
@@ -197,8 +252,15 @@ mod tests {
         ];
         for (name, text) in pages {
             let root: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(root["children"][0]["id"], "topbar", "{name}.json starts with the page bar");
-            assert_eq!(root["divider"], serde_json::json!({ "width": 1, "color": "border" }), "{name}.json root divider");
+            assert_eq!(
+                root["children"][0]["id"], "topbar",
+                "{name}.json starts with the page bar"
+            );
+            assert_eq!(
+                root["divider"],
+                serde_json::json!({ "width": 1, "color": "border" }),
+                "{name}.json root divider"
+            );
         }
     }
 }

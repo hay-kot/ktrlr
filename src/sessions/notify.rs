@@ -135,7 +135,9 @@ impl QuietHours {
     }
 
     fn contains(&self, now: u32) -> bool {
-        let (Some(from), Some(to)) = (minutes_of(&self.from), minutes_of(&self.to)) else { return false };
+        let (Some(from), Some(to)) = (minutes_of(&self.from), minutes_of(&self.to)) else {
+            return false;
+        };
         match from.cmp(&to) {
             std::cmp::Ordering::Equal => false,
             std::cmp::Ordering::Less => (from..to).contains(&now),
@@ -146,10 +148,16 @@ impl QuietHours {
 
 fn minutes_of(time: &str) -> Option<u32> {
     let bytes = time.as_bytes();
-    if bytes.len() != 5 || bytes[2] != b':' || ![0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit()) {
+    if bytes.len() != 5
+        || bytes[2] != b':'
+        || ![0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit())
+    {
         return None;
     }
-    let (h, m) = (time[..2].parse::<u32>().ok()?, time[3..].parse::<u32>().ok()?);
+    let (h, m) = (
+        time[..2].parse::<u32>().ok()?,
+        time[3..].parse::<u32>().ok()?,
+    );
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
@@ -242,7 +250,10 @@ pub fn wanted(n: &Notifications, row: &Row) -> bool {
         Mode::Default => {
             (row.event == Event::Raised || n.events.contains(&row.event))
                 && row.kind.is_none_or(|k| n.kinds.contains(&k))
-                && !row.tags.iter().any(|t| n.mute_tags.iter().any(|m| m.eq_ignore_ascii_case(t)))
+                && !row
+                    .tags
+                    .iter()
+                    .any(|t| n.mute_tags.iter().any(|m| m.eq_ignore_ascii_case(t)))
         }
     }
 }
@@ -252,9 +263,15 @@ pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
         return Delivery::default();
     }
     let toast = !at.looking;
-    let quiet = n.do_not_disturb || n.quiet_hours.as_ref().is_some_and(|q| q.contains(at.minutes));
+    let quiet = n.do_not_disturb
+        || n.quiet_hours
+            .as_ref()
+            .is_some_and(|q| q.contains(at.minutes));
     if quiet {
-        return Delivery { toast, ..Delivery::default() };
+        return Delivery {
+            toast,
+            ..Delivery::default()
+        };
     }
     let desktop = !at.looking
         && match n.desktop {
@@ -280,19 +297,38 @@ mod tests {
     const NOON: u32 = 12 * 60;
 
     fn row(event: Event) -> Row<'static> {
-        Row { event, needs: event == Event::NeedsYou, kind: Some(Kind::Code), mode: Mode::Default, tags: &[] }
+        Row {
+            event,
+            needs: event == Event::NeedsYou,
+            kind: Some(Kind::Code),
+            mode: Mode::Default,
+            tags: &[],
+        }
     }
 
     fn away() -> Moment {
-        Moment { minutes: NOON, window_active: false, looking: false, sounds: true }
+        Moment {
+            minutes: NOON,
+            window_active: false,
+            looking: false,
+            sounds: true,
+        }
     }
 
     fn front() -> Moment {
-        Moment { window_active: true, ..away() }
+        Moment {
+            window_active: true,
+            ..away()
+        }
     }
 
     fn all() -> Delivery {
-        Delivery { sound: true, toast: true, desktop: true, bounce: true }
+        Delivery {
+            sound: true,
+            toast: true,
+            desktop: true,
+            bounce: true,
+        }
     }
 
     #[test]
@@ -313,7 +349,11 @@ mod tests {
         let on = json!({ SESSION_PROP: "mute" });
         let shared = json!({ "s1": "always" });
         assert_eq!(session_mode(Some(&on), None, "s1"), Mode::Mute);
-        assert_eq!(session_mode(Some(&props), Some(&shared), "s1"), Mode::Default, "a daemon session ignores the shared flag");
+        assert_eq!(
+            session_mode(Some(&props), Some(&shared), "s1"),
+            Mode::Default,
+            "a daemon session ignores the shared flag"
+        );
     }
 
     #[test]
@@ -339,139 +379,306 @@ mod tests {
         let n = Notifications::default();
         assert_eq!(delivery(&n, &row(Event::NeedsYou), &away()), all());
         let finished = delivery(&n, &row(Event::Finished), &away());
-        assert_eq!(finished, Delivery { bounce: false, ..all() });
+        assert_eq!(
+            finished,
+            Delivery {
+                bounce: false,
+                ..all()
+            }
+        );
     }
 
     #[test]
     fn the_app_in_front_shows_a_toast_and_no_desktop_notification() {
         let n = Notifications::default();
         let d = delivery(&n, &row(Event::Finished), &front());
-        assert_eq!(d, Delivery { sound: true, toast: true, desktop: false, bounce: false });
-        assert!(!delivery(&n, &row(Event::NeedsYou), &front()).bounce, "the Dock only bounces for the app in the back");
+        assert_eq!(
+            d,
+            Delivery {
+                sound: true,
+                toast: true,
+                desktop: false,
+                bounce: false
+            }
+        );
+        assert!(
+            !delivery(&n, &row(Event::NeedsYou), &front()).bounce,
+            "the Dock only bounces for the app in the back"
+        );
     }
 
     #[test]
     fn looking_at_the_item_shows_no_toast_and_a_blocked_one_still_sounds() {
         let n = Notifications::default();
-        let looking = Moment { looking: true, ..front() };
-        assert_eq!(delivery(&n, &row(Event::Finished), &looking), Delivery::default());
-        assert_eq!(delivery(&n, &row(Event::NeedsYou), &looking), Delivery { sound: true, ..Delivery::default() });
+        let looking = Moment {
+            looking: true,
+            ..front()
+        };
+        assert_eq!(
+            delivery(&n, &row(Event::Finished), &looking),
+            Delivery::default()
+        );
+        assert_eq!(
+            delivery(&n, &row(Event::NeedsYou), &looking),
+            Delivery {
+                sound: true,
+                ..Delivery::default()
+            }
+        );
     }
 
     #[test]
     fn sounds_follow_the_sounds_setting_and_a_raised_row_has_one() {
         let n = Notifications::default();
-        let silent = Moment { sounds: false, ..away() };
+        let silent = Moment {
+            sounds: false,
+            ..away()
+        };
         assert!(!delivery(&n, &row(Event::NeedsYou), &silent).sound);
-        assert!(delivery(&n, &row(Event::Raised), &away()).sound, "one sound for every notification");
+        assert!(
+            delivery(&n, &row(Event::Raised), &away()).sound,
+            "one sound for every notification"
+        );
     }
 
     #[test]
     fn desktop_modes() {
         let mut n = Notifications::default();
-        let always = Row { mode: Mode::Always, ..row(Event::Finished) };
+        let always = Row {
+            mode: Mode::Always,
+            ..row(Event::Finished)
+        };
         n.desktop = Desktop::Background;
         assert!(delivery(&n, &row(Event::Finished), &away()).desktop);
         assert!(!delivery(&n, &row(Event::Finished), &front()).desktop);
-        assert!(delivery(&n, &always, &front()).desktop, "an item set to Always notifies the desktop with the app in front");
+        assert!(
+            delivery(&n, &always, &front()).desktop,
+            "an item set to Always notifies the desktop with the app in front"
+        );
         n.desktop = Desktop::Always;
         assert!(delivery(&n, &row(Event::Finished), &front()).desktop);
-        let looking = Moment { looking: true, ..front() };
-        assert!(!delivery(&n, &always, &looking).desktop, "never for what the person is looking at");
+        let looking = Moment {
+            looking: true,
+            ..front()
+        };
+        assert!(
+            !delivery(&n, &always, &looking).desktop,
+            "never for what the person is looking at"
+        );
         n.desktop = Desktop::Never;
         assert!(!delivery(&n, &row(Event::Finished), &away()).desktop);
         assert!(!delivery(&n, &always, &away()).desktop);
-        assert!(delivery(&n, &row(Event::Finished), &away()).toast, "a toast does not depend on the desktop setting");
+        assert!(
+            delivery(&n, &row(Event::Finished), &away()).toast,
+            "a toast does not depend on the desktop setting"
+        );
     }
 
     #[test]
     fn the_dock_bounce_has_its_own_switch() {
-        let n = Notifications { dock_bounce: false, ..Notifications::default() };
+        let n = Notifications {
+            dock_bounce: false,
+            ..Notifications::default()
+        };
         let d = delivery(&n, &row(Event::NeedsYou), &away());
         assert!(!d.bounce && d.desktop && d.sound);
     }
 
     #[test]
     fn an_item_set_to_always_alerts_with_every_global_filter_off_and_a_default_one_stays_silent() {
-        let off = Notifications { events: vec![], kinds: vec![], mute_tags: vec!["quiet".into()], ..Notifications::default() };
+        let off = Notifications {
+            events: vec![],
+            kinds: vec![],
+            mute_tags: vec!["quiet".into()],
+            ..Notifications::default()
+        };
         let tags = ["quiet".to_owned()];
         for event in [Event::NeedsYou, Event::Finished, Event::Stopped] {
-            let always = Row { mode: Mode::Always, kind: Some(Kind::Chat), tags: &tags, ..row(event) };
+            let always = Row {
+                mode: Mode::Always,
+                kind: Some(Kind::Chat),
+                tags: &tags,
+                ..row(event)
+            };
             let d = delivery(&off, &always, &front());
-            assert!(d.toast && d.sound && d.desktop, "{event:?}: toast, sound and desktop, the app in front too: {d:?}");
-            let default = Row { mode: Mode::Default, ..always };
-            assert!(delivery(&off, &default, &away()).is_silent(), "{event:?}: a default item follows the settings");
+            assert!(
+                d.toast && d.sound && d.desktop,
+                "{event:?}: toast, sound and desktop, the app in front too: {d:?}"
+            );
+            let default = Row {
+                mode: Mode::Default,
+                ..always
+            };
+            assert!(
+                delivery(&off, &default, &away()).is_silent(),
+                "{event:?}: a default item follows the settings"
+            );
         }
-        let quiet = Notifications { do_not_disturb: true, ..off };
-        let always = Row { mode: Mode::Always, kind: Some(Kind::Chat), ..row(Event::NeedsYou) };
-        assert_eq!(delivery(&quiet, &always, &away()), Delivery { toast: true, ..Delivery::default() }, "quiet still means a toast only");
+        let quiet = Notifications {
+            do_not_disturb: true,
+            ..off
+        };
+        let always = Row {
+            mode: Mode::Always,
+            kind: Some(Kind::Chat),
+            ..row(Event::NeedsYou)
+        };
+        assert_eq!(
+            delivery(&quiet, &always, &away()),
+            Delivery {
+                toast: true,
+                ..Delivery::default()
+            },
+            "quiet still means a toast only"
+        );
     }
 
     #[test]
     fn a_muted_item_delivers_nothing() {
-        let muted = Row { mode: Mode::Mute, ..row(Event::NeedsYou) };
+        let muted = Row {
+            mode: Mode::Mute,
+            ..row(Event::NeedsYou)
+        };
         assert!(delivery(&Notifications::default(), &muted, &away()).is_silent());
     }
 
     #[test]
     fn events_filter_agent_rows_but_not_raised_ones() {
-        let n = Notifications { events: vec![Event::NeedsYou], ..Notifications::default() };
+        let n = Notifications {
+            events: vec![Event::NeedsYou],
+            ..Notifications::default()
+        };
         assert!(!delivery(&n, &row(Event::NeedsYou), &away()).is_silent());
         assert!(delivery(&n, &row(Event::Finished), &away()).is_silent());
         assert!(delivery(&n, &row(Event::Stopped), &away()).is_silent());
-        let none = Notifications { events: vec![], ..Notifications::default() };
+        let none = Notifications {
+            events: vec![],
+            ..Notifications::default()
+        };
         assert!(!delivery(&none, &row(Event::Raised), &away()).is_silent());
     }
 
     #[test]
     fn kinds_filter_rows_that_have_one() {
-        let n = Notifications { kinds: vec![Kind::Code], ..Notifications::default() };
-        let of = |kind| Row { kind, ..row(Event::NeedsYou) };
+        let n = Notifications {
+            kinds: vec![Kind::Code],
+            ..Notifications::default()
+        };
+        let of = |kind| Row {
+            kind,
+            ..row(Event::NeedsYou)
+        };
         assert!(!delivery(&n, &of(Some(Kind::Code)), &away()).is_silent());
         for kind in [Kind::Chat, Kind::Terminal, Kind::Remote] {
-            assert!(delivery(&n, &of(Some(kind)), &away()).is_silent(), "{kind:?}");
+            assert!(
+                delivery(&n, &of(Some(kind)), &away()).is_silent(),
+                "{kind:?}"
+            );
         }
-        assert!(!delivery(&n, &of(None), &away()).is_silent(), "a row about nothing in particular is not filtered");
+        assert!(
+            !delivery(&n, &of(None), &away()).is_silent(),
+            "a row about nothing in particular is not filtered"
+        );
     }
 
     #[test]
     fn a_muted_tag_silences_its_items_whatever_the_case() {
-        let n = Notifications { mute_tags: vec!["Noisy".into()], ..Notifications::default() };
+        let n = Notifications {
+            mute_tags: vec!["Noisy".into()],
+            ..Notifications::default()
+        };
         let tags = vec!["a".to_owned(), "noisy".to_owned()];
-        assert!(delivery(&n, &Row { tags: &tags, ..row(Event::NeedsYou) }, &away()).is_silent());
+        assert!(
+            delivery(
+                &n,
+                &Row {
+                    tags: &tags,
+                    ..row(Event::NeedsYou)
+                },
+                &away()
+            )
+            .is_silent()
+        );
         let other = vec!["a".to_owned()];
-        assert!(!delivery(&n, &Row { tags: &other, ..row(Event::NeedsYou) }, &away()).is_silent());
+        assert!(
+            !delivery(
+                &n,
+                &Row {
+                    tags: &other,
+                    ..row(Event::NeedsYou)
+                },
+                &away()
+            )
+            .is_silent()
+        );
     }
 
     #[test]
     fn do_not_disturb_and_quiet_hours_leave_the_toast_only() {
-        let toast_only = Delivery { toast: true, ..Delivery::default() };
-        let dnd = Notifications { do_not_disturb: true, ..Notifications::default() };
+        let toast_only = Delivery {
+            toast: true,
+            ..Delivery::default()
+        };
+        let dnd = Notifications {
+            do_not_disturb: true,
+            ..Notifications::default()
+        };
         assert_eq!(delivery(&dnd, &row(Event::NeedsYou), &away()), toast_only);
-        let looking = Moment { looking: true, ..front() };
-        assert!(delivery(&dnd, &row(Event::NeedsYou), &looking).is_silent(), "no toast for what the person is looking at");
-        let quiet = Notifications { quiet_hours: Some(QuietHours { from: "09:00".into(), to: "17:00".into() }), ..Notifications::default() };
+        let looking = Moment {
+            looking: true,
+            ..front()
+        };
+        assert!(
+            delivery(&dnd, &row(Event::NeedsYou), &looking).is_silent(),
+            "no toast for what the person is looking at"
+        );
+        let quiet = Notifications {
+            quiet_hours: Some(QuietHours {
+                from: "09:00".into(),
+                to: "17:00".into(),
+            }),
+            ..Notifications::default()
+        };
         assert_eq!(delivery(&quiet, &row(Event::NeedsYou), &away()), toast_only);
-        let after = Moment { minutes: 17 * 60, ..away() };
-        assert_eq!(delivery(&quiet, &row(Event::NeedsYou), &after), all(), "the end is outside the range");
+        let after = Moment {
+            minutes: 17 * 60,
+            ..away()
+        };
+        assert_eq!(
+            delivery(&quiet, &row(Event::NeedsYou), &after),
+            all(),
+            "the end is outside the range"
+        );
     }
 
     #[test]
     fn quiet_hours_cross_midnight() {
-        let quiet = QuietHours { from: "22:00".into(), to: "08:00".into() };
+        let quiet = QuietHours {
+            from: "22:00".into(),
+            to: "08:00".into(),
+        };
         let at = |h: u32, m: u32| quiet.contains(h * 60 + m);
         assert!(at(22, 0) && at(23, 59) && at(0, 0) && at(7, 59));
         assert!(!at(8, 0) && !at(12, 0) && !at(21, 59));
-        let empty = QuietHours { from: "10:00".into(), to: "10:00".into() };
+        let empty = QuietHours {
+            from: "10:00".into(),
+            to: "10:00".into(),
+        };
         assert!(!empty.contains(10 * 60), "equal times name no hours");
     }
 
     #[test]
     fn quiet_hours_must_be_clock_times() {
-        let ok = QuietHours { from: "00:00".into(), to: "23:59".into() };
+        let ok = QuietHours {
+            from: "00:00".into(),
+            to: "23:59".into(),
+        };
         assert_eq!(ok.problem(), None);
         for bad in ["24:00", "9:00", "12:60", "noon", "12-00", ""] {
-            let q = QuietHours { from: bad.into(), to: "08:00".into() };
+            let q = QuietHours {
+                from: bad.into(),
+                to: "08:00".into(),
+            };
             assert!(q.problem().is_some(), "{bad:?}");
         }
     }
@@ -479,9 +686,18 @@ mod tests {
     #[test]
     fn notify_on_maps_to_events() {
         let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(events_from_notify_on(&names(&["blocked", "done"])), vec![Event::NeedsYou, Event::Finished, Event::Stopped]);
-        assert_eq!(events_from_notify_on(&names(&["blocked"])), vec![Event::NeedsYou]);
-        assert_eq!(events_from_notify_on(&names(&["done"])), vec![Event::Finished, Event::Stopped]);
+        assert_eq!(
+            events_from_notify_on(&names(&["blocked", "done"])),
+            vec![Event::NeedsYou, Event::Finished, Event::Stopped]
+        );
+        assert_eq!(
+            events_from_notify_on(&names(&["blocked"])),
+            vec![Event::NeedsYou]
+        );
+        assert_eq!(
+            events_from_notify_on(&names(&["done"])),
+            vec![Event::Finished, Event::Stopped]
+        );
         assert!(events_from_notify_on(&names(&["bogus"])).is_empty());
     }
 }

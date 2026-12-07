@@ -20,7 +20,10 @@ impl Drop for Stand {
 /// the environment of its own system binaries from `ps -E`, which the app is not.
 fn stand_in(env: &[(&str, &Path)], extra: &[(&str, &str)]) -> Stand {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "stand_in_waits", "--ignored", "--quiet"]).env_clear().env("PATH", "/usr/bin:/bin").env("KTRLR_CAPTURE_STAND_IN", "1");
+    cmd.args(["--exact", "stand_in_waits", "--ignored", "--quiet"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("KTRLR_CAPTURE_STAND_IN", "1");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -41,11 +44,17 @@ fn stand_in_waits() {
 fn check(stand: &Stand) -> Output {
     // ps -E can miss the environment of a process that has not finished exec yet.
     std::thread::sleep(std::time::Duration::from_millis(200));
-    Command::new("bash").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture")).arg("check").arg(stand.0.id().to_string()).output().expect("capture runs")
+    Command::new("bash")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture"))
+        .arg("check")
+        .arg(stand.0.id().to_string())
+        .output()
+        .expect("capture runs")
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ktrlr-capture-guard-{}-{name}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("ktrlr-capture-guard-{}-{name}", std::process::id()));
     std::fs::create_dir_all(dir.join(".config")).unwrap();
     dir
 }
@@ -57,19 +66,44 @@ fn capture_refuses_an_app_off_the_demo_home_or_with_session_variables() {
     let real = scratch("real");
     let config = demo.join(".config");
 
-    let ok = check(&stand_in(&[("HOME", &demo), ("XDG_CONFIG_HOME", &config)], &[]));
-    assert!(ok.status.success(), "a demo home passes: {}", String::from_utf8_lossy(&ok.stderr));
+    let ok = check(&stand_in(
+        &[("HOME", &demo), ("XDG_CONFIG_HOME", &config)],
+        &[],
+    ));
+    assert!(
+        ok.status.success(),
+        "a demo home passes: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
 
     let off = check(&stand_in(&[("HOME", &real)], &[]));
-    assert!(!off.status.success(), "a HOME without the demo marker is refused");
+    assert!(
+        !off.status.success(),
+        "a HOME without the demo marker is refused"
+    );
     assert!(String::from_utf8_lossy(&off.stderr).contains("not a demo home"));
 
-    let outside = check(&stand_in(&[("HOME", &demo), ("XDG_CONFIG_HOME", &real)], &[]));
-    assert!(!outside.status.success(), "a config home outside the demo home is refused");
+    let outside = check(&stand_in(
+        &[("HOME", &demo), ("XDG_CONFIG_HOME", &real)],
+        &[],
+    ));
+    assert!(
+        !outside.status.success(),
+        "a config home outside the demo home is refused"
+    );
 
-    for var in ["KTRLR_TOKEN", "KTRLR_SESSION", "HC_TERMINAL_SOCKET", "HC_TERMINAL_ID", "HC_SCOPE"] {
+    for var in [
+        "KTRLR_TOKEN",
+        "KTRLR_SESSION",
+        "HC_TERMINAL_SOCKET",
+        "HC_TERMINAL_ID",
+        "HC_SCOPE",
+    ] {
         let leaky = check(&stand_in(&[("HOME", &demo)], &[(var, "x")]));
-        assert!(!leaky.status.success(), "{var} from a terminal session is refused");
+        assert!(
+            !leaky.status.success(),
+            "{var} from a terminal session is refused"
+        );
         assert!(String::from_utf8_lossy(&leaky.stderr).contains(var));
     }
 

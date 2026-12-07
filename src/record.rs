@@ -26,7 +26,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
     while let Some(arg) = it.next() {
         if arg == "--fps" {
             let value = it.next().ok_or("--fps needs a value")?;
-            fps = value.parse().ok().filter(|f| (1..=MAX_FPS).contains(f)).ok_or(format!("--fps must be 1 to {MAX_FPS}"))?;
+            fps = value
+                .parse()
+                .ok()
+                .filter(|f| (1..=MAX_FPS).contains(f))
+                .ok_or(format!("--fps must be 1 to {MAX_FPS}"))?;
         } else {
             positional.push(arg);
         }
@@ -40,9 +44,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
         .parse()
         .ok()
         .filter(|s: &f64| *s > 0.0 && *s <= MAX_SECONDS)
-        .ok_or(format!("seconds must be a number above 0 and at most {MAX_SECONDS}"))?;
+        .ok_or(format!(
+            "seconds must be a number above 0 and at most {MAX_SECONDS}"
+        ))?;
     let out = PathBuf::from(out);
-    if out.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("mp4")) {
+    if out
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("mp4"))
+    {
         return Err("video path must end in .mp4".into());
     }
     let out = std::path::absolute(out).map_err(|e| format!("cannot resolve video path: {e}"))?;
@@ -52,12 +61,20 @@ fn parse(args: &[String]) -> Result<Options, String> {
 /// ffmpeg on PATH, then where Homebrew puts it: an app started from the Dock
 /// or launchd gets a PATH without Homebrew.
 fn find_ffmpeg(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    dirs.into_iter().map(|dir| dir.join(name)).find(|path| path.is_file())
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    dirs.into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
 }
 
 fn ffmpeg_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     dirs
 }
@@ -75,13 +92,23 @@ fn frames_for_slots(taken_at: &[Duration], fps: u32, total: Duration) -> Vec<usi
 }
 
 fn ffmpeg_args(pattern: &Path, fps: u32, out: &Path) -> Vec<String> {
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-framerate"].map(String::from).into();
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-framerate"]
+        .map(String::from)
+        .into();
     args.extend([fps.to_string(), "-i".into(), pattern.display().to_string()]);
     args.extend(
         [
             // libx264 with yuv420p needs even dimensions.
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-movflags",
+            "+faststart",
         ]
         .map(String::from),
     );
@@ -97,7 +124,10 @@ fn ffmpeg_run(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr).trim()))
+        Err(format!(
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
     }
 }
 
@@ -135,16 +165,23 @@ fn record(opts: &Options, ffmpeg: &Path) -> Result<(), String> {
     let result = (|| {
         let frames = capture(opts, &dir)?;
         let taken_at: Vec<Duration> = frames.iter().map(|(_, at)| *at).collect();
-        for (slot, frame) in frames_for_slots(&taken_at, opts.fps, Duration::from_secs_f64(opts.seconds)).into_iter().enumerate() {
+        for (slot, frame) in
+            frames_for_slots(&taken_at, opts.fps, Duration::from_secs_f64(opts.seconds))
+                .into_iter()
+                .enumerate()
+        {
             let link = dir.join(format!("slot-{slot:05}.png"));
-            std::fs::hard_link(&frames[frame].0, &link).or_else(|_| std::fs::copy(&frames[frame].0, &link).map(drop))
+            std::fs::hard_link(&frames[frame].0, &link)
+                .or_else(|_| std::fs::copy(&frames[frame].0, &link).map(drop))
                 .map_err(|e| format!("cannot write {}: {e}", link.display()))?;
         }
         // ffmpeg reads `%` in the folder as part of the sequence pattern.
-        let pattern = PathBuf::from(dir.display().to_string().replace('%', "%%")).join("slot-%05d.png");
+        let pattern =
+            PathBuf::from(dir.display().to_string().replace('%', "%%")).join("slot-%05d.png");
         ffmpeg_run(ffmpeg, &ffmpeg_args(&pattern, opts.fps, &opts.out))?;
         let poster = opts.out.with_extension("png");
-        std::fs::copy(&frames[0].0, &poster).map_err(|e| format!("cannot write {}: {e}", poster.display()))?;
+        std::fs::copy(&frames[0].0, &poster)
+            .map_err(|e| format!("cannot write {}: {e}", poster.display()))?;
         println!("{}", opts.out.display());
         println!("{}", poster.display());
         eprintln!("{} frames over {:.1}s", frames.len(), opts.seconds);
@@ -161,7 +198,9 @@ pub fn main(args: &[String]) -> i32 {
         Err(e) => return fail(&e),
     };
     let Some(ffmpeg) = find_ffmpeg(ffmpeg_dirs()) else {
-        return fail("record needs ffmpeg, which is not on PATH, /opt/homebrew/bin or /usr/local/bin (macOS: brew install ffmpeg)");
+        return fail(
+            "record needs ffmpeg, which is not on PATH, /opt/homebrew/bin or /usr/local/bin (macOS: brew install ffmpeg)",
+        );
     };
     match record(&opts, &ffmpeg) {
         Ok(()) => 0,
@@ -181,14 +220,33 @@ mod tests {
     fn parses_seconds_output_and_fps() {
         let out = std::env::temp_dir().join("demo.mp4");
         let opts = parse(&args(&["3.5", out.to_str().unwrap(), "--fps", "15"])).unwrap();
-        assert_eq!(opts, Options { seconds: 3.5, out, fps: 15 });
+        assert_eq!(
+            opts,
+            Options {
+                seconds: 3.5,
+                out,
+                fps: 15
+            }
+        );
         let opts = parse(&args(&["2"])).unwrap();
-        assert_eq!((opts.fps, opts.out.file_name().unwrap().to_str().unwrap()), (DEFAULT_FPS, "ktrlr-record.mp4"));
+        assert_eq!(
+            (opts.fps, opts.out.file_name().unwrap().to_str().unwrap()),
+            (DEFAULT_FPS, "ktrlr-record.mp4")
+        );
     }
 
     #[test]
     fn rejects_bad_arguments() {
-        for bad in [&[][..], &["0"], &["abc"], &["500"], &["3", "out.gif"], &["3", "--fps", "0"], &["3", "--fps"], &["3", "a.mp4", "b.mp4"]] {
+        for bad in [
+            &[][..],
+            &["0"],
+            &["abc"],
+            &["500"],
+            &["3", "out.gif"],
+            &["3", "--fps", "0"],
+            &["3", "--fps"],
+            &["3", "a.mp4", "b.mp4"],
+        ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?} should fail");
         }
     }
@@ -200,7 +258,11 @@ mod tests {
         let full = dir.join("full");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::create_dir_all(&full).unwrap();
-        let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
         std::fs::write(full.join(name), "").unwrap();
         assert_eq!(find_ffmpeg([empty.clone()]), None);
         assert_eq!(find_ffmpeg([empty, full.clone()]), Some(full.join(name)));
@@ -219,7 +281,10 @@ mod tests {
     #[test]
     fn encodes_the_slot_sequence_at_the_requested_rate() {
         let args = ffmpeg_args(Path::new("/t/slot-%05d.png"), 12, Path::new("/v/out.mp4"));
-        assert!(args.windows(4).any(|w| w == ["-framerate", "12", "-i", "/t/slot-%05d.png"]));
+        assert!(
+            args.windows(4)
+                .any(|w| w == ["-framerate", "12", "-i", "/t/slot-%05d.png"])
+        );
         assert_eq!(args.last().unwrap(), "/v/out.mp4");
     }
 }

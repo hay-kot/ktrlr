@@ -12,13 +12,22 @@ use crate::settings::color as c;
 
 /// Syntax colors from the theme, as the shipped `files` mod gives its editor.
 pub fn syntax_colors() -> HashMap<String, Hsla> {
-    [("keyword", "ansi5"), ("string", "ansi2"), ("comment", "dim"), ("function", "ansi4"), ("type", "ansi3"), ("number", "ansi1"), ("constant", "ansi6")]
-        .into_iter()
-        .map(|(scope, token)| (scope.to_owned(), c(token)))
-        .collect()
+    [
+        ("keyword", "ansi5"),
+        ("string", "ansi2"),
+        ("comment", "dim"),
+        ("function", "ansi4"),
+        ("type", "ansi3"),
+        ("number", "ansi1"),
+        ("constant", "ansi6"),
+    ]
+    .into_iter()
+    .map(|(scope, token)| (scope.to_owned(), c(token)))
+    .collect()
 }
 
-pub type FenceHighlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
+pub type FenceHighlighter =
+    Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
 
 // A code block keeps its highlights only while the highlighter is the same Arc, so one is kept
 // and replaced only when the theme's colors change.
@@ -48,4 +57,3 @@ pub fn language_of(path: &str) -> String {
         _ => name.to_owned(),
     }
 }
-

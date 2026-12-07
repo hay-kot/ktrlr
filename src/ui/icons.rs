@@ -62,9 +62,15 @@ const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 1
 
 fn body(icon: Icon) -> &'static str {
     match icon {
-        Icon::List => r#"<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" stroke-width="2"/>"#,
-        Icon::Board => r#"<rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M6 5.5v4M10 5.5v2"/>"#,
-        Icon::Layers => r#"<path d="M8 2 14 5 8 8 2 5Z"/><path d="M2 8l6 3 6-3"/><path d="M2 11l6 3 6-3"/>"#,
+        Icon::List => {
+            r#"<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" stroke-width="2"/>"#
+        }
+        Icon::Board => {
+            r#"<rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M6 5.5v4M10 5.5v2"/>"#
+        }
+        Icon::Layers => {
+            r#"<path d="M8 2 14 5 8 8 2 5Z"/><path d="M2 8l6 3 6-3"/><path d="M2 11l6 3 6-3"/>"#
+        }
         Icon::Search => r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>"#,
         Icon::Filter => r#"<path d="M2.5 4h11M4.5 8h7M6.5 12h3"/>"#,
         Icon::Bookmark => r#"<path d="M4.5 2.5h7v11L8 11l-3.5 2.5Z"/>"#,
@@ -74,42 +80,86 @@ fn body(icon: Icon) -> &'static str {
         Icon::ChevronDown => r#"<path d="M4 6l4 4 4-4"/>"#,
         Icon::ChevronRight => r#"<path d="M6 4l4 4-4 4"/>"#,
         Icon::ChevronLeft => r#"<path d="M10 4 6 8l4 4"/>"#,
-        Icon::Tag => r#"<path d="M2.5 2.5h5.2l5.8 5.8-5.2 5.2-5.8-5.8Z"/><path d="M5.5 5.5h.01" stroke-width="2"/>"#,
+        Icon::Tag => {
+            r#"<path d="M2.5 2.5h5.2l5.8 5.8-5.2 5.2-5.8-5.8Z"/><path d="M5.5 5.5h.01" stroke-width="2"/>"#
+        }
         Icon::Ban => r#"<circle cx="8" cy="8" r="5.8"/><path d="M3.9 3.9l8.2 8.2"/>"#,
         Icon::Terminal => r#"<path d="M3 4.5 6.5 8 3 11.5"/><path d="M8 12h5"/>"#,
-        Icon::Copy => r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>"#,
+        Icon::Copy => {
+            r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>"#
+        }
         Icon::Close => r#"<path d="M4 4l8 8M12 4l-8 8"/>"#,
-        Icon::Retry => r#"<path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.7L2.8 5.9"/><path d="M2.8 2.6v3.3h3.3"/>"#,
+        Icon::Retry => {
+            r#"<path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.7L2.8 5.9"/><path d="M2.8 2.6v3.3h3.3"/>"#
+        }
         Icon::Plus => r#"<path d="M8 3v10M3 8h10"/>"#,
         Icon::Minus => r#"<path d="M3 8h10"/>"#,
-        Icon::Expand => r#"<path d="M6 2.5H3.5a1 1 0 0 0-1 1V6M10 2.5h2.5a1 1 0 0 1 1 1V6M6 13.5H3.5a1 1 0 0 1-1-1V10M10 13.5h2.5a1 1 0 0 0 1-1V10"/>"#,
-        Icon::Collapse => r#"<path d="M2.5 6H5a1 1 0 0 0 1-1V2.5M13.5 6H11a1 1 0 0 1-1-1V2.5M2.5 10H5a1 1 0 0 1 1 1v2.5M13.5 10H11a1 1 0 0 0-1 1v2.5"/>"#,
-        Icon::Alert => r#"<path d="M8 2.5 14 13H2Z"/><path d="M8 6.5v3.2M8 11.6v.01" stroke-width="1.6"/>"#,
-        Icon::User => r#"<circle cx="8" cy="5.5" r="2.7"/><path d="M2.8 13.5c.6-2.6 2.6-4 5.2-4s4.6 1.4 5.2 4"/>"#,
-        Icon::Pencil => r#"<path d="M10.8 2.7a1.6 1.6 0 0 1 2.5 2.5L5.2 13.3 2 14l.7-3.2Z"/><path d="M9.5 4l2.5 2.5"/>"#,
-        Icon::Trash => r#"<path d="M2.8 4.5h10.4M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4.2 4.5l.6 8.3a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.3M6.8 7v4M9.2 7v4"/>"#,
+        Icon::Expand => {
+            r#"<path d="M6 2.5H3.5a1 1 0 0 0-1 1V6M10 2.5h2.5a1 1 0 0 1 1 1V6M6 13.5H3.5a1 1 0 0 1-1-1V10M10 13.5h2.5a1 1 0 0 0 1-1V10"/>"#
+        }
+        Icon::Collapse => {
+            r#"<path d="M2.5 6H5a1 1 0 0 0 1-1V2.5M13.5 6H11a1 1 0 0 1-1-1V2.5M2.5 10H5a1 1 0 0 1 1 1v2.5M13.5 10H11a1 1 0 0 0-1 1v2.5"/>"#
+        }
+        Icon::Alert => {
+            r#"<path d="M8 2.5 14 13H2Z"/><path d="M8 6.5v3.2M8 11.6v.01" stroke-width="1.6"/>"#
+        }
+        Icon::User => {
+            r#"<circle cx="8" cy="5.5" r="2.7"/><path d="M2.8 13.5c.6-2.6 2.6-4 5.2-4s4.6 1.4 5.2 4"/>"#
+        }
+        Icon::Pencil => {
+            r#"<path d="M10.8 2.7a1.6 1.6 0 0 1 2.5 2.5L5.2 13.3 2 14l.7-3.2Z"/><path d="M9.5 4l2.5 2.5"/>"#
+        }
+        Icon::Trash => {
+            r#"<path d="M2.8 4.5h10.4M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4.2 4.5l.6 8.3a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.3M6.8 7v4M9.2 7v4"/>"#
+        }
         Icon::Send => r#"<path d="M14 2 7.2 8.8M14 2l-4.4 12-2.4-5.2L2 6.4Z"/>"#,
-        Icon::GitBranch => r#"<path d="M4 2v8"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><path d="M12 6a6 6 0 0 1-6 6"/>"#,
+        Icon::GitBranch => {
+            r#"<path d="M4 2v8"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><path d="M12 6a6 6 0 0 1-6 6"/>"#
+        }
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
         Icon::Code => r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#,
-        Icon::Chat => r#"<path d="M2.5 3h8v6h-4l-2.5 2.2V9h-1.5Z"/><path d="M11 6h2.5v6h-1.5v1.8L9.8 12H7"/>"#,
+        Icon::Chat => {
+            r#"<path d="M2.5 3h8v6h-4l-2.5 2.2V9h-1.5Z"/><path d="M11 6h2.5v6h-1.5v1.8L9.8 12H7"/>"#
+        }
         Icon::Document => r#"<path d="M4 2h5l3 3v9H4Z"/><path d="M9 2v3h3M6 8.5h4M6 11h4"/>"#,
-        Icon::Rows => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M2 8h12"/>"#,
-        Icon::Columns => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M8 2.7v10.6"/>"#,
-        Icon::PullRequest => r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 10.6V6.2a1.6 1.6 0 0 0-1.6-1.6H8"/><path d="M9.6 3 8 4.6l1.6 1.6"/>"#,
+        Icon::Rows => {
+            r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M2 8h12"/>"#
+        }
+        Icon::Columns => {
+            r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M8 2.7v10.6"/>"#
+        }
+        Icon::PullRequest => {
+            r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 10.6V6.2a1.6 1.6 0 0 0-1.6-1.6H8"/><path d="M9.6 3 8 4.6l1.6 1.6"/>"#
+        }
         Icon::Issue => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 8h.01" stroke-width="2.4"/>"#,
-        Icon::ExternalLink => r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#,
-        Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
+        Icon::ExternalLink => {
+            r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#
+        }
+        Icon::Archive => {
+            r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#
+        }
         Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
         Icon::ArrowDown => r#"<path d="M8 3v10M4 9l4 4 4-4"/>"#,
-        Icon::Inbox => r#"<path d="M2.5 9.5 4.2 3.8a1 1 0 0 1 1-.8h5.6a1 1 0 0 1 1 .8l1.7 5.7V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1Z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/>"#,
-        Icon::Sidebar => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M6 2.7v10.6"/>"#,
-        Icon::Folder => r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#,
+        Icon::Inbox => {
+            r#"<path d="M2.5 9.5 4.2 3.8a1 1 0 0 1 1-.8h5.6a1 1 0 0 1 1 .8l1.7 5.7V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1Z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/>"#
+        }
+        Icon::Sidebar => {
+            r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M6 2.7v10.6"/>"#
+        }
+        Icon::Folder => {
+            r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#
+        }
         Icon::Clock => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>"#,
         Icon::StatusOpen => r#"<circle cx="8" cy="8" r="5.8"/>"#,
-        Icon::StatusInProgress => r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##,
-        Icon::StatusDone => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
-        Icon::StatusCancelled => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
+        Icon::StatusInProgress => {
+            r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##
+        }
+        Icon::StatusDone => {
+            r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##
+        }
+        Icon::StatusCancelled => {
+            r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##
+        }
     }
 }
 
@@ -166,21 +216,46 @@ const ALL: [Icon; 48] = [
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.
 fn bytes(icon: Icon) -> &'static [u8] {
-    static CACHE: std::sync::LazyLock<Vec<&'static [u8]>> = std::sync::LazyLock::new(|| ALL.iter().map(|i| &*Box::leak(format!("{HEAD}{}</svg>", body(*i)).into_bytes().into_boxed_slice())).collect());
-    CACHE[ALL.iter().position(|i| *i == icon).expect("every icon is in ALL")]
+    static CACHE: std::sync::LazyLock<Vec<&'static [u8]>> = std::sync::LazyLock::new(|| {
+        ALL.iter()
+            .map(|i| {
+                &*Box::leak(
+                    format!("{HEAD}{}</svg>", body(*i))
+                        .into_bytes()
+                        .into_boxed_slice(),
+                )
+            })
+            .collect()
+    });
+    CACHE[ALL
+        .iter()
+        .position(|i| *i == icon)
+        .expect("every icon is in ALL")]
 }
 
 pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {
-    svg().data(bytes(icon)).size(z(size)).flex_none().text_color(color)
+    svg()
+        .data(bytes(icon))
+        .size(z(size))
+        .flex_none()
+        .text_color(color)
 }
 
 /// A program's own mark from the programs table. A tinted one is a mask in
 /// `color`; an untinted one keeps its own colors.
 pub fn program_mark(path: &str, tint: bool, size: f32, color: Hsla) -> AnyElement {
     if tint {
-        svg().path(SharedString::from(path.to_owned())).size(z(size)).flex_none().text_color(color).into_any_element()
+        svg()
+            .path(SharedString::from(path.to_owned()))
+            .size(z(size))
+            .flex_none()
+            .text_color(color)
+            .into_any_element()
     } else {
-        img(SharedString::from(path.to_owned())).size(z(size)).flex_none().into_any_element()
+        img(SharedString::from(path.to_owned()))
+            .size(z(size))
+            .flex_none()
+            .into_any_element()
     }
 }
 
@@ -193,7 +268,10 @@ mod tests {
     fn every_icon_is_a_whole_svg() {
         for i in ALL {
             let text = std::str::from_utf8(bytes(i)).unwrap();
-            assert!(text.starts_with("<svg") && text.ends_with("</svg>"), "{i:?}");
+            assert!(
+                text.starts_with("<svg") && text.ends_with("</svg>"),
+                "{i:?}"
+            );
         }
     }
 }

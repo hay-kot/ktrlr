@@ -14,7 +14,9 @@ pub(crate) use option_sets::Projection;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Content {
-    Terminal { terminal: String },
+    Terminal {
+        terminal: String,
+    },
     Mod {
         #[serde(rename = "mod")]
         name: String,
@@ -31,7 +33,9 @@ pub enum Content {
         pane: Option<PaneFrame>,
     },
     /// An agent's terminal, full size (`"focused"`: the selected agent).
-    Agent { agent: String },
+    Agent {
+        agent: String,
+    },
     /// A first-party view the app draws itself (`"sessions"`: the coding-sessions
     /// tree; `"tasks"`). In a tab it is a pane like a terminal, and `props` says
     /// what it shows and on which machine (`{"machine", "scope"}`).
@@ -43,7 +47,9 @@ pub enum Content {
     /// A place mods fill: every mod whose `mod.json` names this slot shows here
     /// side by side, each its own `slot_size` wide (`"status"`: the title bar's
     /// right end). Expanded when the layout is shown, never written back.
-    Slot { slot: String },
+    Slot {
+        slot: String,
+    },
 }
 
 /// Which side of its node a floating block sits on. Left/right make it
@@ -125,7 +131,11 @@ impl Divider {
     pub fn color_for(&self, hovered: bool, dragging: bool) -> &str {
         let drag = crate::settings::DRAG;
         if dragging {
-            return self.active.as_deref().or(self.hover.as_deref()).unwrap_or(drag);
+            return self
+                .active
+                .as_deref()
+                .or(self.hover.as_deref())
+                .unwrap_or(drag);
         }
         if hovered {
             return self.hover.as_deref().unwrap_or(drag);
@@ -393,7 +403,9 @@ pub struct Corners {
 fn corner_radii<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<[f32; 4], D::Error> {
     let radii = <[f32; 4]>::deserialize(deserializer)?;
     if radii.iter().any(|r| !r.is_finite() || *r < 0.0) {
-        return Err(serde::de::Error::custom("corner radii must be finite and nonnegative"));
+        return Err(serde::de::Error::custom(
+            "corner radii must be finite and nonnegative",
+        ));
     }
     Ok(radii)
 }
@@ -428,7 +440,9 @@ impl LayoutOption {
             Self::Switch { label, .. } | Self::Choice { label, .. } if label.trim().is_empty() => {
                 Err("label must not be empty")
             }
-            Self::Choice { default, choices, .. } => {
+            Self::Choice {
+                default, choices, ..
+            } => {
                 if !(2..=6).contains(&choices.len()) {
                     return Err("a choice needs two to six values");
                 }
@@ -453,8 +467,12 @@ impl LayoutOption {
     fn resolve(&self, saved: &Value) -> Value {
         match self {
             Self::Switch { default, .. } => Value::Bool(saved.as_bool().unwrap_or(*default)),
-            Self::Choice { default, choices, .. } => {
-                let value = saved.as_str().filter(|value| choices.iter().any(|choice| choice.value == *value));
+            Self::Choice {
+                default, choices, ..
+            } => {
+                let value = saved
+                    .as_str()
+                    .filter(|value| choices.iter().any(|choice| choice.value == *value));
                 Value::String(value.unwrap_or(default).to_owned())
             }
         }
@@ -478,7 +496,9 @@ impl Serialize for LayoutOptions {
     }
 }
 
-fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<LayoutOptions>, D::Error> {
+fn read_options<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LayoutOptions>, D::Error> {
     struct OptionsVisitor;
 
     impl<'de> serde::de::Visitor<'de> for OptionsVisitor {
@@ -488,16 +508,23 @@ fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
             formatter.write_str("a map of layout options")
         }
 
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
             use serde::de::Error;
             let mut options = Vec::new();
             let mut keys = BTreeSet::new();
             while let Some(key) = map.next_key::<String>()? {
                 let mut bytes = key.bytes();
-                if !bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+                if !bytes
+                    .next()
+                    .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
                     || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                 {
-                    return Err(M::Error::custom(format!("option key {key:?} must match ^[a-z_][a-z0-9_]*$")));
+                    return Err(M::Error::custom(format!(
+                        "option key {key:?} must match ^[a-z_][a-z0-9_]*$"
+                    )));
                 }
                 if key == "__proto__" {
                     return Err(M::Error::custom("option key __proto__ is reserved"));
@@ -506,12 +533,15 @@ fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
                     return Err(M::Error::custom(format!("duplicate option {key:?}")));
                 }
                 let raw = map.next_value::<Value>()?;
-                let kind = raw.get("kind").and_then(Value::as_str)
-                    .ok_or_else(|| M::Error::custom(format!("option {key:?}: kind must be a string")))?;
+                let kind = raw.get("kind").and_then(Value::as_str).ok_or_else(|| {
+                    M::Error::custom(format!("option {key:?}: kind must be a string"))
+                })?;
                 let supported = if matches!(kind, "switch" | "choice") {
                     let option = serde_json::from_value::<LayoutOption>(raw.clone())
                         .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
-                    option.validate().map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
+                    option
+                        .validate()
+                        .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
                     Some(option)
                 } else {
                     None
@@ -521,7 +551,12 @@ fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
                         .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?,
                     _ => option_sets::Sets::default(),
                 };
-                options.push(LayoutOptionEntry { key, raw, supported, sets });
+                options.push(LayoutOptionEntry {
+                    key,
+                    raw,
+                    supported,
+                    sets,
+                });
             }
             Ok(Some(LayoutOptions(options)))
         }
@@ -537,7 +572,11 @@ pub struct Node {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloned_from: Option<ClonedFrom>,
-    #[serde(default, deserialize_with = "read_options", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_options",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) options: Option<LayoutOptions>,
     #[serde(flatten)]
     pub kind: Kind,
@@ -634,12 +673,17 @@ impl<'de> Deserialize<'de> for Node {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let node = Node::deserialize(deserializer)?;
         if node.corners.is_some() && matches!(node.kind, Kind::Block { .. }) {
-            return Err(serde::de::Error::custom("corners require a row, column or stack"));
+            return Err(serde::de::Error::custom(
+                "corners require a row, column or stack",
+            ));
         }
         if node.children().iter().any(|child| child.options.is_some()) {
-            return Err(serde::de::Error::custom("options are only allowed on the root layout node"));
+            return Err(serde::de::Error::custom(
+                "options are only allowed on the root layout node",
+            ));
         }
-        node.validate_option_sets().map_err(serde::de::Error::custom)?;
+        node.validate_option_sets()
+            .map_err(serde::de::Error::custom)?;
         Ok(node)
     }
 }
@@ -695,24 +739,34 @@ impl Node {
     }
 
     pub fn container(id: impl Into<String>, axis: Axis, children: Vec<Node>) -> Node {
-        Node::new(id, match axis {
-            Axis::Row => Kind::Row { children },
-            Axis::Column => Kind::Column { children },
-        })
+        Node::new(
+            id,
+            match axis {
+                Axis::Row => Kind::Row { children },
+                Axis::Column => Kind::Column { children },
+            },
+        )
     }
 
     fn validate_option_sets(&self) -> Result<(), String> {
         for entry in self.option_entries() {
-            entry.sets.validate(self).map_err(|error| format!("option {:?}: {error}", entry.key))?;
+            entry
+                .sets
+                .validate(self)
+                .map_err(|error| format!("option {:?}: {error}", entry.key))?;
         }
         Ok(())
     }
 
     pub fn resolve_options(&self, saved: &Value) -> Value {
-        Value::Object(self.option_entries().filter_map(|entry| {
-            let option = entry.supported.as_ref()?;
-            Some((entry.key.clone(), option.resolve(&saved[&entry.key])))
-        }).collect())
+        Value::Object(
+            self.option_entries()
+                .filter_map(|entry| {
+                    let option = entry.supported.as_ref()?;
+                    Some((entry.key.clone(), option.resolve(&saved[&entry.key])))
+                })
+                .collect(),
+        )
     }
 
     fn option_entries(&self) -> impl Iterator<Item = &LayoutOptionEntry> {
@@ -720,21 +774,30 @@ impl Node {
     }
 
     pub fn skipped_options(&self) -> impl Iterator<Item = String> {
-        self.option_entries().filter(|entry| entry.supported.is_none()).map(|entry| {
-            format!("option {:?} skipped: unknown kind {}", entry.key, entry.raw["kind"])
-        })
+        self.option_entries()
+            .filter(|entry| entry.supported.is_none())
+            .map(|entry| {
+                format!(
+                    "option {:?} skipped: unknown kind {}",
+                    entry.key, entry.raw["kind"]
+                )
+            })
     }
 
     pub fn children(&self) -> &[Node] {
         match &self.kind {
-            Kind::Row { children } | Kind::Column { children } | Kind::Stack { children, .. } => children,
+            Kind::Row { children } | Kind::Column { children } | Kind::Stack { children, .. } => {
+                children
+            }
             Kind::Block { .. } => &[],
         }
     }
 
     pub fn children_mut(&mut self) -> Option<&mut Vec<Node>> {
         match &mut self.kind {
-            Kind::Row { children } | Kind::Column { children } | Kind::Stack { children, .. } => Some(children),
+            Kind::Row { children } | Kind::Column { children } | Kind::Stack { children, .. } => {
+                Some(children)
+            }
             Kind::Block { .. } => None,
         }
     }
@@ -757,7 +820,9 @@ impl Node {
     /// The props of a view pane, to change what it shows (the workspace editor moves from create to edit).
     pub fn view_props_mut(&mut self) -> Option<&mut Value> {
         match &mut self.kind {
-            Kind::Block { content: Content::View { props, .. } } => Some(props),
+            Kind::Block {
+                content: Content::View { props, .. },
+            } => Some(props),
             _ => None,
         }
     }
@@ -782,7 +847,10 @@ impl Node {
 
     /// A pane in a tab: a terminal, or a mod or view beside them (a viewer, a board, tasks).
     pub fn is_pane(&self) -> bool {
-        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. } | Content::View { .. }))
+        matches!(
+            self.content(),
+            Some(Content::Terminal { .. } | Content::Mod { .. } | Content::View { .. })
+        )
     }
 
     pub fn closable(&self) -> bool {
@@ -832,7 +900,9 @@ impl Node {
         if let Some(i) = self.floating.iter().position(|f| f.id == id) {
             return self.floating.get_mut(i);
         }
-        self.children_mut()?.iter_mut().find_map(|c| c.find_float_mut(id))
+        self.children_mut()?
+            .iter_mut()
+            .find_map(|c| c.find_float_mut(id))
     }
 
     /// The ids from the root down to `id` (inclusive).
@@ -840,10 +910,13 @@ impl Node {
         if self.id == id {
             return Some(vec![self.id.clone()]);
         }
-        self.children().iter().find_map(|c| c.path_to(id)).map(|mut p| {
-            p.insert(0, self.id.clone());
-            p
-        })
+        self.children()
+            .iter()
+            .find_map(|c| c.path_to(id))
+            .map(|mut p| {
+                p.insert(0, self.id.clone());
+                p
+            })
     }
 
     pub fn parent_of(&self, id: &str) -> Option<&Node> {
@@ -853,7 +926,10 @@ impl Node {
 
     /// Terminal blocks in tree order.
     pub fn terminals(&self) -> Vec<&Node> {
-        self.walk().into_iter().filter(|n| n.terminal().is_some()).collect()
+        self.walk()
+            .into_iter()
+            .filter(|n| n.terminal().is_some())
+            .collect()
     }
 
     /// Pane blocks in tree order.
@@ -868,11 +944,15 @@ impl Node {
         }
         match &self.kind {
             Kind::Block { .. } => vec![self],
-            Kind::Stack { children, active, .. } => match active_child(children, active.as_deref()) {
+            Kind::Stack {
+                children, active, ..
+            } => match active_child(children, active.as_deref()) {
                 Some(c) => c.visible_blocks(),
                 None => vec![],
             },
-            Kind::Row { children } | Kind::Column { children } => children.iter().flat_map(|c| c.visible_blocks()).collect(),
+            Kind::Row { children } | Kind::Column { children } => {
+                children.iter().flat_map(|c| c.visible_blocks()).collect()
+            }
         }
     }
 
@@ -913,14 +993,20 @@ impl Node {
                 Some(Size::Px { .. }) => 1.0,
             };
             if !matches!(c[i].size, Some(Size::Px { .. })) {
-                c[i].size = Some(Size::Weight { weight: share / 2.0 });
+                c[i].size = Some(Size::Weight {
+                    weight: share / 2.0,
+                });
             }
             let mut new = new;
-            new.size = Some(Size::Weight { weight: share / 2.0 });
+            new.size = Some(Size::Weight {
+                weight: share / 2.0,
+            });
             c.insert(i + 1, new);
             return true;
         }
-        let Some(t) = self.find_mut(target) else { return false };
+        let Some(t) = self.find_mut(target) else {
+            return false;
+        };
         let old = std::mem::replace(t, Node::new(container_id, Kind::Row { children: vec![] }));
         let mut old = old;
         let slot_size = old.size.take();
@@ -933,7 +1019,9 @@ impl Node {
     /// Makes `child` the visible child of `stack`.
     pub fn select(&mut self, stack: &str, child: &str) -> bool {
         if let Some(s) = self.find_mut(stack)
-            && let Kind::Stack { children, active, .. } = &mut s.kind
+            && let Kind::Stack {
+                children, active, ..
+            } = &mut s.kind
             && children.iter().any(|c| c.id == child)
         {
             *active = Some(child.to_owned());
@@ -958,7 +1046,13 @@ impl Node {
                 let children = mods
                     .into_iter()
                     .map(|(name, px)| {
-                        let mut block = Node::block(format!("{}-{name}", node.id), Content::Mod { name, props: serde_json::json!({ "slot": slot }) });
+                        let mut block = Node::block(
+                            format!("{}-{name}", node.id),
+                            Content::Mod {
+                                name,
+                                props: serde_json::json!({ "slot": slot }),
+                            },
+                        );
                         block.size = Some(Size::Px { px });
                         block
                     })
@@ -981,7 +1075,11 @@ impl Node {
         changed.then_some(tree)
     }
 
-    pub fn hide_features(&self, mod_off: &dyn Fn(&str) -> bool, node_off: &dyn Fn(&str) -> bool) -> Option<Node> {
+    pub fn hide_features(
+        &self,
+        mod_off: &dyn Fn(&str) -> bool,
+        node_off: &dyn Fn(&str) -> bool,
+    ) -> Option<Node> {
         fn mod_name(content: &Content) -> Option<&str> {
             match content {
                 Content::Mod { name, .. } => Some(name),
@@ -989,7 +1087,12 @@ impl Node {
             }
         }
         // Returns whether this node is hidden because of a feature.
-        fn visit(node: &mut Node, mod_off: &dyn Fn(&str) -> bool, node_off: &dyn Fn(&str) -> bool, changed: &mut bool) -> bool {
+        fn visit(
+            node: &mut Node,
+            mod_off: &dyn Fn(&str) -> bool,
+            node_off: &dyn Fn(&str) -> bool,
+            changed: &mut bool,
+        ) -> bool {
             for float in node.floating.iter_mut().filter(|f| !f.hidden) {
                 if mod_name(&float.content).is_some_and(mod_off) {
                     float.hidden = true;
@@ -1024,20 +1127,27 @@ impl Node {
 
     pub fn active_child(&self) -> Option<&Node> {
         match &self.kind {
-            Kind::Stack { children, active, .. } => active_child(children, active.as_deref()),
+            Kind::Stack {
+                children, active, ..
+            } => active_child(children, active.as_deref()),
             _ => None,
         }
     }
 
     /// Swaps two nodes' places in the tree (sizes stay with the places).
     pub fn swap(&mut self, a: &str, b: &str) -> bool {
-        let (Some(na), Some(nb)) = (self.find(a).cloned(), self.find(b).cloned()) else { return false };
+        let (Some(na), Some(nb)) = (self.find(a).cloned(), self.find(b).cloned()) else {
+            return false;
+        };
         if na.walk().iter().any(|n| n.id == b) || nb.walk().iter().any(|n| n.id == a) {
             return false;
         }
         let (sa, sb) = (na.size, nb.size);
         if let Some(x) = self.find_mut(a) {
-            *x = Node { size: sa, ..nb.clone() };
+            *x = Node {
+                size: sa,
+                ..nb.clone()
+            };
             x.id = format!("\u{0}swap-{b}");
         }
         if let Some(y) = self.find_mut(b) {
@@ -1052,7 +1162,9 @@ impl Node {
 
 fn active_child<'a>(children: &'a [Node], active: Option<&str>) -> Option<&'a Node> {
     let visible = || children.iter().filter(|c| !c.hidden);
-    active.and_then(|a| visible().find(|c| c.id == a)).or_else(|| visible().next())
+    active
+        .and_then(|a| visible().find(|c| c.id == a))
+        .or_else(|| visible().next())
 }
 
 fn remove_inner(node: &mut Node, id: &str) -> Option<Node> {
@@ -1075,7 +1187,9 @@ fn remove_inner(node: &mut Node, id: &str) -> Option<Node> {
                 n.size = Some(Size::Weight { weight: w + gone });
             }
         }
-        if let Kind::Stack { children, active, .. } = &mut node.kind
+        if let Kind::Stack {
+            children, active, ..
+        } = &mut node.kind
             && active.as_deref() == Some(id)
         {
             // The neighbor that slides into its place (or the last one) becomes active.
@@ -1098,7 +1212,9 @@ fn collapse(node: &mut Node) {
             return;
         }
         // Rows/columns emptied by removals vanish; ones left with one child give way to it.
-        c.retain(|n| !(matches!(n.kind, Kind::Row { .. } | Kind::Column { .. }) && n.children().is_empty()));
+        c.retain(|n| {
+            !(matches!(n.kind, Kind::Row { .. } | Kind::Column { .. }) && n.children().is_empty())
+        });
         for n in c.iter_mut() {
             if matches!(n.kind, Kind::Row { .. } | Kind::Column { .. }) && n.children().len() == 1 {
                 let size = n.size;
@@ -1116,11 +1232,16 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
     let (x, y) = (x.clamp(0.0, w), y.clamp(0.0, h));
     // Distances as shares of the node, so wide windows don't favor top and bottom.
     let (fx, fy) = (x / w.max(1.0), y / h.max(1.0));
-    let edge = [(Edge::Left, fx), (Edge::Right, 1.0 - fx), (Edge::Top, fy), (Edge::Bottom, 1.0 - fy)]
-        .into_iter()
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(e, _)| e)
-        .unwrap_or_default();
+    let edge = [
+        (Edge::Left, fx),
+        (Edge::Right, 1.0 - fx),
+        (Edge::Top, fy),
+        (Edge::Bottom, 1.0 - fy),
+    ]
+    .into_iter()
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(e, _)| e)
+    .unwrap_or_default();
     let along = if edge.vertical() { fy } else { fx };
     let align = if along < 1.0 / 3.0 {
         Align::Start
@@ -1142,29 +1263,82 @@ mod tests {
                 { "id": "status", "type": "block", "content": { "slot": "status" } }
             ]
         })).unwrap();
-        assert!(matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "status"));
-        let filled = tree.expand_slots(&|slot| if slot == "status" { vec![("approvals".into(), 40.0), ("docker".into(), 36.0)] } else { vec![] }).unwrap();
+        assert!(
+            matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "status")
+        );
+        let filled = tree
+            .expand_slots(&|slot| {
+                if slot == "status" {
+                    vec![("approvals".into(), 40.0), ("docker".into(), 36.0)]
+                } else {
+                    vec![]
+                }
+            })
+            .unwrap();
         let status = filled.find("status").unwrap();
         assert_eq!(status.size, Some(Size::Px { px: 76.0 }));
         assert!(!status.hidden);
-        assert!(!status.resizable(), "no drag edge between the mods in a slot");
-        let kids: Vec<_> = status.children().iter().map(|c| (c.id.clone(), c.content().cloned(), c.size)).collect();
-        assert_eq!(kids, [
-            ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 40.0 })),
-            ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 36.0 })),
-        ]);
-        assert!(tree.expand_slots(&|_| vec![]).unwrap().find("status").unwrap().hidden, "nothing fills it");
-        assert!(filled.find("bar").is_some() && tree.find("bar").unwrap().expand_slots(&|_| vec![]).is_none(), "no slot, no copy");
+        assert!(
+            !status.resizable(),
+            "no drag edge between the mods in a slot"
+        );
+        let kids: Vec<_> = status
+            .children()
+            .iter()
+            .map(|c| (c.id.clone(), c.content().cloned(), c.size))
+            .collect();
+        assert_eq!(
+            kids,
+            [
+                (
+                    "status-approvals".to_owned(),
+                    Some(Content::Mod {
+                        name: "approvals".into(),
+                        props: serde_json::json!({"slot":"status"})
+                    }),
+                    Some(Size::Px { px: 40.0 })
+                ),
+                (
+                    "status-docker".to_owned(),
+                    Some(Content::Mod {
+                        name: "docker".into(),
+                        props: serde_json::json!({"slot":"status"})
+                    }),
+                    Some(Size::Px { px: 36.0 })
+                ),
+            ]
+        );
+        assert!(
+            tree.expand_slots(&|_| vec![])
+                .unwrap()
+                .find("status")
+                .unwrap()
+                .hidden,
+            "nothing fills it"
+        );
+        assert!(
+            filled.find("bar").is_some()
+                && tree
+                    .find("bar")
+                    .unwrap()
+                    .expand_slots(&|_| vec![])
+                    .is_none(),
+            "no slot, no copy"
+        );
     }
 
     use super::*;
 
     #[test]
     fn disabled_features_hide_their_blocks_and_the_containers_they_empty() {
-        let mut main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        let mut main: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
         // The panel as the person opened it.
         main.find_mut("panel").unwrap().hidden = false;
-        assert!(main.hide_features(&|_| false, &|_| false).is_none(), "nothing off: no copy");
+        assert!(
+            main.hide_features(&|_| false, &|_| false).is_none(),
+            "nothing off: no copy"
+        );
         let sessions_off = |m: &str| matches!(m, "files" | "changes");
         let shown = main.hide_features(&sessions_off, &|_| false).unwrap();
         for id in ["files", "changes", "panel-body", "panel"] {
@@ -1173,10 +1347,18 @@ mod tests {
         for id in ["sheet", "main", "sidebar", "agents", "tabs"] {
             assert!(!shown.find(id).unwrap().hidden, "{id} should stay");
         }
-        let without_agents = main.hide_features(&|_| false, &|id| id == "agents").unwrap();
+        let without_agents = main
+            .hide_features(&|_| false, &|id| id == "agents")
+            .unwrap();
         assert!(without_agents.find("agents").unwrap().hidden);
-        assert!(!without_agents.find("sidebar-lists").unwrap().hidden, "spaces still shows");
-        assert!(!main.find("files").unwrap().hidden, "the authored tree is untouched");
+        assert!(
+            !without_agents.find("sidebar-lists").unwrap().hidden,
+            "spaces still shows"
+        );
+        assert!(
+            !main.find("files").unwrap().hidden,
+            "the authored tree is untouched"
+        );
         let all_off = main.hide_features(&|_| true, &|_| false).unwrap();
         assert!(!all_off.hidden, "the root stays");
     }
@@ -1193,12 +1375,24 @@ mod tests {
             }
         });
         let node: Node = serde_json::from_value(source.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&node).unwrap()["options"], source["options"]);
-        assert_eq!(node.resolve_options(&serde_json::json!({"compact": true, "detail": "full", "unused": false})),
-            serde_json::json!({"compact": true, "detail": "full"}));
-        assert_eq!(node.resolve_options(&serde_json::json!({"compact": "true", "detail": "retired"})),
-            serde_json::json!({"compact": false, "detail": "short"}));
-        assert_eq!(Node::container("empty", Axis::Row, vec![]).resolve_options(&Value::Null), serde_json::json!({}));
+        assert_eq!(
+            serde_json::to_value(&node).unwrap()["options"],
+            source["options"]
+        );
+        assert_eq!(
+            node.resolve_options(
+                &serde_json::json!({"compact": true, "detail": "full", "unused": false})
+            ),
+            serde_json::json!({"compact": true, "detail": "full"})
+        );
+        assert_eq!(
+            node.resolve_options(&serde_json::json!({"compact": "true", "detail": "retired"})),
+            serde_json::json!({"compact": false, "detail": "short"})
+        );
+        assert_eq!(
+            Node::container("empty", Axis::Row, vec![]).resolve_options(&Value::Null),
+            serde_json::json!({})
+        );
     }
 
     #[test]
@@ -1211,10 +1405,21 @@ mod tests {
             ]}
         }}"#;
         let node: Node = serde_json::from_str(source).unwrap();
-        assert_eq!(node.skipped_options().collect::<Vec<_>>(), [r#"option "later" skipped: unknown kind "slider""#]);
-        assert_eq!(node.resolve_options(&Value::Null), serde_json::json!({"zebra":true, "_two2":"a"}));
+        assert_eq!(
+            node.skipped_options().collect::<Vec<_>>(),
+            [r#"option "later" skipped: unknown kind "slider""#]
+        );
+        assert_eq!(
+            node.resolve_options(&Value::Null),
+            serde_json::json!({"zebra":true, "_two2":"a"})
+        );
         let raw = serde_json::to_value(&node).unwrap();
-        let authored = raw["options"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+        let authored = raw["options"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         assert_eq!(authored, ["zebra", "later", "_two2"]);
         assert_eq!(raw["options"]["zebra"]["future_field"], 42);
     }
@@ -1233,31 +1438,56 @@ mod tests {
             ("default", json!(false)),
             ("default", json!("retired")),
             ("choices", json!([])),
-            ("choices", json!([{"value":"full","label":"Full"}, {"value":"full","label":"Duplicate"}])),
+            (
+                "choices",
+                json!([{"value":"full","label":"Full"}, {"value":"full","label":"Duplicate"}]),
+            ),
         ] {
             let mut invalid = choice.clone();
             invalid[field] = value;
-            let root = json!({"type":"row", "children":[], "options":{"valid":switch,"invalid":invalid}});
+            let root =
+                json!({"type":"row", "children":[], "options":{"valid":switch,"invalid":invalid}});
             let error = serde_json::from_value::<Node>(root).unwrap_err();
             assert!(error.to_string().contains("invalid"), "{error}");
         }
         for key in ["", "2", "2fast", "Mixed", "with-dash", "white space", "é"] {
             let invalid = json!({"type":"row", "children":[], "options":{(key):switch}});
-            let error = serde_json::from_value::<Node>(invalid).unwrap_err().to_string();
+            let error = serde_json::from_value::<Node>(invalid)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("must match ^[a-z_][a-z0-9_]*$"), "{error}");
         }
         let reserved = json!({"type":"row", "children":[], "options":{"__proto__":switch}});
-        assert!(serde_json::from_value::<Node>(reserved).unwrap_err().to_string().contains("reserved"));
+        assert!(
+            serde_json::from_value::<Node>(reserved)
+                .unwrap_err()
+                .to_string()
+                .contains("reserved")
+        );
         let row = json!({"type":"row", "children":[{"type":"row", "children":[], "options":{"nested": switch}}]});
-        assert!(serde_json::from_value::<Node>(row).unwrap_err().to_string().contains("root"));
+        assert!(
+            serde_json::from_value::<Node>(row)
+                .unwrap_err()
+                .to_string()
+                .contains("root")
+        );
     }
 
     #[test]
     fn floats_snap_to_the_nearest_edge_and_third() {
-        assert_eq!(snap(10.0, 400.0, 1200.0, 800.0), (Edge::Left, Align::Center));
-        assert_eq!(snap(1190.0, 20.0, 1200.0, 800.0), (Edge::Right, Align::Start));
+        assert_eq!(
+            snap(10.0, 400.0, 1200.0, 800.0),
+            (Edge::Left, Align::Center)
+        );
+        assert_eq!(
+            snap(1190.0, 20.0, 1200.0, 800.0),
+            (Edge::Right, Align::Start)
+        );
         assert_eq!(snap(600.0, 5.0, 1200.0, 800.0), (Edge::Top, Align::Center));
-        assert_eq!(snap(1000.0, 790.0, 1200.0, 800.0), (Edge::Bottom, Align::End));
+        assert_eq!(
+            snap(1000.0, 790.0, 1200.0, 800.0),
+            (Edge::Bottom, Align::End)
+        );
         assert_eq!(snap(-50.0, 900.0, 1200.0, 800.0).1, Align::End);
     }
 
@@ -1266,14 +1496,27 @@ mod tests {
         let json = r#"{ "id": "root", "type": "block", "content": {"agent": "focused"},
           "floating": [ { "id": "team", "content": {"mod": "team"}, "edge": "left" } ] }"#;
         let n: Node = serde_json::from_str(json).unwrap();
-        assert_eq!(n.content(), Some(&Content::Agent { agent: "focused".into() }));
-        assert_eq!((n.floating[0].edge, n.floating[0].align), (Edge::Left, Align::Center));
+        assert_eq!(
+            n.content(),
+            Some(&Content::Agent {
+                agent: "focused".into()
+            })
+        );
+        assert_eq!(
+            (n.floating[0].edge, n.floating[0].align),
+            (Edge::Left, Align::Center)
+        );
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
     }
 
     fn term(id: &str) -> Node {
-        Node::block(id, Content::Terminal { terminal: format!("t-{id}") })
+        Node::block(
+            id,
+            Content::Terminal {
+                terminal: format!("t-{id}"),
+            },
+        )
     }
 
     #[test]
@@ -1284,12 +1527,31 @@ mod tests {
           "children": [ { "id": "a", "type": "block", "content": { "mod": "x" }, "background": "surface", "padding": 8 },
                         { "id": "b", "type": "block", "content": { "mod": "y" }, "background": { "image": "bg/sky.jpg" } } ] }"##;
         let n: Node = serde_json::from_str(json).unwrap();
-        assert_eq!((n.look.theme.as_ref().map(|t| t.pick(true)), n.look.font_size, n.look.terminal_opacity), (Some("ink"), Some(13.0), Some(0.85)));
-        assert_eq!((n.look.font_weight, n.look.font_weight_bold), (Some(300), Some(600)));
+        assert_eq!(
+            (
+                n.look.theme.as_ref().map(|t| t.pick(true)),
+                n.look.font_size,
+                n.look.terminal_opacity
+            ),
+            (Some("ink"), Some(13.0), Some(0.85))
+        );
+        assert_eq!(
+            (n.look.font_weight, n.look.font_weight_bold),
+            (Some(300), Some(600))
+        );
         assert_eq!(n.padding.map(Padding::axes), Some((16.0, 12.0)));
         assert!(matches!(n.background, Some(Background::Gradient { angle, .. }) if angle == 160.0));
-        assert_eq!(n.find("a").unwrap().background, Some(Background::Color("surface".into())));
-        assert!(matches!(&n.find("b").unwrap().background, Some(Background::Image { fit: Fit::Cover, .. })));
+        assert_eq!(
+            n.find("a").unwrap().background,
+            Some(Background::Color("surface".into()))
+        );
+        assert!(matches!(
+            &n.find("b").unwrap().background,
+            Some(Background::Image {
+                fit: Fit::Cover,
+                ..
+            })
+        ));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
     }
@@ -1313,8 +1575,17 @@ mod tests {
             "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }
         });
         let error = serde_json::from_value::<Node>(block).unwrap_err();
-        assert!(error.to_string().contains("corners require a row, column or stack"));
-        assert!(serde_json::to_value(Node::new("outer", Kind::Row { children: vec![] })).unwrap().get("corners").is_none());
+        assert!(
+            error
+                .to_string()
+                .contains("corners require a row, column or stack")
+        );
+        assert!(
+            serde_json::to_value(Node::new("outer", Kind::Row { children: vec![] }))
+                .unwrap()
+                .get("corners")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1323,10 +1594,15 @@ mod tests {
           "pane": { "header": { "content": { "mod": "pane" }, "height": 28, "reveal": "hover", "position": "bottom" },
                     "radius": 10, "gap": 8, "lone": true, "border": { "width": 1, "color": "border" }, "veil": 0.4 } } }"#;
         let n: Node = serde_json::from_str(json).unwrap();
-        let Some(Content::Context { pane: Some(f), .. }) = n.content() else { panic!("no frame") };
+        let Some(Content::Context { pane: Some(f), .. }) = n.content() else {
+            panic!("no frame")
+        };
         let h = f.header.as_ref().unwrap();
         assert!(h.hover() && h.bottom() && f.lone);
-        assert_eq!((f.radius, f.gap, h.height), (Some(10.0), Some(8.0), Some(28.0)));
+        assert_eq!(
+            (f.radius, f.gap, h.height),
+            (Some(10.0), Some(8.0), Some(28.0))
+        );
         assert_eq!(f.veil, Some(0.4));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
@@ -1346,7 +1622,12 @@ mod tests {
         let mut invalid = source;
         invalid["content"]["pane"]["corners"]["radii"][1] = serde_json::json!(-1);
         assert!(serde_json::from_value::<Node>(invalid).is_err());
-        assert!(serde_json::to_value(PaneFrame::default()).unwrap().get("corners").is_none());
+        assert!(
+            serde_json::to_value(PaneFrame::default())
+                .unwrap()
+                .get("corners")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1358,9 +1639,18 @@ mod tests {
                             { "id": "agents", "type": "block", "content": {"mod": "agents"} } ] },
             { "id": "main", "type": "block", "content": {"tab": "active"} } ] }"#;
         let n: Node = serde_json::from_str(json).unwrap();
-        assert_eq!(n.find("sidebar").unwrap().size, Some(Size::Px { px: 260.0 }));
+        assert_eq!(
+            n.find("sidebar").unwrap().size,
+            Some(Size::Px { px: 260.0 })
+        );
         assert!(n.window_blur && !n.find("sidebar").unwrap().window_blur);
-        assert_eq!(n.find("main").unwrap().content(), Some(&Content::Context { tab: "active".into(), pane: None }));
+        assert_eq!(
+            n.find("main").unwrap().content(),
+            Some(&Content::Context {
+                tab: "active".into(),
+                pane: None
+            })
+        );
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
     }
@@ -1368,19 +1658,31 @@ mod tests {
     #[test]
     fn dividers_light_up_in_the_drag_color_unless_given_their_own() {
         let plain: Divider = serde_json::from_str(r#"{"width": 1, "color": "border"}"#).unwrap();
-        assert_eq!((plain.hover.as_deref(), plain.active.as_deref()), (None, None));
-        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({"width": 1.0, "color": "border"}));
+        assert_eq!(
+            (plain.hover.as_deref(), plain.active.as_deref()),
+            (None, None)
+        );
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::json!({"width": 1.0, "color": "border"})
+        );
         assert_eq!(plain.color_for(false, false), "border");
         for (hovered, dragging) in [(true, false), (false, true), (true, true)] {
             assert_eq!(plain.color_for(hovered, dragging), crate::settings::DRAG);
         }
-        let lit: Divider = serde_json::from_str(r##"{"color": "#00000000", "hover": "accent", "active": "#3b82f6"}"##).unwrap();
+        let lit: Divider = serde_json::from_str(
+            r##"{"color": "#00000000", "hover": "accent", "active": "#3b82f6"}"##,
+        )
+        .unwrap();
         assert_eq!(lit.width, 1.0);
         assert_eq!(lit.color_for(false, false), "#00000000");
         assert_eq!(lit.color_for(true, false), "accent");
         assert_eq!(lit.color_for(false, true), "#3b82f6");
         assert_eq!(lit.color_for(true, true), "#3b82f6");
-        let hover_only = Divider { active: None, ..lit.clone() };
+        let hover_only = Divider {
+            active: None,
+            ..lit.clone()
+        };
         assert_eq!(hover_only.color_for(false, true), "accent");
         let back: Divider = serde_json::from_str(&serde_json::to_string(&lit).unwrap()).unwrap();
         assert_eq!(back, lit);
@@ -1388,14 +1690,34 @@ mod tests {
 
     #[test]
     fn splits_reuse_a_same_axis_parent_and_wrap_otherwise() {
-        let mut n = Node::new("tab", Kind::Stack { children: vec![term("a")], active: None, header: None });
+        let mut n = Node::new(
+            "tab",
+            Kind::Stack {
+                children: vec![term("a")],
+                active: None,
+                header: None,
+            },
+        );
         assert!(n.split("a", Axis::Row, term("b"), "r1".into()));
         assert_eq!(n.find("r1").map(|r| r.children().len()), Some(2));
         assert!(n.split("b", Axis::Row, term("c"), "unused".into()));
         assert_eq!(n.find("r1").map(|r| r.children().len()), Some(3));
         assert!(n.split("c", Axis::Column, term("d"), "c1".into()));
-        assert_eq!(n.find("c1").map(|c| c.children().iter().map(|x| x.id.clone()).collect::<Vec<_>>()), Some(vec!["c".into(), "d".into()]));
-        assert_eq!(n.terminals().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "d"]);
+        assert_eq!(
+            n.find("c1").map(|c| c
+                .children()
+                .iter()
+                .map(|x| x.id.clone())
+                .collect::<Vec<_>>()),
+            Some(vec!["c".into(), "d".into()])
+        );
+        assert_eq!(
+            n.terminals()
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c", "d"]
+        );
     }
 
     #[test]
@@ -1421,8 +1743,20 @@ mod tests {
 
     #[test]
     fn removing_collapses_single_children_but_keeps_stacks_and_the_root() {
-        let tab = Node::new("t1", Kind::Row { children: vec![term("a"), term("b")] });
-        let mut n = Node::new("tabs", Kind::Stack { children: vec![tab, term("solo")], active: Some("solo".into()), header: None });
+        let tab = Node::new(
+            "t1",
+            Kind::Row {
+                children: vec![term("a"), term("b")],
+            },
+        );
+        let mut n = Node::new(
+            "tabs",
+            Kind::Stack {
+                children: vec![tab, term("solo")],
+                active: Some("solo".into()),
+                header: None,
+            },
+        );
         n.remove("b");
         // A stack's child keeps its identity even when one pane is left.
         assert_eq!(n.children()[0].id, "t1");
@@ -1446,7 +1780,11 @@ mod tests {
         let mut panel = Node::container("panel", Axis::Column, vec![term("panel-body")]);
         panel.hidden = true;
         panel.size = Some(Size::Px { px: 368.0 });
-        let mut root = Node::container("work-body", Axis::Row, vec![term("coordinator"), term("main"), panel.clone()]);
+        let mut root = Node::container(
+            "work-body",
+            Axis::Row,
+            vec![term("coordinator"), term("main"), panel.clone()],
+        );
         assert!(root.remove_slot("coordinator").is_some());
         assert!(root.find("coordinator").is_none());
         assert_eq!(root.find("panel"), Some(&panel));
@@ -1455,9 +1793,22 @@ mod tests {
 
     #[test]
     fn stacks_select_and_hidden_children_fall_back() {
-        let mut n = Node::new("s", Kind::Stack { children: vec![term("a"), term("b")], active: None, header: None });
+        let mut n = Node::new(
+            "s",
+            Kind::Stack {
+                children: vec![term("a"), term("b")],
+                active: None,
+                header: None,
+            },
+        );
         assert!(n.select("s", "b"));
-        assert_eq!(n.visible_blocks().iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(
+            n.visible_blocks()
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
         n.find_mut("b").unwrap().hidden = true;
         assert_eq!(n.active_child().map(|c| c.id.as_str()), Some("a"));
     }

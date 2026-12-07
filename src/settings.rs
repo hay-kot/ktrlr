@@ -39,8 +39,8 @@ const GRAPHITE: Palette = Palette {
     status: DARK_STATUS,
     colors: &[],
     ansi: [
-        0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793, 0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef,
-        0xcbb7e6, 0xa4d5db, 0xf0f0f2,
+        0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793,
+        0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef, 0xcbb7e6, 0xa4d5db, 0xf0f0f2,
     ],
 };
 const INK: Palette = Palette {
@@ -51,8 +51,8 @@ const INK: Palette = Palette {
     status: DARK_STATUS,
     colors: &[],
     ansi: [
-        0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7, 0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa,
-        0xd0b7f4, 0xa0dce5, 0xf0f5fc,
+        0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7,
+        0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa, 0xd0b7f4, 0xa0dce5, 0xf0f5fc,
     ],
 };
 const MOSS: Palette = Palette {
@@ -63,8 +63,8 @@ const MOSS: Palette = Palette {
     status: DARK_STATUS,
     colors: &[],
     ansi: [
-        0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2,
-        0xd1bddc, 0xa4d6ca, 0xeff5ee,
+        0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a,
+        0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2, 0xd1bddc, 0xa4d6ca, 0xeff5ee,
     ],
 };
 
@@ -78,8 +78,8 @@ const PAPER: Palette = Palette {
     status: Some([0x9a6700, 0xc93c2c, 0x2f6fe4]),
     colors: &[],
     ansi: [
-        0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87, 0xd1242f, 0x1f883d, 0x9a6700, 0x0969da,
-        0x8250df, 0x1b7c83, 0x111214,
+        0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87,
+        0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214,
     ],
 };
 
@@ -96,8 +96,8 @@ const HIVE: Palette = Palette {
     cursor: Some(0xe5a33a),
     status: None,
     ansi: [
-        0x1f2329, 0xef6b6b, 0x4ec27a, 0xe5a33a, 0x5b8def, 0xb48ef0, 0x5fc0d6, 0xc9ccd1, 0x4a4e55, 0xff8585, 0x6fd896, 0xf2bb5c, 0x7aa5f5,
-        0xc9a6ff, 0x7fd4e6, 0xf2f3f5,
+        0x1f2329, 0xef6b6b, 0x4ec27a, 0xe5a33a, 0x5b8def, 0xb48ef0, 0x5fc0d6, 0xc9ccd1, 0x4a4e55,
+        0xff8585, 0x6fd896, 0xf2bb5c, 0x7aa5f5, 0xc9a6ff, 0x7fd4e6, 0xf2f3f5,
     ],
     colors: &[
         ("surface", "#111318"),
@@ -138,8 +138,8 @@ const HIVE_LIGHT: Palette = Palette {
     cursor: Some(0xf5a524),
     status: None,
     ansi: [
-        0x121722, 0xb02436, 0x2f6b2a, 0x8a5c08, 0x1657b8, 0x7b2aa8, 0x0e6a80, 0xcbd2dc, 0x4b5568, 0xcf3348, 0x3f8a36, 0xa8740f, 0x2168d8,
-        0x9438c9, 0x12829c, 0xeceff4,
+        0x121722, 0xb02436, 0x2f6b2a, 0x8a5c08, 0x1657b8, 0x7b2aa8, 0x0e6a80, 0xcbd2dc, 0x4b5568,
+        0xcf3348, 0x3f8a36, 0xa8740f, 0x2168d8, 0x9438c9, 0x12829c, 0xeceff4,
     ],
     colors: &[
         ("surface", "#ffffff"),
@@ -192,7 +192,10 @@ fn preset(name: &str) -> Option<&'static Palette> {
 
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
 const THEMES: &[(&str, &str)] = &[
-    ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    (
+        "atom-one-dark",
+        include_str!("../defaults/themes/atom-one-dark.json"),
+    ),
     ("win98", include_str!("../defaults/themes/win98.json")),
 ];
 pub const SHIPPED_THEMES: &[&str] = &["atom-one-dark", "win98"];
@@ -211,12 +214,16 @@ struct ThemeFile {
 }
 
 fn theme_path(name: &str) -> std::path::PathBuf {
-    crate::mods::app_dir().join("themes").join(format!("{name}.json"))
+    crate::mods::app_dir()
+        .join("themes")
+        .join(format!("{name}.json"))
 }
 
 // Only these exact shipped versions may be replaced; personal themes stay intact.
 const PREVIOUS_THEMES: &[(&str, &str)] = &[
-    ("atom-one-dark", r##"{
+    (
+        "atom-one-dark",
+        r##"{
   "background": "#21252b",
   "foreground": "#abb2bf",
   "selection": "#323844",
@@ -226,8 +233,11 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
   ]
 }
-"##),
-    ("win98", r##"{
+"##,
+    ),
+    (
+        "win98",
+        r##"{
   "background": "#ffffff",
   "foreground": "#c0c0c0",
   "selection": "#000080",
@@ -256,7 +266,8 @@ const PREVIOUS_THEMES: &[(&str, &str)] = &[
     "unknown": "#808080"
   }
 }
-"##),
+"##,
+    ),
 ];
 
 pub fn install_themes() {
@@ -267,8 +278,16 @@ pub fn install_themes() {
 }
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
-    let previous = PREVIOUS_THEMES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous) {
+    let previous = PREVIOUS_THEMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| *s);
+    if !path.exists()
+        || std::fs::read_to_string(path)
+            .ok()
+            .as_deref()
+            .is_some_and(|s| Some(s) == previous)
+    {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
 }
@@ -276,20 +295,32 @@ fn install_theme(path: &std::path::Path, name: &str, text: &str) {
 /// A theme by name: a preset, or `themes/<name>.json`.
 fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
     if let Some(p) = preset(name) {
-        let overrides = p.colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let overrides = p
+            .colors
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         return Ok((p.clone(), overrides));
     }
     let path = theme_path(name);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| format!("theme {name:?} is not one of {} and there is no themes/{name}.json", PRESETS.join(", ")))?;
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "theme {name:?} is not one of {} and there is no themes/{name}.json",
+            PRESETS.join(", ")
+        )
+    })?;
     parse_theme_file(name, &text)
 }
 
 fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
-    let f: ThemeFile = serde_json::from_str(text).map_err(|e| format!("themes/{name}.json: {e}"))?;
+    let f: ThemeFile =
+        serde_json::from_str(text).map_err(|e| format!("themes/{name}.json: {e}"))?;
     let c = |k: &str, v: &str| {
         let h = v.trim().trim_start_matches('#');
-        (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten().ok_or(format!("themes/{name}.json: {k} {v:?} is not #rrggbb"))
+        (h.len() == 6)
+            .then(|| u32::from_str_radix(h, 16).ok())
+            .flatten()
+            .ok_or(format!("themes/{name}.json: {k} {v:?} is not #rrggbb"))
     };
     let mut ansi = [0; 16];
     for (i, v) in f.ansi.iter().enumerate() {
@@ -297,7 +328,9 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
     }
     for (k, v) in &f.colors {
         if parse_hex(v).is_none() {
-            return Err(format!("themes/{name}.json: colors.{k}: {v:?} is not #rrggbb or #rrggbbaa"));
+            return Err(format!(
+                "themes/{name}.json: colors.{k}: {v:?} is not #rrggbb or #rrggbbaa"
+            ));
         }
     }
     let cursor = f.cursor.as_deref().map(|v| c("cursor", v)).transpose()?;
@@ -325,7 +358,9 @@ fn shipped_theme_upgrades_preserve_personal_edits() {
         std::fs::write(&path, previous).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
-        let edited = previous.replace("#abb2bf", "#abcdef").replace("#c0c0c0", "#abcdef");
+        let edited = previous
+            .replace("#abb2bf", "#abcdef")
+            .replace("#c0c0c0", "#abcdef");
         std::fs::write(&path, &edited).unwrap();
         install_theme(&path, name, current);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
@@ -340,7 +375,9 @@ fn shipped_theme_files() {
     let mut found = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
         let name = path.file_stem().unwrap().to_str().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         parse_theme_file(name, &text).unwrap_or_else(|e| panic!("{e}"));
@@ -348,7 +385,10 @@ fn shipped_theme_files() {
         found.insert(name.to_owned());
     }
     assert_eq!(found, THEMES.iter().map(|(n, _)| n.to_string()).collect());
-    assert_eq!(found, SHIPPED_THEMES.iter().map(|n| n.to_string()).collect());
+    assert_eq!(
+        found,
+        SHIPPED_THEMES.iter().map(|n| n.to_string()).collect()
+    );
 }
 
 /// Whether `name` is a theme that can be shown.
@@ -358,7 +398,9 @@ pub fn theme_exists(name: &str) -> bool {
 
 /// Whether a theme is light (by its background), for picking its half of a pair.
 pub fn theme_is_light(name: &str) -> bool {
-    palette(name).map(|(p, _)| is_light(p.background)).unwrap_or(false)
+    palette(name)
+        .map(|(p, _)| is_light(p.background))
+        .unwrap_or(false)
 }
 
 fn luma(c: u32) -> f32 {
@@ -377,7 +419,12 @@ pub fn themes() -> Vec<(String, Theme)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".json")
+                .map(str::to_owned)
+        })
         .filter(|n| !PRESETS.contains(&n.as_str()))
         .collect();
     files.sort();
@@ -424,7 +471,16 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     let [working, blocked, done] = p.status.unwrap_or([p.ansi[3], p.ansi[1], p.ansi[4]]);
     let (popover, raised, hover, selected, border, input, canvas, chrome) = if light {
         let warm = 0xe8e8e2;
-        (hex(bg), hex(mix(bg, 0, 0.035)), "#0000000c".into(), "#00000012".into(), "#00000017".into(), "#00000026".into(), mix(bg, warm, 0.2), mix(bg, warm, 0.6))
+        (
+            hex(bg),
+            hex(mix(bg, 0, 0.035)),
+            "#0000000c".into(),
+            "#00000012".into(),
+            "#00000017".into(),
+            "#00000026".into(),
+            mix(bg, warm, 0.2),
+            mix(bg, warm, 0.6),
+        )
     } else {
         (
             hex(mix(bg, 0xffffff, 0.06)),
@@ -446,7 +502,14 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("chrome", hex(chrome)),
         ("popover", popover.clone()),
         // Selected and hovered rows: a surface step barely off the well, whichever way the theme leans.
-        ("row_step", if light { "#00000012".into() } else { "#ffffff12".into() }),
+        (
+            "row_step",
+            if light {
+                "#00000012".into()
+            } else {
+                "#ffffff12".into()
+            },
+        ),
         ("raised", raised),
         ("hover", hover),
         ("selected", selected),
@@ -457,7 +520,10 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("accent", hex(p.ansi[4])),
         ("accent_foreground", hex(bg)),
         ("solid", hex(fg)),
-        ("solid_foreground", hex(if light { 0xffffff } else { mix(bg, 0, 0.28) })),
+        (
+            "solid_foreground",
+            hex(if light { 0xffffff } else { mix(bg, 0, 0.28) }),
+        ),
         ("ring", hex(mix(bg, fg, 0.7))),
         ("selection", hex(p.selection)),
         ("cursor", hex(p.cursor.unwrap_or(p.foreground))),
@@ -502,11 +568,18 @@ fn add_component_tokens(t: &mut Theme) {
     // own surface and the page (the popover surface in a light theme), from the final colors so a theme's own
     // chrome and surface carry through; the lighter one is the band. Hive's presets already order them, but a
     // derived theme's chrome steps darker than its page, so taking chrome as the band would invert the well.
-    let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
+    let rgb = |key: &str| {
+        t.get(key)
+            .and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok())
+    };
     let light = rgb("background").is_some_and(is_light);
     let page = if light { "popover" } else { "surface" };
     if let (Some(chrome), Some(well)) = (rgb("chrome"), rgb(page)) {
-        let (band, well) = if luma(chrome) >= luma(well) { ("chrome", page) } else { (page, "chrome") };
+        let (band, well) = if luma(chrome) >= luma(well) {
+            ("chrome", page)
+        } else {
+            (page, "chrome")
+        };
         for (token, from) in [("section_header", band), ("section_body", well)] {
             if !t.contains_key(token)
                 && let Some(value) = t.get(from).cloned()
@@ -519,15 +592,30 @@ fn add_component_tokens(t: &mut Theme) {
     // keeps its syntax colors in every theme. Inline code's chip is the ink at 12% on the page, as GitHub's is: `code`
     // (`raised`) sat one step off the page and vanished on dark themes. A tree's indent guides (`guide`) are half of `dim`: `border` vanishes on the sidebar's
     // well, and full `dim` competes with the labels.
-    let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5), ("inline_code", "foreground", 0.12)]
-        .into_iter()
-        .filter(|(token, ..)| !t.contains_key(*token))
-        .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))
-        .collect();
+    let rgb = |key: &str| {
+        t.get(key)
+            .and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok())
+    };
+    let tints: Vec<(&str, u32)> = [
+        ("diff_added_bg", "git_added", 0.16),
+        ("diff_removed_bg", "git_removed", 0.16),
+        ("diff_hunk", "info", 0.10),
+        ("search_match", "accent", 0.35),
+        ("search_match_current", "accent", 0.60),
+        ("comment_mark", "info", 0.30),
+        ("comment_mark_active", "info", 0.55),
+        ("guide", "dim", 0.5),
+        ("inline_code", "foreground", 0.12),
+    ]
+    .into_iter()
+    .filter(|(token, ..)| !t.contains_key(*token))
+    .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))
+    .collect();
     // Inline code in a document: ink of its own, a third of the way to the accent, so a code word
     // reads apart from the `muted` prose around it even where its chip is faint.
-    let inline_ink = rgb("foreground").zip(rgb("accent")).map(|(ink, accent)| hex(mix(ink, accent, 0.35)));
+    let inline_ink = rgb("foreground")
+        .zip(rgb("accent"))
+        .map(|(ink, accent)| hex(mix(ink, accent, 0.35)));
     for (token, value) in tints {
         t.insert(token.to_owned(), hex(value));
     }
@@ -536,20 +624,35 @@ fn add_component_tokens(t: &mut Theme) {
     }
     // A floating control under the pointer: `hover` laid on the popover. `hover` is translucent in the dark themes,
     // so as a control's only fill it shows the text beneath the control (the Drive reader's Comment button).
-    let popover_hover = t.get("popover").and_then(|p| rgba(p)).zip(t.get("hover").and_then(|h| rgba(h))).map(|((popover, _), (hover, alpha))| hex(mix(popover, hover, alpha)));
+    let popover_hover = t
+        .get("popover")
+        .and_then(|p| rgba(p))
+        .zip(t.get("hover").and_then(|h| rgba(h)))
+        .map(|((popover, _), (hover, alpha))| hex(mix(popover, hover, alpha)));
     if let Some(value) = popover_hover.filter(|_| !t.contains_key("popover_hover")) {
         t.insert("popover_hover".into(), value);
     }
     if !t.contains_key("badge_foreground")
-        && let Some(badge) = t.get("badge").and_then(|b| u32::from_str_radix(b.trim_start_matches('#').get(..6)?, 16).ok())
+        && let Some(badge) = t
+            .get("badge")
+            .and_then(|b| u32::from_str_radix(b.trim_start_matches('#').get(..6)?, 16).ok())
     {
-        t.insert("badge_foreground".into(), hex(if is_light(badge) { 0x121212 } else { 0xffffff }));
+        t.insert(
+            "badge_foreground".into(),
+            hex(if is_light(badge) { 0x121212 } else { 0xffffff }),
+        );
     }
     // What dims the page under a dialog or a slide-over, and a popover's drop shadow: black at a strength the
     // background needs. A light page shows a shadow at a fraction of the strength a dark one needs.
-    for (token, on_light, on_dark) in [("scrim", "#00000026", "#00000073"), ("shadow", "#0000002e", "#00000080")] {
+    for (token, on_light, on_dark) in [
+        ("scrim", "#00000026", "#00000073"),
+        ("shadow", "#0000002e", "#00000080"),
+    ] {
         if !t.contains_key(token) {
-            t.insert(token.to_owned(), (if light { on_light } else { on_dark }).to_owned());
+            t.insert(
+                token.to_owned(),
+                (if light { on_light } else { on_dark }).to_owned(),
+            );
         }
     }
 }
@@ -722,14 +825,27 @@ pub struct Reader {
 // reference agrees on, 1.6 keeps a 24 px pitch, and 680 holds about 85-90 Geist characters a line.
 impl Default for Reader {
     fn default() -> Self {
-        Reader { text_size: 15.0, line_spacing: 1.6, paragraph_spacing: 0.75, width: 680.0 }
+        Reader {
+            text_size: 15.0,
+            line_spacing: 1.6,
+            paragraph_spacing: 0.75,
+            width: 680.0,
+        }
     }
 }
 
 impl Reader {
     fn problem(&self) -> Option<String> {
-        let checks = [("text_size", self.text_size, 10.0, 24.0), ("line_spacing", self.line_spacing, 1.0, 2.4), ("paragraph_spacing", self.paragraph_spacing, 0.0, 2.0), ("width", self.width, 400.0, 1600.0)];
-        checks.into_iter().find(|(_, v, lo, hi)| !(lo..=hi).contains(&v)).map(|(k, v, lo, hi)| format!("drive.reader.{k} {v} is outside {lo}..{hi}"))
+        let checks = [
+            ("text_size", self.text_size, 10.0, 24.0),
+            ("line_spacing", self.line_spacing, 1.0, 2.4),
+            ("paragraph_spacing", self.paragraph_spacing, 0.0, 2.0),
+            ("width", self.width, 400.0, 1600.0),
+        ];
+        checks
+            .into_iter()
+            .find(|(_, v, lo, hi)| !(lo..=hi).contains(&v))
+            .map(|(k, v, lo, hi)| format!("drive.reader.{k} {v} is outside {lo}..{hi}"))
     }
 }
 
@@ -748,7 +864,12 @@ pub struct MarkdownSizes {
 // field size its description and comments always had.
 impl Default for MarkdownSizes {
     fn default() -> Self {
-        MarkdownSizes { inbox: 13.0, memories: 13.0, conversation: 14.0, tasks: 13.0 }
+        MarkdownSizes {
+            inbox: 13.0,
+            memories: 13.0,
+            conversation: 14.0,
+            tasks: 13.0,
+        }
     }
 }
 
@@ -758,8 +879,16 @@ impl MarkdownSizes {
     }
 
     fn problem(&self) -> Option<String> {
-        let sizes = [("inbox", self.inbox), ("memories", self.memories), ("conversation", self.conversation), ("tasks", self.tasks)];
-        sizes.into_iter().find(|(_, v)| !(10.0..=24.0).contains(v)).map(|(k, v)| format!("markdown.{k} {v} is outside 10..24"))
+        let sizes = [
+            ("inbox", self.inbox),
+            ("memories", self.memories),
+            ("conversation", self.conversation),
+            ("tasks", self.tasks),
+        ];
+        sizes
+            .into_iter()
+            .find(|(_, v)| !(10.0..=24.0).contains(v))
+            .map(|(k, v)| format!("markdown.{k} {v} is outside 10..24"))
     }
 }
 
@@ -903,7 +1032,10 @@ pub struct Sounds {
 
 impl Default for Sounds {
     fn default() -> Self {
-        Sounds { enabled: true, file: None }
+        Sounds {
+            enabled: true,
+            file: None,
+        }
     }
 }
 
@@ -959,20 +1091,47 @@ impl Settings {
         };
         Settings {
             // The layout's own, else the person's, else Ktrlr's.
-            font_family: look.font.clone().or(person.font.clone()).unwrap_or(d.font_family),
+            font_family: look
+                .font
+                .clone()
+                .or(person.font.clone())
+                .unwrap_or(d.font_family),
             font_size: look.font_size.or(person.font_size).unwrap_or(d.font_size),
-            font_weight: look.font_weight.or(person.font_weight).unwrap_or(d.font_weight),
-            font_weight_bold: look.font_weight_bold.or(person.font_weight_bold).unwrap_or(d.font_weight_bold),
+            font_weight: look
+                .font_weight
+                .or(person.font_weight)
+                .unwrap_or(d.font_weight),
+            font_weight_bold: look
+                .font_weight_bold
+                .or(person.font_weight_bold)
+                .unwrap_or(d.font_weight_bold),
             font_ligatures: person.font_ligatures,
             terminal_rtl: person.terminal_rtl,
-            terminal_line_height: look.terminal_line_height.unwrap_or(person.terminal_line_height).clamp(0.8, 2.0),
-            terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
-            terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
+            terminal_line_height: look
+                .terminal_line_height
+                .unwrap_or(person.terminal_line_height)
+                .clamp(0.8, 2.0),
+            terminal_cell_width: look
+                .terminal_cell_width
+                .unwrap_or(person.terminal_cell_width)
+                .clamp(0.8, 2.0),
+            terminal_scroll_speed: look
+                .terminal_scroll_speed
+                .unwrap_or(person.terminal_scroll_speed)
+                .clamp(0.1, 5.0),
             session_age_days: person.session_age_days,
-            ui_font_family: look.ui_font.clone().or(person.ui_font.clone()).unwrap_or(d.ui_font_family),
+            ui_font_family: look
+                .ui_font
+                .clone()
+                .or(person.ui_font.clone())
+                .unwrap_or(d.ui_font_family),
             ui_font_size: d.ui_font_size,
             zoom: person.zoom,
-            theme: if dark { theme_dark.clone() } else { theme_light.clone() },
+            theme: if dark {
+                theme_dark.clone()
+            } else {
+                theme_light.clone()
+            },
             theme_light,
             theme_dark,
             dark,
@@ -1033,9 +1192,15 @@ impl Settings {
             }
         }
         if !(1.0..=21.0).contains(&self.minimum_contrast) {
-            out.push(format!("minimum_contrast {} is outside 1..21", self.minimum_contrast));
+            out.push(format!(
+                "minimum_contrast {} is outside 1..21",
+                self.minimum_contrast
+            ));
         }
-        for (key, weight) in [("font_weight", self.font_weight), ("font_weight_bold", self.font_weight_bold)] {
+        for (key, weight) in [
+            ("font_weight", self.font_weight),
+            ("font_weight_bold", self.font_weight_bold),
+        ] {
             if !(100..=900).contains(&weight) {
                 out.push(format!("{key} {weight} is outside 100..900"));
             }
@@ -1060,31 +1225,62 @@ fn default_theme() -> Theme {
 /// derived theme's chrome is darker than its page, so the band can't simply be chrome.
 #[test]
 fn every_theme_draws_the_section_band_lighter_than_its_well() {
-    let rgb = |t: &Theme, k: &str| u32::from_str_radix(t[k].trim_start_matches('#').get(..6).unwrap(), 16).unwrap();
-    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
-    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let rgb = |t: &Theme, k: &str| {
+        u32::from_str_radix(t[k].trim_start_matches('#').get(..6).unwrap(), 16).unwrap()
+    };
+    let shipped = THEMES
+        .iter()
+        .map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS
+        .iter()
+        .map(|name| (name.to_string(), palette(name).unwrap()));
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
-        assert!(luma(rgb(&t, "section_header")) > luma(rgb(&t, "section_body")), "{name}: band {} is not lighter than well {}", t["section_header"], t["section_body"]);
+        assert!(
+            luma(rgb(&t, "section_header")) > luma(rgb(&t, "section_body")),
+            "{name}: band {} is not lighter than well {}",
+            t["section_header"],
+            t["section_body"]
+        );
     }
     let hive = resolve(&HIVE, &palette("hive").unwrap().1);
-    assert_eq!((hive["section_header"].as_str(), hive["section_body"].as_str()), ("#161922", "#111318"), "Hive keeps its own pair");
+    assert_eq!(
+        (
+            hive["section_header"].as_str(),
+            hive["section_body"].as_str()
+        ),
+        ("#161922", "#111318"),
+        "Hive keeps its own pair"
+    );
     let (p, o) = palette("hive-light").unwrap();
     let light = resolve(&p, &o);
-    assert_eq!((light["section_header"].as_str(), light["section_body"].as_str()), ("#f6f8fa", "#eceff4"));
+    assert_eq!(
+        (
+            light["section_header"].as_str(),
+            light["section_body"].as_str()
+        ),
+        ("#f6f8fa", "#eceff4")
+    );
 }
 
 /// t-fycp7ivl: a switch's knob stands apart from its track, on and off, in every theme.
 #[test]
 fn every_theme_draws_a_switch_knob_apart_from_its_track() {
     use crate::ui::switch::{knob_token, track_token};
-    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
-    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let shipped = THEMES
+        .iter()
+        .map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS
+        .iter()
+        .map(|name| (name.to_string(), palette(name).unwrap()));
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
         for on in [true, false] {
             let (track, knob) = (&t[track_token(on)], &t[knob_token(on)]);
-            assert_ne!(track, knob, "{name}: the knob vanishes into its track (on: {on})");
+            assert_ne!(
+                track, knob,
+                "{name}: the knob vanishes into its track (on: {on})"
+            );
         }
     }
 }
@@ -1092,12 +1288,19 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
 /// Every status (crate::status) is drawn in a token every theme has.
 #[test]
 fn every_theme_has_every_status_token() {
-    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
-    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let shipped = THEMES
+        .iter()
+        .map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS
+        .iter()
+        .map(|name| (name.to_string(), palette(name).unwrap()));
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
         for token in crate::status::tokens() {
-            assert!(t.get(token).and_then(|v| parse_hex(v)).is_some(), "{name} has no {token}");
+            assert!(
+                t.get(token).and_then(|v| parse_hex(v)).is_some(),
+                "{name} has no {token}"
+            );
         }
     }
 }
@@ -1105,19 +1308,37 @@ fn every_theme_has_every_status_token() {
 /// A diff's row tints sit between the page and the change color in every theme, so they read as a tint and not a fill.
 #[test]
 fn every_theme_tints_diff_rows_between_the_page_and_the_change_color() {
-    let rgb = |t: &Theme, k: &str| u32::from_str_radix(t[k].trim_start_matches('#').get(..6).unwrap(), 16).unwrap();
-    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
-    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let rgb = |t: &Theme, k: &str| {
+        u32::from_str_radix(t[k].trim_start_matches('#').get(..6).unwrap(), 16).unwrap()
+    };
+    let shipped = THEMES
+        .iter()
+        .map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS
+        .iter()
+        .map(|name| (name.to_string(), palette(name).unwrap()));
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
-        for (tint, from) in [("diff_added_bg", "git_added"), ("diff_removed_bg", "git_removed"), ("diff_hunk", "info"), ("search_match", "accent"), ("search_match_current", "accent"), ("comment_mark", "info"), ("comment_mark_active", "info")] {
+        for (tint, from) in [
+            ("diff_added_bg", "git_added"),
+            ("diff_removed_bg", "git_removed"),
+            ("diff_hunk", "info"),
+            ("search_match", "accent"),
+            ("search_match_current", "accent"),
+            ("comment_mark", "info"),
+            ("comment_mark_active", "info"),
+        ] {
             let (page, color, row) = (rgb(&t, "surface"), rgb(&t, from), rgb(&t, tint));
             assert!(row != color, "{name}: {tint} is {from} itself");
             let between = [16, 8, 0].iter().all(|s| {
                 let (a, b, x) = ((page >> s) & 255, (color >> s) & 255, (row >> s) & 255);
                 a.min(b) <= x && x <= a.max(b)
             });
-            assert!(between, "{name}: {tint} {} is not between surface {} and {from} {}", t[tint], t["surface"], t[from]);
+            assert!(
+                between,
+                "{name}: {tint} {} is not between surface {} and {from} {}",
+                t[tint], t["surface"], t[from]
+            );
         }
     }
 }
@@ -1139,7 +1360,10 @@ fn hive_presets_are_the_default_pair() {
         let (p, o) = palette(name).unwrap();
         for (k, v) in &o {
             assert!(parse_hex(v).is_some(), "{name}: {k} {v:?}");
-            assert!(resolve(&p, &BTreeMap::new()).contains_key(k), "{name}: {k} is not a theme color");
+            assert!(
+                resolve(&p, &BTreeMap::new()).contains_key(k),
+                "{name}: {k} is not a theme color"
+            );
         }
     }
 }
@@ -1165,7 +1389,10 @@ const MISSING_COLOR: Hsla = gpui::hsla(0.83, 1.0, 0.5, 1.0);
 
 /// A theme color as GPUI paint (magenta if missing, so mistakes show).
 pub fn color(name: &str) -> Hsla {
-    theme().get(name).and_then(|v| parse_hex(v)).unwrap_or(MISSING_COLOR)
+    theme()
+        .get(name)
+        .and_then(|v| parse_hex(v))
+        .unwrap_or(MISSING_COLOR)
 }
 
 /// A theme color name, or a literal `#rrggbb[aa]`.
@@ -1181,7 +1408,10 @@ pub(crate) fn try_color(v: &str) -> Option<Hsla> {
 pub fn load_person() -> Result<Person, String> {
     let p = path();
     if !p.exists() {
-        let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&Person::default()).unwrap() + "\n");
+        let _ = crate::persist::write_atomic(
+            &p,
+            serde_json::to_string_pretty(&Person::default()).unwrap() + "\n",
+        );
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
     parse_person(&text)
@@ -1213,11 +1443,19 @@ fn parse_person(text: &str) -> Result<Person, String> {
     person.wsl = normalize_wsl(person.wsl);
     migrate_notify_on(&mut person, text);
     migrate_sound_files(&mut person, text);
-    if let Some(problem) = person.notifications.quiet_hours.as_ref().and_then(|q| q.problem()) {
+    if let Some(problem) = person
+        .notifications
+        .quiet_hours
+        .as_ref()
+        .and_then(|q| q.problem())
+    {
         return Err(problem);
     }
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
-        return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
+        return Err(format!(
+            "zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}",
+            person.zoom
+        ));
     }
     if let Some(problem) = person.views.problems() {
         return Err(problem);
@@ -1234,11 +1472,16 @@ fn parse_person(text: &str) -> Result<Person, String> {
 /// A settings.json written before `notifications` has `notify_on` ("blocked", "done") and no
 /// `notifications.events`: carry its choice over, so the person's muted events stay muted.
 fn migrate_notify_on(person: &mut Person, text: &str) {
-    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else {
+        return;
+    };
     if raw.pointer("/notifications/events").is_some() {
         return;
     }
-    if let Some(old) = raw.get("notify_on").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok()) {
+    if let Some(old) = raw
+        .get("notify_on")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+    {
         person.notifications.events = crate::sessions::notify::events_from_notify_on(&old);
     }
 }
@@ -1249,10 +1492,15 @@ fn migrate_sound_files(person: &mut Person, text: &str) {
     if person.sounds.file.is_some() {
         return;
     }
-    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else {
+        return;
+    };
     person.sounds.file = ["blocked", "done"]
         .iter()
-        .filter_map(|key| raw.pointer(&format!("/sounds/{key}")).and_then(serde_json::Value::as_str))
+        .filter_map(|key| {
+            raw.pointer(&format!("/sounds/{key}"))
+                .and_then(serde_json::Value::as_str)
+        })
         .find(|path| !path.is_empty())
         .map(str::to_owned);
 }
@@ -1263,20 +1511,26 @@ pub fn telemetry_setting(person: &Result<Person, String>) -> bool {
     match person {
         Ok(p) => p.telemetry,
         Err(_) => {
-            let raw = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-            raw.and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool)).unwrap_or(true)
+            let raw = std::fs::read_to_string(path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+            raw.and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool))
+                .unwrap_or(true)
         }
     }
 }
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {
-    edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
+    edit_person_file(&path(), |raw| {
+        person_text(person, raw.unwrap_or("{}")).map(Some)
+    })
 }
 
 /// Writes `views` into settings.json and leaves every other key as it is.
 pub fn write_views(views: &crate::views::Views) -> std::io::Result<()> {
     edit_person_file(&path(), |previous| {
-        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous.unwrap_or("{}"))?;
+        let mut raw: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(previous.unwrap_or("{}"))?;
         if views.is_empty() {
             raw.remove("views");
         } else {
@@ -1288,9 +1542,13 @@ pub fn write_views(views: &crate::views::Views) -> std::io::Result<()> {
 
 pub fn clear_wsl() -> std::io::Result<()> {
     edit_person_file(&path(), |previous| {
-        let Some(previous) = previous else { return Ok(None) };
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
         let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous)?;
-        if raw.remove("wsl").is_none() { return Ok(None); }
+        if raw.remove("wsl").is_none() {
+            return Ok(None);
+        }
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
     })
 }
@@ -1311,13 +1569,21 @@ fn validated_person_map(text: &str) -> std::io::Result<serde_json::Map<String, s
 pub fn saved_layout_names(home: &std::path::Path) -> Option<std::collections::BTreeSet<String>> {
     let text = crate::mod_files::read(&home.join("settings.json")).ok()??;
     let settings = validated_person_map(&text).ok()?;
-    Some(settings.get("layouts").and_then(serde_json::Value::as_object)
-        .into_iter().flat_map(|layouts| layouts.keys().cloned()).collect())
+    Some(
+        settings
+            .get("layouts")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flat_map(|layouts| layouts.keys().cloned())
+            .collect(),
+    )
 }
 
 pub fn layout_options_taken(name: &str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::AlreadyExists,
-        format!("{name:?} already has layout options in settings.json. Choose another name."))
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("{name:?} already has layout options in settings.json. Choose another name."),
+    )
 }
 
 #[derive(Debug)]
@@ -1327,28 +1593,48 @@ pub struct CopyLayoutOptionsError {
     pub has_choices: Option<bool>,
 }
 
-pub fn copy_layout_options(home: &std::path::Path, from: &str, to: &str) -> Result<(), CopyLayoutOptionsError> {
+pub fn copy_layout_options(
+    home: &std::path::Path,
+    from: &str,
+    to: &str,
+) -> Result<(), CopyLayoutOptionsError> {
     let mut has_choices = None;
     edit_person_file(&home.join("settings.json"), |previous| {
-        let Some(previous) = previous else { return Ok(None) };
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
         let mut raw = validated_person_map(previous)?;
-        let Some(layouts) = raw.get_mut("layouts").and_then(serde_json::Value::as_object_mut) else { return Ok(None) };
+        let Some(layouts) = raw
+            .get_mut("layouts")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return Ok(None);
+        };
         if layouts.contains_key(to) {
             return Err(layout_options_taken(to));
         }
-        let Some(options) = layouts.get(from).and_then(serde_json::Value::as_object) else { return Ok(None) };
+        let Some(options) = layouts.get(from).and_then(serde_json::Value::as_object) else {
+            return Ok(None);
+        };
         has_choices = Some(!options.is_empty());
         layouts.insert(to.into(), serde_json::Value::Object(options.clone()));
         Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
-    }).map_err(|error| CopyLayoutOptionsError { error, has_choices })
+    })
+    .map_err(|error| CopyLayoutOptionsError { error, has_choices })
 }
 
-fn edit_person_file(path: &std::path::Path, mut edit: impl FnMut(Option<&str>) -> std::io::Result<Option<String>>) -> std::io::Result<()> {
+fn edit_person_file(
+    path: &std::path::Path,
+    mut edit: impl FnMut(Option<&str>) -> std::io::Result<Option<String>>,
+) -> std::io::Result<()> {
     let mut result = Ok(());
     for _ in 0..3 {
         let previous = crate::mod_files::read(path).map_err(std::io::Error::other)?;
-        let Some(text) = edit(previous.as_deref())? else { return Ok(()) };
-        result = crate::mod_files::write(path, &text, previous.as_deref()).map_err(std::io::Error::other);
+        let Some(text) = edit(previous.as_deref())? else {
+            return Ok(());
+        };
+        result = crate::mod_files::write(path, &text, previous.as_deref())
+            .map_err(std::io::Error::other);
         if result.is_ok() {
             break;
         }
@@ -1387,7 +1673,8 @@ pub fn set(s: Settings) -> bool {
     CURRENT.with(|c| {
         // Read the theme even when the settings are the same: its file may
         // have new colors under the same name.
-        let (p, mut colors) = palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
+        let (p, mut colors) =
+            palette(&s.theme).unwrap_or_else(|_| (GRAPHITE.clone(), BTreeMap::new()));
         colors.extend(s.colors.clone());
         let theme = resolve(&p, &colors);
         if *c.borrow().0 == s && *c.borrow().1 == theme {
@@ -1404,23 +1691,51 @@ pub fn set(s: Settings) -> bool {
 /// (logical px: a scaled screen already draws bigger), in tenths.
 pub fn first_zoom(display_width: Option<f32>) -> f32 {
     let text = system_text_scale().clamp(1.0, 2.0);
-    let screen = if display_width.is_some_and(|w| w >= 2400.0) { 1.15 } else { 1.0 };
+    let screen = if display_width.is_some_and(|w| w >= 2400.0) {
+        1.15
+    } else {
+        1.0
+    };
     ((text * screen * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
 fn system_text_scale() -> f32 {
     let run = |cmd: &str, args: &[&str]| -> Option<String> {
-        let out = crate::spawn::command(cmd).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        let out = crate::spawn::command(cmd)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     if cfg!(windows) {
         // Percent, 100..225, as REG_DWORD hex.
-        return run("reg", &["query", r"HKCU\Software\Microsoft\Accessibility", "/v", "TextScaleFactor"])
-            .and_then(|o| o.split_whitespace().last().and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()))
-            .map_or(1.0, |p| p as f32 / 100.0);
+        return run(
+            "reg",
+            &[
+                "query",
+                r"HKCU\Software\Microsoft\Accessibility",
+                "/v",
+                "TextScaleFactor",
+            ],
+        )
+        .and_then(|o| {
+            o.split_whitespace()
+                .last()
+                .and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+        })
+        .map_or(1.0, |p| p as f32 / 100.0);
     }
     if cfg!(target_os = "linux") {
-        return run("gsettings", &["get", "org.gnome.desktop.interface", "text-scaling-factor"]).and_then(|o| o.trim().parse().ok()).unwrap_or(1.0);
+        return run(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "text-scaling-factor"],
+        )
+        .and_then(|o| o.trim().parse().ok())
+        .unwrap_or(1.0);
     }
     1.0
 }
@@ -1464,13 +1779,30 @@ pub fn load_home_fonts(cx: &mut gpui::App) -> bool {
     static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let home = crate::mods::app_dir();
     let mut dirs = vec![home.join("fonts")];
-    dirs.extend(std::fs::read_dir(home.join("mods")).into_iter().flatten().flatten().map(|e| e.path().join("fonts")));
+    dirs.extend(
+        std::fs::read_dir(home.join("mods"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("fonts")),
+    );
     let mut new = Vec::new();
     let mut loaded = LOADED.lock().unwrap();
     for dir in dirs {
-        for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
-            let font = path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc"));
-            if font && !loaded.contains(&path) && let Ok(bytes) = std::fs::read(&path) {
+        for path in std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+        {
+            let font = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc"));
+            if font
+                && !loaded.contains(&path)
+                && let Ok(bytes) = std::fs::read(&path)
+            {
                 new.push(std::borrow::Cow::Owned(bytes));
                 loaded.push(path);
             }
@@ -1552,23 +1884,56 @@ mod tests {
     #[test]
     fn sounds_default_round_trip_and_migrate_the_old_done_and_blocked() {
         let default = parse_person("{}").unwrap().sounds;
-        assert_eq!(default, Sounds { enabled: true, file: None });
+        assert_eq!(
+            default,
+            Sounds {
+                enabled: true,
+                file: None
+            }
+        );
 
-        let chosen = parse_person(r#"{"sounds":{"enabled":false,"file":"sounds/ping.m4a"}}"#).unwrap();
-        assert_eq!(chosen.sounds, Sounds { enabled: false, file: Some("sounds/ping.m4a".into()) });
+        let chosen =
+            parse_person(r#"{"sounds":{"enabled":false,"file":"sounds/ping.m4a"}}"#).unwrap();
+        assert_eq!(
+            chosen.sounds,
+            Sounds {
+                enabled: false,
+                file: Some("sounds/ping.m4a".into())
+            }
+        );
         let saved = serde_json::to_string(&chosen).unwrap();
         assert_eq!(parse_person(&saved).unwrap().sounds, chosen.sounds);
-        assert!(!serde_json::to_string(&default).unwrap().contains("file"), "no file, no key");
+        assert!(
+            !serde_json::to_string(&default).unwrap().contains("file"),
+            "no file, no key"
+        );
 
-        let both = parse_person(r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#).unwrap();
-        assert_eq!(both.sounds.file.as_deref(), Some("/m/ask.wav"), "blocked wins");
+        let both =
+            parse_person(r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#).unwrap();
+        assert_eq!(
+            both.sounds.file.as_deref(),
+            Some("/m/ask.wav"),
+            "blocked wins"
+        );
         let done = parse_person(r#"{"sounds":{"enabled":true,"done":"/m/done.wav"}}"#).unwrap();
         assert_eq!(done.sounds.file.as_deref(), Some("/m/done.wav"));
-        let both_and_file = parse_person(r#"{"sounds":{"file":"sounds/x.wav","blocked":"/m/ask.wav"}}"#).unwrap();
-        assert_eq!(both_and_file.sounds.file.as_deref(), Some("sounds/x.wav"), "an explicit file wins");
+        let both_and_file =
+            parse_person(r#"{"sounds":{"file":"sounds/x.wav","blocked":"/m/ask.wav"}}"#).unwrap();
+        assert_eq!(
+            both_and_file.sounds.file.as_deref(),
+            Some("sounds/x.wav"),
+            "an explicit file wins"
+        );
 
-        let rewritten = person_text(&both, r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#).unwrap();
-        assert!(!rewritten.contains("blocked") && rewritten.contains("/m/ask.wav"), "{rewritten}");
+        let rewritten = person_text(
+            &both,
+            r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#,
+        )
+        .unwrap();
+        assert!(
+            !rewritten.contains("blocked") && rewritten.contains("/m/ask.wav"),
+            "{rewritten}"
+        );
     }
 
     #[test]
@@ -1591,23 +1956,41 @@ mod tests {
                 assert_eq!(t[*token], t[*from], "{name}: {token}");
             }
             assert!(t.contains_key("badge_foreground"), "{name}");
-            assert_ne!(t["info"], t["blocked"], "{name}: an info notice must not read as something blocked");
+            assert_ne!(
+                t["info"], t["blocked"],
+                "{name}: an info notice must not read as something blocked"
+            );
             for token in ["scrim", "shadow"] {
-                assert!(parse_hex(&t[token]).is_some_and(|c| c.a > 0.0 && c.a < 1.0), "{name}: {token} is a see-through black");
+                assert!(
+                    parse_hex(&t[token]).is_some_and(|c| c.a > 0.0 && c.a < 1.0),
+                    "{name}: {token} is a see-through black"
+                );
             }
         }
         let hive = resolve(&HIVE, &BTreeMap::new());
-        assert_eq!(hive["badge_foreground"], "#121212", "dark ink on Hive's amber, as in Hive's pill");
-        let own = BTreeMap::from([("code".into(), "#123456".into()), ("badge".into(), "#202020".into())]);
+        assert_eq!(
+            hive["badge_foreground"], "#121212",
+            "dark ink on Hive's amber, as in Hive's pill"
+        );
+        let own = BTreeMap::from([
+            ("code".into(), "#123456".into()),
+            ("badge".into(), "#202020".into()),
+        ]);
         let t = resolve(&HIVE, &own);
-        assert_eq!((t["code"].as_str(), t["badge_foreground"].as_str()), ("#123456", "#ffffff"));
+        assert_eq!(
+            (t["code"].as_str(), t["badge_foreground"].as_str()),
+            ("#123456", "#ffffff")
+        );
     }
 
     #[test]
     fn drag_follows_the_final_accent_unless_a_theme_sets_it() {
         let accent = BTreeMap::from([("accent".into(), "#ff0000".into())]);
         assert_eq!(resolve(&GRAPHITE, &accent)[DRAG], "#ff0000");
-        let own = BTreeMap::from([("accent".into(), "#ff0000".into()), (DRAG.into(), "#00ff00".into())]);
+        let own = BTreeMap::from([
+            ("accent".into(), "#ff0000".into()),
+            (DRAG.into(), "#00ff00".into()),
+        ]);
         assert_eq!(resolve(&GRAPHITE, &own)[DRAG], "#00ff00");
     }
 
@@ -1623,7 +2006,10 @@ mod tests {
         };
         let light = contrast(&PAPER);
         let dark = contrast(&GRAPHITE);
-        assert!(light >= dark, "light sidebar contrast {light:.2} is below dark {dark:.2}");
+        assert!(
+            light >= dark,
+            "light sidebar contrast {light:.2} is below dark {dark:.2}"
+        );
 
         let overrides = BTreeMap::from([("dim".into(), "#123456".into())]);
         assert_eq!(resolve(&PAPER, &overrides)["dim"], "#123456");
@@ -1643,10 +2029,15 @@ mod tests {
             }
             settings["zoom"] = serde_json::json!(1.5);
             Ok(Some(settings.to_string()))
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(attempts.get(), 2);
-        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved, serde_json::json!({"zoom":1.5,"keep":"external edit"}));
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({"zoom":1.5,"keep":"external edit"})
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1658,11 +2049,16 @@ mod tests {
         person.font = None;
         person.telemetry = true;
         let mut latest: serde_json::Value = serde_json::from_str(raw).unwrap();
-        latest["layouts"] = serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
-        let saved: serde_json::Value = serde_json::from_str(&person_text(&person, &latest.to_string()).unwrap()).unwrap();
+        latest["layouts"] =
+            serde_json::json!({"example":{"compact":false,"retired":["untouched"]}});
+        let saved: serde_json::Value =
+            serde_json::from_str(&person_text(&person, &latest.to_string()).unwrap()).unwrap();
         assert_eq!(saved["layouts"], latest["layouts"]);
         assert_eq!(saved["zoom"], 1.5);
-        assert_eq!(saved["worktrees"], serde_json::json!({"directory":"~/Developer/worktrees","future":true}));
+        assert_eq!(
+            saved["worktrees"],
+            serde_json::json!({"directory":"~/Developer/worktrees","future":true})
+        );
         assert_eq!(saved["another_mod"], serde_json::json!({"enabled":true}));
         assert!(saved.get("font").is_none());
         assert!(saved.get("telemetry").is_none());
@@ -1677,15 +2073,38 @@ mod tests {
         use crate::sessions::notify::{Desktop, Event, Kind};
         let n = super::parse_person("{}").unwrap().notifications;
         assert_eq!(n.desktop, Desktop::Background);
-        assert!(n.dock_bounce && n.badge && !n.do_not_disturb && n.quiet_hours.is_none() && n.mute_tags.is_empty());
-        assert!(!super::parse_person(r#"{"notifications":{"badge":false}}"#).unwrap().notifications.badge);
+        assert!(
+            n.dock_bounce
+                && n.badge
+                && !n.do_not_disturb
+                && n.quiet_hours.is_none()
+                && n.mute_tags.is_empty()
+        );
+        assert!(
+            !super::parse_person(r#"{"notifications":{"badge":false}}"#)
+                .unwrap()
+                .notifications
+                .badge
+        );
         assert_eq!(n.events, [Event::NeedsYou, Event::Finished, Event::Stopped]);
-        assert_eq!(n.kinds, [Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote]);
+        assert_eq!(
+            n.kinds,
+            [Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote]
+        );
         let set = super::parse_person(r#"{"notifications":{"desktop":"never","quiet_hours":{"from":"22:00","to":"08:00"},"mute_tags":["x"]}}"#).unwrap().notifications;
-        assert_eq!((set.desktop, set.mute_tags.as_slice()), (Desktop::Never, ["x".to_owned()].as_slice()));
+        assert_eq!(
+            (set.desktop, set.mute_tags.as_slice()),
+            (Desktop::Never, ["x".to_owned()].as_slice())
+        );
         assert!(super::parse_person(r#"{"notifications":{"desktop":"sometimes"}}"#).is_err());
         assert!(super::parse_person(r#"{"notifications":{"events":["raised"]}}"#).is_err());
-        assert!(super::parse_person(r#"{"notifications":{"quiet_hours":{"from":"25:00","to":"08:00"}}}"#).unwrap_err().contains("quiet_hours.from"));
+        assert!(
+            super::parse_person(
+                r#"{"notifications":{"quiet_hours":{"from":"25:00","to":"08:00"}}}"#
+            )
+            .unwrap_err()
+            .contains("quiet_hours.from")
+        );
     }
 
     #[test]
@@ -1693,11 +2112,24 @@ mod tests {
         use crate::sessions::notify::Event;
         let events = |text: &str| super::parse_person(text).unwrap().notifications.events;
         assert_eq!(events(r#"{"notify_on":["blocked"]}"#), [Event::NeedsYou]);
-        assert_eq!(events(r#"{"notify_on":["done"]}"#), [Event::Finished, Event::Stopped]);
+        assert_eq!(
+            events(r#"{"notify_on":["done"]}"#),
+            [Event::Finished, Event::Stopped]
+        );
         assert_eq!(events(r#"{"notify_on":[]}"#), []);
-        assert_eq!(events(r#"{"notify_on":["blocked","done"]}"#), [Event::NeedsYou, Event::Finished, Event::Stopped]);
-        assert_eq!(events(r#"{"notify_on":["blocked"],"notifications":{"events":["finished"]}}"#), [Event::Finished], "events wins once it exists");
-        assert_eq!(events(r#"{"notifications":{"desktop":"always"}}"#), [Event::NeedsYou, Event::Finished, Event::Stopped]);
+        assert_eq!(
+            events(r#"{"notify_on":["blocked","done"]}"#),
+            [Event::NeedsYou, Event::Finished, Event::Stopped]
+        );
+        assert_eq!(
+            events(r#"{"notify_on":["blocked"],"notifications":{"events":["finished"]}}"#),
+            [Event::Finished],
+            "events wins once it exists"
+        );
+        assert_eq!(
+            events(r#"{"notifications":{"desktop":"always"}}"#),
+            [Event::NeedsYou, Event::Finished, Event::Stopped]
+        );
     }
 
     #[test]
@@ -1705,54 +2137,122 @@ mod tests {
         let default: Person = serde_json::from_str("{}").unwrap();
         let look = crate::layout::Look::default();
         let s = Settings::compose(&default, &look, true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (1.0, 1.0));
-        let person: Person = serde_json::from_str(r#"{"terminal_line_height":1.3,"terminal_scroll_speed":0.5}"#).unwrap();
-        let roundtrip: Person = serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (1.0, 1.0)
+        );
+        let person: Person =
+            serde_json::from_str(r#"{"terminal_line_height":1.3,"terminal_scroll_speed":0.5}"#)
+                .unwrap();
+        let roundtrip: Person =
+            serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
         let s = Settings::compose(&roundtrip, &look, true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (1.3, 0.5));
-        let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_line_height":0.1,"terminal_scroll_speed":10}"#).unwrap();
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (1.3, 0.5)
+        );
+        let look: crate::layout::Look =
+            serde_json::from_str(r#"{"terminal_line_height":0.1,"terminal_scroll_speed":10}"#)
+                .unwrap();
         let s = Settings::compose(&person, &look, true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (0.8, 5.0));
-        let person = Person { terminal_line_height: 5.0, terminal_scroll_speed: 0.0, ..default };
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (0.8, 5.0)
+        );
+        let person = Person {
+            terminal_line_height: 5.0,
+            terminal_scroll_speed: 0.0,
+            ..default
+        };
         let s = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!((s.terminal_line_height, s.terminal_scroll_speed), (2.0, 0.1));
+        assert_eq!(
+            (s.terminal_line_height, s.terminal_scroll_speed),
+            (2.0, 0.1)
+        );
     }
 
     #[test]
     fn terminal_cell_width_defaults_inherits_overrides_and_clamps() {
         let default: Person = serde_json::from_str("{}").unwrap();
         let none = crate::layout::Look::default();
-        assert_eq!(Settings::compose(&default, &none, true).terminal_cell_width, 1.0);
+        assert_eq!(
+            Settings::compose(&default, &none, true).terminal_cell_width,
+            1.0
+        );
         let person: Person = serde_json::from_str(r#"{"terminal_cell_width":0.95}"#).unwrap();
-        let roundtrip: Person = serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
-        assert_eq!(Settings::compose(&roundtrip, &none, true).terminal_cell_width, 0.95);
-        let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_cell_width":1.1}"#).unwrap();
-        assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 1.1);
-        let look: crate::layout::Look = serde_json::from_str(r#"{"terminal_cell_width":0.1}"#).unwrap();
-        assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 0.8);
-        let person = Person { terminal_cell_width: 5.0, ..default };
-        assert_eq!(Settings::compose(&person, &none, true).terminal_cell_width, 2.0);
+        let roundtrip: Person =
+            serde_json::from_value(serde_json::to_value(&person).unwrap()).unwrap();
+        assert_eq!(
+            Settings::compose(&roundtrip, &none, true).terminal_cell_width,
+            0.95
+        );
+        let look: crate::layout::Look =
+            serde_json::from_str(r#"{"terminal_cell_width":1.1}"#).unwrap();
+        assert_eq!(
+            Settings::compose(&person, &look, true).terminal_cell_width,
+            1.1
+        );
+        let look: crate::layout::Look =
+            serde_json::from_str(r#"{"terminal_cell_width":0.1}"#).unwrap();
+        assert_eq!(
+            Settings::compose(&person, &look, true).terminal_cell_width,
+            0.8
+        );
+        let person = Person {
+            terminal_cell_width: 5.0,
+            ..default
+        };
+        assert_eq!(
+            Settings::compose(&person, &none, true).terminal_cell_width,
+            2.0
+        );
     }
 
     #[test]
     fn layout_look_wins_and_settings_fill_what_it_leaves_unset() {
         let person = Person {
-            font: Some("person".into()), font_size: Some(19.0), ui_font: Some("person-ui".into()),
+            font: Some("person".into()),
+            font_size: Some(19.0),
+            ui_font: Some("person-ui".into()),
             theme: Some(crate::layout::ThemeChoice::One("paper".into())),
             colors: [("accent".into(), "#123456".into())].into(),
             ..Person::default()
         };
         let look = crate::layout::Look {
-            font: Some("layout".into()), font_size: Some(14.0), ui_font: Some("layout-ui".into()),
+            font: Some("layout".into()),
+            font_size: Some(14.0),
+            ui_font: Some("layout-ui".into()),
             theme: Some(crate::layout::ThemeChoice::One("ink".into())),
-            colors: Some([("accent".into(), "#abcdef".into()), ("text".into(), "#ffffff".into())].into()),
+            colors: Some(
+                [
+                    ("accent".into(), "#abcdef".into()),
+                    ("text".into(), "#ffffff".into()),
+                ]
+                .into(),
+            ),
             ..Default::default()
         };
         let inherited = Settings::compose(&person, &crate::layout::Look::default(), true);
-        assert_eq!((inherited.font_family.as_str(), inherited.font_size, inherited.ui_font_family.as_str(), inherited.theme.as_str()), ("person", 19.0, "person-ui", "paper"));
+        assert_eq!(
+            (
+                inherited.font_family.as_str(),
+                inherited.font_size,
+                inherited.ui_font_family.as_str(),
+                inherited.theme.as_str()
+            ),
+            ("person", 19.0, "person-ui", "paper")
+        );
         assert_eq!(inherited.colors["accent"], "#123456");
         let own = Settings::compose(&person, &look, true);
-        assert_eq!((own.font_family.as_str(), own.font_size, own.ui_font_family.as_str(), own.theme.as_str()), ("layout", 14.0, "layout-ui", "ink"));
+        assert_eq!(
+            (
+                own.font_family.as_str(),
+                own.font_size,
+                own.ui_font_family.as_str(),
+                own.theme.as_str()
+            ),
+            ("layout", 14.0, "layout-ui", "ink")
+        );
         assert_eq!(own.colors["accent"], "#abcdef");
         assert_eq!(own.colors["text"], "#ffffff");
     }
@@ -1761,46 +2261,99 @@ mod tests {
     fn option_as_alt_defaults_to_auto_and_round_trips() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert_eq!(default.option_as_alt, OptionAsAlt::Auto);
-        for (value, expected) in [("auto", OptionAsAlt::Auto), ("off", OptionAsAlt::Off), ("on", OptionAsAlt::On), ("left", OptionAsAlt::Left), ("right", OptionAsAlt::Right)] {
-            let person: Person = serde_json::from_value(serde_json::json!({"option_as_alt": value})).unwrap();
+        for (value, expected) in [
+            ("auto", OptionAsAlt::Auto),
+            ("off", OptionAsAlt::Off),
+            ("on", OptionAsAlt::On),
+            ("left", OptionAsAlt::Left),
+            ("right", OptionAsAlt::Right),
+        ] {
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"option_as_alt": value})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.option_as_alt, expected);
-            assert_eq!(serde_json::to_value(settings).unwrap()["option_as_alt"], value);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["option_as_alt"],
+                value
+            );
         }
-        assert!(serde_json::from_value::<Person>(serde_json::json!({"option_as_alt": "invalid"})).is_err());
+        assert!(
+            serde_json::from_value::<Person>(serde_json::json!({"option_as_alt": "invalid"}))
+                .is_err()
+        );
     }
 
     #[test]
     fn font_weight_defaults_to_medium_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight, 500);
-        assert!(serde_json::to_value(&default).unwrap().get("font_weight").is_none());
+        assert_eq!(
+            Settings::compose(&default, &crate::layout::Look::default(), true).font_weight,
+            500
+        );
+        assert!(
+            serde_json::to_value(&default)
+                .unwrap()
+                .get("font_weight")
+                .is_none()
+        );
         for weight in [100, 300, 400, 900, 50, 950] {
-            let person: Person = serde_json::from_value(serde_json::json!({"font_weight": weight})).unwrap();
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"font_weight": weight})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.font_weight, weight);
-            assert_eq!(settings.problems().is_empty(), (100..=900).contains(&weight));
+            assert_eq!(
+                settings.problems().is_empty(),
+                (100..=900).contains(&weight)
+            );
         }
-        let look = crate::layout::Look { font_weight: Some(300), ..Default::default() };
-        let person = Person { font_weight: Some(400), ..Person::default() };
+        let look = crate::layout::Look {
+            font_weight: Some(300),
+            ..Default::default()
+        };
+        let person = Person {
+            font_weight: Some(400),
+            ..Person::default()
+        };
         assert_eq!(Settings::compose(&person, &look, true).font_weight, 300);
     }
 
     #[test]
     fn bold_weight_defaults_to_bold_and_validates_the_range() {
         let default: Person = serde_json::from_str("{}").unwrap();
-        assert_eq!(Settings::compose(&default, &crate::layout::Look::default(), true).font_weight_bold, 700);
-        assert!(serde_json::to_value(&default).unwrap().get("font_weight_bold").is_none());
+        assert_eq!(
+            Settings::compose(&default, &crate::layout::Look::default(), true).font_weight_bold,
+            700
+        );
+        assert!(
+            serde_json::to_value(&default)
+                .unwrap()
+                .get("font_weight_bold")
+                .is_none()
+        );
         for weight in [100, 600, 900, 50, 950] {
-            let person: Person = serde_json::from_value(serde_json::json!({"font_weight_bold": weight})).unwrap();
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"font_weight_bold": weight})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.font_weight_bold, weight);
-            assert_eq!(settings.problems().is_empty(), (100..=900).contains(&weight));
+            assert_eq!(
+                settings.problems().is_empty(),
+                (100..=900).contains(&weight)
+            );
         }
-        let look = crate::layout::Look { font_weight_bold: Some(600), ..Default::default() };
-        let person = Person { font_weight: Some(300), font_weight_bold: Some(500), ..Person::default() };
+        let look = crate::layout::Look {
+            font_weight_bold: Some(600),
+            ..Default::default()
+        };
+        let person = Person {
+            font_weight: Some(300),
+            font_weight_bold: Some(500),
+            ..Person::default()
+        };
         let settings = Settings::compose(&person, &look, true);
-        assert_eq!((settings.font_weight, settings.font_weight_bold), (300, 600));
+        assert_eq!(
+            (settings.font_weight, settings.font_weight_bold),
+            (300, 600)
+        );
     }
 
     #[test]
@@ -1809,11 +2362,18 @@ mod tests {
         assert_eq!(default.minimum_contrast, 1.0);
         assert_eq!(Settings::default().minimum_contrast, 1.0);
         for ratio in [1.0, 1.6, 21.0, 0.0, 21.1] {
-            let person: Person = serde_json::from_value(serde_json::json!({"minimum_contrast": ratio})).unwrap();
+            let person: Person =
+                serde_json::from_value(serde_json::json!({"minimum_contrast": ratio})).unwrap();
             let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
             assert_eq!(settings.minimum_contrast, ratio);
-            assert_eq!(serde_json::to_value(person).unwrap()["minimum_contrast"], serde_json::json!(ratio));
-            assert_eq!(settings.problems().is_empty(), (1.0..=21.0).contains(&ratio));
+            assert_eq!(
+                serde_json::to_value(person).unwrap()["minimum_contrast"],
+                serde_json::json!(ratio)
+            );
+            assert_eq!(
+                settings.problems().is_empty(),
+                (1.0..=21.0).contains(&ratio)
+            );
         }
     }
 
@@ -1840,29 +2400,64 @@ mod tests {
     fn machine_update_prompt_defaults_on_and_can_be_turned_off() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert!(default.machine_update_prompt && Settings::default().machine_update_prompt);
-        assert!(serde_json::to_value(&default).unwrap().get("machine_update_prompt").is_none());
+        assert!(
+            serde_json::to_value(&default)
+                .unwrap()
+                .get("machine_update_prompt")
+                .is_none()
+        );
         let off: Person = serde_json::from_str(r#"{"machine_update_prompt":false}"#).unwrap();
-        assert!(!Settings::compose(&off, &crate::layout::Look::default(), true).machine_update_prompt);
-        assert_eq!(serde_json::to_value(off).unwrap()["machine_update_prompt"], false);
+        assert!(
+            !Settings::compose(&off, &crate::layout::Look::default(), true).machine_update_prompt
+        );
+        assert_eq!(
+            serde_json::to_value(off).unwrap()["machine_update_prompt"],
+            false
+        );
     }
 
     #[test]
     fn shipped_looks_and_theme_clicks_have_the_same_precedence() {
         use crate::layout::{Node, ThemeChoice};
-        let person = Person { font_size: Some(19.0), theme: Some(ThemeChoice::One("moss".into())), ..Person::default() };
-        let main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
-        assert!(main.look.theme.is_none() && main.look.colors.is_none() && main.look.font.is_none() && main.look.font_size.is_none() && main.look.ui_font.is_none());
-        assert_eq!(Settings::compose(&Person::default(), &main.look, true).font_size, 14.0);
+        let person = Person {
+            font_size: Some(19.0),
+            theme: Some(ThemeChoice::One("moss".into())),
+            ..Person::default()
+        };
+        let main: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        assert!(
+            main.look.theme.is_none()
+                && main.look.colors.is_none()
+                && main.look.font.is_none()
+                && main.look.font_size.is_none()
+                && main.look.ui_font.is_none()
+        );
+        assert_eq!(
+            Settings::compose(&Person::default(), &main.look, true).font_size,
+            14.0
+        );
         assert_eq!(main.look.terminal_padding, Some([6.0, 18.0]));
-        let terminals: Node = serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
-        assert_eq!(Settings::compose(&person, &terminals.look, true).font_size, 15.0);
+        let terminals: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/terminals.json")).unwrap();
+        assert_eq!(
+            Settings::compose(&person, &terminals.look, true).font_size,
+            15.0
+        );
         let main_settings = Settings::compose(&person, &main.look, true);
-        assert_eq!((main_settings.font_size, main_settings.theme.as_str()), (19.0, "moss"));
-        let mut win98: Node = serde_json::from_str(include_str!("../defaults/layouts/win98.json")).unwrap();
+        assert_eq!(
+            (main_settings.font_size, main_settings.theme.as_str()),
+            (19.0, "moss")
+        );
+        let mut win98: Node =
+            serde_json::from_str(include_str!("../defaults/layouts/win98.json")).unwrap();
         let win_settings = Settings::compose(&person, &win98.look, true);
         assert_eq!(win_settings.theme, "win98");
         assert_eq!(win_settings.font_family, "PxPlus IBM VGA 8x16");
-        let clicks = crate::layout_sync::State { theme: Some(ThemeChoice::One("ink".into())), ..Default::default() };
+        let clicks = crate::layout_sync::State {
+            theme: Some(ThemeChoice::One("ink".into())),
+            ..Default::default()
+        };
         clicks.apply(&mut win98);
         assert_eq!(Settings::compose(&person, &win98.look, true).theme, "ink");
     }
@@ -1871,38 +2466,147 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, machine_update_prompt: false, editor: crate::editor::Editor::Zed, editor_line: crate::editor::EditorLine::Colon, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, drive: Drive { reader: Reader { text_size: 15.0, ..Reader::default() } }, ..Person::default() };
-        let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
+        let all = Person {
+            core: Some(String::new()),
+            wsl: Some(String::new()),
+            font: Some(String::new()),
+            font_size: Some(1.0),
+            font_weight: Some(400),
+            font_weight_bold: Some(700),
+            ui_font: Some(String::new()),
+            telemetry: false,
+            clipboard_write: false,
+            copy_on_select: false,
+            machine_update_prompt: false,
+            editor: crate::editor::Editor::Zed,
+            editor_line: crate::editor::EditorLine::Colon,
+            appearance: Appearance::Light,
+            theme: Some(crate::layout::ThemeChoice::One(String::new())),
+            colors: [("text".into(), String::new())].into(),
+            layouts: serde_json::json!({"example":{"compact":true}}),
+            launchers: [(
+                "lazygit".into(),
+                crate::launchers::Launcher {
+                    command: "lazygit".into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            views: crate::views::Views {
+                code: vec![crate::views::View {
+                    id: "w".into(),
+                    name: "W".into(),
+                    ..Default::default()
+                }],
+                tasks: vec![],
+            },
+            drive: Drive {
+                reader: Reader {
+                    text_size: 15.0,
+                    ..Reader::default()
+                },
+            },
+            ..Person::default()
+        };
+        let keys: Vec<String> = serde_json::to_value(&all)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
         let guide = include_str!("../defaults/AGENTS.md");
-        let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
-        let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
-        assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+        let section = guide
+            .split("## The person")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .unwrap_or_default();
+        let missing: Vec<&String> = keys
+            .iter()
+            .filter(|k| !section.contains(&format!("`{k}`")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}"
+        );
     }
 
     #[test]
     fn markdown_sizes_default_and_refuse_values_out_of_range() {
         let person = super::parse_person(r#"{"markdown":{"memories":12}}"#).unwrap();
-        assert_eq!(person.markdown, MarkdownSizes { memories: 12.0, ..MarkdownSizes::default() }, "unset views keep their defaults");
-        assert!(super::parse_person(r#"{"markdown":{"conversation":9}}"#).unwrap_err().contains("markdown.conversation"));
-        assert!(super::parse_person(r#"{"markdown":{"drive":15}}"#).is_err(), "Drive's size is drive.reader.text_size");
+        assert_eq!(
+            person.markdown,
+            MarkdownSizes {
+                memories: 12.0,
+                ..MarkdownSizes::default()
+            },
+            "unset views keep their defaults"
+        );
+        assert!(
+            super::parse_person(r#"{"markdown":{"conversation":9}}"#)
+                .unwrap_err()
+                .contains("markdown.conversation")
+        );
+        assert!(
+            super::parse_person(r#"{"markdown":{"drive":15}}"#).is_err(),
+            "Drive's size is drive.reader.text_size"
+        );
     }
 
     #[test]
     fn drive_reader_settings_default_and_refuse_values_out_of_range() {
         let person = super::parse_person(r#"{"drive":{"reader":{"text_size":16}}}"#).unwrap();
-        assert_eq!(person.drive.reader, Reader { text_size: 16.0, ..Reader::default() }, "unset keys keep their defaults");
-        assert!(super::parse_person(r#"{"drive":{"reader":{"width":90}}}"#).unwrap_err().contains("drive.reader.width"));
-        let person = super::parse_person(r#"{"drive":{"reader":{"paragraph_spacing":1.25,"line_spacing":1.8}}}"#).unwrap();
-        assert_eq!(person.drive.reader, Reader { paragraph_spacing: 1.25, line_spacing: 1.8, ..Reader::default() });
-        assert!(super::parse_person(r#"{"drive":{"reader":{"paragraph_spacing":3}}}"#).unwrap_err().contains("drive.reader.paragraph_spacing"));
-        assert!(super::parse_person(r#"{"drive":{"reader":{"size":12}}}"#).is_err(), "an unknown key is refused");
-        assert!(serde_json::to_value(Person::default()).unwrap().get("drive").is_none(), "the defaults are not written out");
+        assert_eq!(
+            person.drive.reader,
+            Reader {
+                text_size: 16.0,
+                ..Reader::default()
+            },
+            "unset keys keep their defaults"
+        );
+        assert!(
+            super::parse_person(r#"{"drive":{"reader":{"width":90}}}"#)
+                .unwrap_err()
+                .contains("drive.reader.width")
+        );
+        let person = super::parse_person(
+            r#"{"drive":{"reader":{"paragraph_spacing":1.25,"line_spacing":1.8}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            person.drive.reader,
+            Reader {
+                paragraph_spacing: 1.25,
+                line_spacing: 1.8,
+                ..Reader::default()
+            }
+        );
+        assert!(
+            super::parse_person(r#"{"drive":{"reader":{"paragraph_spacing":3}}}"#)
+                .unwrap_err()
+                .contains("drive.reader.paragraph_spacing")
+        );
+        assert!(
+            super::parse_person(r#"{"drive":{"reader":{"size":12}}}"#).is_err(),
+            "an unknown key is refused"
+        );
+        assert!(
+            serde_json::to_value(Person::default())
+                .unwrap()
+                .get("drive")
+                .is_none(),
+            "the defaults are not written out"
+        );
     }
 
     #[test]
     fn invalid_appearance_keeps_connection_choices() {
         let settings = r#"{"wsl":" Ubuntu ","core":"/opt/ktrlr/hc","zoom":4}"#;
-        assert!(super::parse_person(settings).unwrap_err().contains("zoom 4"));
+        assert!(
+            super::parse_person(settings)
+                .unwrap_err()
+                .contains("zoom 4")
+        );
         let choices = super::parse_connection_choices(settings).unwrap();
         assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
         assert_eq!(choices.core.as_deref(), Some("/opt/ktrlr/hc"));
@@ -1913,12 +2617,23 @@ mod tests {
 /// through it.
 #[test]
 fn every_theme_hovers_a_floating_control_with_an_opaque_fill() {
-    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
-    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let shipped = THEMES
+        .iter()
+        .map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS
+        .iter()
+        .map(|name| (name.to_string(), palette(name).unwrap()));
     for (name, (p, o)) in presets.chain(shipped) {
         let t = resolve(&p, &o);
         let (_, alpha) = rgba(&t["popover_hover"]).unwrap();
-        assert_eq!(alpha, 1.0, "{name}: popover_hover {} is translucent", t["popover_hover"]);
-        assert_ne!(t["popover_hover"], t["popover"], "{name}: popover_hover shows no hover");
+        assert_eq!(
+            alpha, 1.0,
+            "{name}: popover_hover {} is translucent",
+            t["popover_hover"]
+        );
+        assert_ne!(
+            t["popover_hover"], t["popover"],
+            "{name}: popover_hover shows no hover"
+        );
     }
 }

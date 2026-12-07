@@ -26,7 +26,11 @@ fn sources(root: &Path) -> Vec<(String, String)> {
     paths
         .iter()
         .filter_map(|path| {
-            let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             Some((name, std::fs::read_to_string(path).ok()?))
         })
         .collect()
@@ -39,7 +43,9 @@ fn tokens_after<'a>(text: &'a str, needle: &str) -> impl Iterator<Item = &'a str
     std::iter::from_fn(move || {
         let at = rest.find(&needle)? + needle.len();
         let tail = &rest[at..];
-        let end = tail.find(|c: char| matches!(c, '"' | '\'' | '`' | ')' | ' ' | '\n' | '\\')).unwrap_or(tail.len());
+        let end = tail
+            .find(|c: char| matches!(c, '"' | '\'' | '`' | ')' | ' ' | '\n' | '\\'))
+            .unwrap_or(tail.len());
         rest = &tail[end..];
         Some(&tail[..end])
     })
@@ -66,14 +72,27 @@ fn no_file_names_an_svg_of_a_mod_that_does_not_ship() {
     let mut found = Vec::new();
     for (file, text) in sources(root) {
         for token in tokens_after(&text, "mods/") {
-            let Some((name, rest)) = token.split_once('/') else { continue };
-            let is_mod_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-            if is_mod_name && rest.contains(".svg") && !EXAMPLE_MODS.contains(&name) && !shipped.iter().any(|m| m == name) {
+            let Some((name, rest)) = token.split_once('/') else {
+                continue;
+            };
+            let is_mod_name = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if is_mod_name
+                && rest.contains(".svg")
+                && !EXAMPLE_MODS.contains(&name)
+                && !shipped.iter().any(|m| m == name)
+            {
                 found.push(format!("{file}: mods/{token}"));
             }
         }
     }
-    assert!(found.is_empty(), "these svgs belong to no shipped mod; share one through defaults/ui-icons (icons/ui/<name>.svg):\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "these svgs belong to no shipped mod; share one through defaults/ui-icons (icons/ui/<name>.svg):\n{}",
+        found.join("\n")
+    );
 }
 
 /// A template such as `icons/ui/${name}.svg` is skipped: its names are not known until it runs.
@@ -81,16 +100,27 @@ fn no_file_names_an_svg_of_a_mod_that_does_not_ship() {
 fn every_named_ui_icon_ships() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let shipped = root.join("defaults/ui-icons");
-    assert!(std::fs::read_dir(&shipped).unwrap().count() > 40, "defaults/ui-icons holds the shared svgs");
+    assert!(
+        std::fs::read_dir(&shipped).unwrap().count() > 40,
+        "defaults/ui-icons holds the shared svgs"
+    );
     let mut missing = Vec::new();
     for (file, text) in sources(root) {
         for token in tokens_after(&text, "icons/ui/") {
-            if let Some(name) = token.strip_suffix(".svg").filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')) {
+            if let Some(name) = token.strip_suffix(".svg").filter(|n| {
+                !n.is_empty()
+                    && n.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            }) {
                 if !shipped.join(format!("{name}.svg")).is_file() {
                     missing.push(format!("{file}: icons/ui/{name}.svg"));
                 }
             }
         }
     }
-    assert!(missing.is_empty(), "icons/ui names without a file in defaults/ui-icons:\n{}", missing.join("\n"));
+    assert!(
+        missing.is_empty(),
+        "icons/ui names without a file in defaults/ui-icons:\n{}",
+        missing.join("\n")
+    );
 }

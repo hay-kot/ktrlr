@@ -92,30 +92,56 @@ pub const PAGE: usize = 10;
 /// first row it may land on. Up and Down skip `skip()` rows, Home and End go to the ends,
 /// PageUp and PageDown move `page` rows and stop at an end, Right opens a folded row or enters an
 /// open one, Left folds an open row or goes to its parent.
-pub fn step(cursor: Option<usize>, key: NavKey, rows: &[impl NavItem], page: usize, edge: Edge) -> Nav {
+pub fn step(
+    cursor: Option<usize>,
+    key: NavKey,
+    rows: &[impl NavItem],
+    page: usize,
+    edge: Edge,
+) -> Nav {
     let landing = |i: &usize| !rows[*i].skip();
-    let Some(first) = (0..rows.len()).find(landing) else { return Nav::Stay };
+    let Some(first) = (0..rows.len()).find(landing) else {
+        return Nav::Stay;
+    };
     let last = (0..rows.len()).rev().find(landing).unwrap_or(first);
     // A cursor left past the end by a list that shrank sits on the last row.
-    let Some(at) = cursor.map(|c| c.min(rows.len() - 1)) else { return Nav::Move(first) };
+    let Some(at) = cursor.map(|c| c.min(rows.len() - 1)) else {
+        return Nav::Move(first);
+    };
     let row = &rows[at];
     let to = |target: Option<usize>| target.filter(|&t| t != at).map_or(Nav::Stay, Nav::Move);
     match key {
-        NavKey::Up => to((0..at).rev().find(landing).or_else(|| (edge == Edge::Wrap).then_some(last))),
-        NavKey::Down => to((at + 1..rows.len()).find(landing).or_else(|| (edge == Edge::Wrap).then_some(first))),
+        NavKey::Up => to((0..at)
+            .rev()
+            .find(landing)
+            .or_else(|| (edge == Edge::Wrap).then_some(last))),
+        NavKey::Down => to((at + 1..rows.len())
+            .find(landing)
+            .or_else(|| (edge == Edge::Wrap).then_some(first))),
         NavKey::Home => to(Some(first)),
         NavKey::End => to(Some(last)),
         NavKey::PageUp => {
             let target = at.saturating_sub(page);
-            to((0..=target).rev().find(landing).or_else(|| (target + 1..at).find(landing)))
+            to((0..=target)
+                .rev()
+                .find(landing)
+                .or_else(|| (target + 1..at).find(landing)))
         }
         NavKey::PageDown => {
             let target = (at + page).min(rows.len() - 1);
-            to((target..rows.len()).find(landing).or_else(|| (at + 1..target).rev().find(landing)))
+            to((target..rows.len())
+                .find(landing)
+                .or_else(|| (at + 1..target).rev().find(landing)))
         }
         NavKey::Right => match row.expanded() {
             Some(false) => Nav::Fold(at, true),
-            Some(true) if rows.get(at + 1).is_some_and(|next| next.depth() > row.depth()) => Nav::Move(at + 1),
+            Some(true)
+                if rows
+                    .get(at + 1)
+                    .is_some_and(|next| next.depth() > row.depth()) =>
+            {
+                Nav::Move(at + 1)
+            }
             _ => Nav::Stay,
         },
         NavKey::Left => match row.expanded() {
@@ -167,7 +193,13 @@ mod tests {
 
     /// 0 root (open), 1 a, 2 b (folded), 3 other (open), 4 inner
     fn tree() -> Vec<Row> {
-        vec![Row(0, Some(true), false), Row(1, None, false), Row(1, Some(false), false), Row(0, Some(true), false), Row(1, None, false)]
+        vec![
+            Row(0, Some(true), false),
+            Row(1, None, false),
+            Row(1, Some(false), false),
+            Row(0, Some(true), false),
+            Row(1, None, false),
+        ]
     }
 
     fn go(cursor: Option<usize>, key: NavKey, rows: &[impl NavItem]) -> Nav {
@@ -193,7 +225,11 @@ mod tests {
         assert_eq!(go(None, Down, &flat(3)), Move(0));
         assert_eq!(go(None, End, &flat(3)), Move(0));
         assert_eq!(go(None, Enter, &flat(3)), Move(0));
-        assert_eq!(go(None, Up, &[true, false, false]), Move(1), "the first row it may land on");
+        assert_eq!(
+            go(None, Up, &[true, false, false]),
+            Move(1),
+            "the first row it may land on"
+        );
     }
 
     #[test]
@@ -217,7 +253,11 @@ mod tests {
         let wrap = |at, key| step(Some(at), key, &rows, 2, Edge::Wrap);
         assert_eq!(wrap(1, Down), Move(0), "past the last row it may land on");
         assert_eq!(wrap(0, Up), Move(1));
-        assert_eq!(step(Some(0), Down, &flat(1), 2, Edge::Wrap), Stay, "a lone row has nowhere to wrap to");
+        assert_eq!(
+            step(Some(0), Down, &flat(1), 2, Edge::Wrap),
+            Stay,
+            "a lone row has nowhere to wrap to"
+        );
     }
 
     #[test]
@@ -240,7 +280,11 @@ mod tests {
         assert_eq!(go(Some(4), PageUp, &rows), Move(2));
         assert_eq!(go(Some(1), PageUp, &rows), Move(0));
         let skipping = [false, false, false, true, true, false];
-        assert_eq!(go(Some(1), PageDown, &skipping), Move(5), "a skipped target goes on to the next row it may land on");
+        assert_eq!(
+            go(Some(1), PageDown, &skipping),
+            Move(5),
+            "a skipped target goes on to the next row it may land on"
+        );
         assert_eq!(go(Some(0), PageDown, &skipping), Move(2));
     }
 
@@ -251,7 +295,11 @@ mod tests {
         assert_eq!(go(Some(0), Right, &rows), Move(1));
         assert_eq!(go(Some(1), Right, &rows), Stay, "a leaf");
         let childless = [Row(0, Some(true), false), Row(0, None, false)];
-        assert_eq!(go(Some(0), Right, &childless), Stay, "an open row with nothing under it");
+        assert_eq!(
+            go(Some(0), Right, &childless),
+            Stay,
+            "an open row with nothing under it"
+        );
     }
 
     #[test]
@@ -259,7 +307,11 @@ mod tests {
         let rows = tree();
         assert_eq!(go(Some(0), Left, &rows), Fold(0, false));
         assert_eq!(go(Some(1), Left, &rows), Move(0));
-        assert_eq!(go(Some(2), Left, &rows), Move(0), "a folded row goes up too");
+        assert_eq!(
+            go(Some(2), Left, &rows),
+            Move(0),
+            "a folded row goes up too"
+        );
         assert_eq!(go(Some(4), Left, &rows), Move(3));
         let top = [Row(0, Some(false), false)];
         assert_eq!(go(Some(0), Left, &top), Stay);

@@ -106,11 +106,18 @@ pub fn new_in_space<'a>(kinds: &'a [SessionView], space: &str) -> Option<&'a Ses
 }
 
 /// The view kind a pane shows: a view by its kind, a mod pane by the kind its mod declares.
-pub fn view_kind_of<'a>(kinds: &'a [SessionView], content: &crate::layout::Content) -> Option<&'a SessionView> {
+pub fn view_kind_of<'a>(
+    kinds: &'a [SessionView],
+    content: &crate::layout::Content,
+) -> Option<&'a SessionView> {
     use crate::layout::Content;
     match content {
-        Content::View { view, .. } => kinds.iter().find(|k| k.mod_name.is_none() && &k.kind == view),
-        Content::Mod { name, .. } => kinds.iter().find(|k| k.mod_name.as_deref() == Some(name.as_str())),
+        Content::View { view, .. } => kinds
+            .iter()
+            .find(|k| k.mod_name.is_none() && &k.kind == view),
+        Content::Mod { name, .. } => kinds
+            .iter()
+            .find(|k| k.mod_name.as_deref() == Some(name.as_str())),
         _ => None,
     }
 }
@@ -149,7 +156,12 @@ impl SessionView {
         if self.places.iter().all(|p| p == "commands") {
             return format!("{} opens only from its own commands", self.title);
         }
-        let wheres = match (has("sessions") || (has("code") && has("chats")), has("code"), has("chats"), has("terminals")) {
+        let wheres = match (
+            has("sessions") || (has("code") && has("chats")),
+            has("code"),
+            has("chats"),
+            has("terminals"),
+        ) {
             (true, _, _, false) => "a session",
             (false, true, false, false) => "a code session",
             (false, false, true, false) => "a chat",
@@ -182,8 +194,11 @@ struct Registry {
     features: Vec<Feature>,
 }
 
-static FEATURES: LazyLock<Vec<Feature>> =
-    LazyLock::new(|| serde_json::from_str::<Registry>(REGISTRY).expect("defaults/features.json").features);
+static FEATURES: LazyLock<Vec<Feature>> = LazyLock::new(|| {
+    serde_json::from_str::<Registry>(REGISTRY)
+        .expect("defaults/features.json")
+        .features
+});
 
 pub fn registry() -> &'static [Feature] {
     &FEATURES
@@ -218,7 +233,10 @@ pub fn path() -> PathBuf {
 }
 
 fn defaults() -> BTreeMap<String, bool> {
-    registry().iter().map(|f| (f.id.clone(), f.default)).collect()
+    registry()
+        .iter()
+        .map(|f| (f.id.clone(), f.default))
+        .collect()
 }
 
 /// Features that only hid a page from the bar. The page menu opens any page
@@ -236,9 +254,14 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, bool>, String> {
         }
         if feature(&id).is_none() {
             let known: Vec<&str> = registry().iter().map(|f| f.id.as_str()).collect();
-            return Err(format!("{id:?} is not a feature (features are {})", known.join(", ")));
+            return Err(format!(
+                "{id:?} is not a feature (features are {})",
+                known.join(", ")
+            ));
         }
-        let Value::Bool(on) = on else { return Err(format!("{id:?} must be true or false")) };
+        let Value::Bool(on) = on else {
+            return Err(format!("{id:?} must be true or false"));
+        };
         chosen.insert(id, on);
     }
     Ok(chosen)
@@ -249,7 +272,10 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, bool>, String> {
 pub fn load() -> Result<bool, String> {
     let p = path();
     if !p.exists() {
-        let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&defaults()).unwrap() + "\n");
+        let _ = crate::persist::write_atomic(
+            &p,
+            serde_json::to_string_pretty(&defaults()).unwrap() + "\n",
+        );
     }
     let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
     Ok(install(parse(&text)?))
@@ -269,7 +295,9 @@ pub fn set(id: &str, on: bool) -> Result<(), String> {
     let p = path();
     let previous = crate::mod_files::read(&p)?;
     let mut chosen = match previous.as_deref() {
-        Some(text) => parse(text).map_err(|e| format!("features.json has a problem, fix it first: {e}"))?,
+        Some(text) => {
+            parse(text).map_err(|e| format!("features.json has a problem, fix it first: {e}"))?
+        }
         None => defaults(),
     };
     chosen.insert(id.to_owned(), on);
@@ -286,18 +314,29 @@ pub fn enabled(id: &str) -> bool {
 }
 
 fn enabled_ids() -> Vec<&'static str> {
-    registry().iter().filter(|f| enabled(&f.id)).map(|f| f.id.as_str()).collect()
+    registry()
+        .iter()
+        .filter(|f| enabled(&f.id))
+        .map(|f| f.id.as_str())
+        .collect()
 }
 
 /// Mods that name their feature in mod.json, from the latest scan.
 pub fn set_manifest_owners(owners: BTreeMap<String, String>) -> bool {
-    STATE.with_borrow_mut(|s| std::mem::replace(&mut s.manifest_owners, owners) != s.manifest_owners)
+    STATE
+        .with_borrow_mut(|s| std::mem::replace(&mut s.manifest_owners, owners) != s.manifest_owners)
 }
 
 /// The page-bar icon a page or view kind shows: its own when ktrlr ships it, else the plain page.
 /// Every menu, tab and palette row takes the name from here, so no mod keeps a list of its own.
 pub fn page_icon(name: &str) -> &str {
-    let shipped = |name: &str| crate::mods::DEFAULT_MODS.iter().any(|(path, _)| path.strip_prefix("page-bar/").and_then(|f| f.strip_suffix(".svg")) == Some(name));
+    let shipped = |name: &str| {
+        crate::mods::DEFAULT_MODS.iter().any(|(path, _)| {
+            path.strip_prefix("page-bar/")
+                .and_then(|f| f.strip_suffix(".svg"))
+                == Some(name)
+        })
+    };
     if shipped(name) { name } else { "page" }
 }
 
@@ -355,7 +394,9 @@ pub fn command_owner(name: &str) -> Option<String> {
         .map(|f| f.id.clone())
         .or_else(|| {
             let is_mod_command = crate::commands::find(name).is_none();
-            name.split_once('.').filter(|_| is_mod_command).and_then(|(m, _)| mod_owner(m))
+            name.split_once('.')
+                .filter(|_| is_mod_command)
+                .and_then(|(m, _)| mod_owner(m))
         })
 }
 
@@ -364,7 +405,11 @@ pub fn command_enabled(name: &str) -> bool {
 }
 
 pub fn layout_enabled(name: &str) -> bool {
-    registry().iter().all(|f| enabled(&f.id) || !(f.adds.layouts.iter().any(|l| l == name) || f.adds.pages.iter().any(|p| p.layout == name)))
+    registry().iter().all(|f| {
+        enabled(&f.id)
+            || !(f.adds.layouts.iter().any(|l| l == name)
+                || f.adds.pages.iter().any(|p| p.layout == name))
+    })
 }
 
 pub fn node_enabled(id: &str) -> bool {
@@ -391,17 +436,32 @@ pub const OTHER_PAGES: &str = "Mods";
 /// A page kind's group and its sort key in the page lists: the group's rank,
 /// its name (for groups mods name), and the kind's place in a built-in group.
 fn page_group(layout: &str) -> (String, (usize, String, usize)) {
-    let built_in = PAGE_GROUPS.iter().enumerate().find_map(|(g, (title, kinds))| kinds.iter().position(|k| *k == layout).map(|at| (*title, g, at)));
+    let built_in = PAGE_GROUPS
+        .iter()
+        .enumerate()
+        .find_map(|(g, (title, kinds))| {
+            kinds
+                .iter()
+                .position(|k| *k == layout)
+                .map(|at| (*title, g, at))
+        });
     if let Some((title, g, at)) = built_in {
         return (title.to_owned(), (g, String::new(), at));
     }
     let declared = STATE.with_borrow(|s| s.mod_page_groups.get(layout).cloned());
     match declared {
-        Some(name) => match PAGE_GROUPS.iter().enumerate().find(|(_, (title, _))| title.eq_ignore_ascii_case(&name)) {
+        Some(name) => match PAGE_GROUPS
+            .iter()
+            .enumerate()
+            .find(|(_, (title, _))| title.eq_ignore_ascii_case(&name))
+        {
             Some((g, (title, kinds))) => (title.to_string(), (g, String::new(), kinds.len())),
             None => (name.clone(), (PAGE_GROUPS.len(), name.to_lowercase(), 0)),
         },
-        None => (OTHER_PAGES.to_owned(), (PAGE_GROUPS.len() + 1, String::new(), 0)),
+        None => (
+            OTHER_PAGES.to_owned(),
+            (PAGE_GROUPS.len() + 1, String::new(), 0),
+        ),
     }
 }
 
@@ -411,7 +471,11 @@ fn page_group(layout: &str) -> (String, (usize, String, usize)) {
 /// the same groups from this one list. `layouts` are the layout names offered
 /// now; `page` gives a layout's `page` object (`window::layout_page`).
 pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Value> {
-    let registered = |name: &str| registry().iter().any(|f| f.adds.pages.iter().any(|p| p.layout == name));
+    let registered = |name: &str| {
+        registry()
+            .iter()
+            .any(|f| f.adds.pages.iter().any(|p| p.layout == name))
+    };
     let mut list: Vec<((usize, String, usize, String), Value)> = registry()
         .iter()
         .filter(|f| enabled(&f.id))
@@ -439,7 +503,11 @@ pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Va
 /// Every view kind that can open now: the registry's, then the mods' (a
 /// kind already taken keeps its first owner; a mod whose feature is off adds none).
 pub fn views() -> Vec<SessionView> {
-    let mut out: Vec<SessionView> = registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).collect();
+    let mut out: Vec<SessionView> = registry()
+        .iter()
+        .filter(|f| enabled(&f.id))
+        .flat_map(|f| f.adds.views.iter().cloned())
+        .collect();
     for v in STATE.with_borrow(|s| s.mod_views.clone()) {
         if !out.iter().any(|o| o.kind == v.kind) && v.mod_name.as_deref().is_none_or(mod_enabled) {
             out.push(v);
@@ -451,7 +519,10 @@ pub fn views() -> Vec<SessionView> {
 /// Why a mod or command can't run now, if a disabled feature owns it.
 pub fn refusal(owner: Option<String>) -> Option<String> {
     let id = owner.filter(|id| !enabled(id))?;
-    Some(format!("{} is turned off (Settings > Features, or features.json)", title(&id)))
+    Some(format!(
+        "{} is turned off (Settings > Features, or features.json)",
+        title(&id)
+    ))
 }
 
 /// What mods read as `features()`: every feature, whether it's on, and what
@@ -481,16 +552,40 @@ mod tests {
 
     #[test]
     fn a_spaces_plus_makes_the_kind_the_space_holds() {
-        let kinds: Vec<SessionView> = registry().iter().flat_map(|f| f.adds.views.iter().cloned()).collect();
+        let kinds: Vec<SessionView> = registry()
+            .iter()
+            .flat_map(|f| f.adds.views.iter().cloned())
+            .collect();
         let new = |space: &str| new_in_space(&kinds, space).and_then(|k| k.create.as_deref());
-        assert_eq!(new(&crate::model::workflow_space("local/w1")), Some("workflow.new"));
-        assert_eq!(new(&crate::model::workflow_space("box/w1")), Some("workflow.new"));
-        assert_eq!(new(&crate::model::inbox_space("local/i1")), Some("inbox.new"));
-        for space in ["terminals", "box/terminals", "hive-y940sb", &crate::model::page_space("tasks")] {
+        assert_eq!(
+            new(&crate::model::workflow_space("local/w1")),
+            Some("workflow.new")
+        );
+        assert_eq!(
+            new(&crate::model::workflow_space("box/w1")),
+            Some("workflow.new")
+        );
+        assert_eq!(
+            new(&crate::model::inbox_space("local/i1")),
+            Some("inbox.new")
+        );
+        for space in [
+            "terminals",
+            "box/terminals",
+            "hive-y940sb",
+            &crate::model::page_space("tasks"),
+        ] {
             assert_eq!(new(space), None, "{space}: a terminal or the new-tab menu");
         }
-        let without: Vec<SessionView> = kinds.iter().filter(|k| k.kind != "workflow").cloned().collect();
-        assert!(new_in_space(&without, &crate::model::workflow_space("local/w1")).is_none(), "a kind that is off makes nothing");
+        let without: Vec<SessionView> = kinds
+            .iter()
+            .filter(|k| k.kind != "workflow")
+            .cloned()
+            .collect();
+        assert!(
+            new_in_space(&without, &crate::model::workflow_space("local/w1")).is_none(),
+            "a kind that is off makes nothing"
+        );
     }
 
     #[test]
@@ -506,32 +601,72 @@ mod tests {
             (r#"["commands"]"#, &[]),
         ];
         for (places, fits) in cases {
-            let view: SessionView = serde_json::from_str(&format!(r#"{{ "kind": "x", "title": "X", "where": {places} }}"#)).unwrap();
+            let view: SessionView = serde_json::from_str(&format!(
+                r#"{{ "kind": "x", "title": "X", "where": {places} }}"#
+            ))
+            .unwrap();
             for place in [Code, Chat, Terminals] {
-                assert_eq!(view.fits(place), fits.contains(&place), "where {places} in {place:?}");
+                assert_eq!(
+                    view.fits(place),
+                    fits.contains(&place),
+                    "where {places} in {place:?}"
+                );
             }
         }
-        let anywhere: SessionView = serde_json::from_str(r#"{ "kind": "x", "title": "X" }"#).unwrap();
-        assert!([Code, Chat, Terminals].into_iter().all(|p| anywhere.fits(p)), "no where: everywhere");
+        let anywhere: SessionView =
+            serde_json::from_str(r#"{ "kind": "x", "title": "X" }"#).unwrap();
+        assert!(
+            [Code, Chat, Terminals]
+                .into_iter()
+                .all(|p| anywhere.fits(p)),
+            "no where: everywhere"
+        );
     }
 
     #[test]
     fn shipped_views_use_the_narrowest_place() {
-        let view = |kind: &str| registry().iter().flat_map(|f| &f.adds.views).find(|v| v.kind == kind).unwrap();
+        let view = |kind: &str| {
+            registry()
+                .iter()
+                .flat_map(|f| &f.adds.views)
+                .find(|v| v.kind == kind)
+                .unwrap()
+        };
         let tasks = view("tasks");
-        assert!(tasks.fits(Place::Code) && tasks.fits(Place::Chat), "a chat's Tasks pane shows the tasks assigned to it (t-y1mxjt83)");
-        assert!(view("diff").fits(Place::Chat), "diff.open in a chat shows why it has nothing to show");
-        assert!(view("drive").fits(Place::Chat), "a chat has its workspace's Drive project");
+        assert!(
+            tasks.fits(Place::Code) && tasks.fits(Place::Chat),
+            "a chat's Tasks pane shows the tasks assigned to it (t-y1mxjt83)"
+        );
+        assert!(
+            view("diff").fits(Place::Chat),
+            "diff.open in a chat shows why it has nothing to show"
+        );
+        assert!(
+            view("drive").fits(Place::Chat),
+            "a chat has its workspace's Drive project"
+        );
     }
 
     #[test]
     fn a_refusal_names_where_the_view_opens() {
-        let view = |places: &str| serde_json::from_str::<SessionView>(&format!(r#"{{ "kind": "x", "title": "Notes", "where": {places} }}"#)).unwrap().misplaced();
+        let view = |places: &str| {
+            serde_json::from_str::<SessionView>(&format!(
+                r#"{{ "kind": "x", "title": "Notes", "where": {places} }}"#
+            ))
+            .unwrap()
+            .misplaced()
+        };
         assert_eq!(view(r#"["sessions"]"#), "Notes opens only in a session");
         assert_eq!(view(r#"["code"]"#), "Notes opens only in a code session");
         assert_eq!(view(r#"["chats"]"#), "Notes opens only in a chat");
-        assert_eq!(view(r#"["code", "chats"]"#), "Notes opens only in a session");
-        assert_eq!(view(r#"["commands"]"#), "Notes opens only from its own commands");
+        assert_eq!(
+            view(r#"["code", "chats"]"#),
+            "Notes opens only in a session"
+        );
+        assert_eq!(
+            view(r#"["commands"]"#),
+            "Notes opens only from its own commands"
+        );
     }
 
     #[test]
@@ -540,30 +675,67 @@ mod tests {
         assert!(all.iter().any(|f| f.id == "sessions"));
         let mut seen = std::collections::BTreeSet::new();
         for f in all {
-            assert!(seen.insert(format!("feature:{}", f.id)), "duplicate feature {}", f.id);
-            assert!(!f.title.is_empty() && !f.about.is_empty(), "{} needs onboarding copy", f.id);
+            assert!(
+                seen.insert(format!("feature:{}", f.id)),
+                "duplicate feature {}",
+                f.id
+            );
+            assert!(
+                !f.title.is_empty() && !f.about.is_empty(),
+                "{} needs onboarding copy",
+                f.id
+            );
             let a = &f.adds;
-            for (kind, names) in [("mod", &a.mods), ("layout", &a.layouts), ("node", &a.nodes), ("command", &a.commands), ("settings", &a.settings)] {
+            for (kind, names) in [
+                ("mod", &a.mods),
+                ("layout", &a.layouts),
+                ("node", &a.nodes),
+                ("command", &a.commands),
+                ("settings", &a.settings),
+            ] {
                 for n in names {
-                    assert!(seen.insert(format!("{kind}:{n}")), "{kind} {n} belongs to two features");
+                    assert!(
+                        seen.insert(format!("{kind}:{n}")),
+                        "{kind} {n} belongs to two features"
+                    );
                 }
             }
             for v in &a.views {
-                assert!(seen.insert(format!("view:{}", v.kind)), "view {} belongs to two features", v.kind);
+                assert!(
+                    seen.insert(format!("view:{}", v.kind)),
+                    "view {} belongs to two features",
+                    v.kind
+                );
             }
             for p in &a.pages {
-                assert!(seen.insert(format!("page:{}", p.layout)), "page {} belongs to two features", p.layout);
-                assert!(crate::window::shipped_layouts().contains(&p.layout.as_str()), "page {} has no shipped layout", p.layout);
+                assert!(
+                    seen.insert(format!("page:{}", p.layout)),
+                    "page {} belongs to two features",
+                    p.layout
+                );
+                assert!(
+                    crate::window::shipped_layouts().contains(&p.layout.as_str()),
+                    "page {} has no shipped layout",
+                    p.layout
+                );
             }
             for c in &a.commands {
-                assert!(crate::commands::COMMANDS.iter().any(|k| k.name == *c), "{} adds unknown command {c}", f.id);
+                assert!(
+                    crate::commands::COMMANDS.iter().any(|k| k.name == *c),
+                    "{} adds unknown command {c}",
+                    f.id
+                );
             }
         }
     }
 
     #[test]
     fn page_kinds_come_grouped_in_one_order() {
-        let layouts: Vec<String> = ["runs", "zeta", "board", "notes", "drive", "tasks", "code", "alpha", "beta"].map(String::from).into();
+        let layouts: Vec<String> = [
+            "runs", "zeta", "board", "notes", "drive", "tasks", "code", "alpha", "beta",
+        ]
+        .map(String::from)
+        .into();
         let page = |title: &str| Some(json!({ "title": title, "icon": "page" }));
         let declared = |name: &str| match name {
             // A group in the layout's own page object counts for nothing: mod.json names it.
@@ -574,14 +746,27 @@ mod tests {
             "beta" => page("Beta"),
             _ => None,
         };
-        set_mod_page_groups(BTreeMap::from([("board".into(), "activity".into()), ("beta".into(), "Reading".into())]));
+        set_mod_page_groups(BTreeMap::from([
+            ("board".into(), "activity".into()),
+            ("beta".into(), "Reading".into()),
+        ]));
         let shown: Vec<(String, String)> = pages(&layouts, declared)
             .iter()
-            .map(|k| (k["group"].as_str().unwrap().to_owned(), k["layout"].as_str().unwrap().to_owned()))
+            .map(|k| {
+                (
+                    k["group"].as_str().unwrap().to_owned(),
+                    k["layout"].as_str().unwrap().to_owned(),
+                )
+            })
             .collect();
         set_mod_page_groups(BTreeMap::new());
         let order: Vec<&str> = shown.iter().map(|(_, l)| l.as_str()).collect();
-        let want: Vec<&str> = ["code", "tasks", "drive", "runs", "board", "beta", "alpha", "notes", "zeta"].into_iter().filter(|l| order.contains(l)).collect();
+        let want: Vec<&str> = [
+            "code", "tasks", "drive", "runs", "board", "beta", "alpha", "notes", "zeta",
+        ]
+        .into_iter()
+        .filter(|l| order.contains(l))
+        .collect();
         assert_eq!(order, want);
         assert!(order.contains(&"code") && order.contains(&"board"));
         for (group, layout) in &shown {
@@ -600,7 +785,10 @@ mod tests {
     fn page_groups_name_only_built_in_page_kinds() {
         for (group, kinds) in PAGE_GROUPS {
             for kind in *kinds {
-                assert!(crate::window::shipped_layouts().contains(kind), "{group} names {kind}, which is no shipped page");
+                assert!(
+                    crate::window::shipped_layouts().contains(kind),
+                    "{group} names {kind}, which is no shipped page"
+                );
             }
         }
     }
@@ -609,9 +797,15 @@ mod tests {
     /// whose icons and titles never line up (t-v9lv6k24).
     #[test]
     fn views_that_draw_their_own_top_row_take_no_frame_header() {
-        let kinds: Vec<SessionView> = registry().iter().flat_map(|f| f.adds.views.iter().cloned()).collect();
+        let kinds: Vec<SessionView> = registry()
+            .iter()
+            .flat_map(|f| f.adds.views.iter().cloned())
+            .collect();
         for kind in ["inbox", "workflow", "workspace"] {
-            let view = kinds.iter().find(|v| v.kind == kind).unwrap_or_else(|| panic!("no {kind} view"));
+            let view = kinds
+                .iter()
+                .find(|v| v.kind == kind)
+                .unwrap_or_else(|| panic!("no {kind} view"));
             assert!(view.own_header, "{kind} draws its own top row");
         }
     }
@@ -619,9 +813,20 @@ mod tests {
     #[test]
     fn every_page_and_view_kind_has_its_own_icon() {
         for f in registry() {
-            let icons = f.adds.pages.iter().map(|p| (&p.title, &p.icon)).chain(f.adds.views.iter().map(|v| (&v.title, &v.icon)));
+            let icons = f
+                .adds
+                .pages
+                .iter()
+                .map(|p| (&p.title, &p.icon))
+                .chain(f.adds.views.iter().map(|v| (&v.title, &v.icon)));
             for (title, icon) in icons {
-                assert_ne!(page_icon(icon), "page", "{} ({}) has no page-bar icon {icon:?}", title, f.id);
+                assert_ne!(
+                    page_icon(icon),
+                    "page",
+                    "{} ({}) has no page-bar icon {icon:?}",
+                    title,
+                    f.id
+                );
             }
         }
         let layouts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/layouts");
@@ -630,9 +835,15 @@ mod tests {
             if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let root: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let root: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             if let Some(icon) = root["page"]["icon"].as_str() {
-                assert_ne!(page_icon(icon), "page", "{} has no page-bar icon {icon:?}", path.display());
+                assert_ne!(
+                    page_icon(icon),
+                    "page",
+                    "{} has no page-bar icon {icon:?}",
+                    path.display()
+                );
             }
         }
         assert_eq!(page_icon("no-such-icon"), "page");
@@ -643,7 +854,11 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults");
         for f in registry() {
             for m in &f.adds.mods {
-                assert!(root.join("mods").join(m).is_dir() || root.join("frame").join(m).is_dir(), "{} adds missing mod {m}", f.id);
+                assert!(
+                    root.join("mods").join(m).is_dir() || root.join("frame").join(m).is_dir(),
+                    "{} adds missing mod {m}",
+                    f.id
+                );
             }
         }
     }
@@ -651,17 +866,35 @@ mod tests {
     #[test]
     fn pages_follow_their_features_and_layouts_can_be_pages() {
         reset_for_test();
-        let titles = |p: Vec<Value>| p.iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let names: Vec<String> = ["main", "code", "tasks", "mine", "plain"].map(String::from).into();
+        let titles = |p: Vec<Value>| {
+            p.iter()
+                .map(|p| p["title"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let names: Vec<String> = ["main", "code", "tasks", "mine", "plain"]
+            .map(String::from)
+            .into();
         let read = |name: &str| match name {
             "mine" => Some(json!({ "title": "Mine", "icon": "board" })),
             "tasks" => Some(json!({ "title": "Not twice" })),
             _ => Some(Value::Null),
         };
-        assert!(registry().iter().all(|f| f.adds.pages.iter().all(|p| p.layout != "chats")), "Chats is a section of Code, not a page");
+        assert!(
+            registry()
+                .iter()
+                .all(|f| f.adds.pages.iter().all(|p| p.layout != "chats")),
+            "Chats is a section of Code, not a page"
+        );
         assert!(!crate::window::shipped_layouts().contains(&"chats"));
-        assert_eq!(titles(pages(&names, read)), ["Code", "Mine"], "a feature's pages, then the layouts that are pages");
-        assert!(!titles(pages(&names[2..], read)).contains(&"Code".to_owned()), "a page without its layout isn't offered");
+        assert_eq!(
+            titles(pages(&names, read)),
+            ["Code", "Mine"],
+            "a feature's pages, then the layouts that are pages"
+        );
+        assert!(
+            !titles(pages(&names[2..], read)).contains(&"Code".to_owned()),
+            "a page without its layout isn't offered"
+        );
         install(parse(r#"{ "tasks": true }"#).unwrap());
         assert_eq!(titles(pages(&names, read)), ["Code", "Tasks", "Mine"]);
         install(parse(r#"{ "sessions": false }"#).unwrap());
@@ -674,31 +907,71 @@ mod tests {
         reset_for_test();
         let inbox = feature("inbox").expect("an inbox feature");
         assert!(inbox.experimental && !inbox.default);
-        assert!(!enabled("inbox") && !node_enabled("inbox") && !command_enabled("inbox.open") && !command_enabled("inbox.refresh"));
-        assert!(!views().iter().any(|v| v.kind == "inbox"), "no view kind while it is off");
-        let listed = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "inbox").cloned().unwrap();
+        assert!(
+            !enabled("inbox")
+                && !node_enabled("inbox")
+                && !command_enabled("inbox.open")
+                && !command_enabled("inbox.refresh")
+        );
+        assert!(
+            !views().iter().any(|v| v.kind == "inbox"),
+            "no view kind while it is off"
+        );
+        let listed = snapshot()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "inbox")
+            .cloned()
+            .unwrap();
         assert_eq!(listed["experimental"], json!(true));
         install(parse(r#"{ "inbox": true }"#).unwrap());
         assert!(node_enabled("inbox") && command_enabled("inbox.open"));
-        assert!(views().iter().any(|v| v.kind == "inbox" && v.places == ["commands"]));
-        let tasks = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "tasks").cloned().unwrap();
+        assert!(
+            views()
+                .iter()
+                .any(|v| v.kind == "inbox" && v.places == ["commands"])
+        );
+        let tasks = snapshot()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "tasks")
+            .cloned()
+            .unwrap();
         assert_eq!(tasks["experimental"], json!(false));
     }
 
     #[test]
     fn the_inbox_section_is_in_codes_sidebar_hidden_until_the_swap_and_gone_with_the_flag_off() {
         reset_for_test();
-        let mut code: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/code.json")).unwrap();
-        let section = code.find("inbox").expect("Code's sidebar has an inbox section");
-        assert!(section.hidden && section.title.as_deref() == Some("Inbox"), "it shows only after the swap");
-        assert!(matches!(section.content(), Some(crate::layout::Content::View { view, .. }) if view == "inbox-panel"));
+        let mut code: crate::layout::Node =
+            serde_json::from_str(include_str!("../defaults/layouts/code.json")).unwrap();
+        let section = code
+            .find("inbox")
+            .expect("Code's sidebar has an inbox section");
+        assert!(
+            section.hidden && section.title.as_deref() == Some("Inbox"),
+            "it shows only after the swap"
+        );
+        assert!(
+            matches!(section.content(), Some(crate::layout::Content::View { view, .. }) if view == "inbox-panel")
+        );
         // The flag off: the feature owns the node, so the sections menu (nodeEnabled) never lists it.
         assert!(!node_enabled("inbox"));
         code.find_mut("inbox").unwrap().hidden = false;
-        let off = code.hide_features(&|_| false, &|id| !node_enabled(id)).expect("a copy without the section");
-        assert!(off.find("inbox").unwrap().hidden, "a layout that shows it still loses it while the flag is off");
+        let off = code
+            .hide_features(&|_| false, &|id| !node_enabled(id))
+            .expect("a copy without the section");
+        assert!(
+            off.find("inbox").unwrap().hidden,
+            "a layout that shows it still loses it while the flag is off"
+        );
         install(parse(r#"{ "inbox": true }"#).unwrap());
-        assert!(code.hide_features(&|_| false, &|id| !node_enabled(id)).is_none_or(|on| !on.find("inbox").unwrap().hidden));
+        assert!(
+            code.hide_features(&|_| false, &|id| !node_enabled(id))
+                .is_none_or(|on| !on.find("inbox").unwrap().hidden)
+        );
     }
 
     #[test]
@@ -708,9 +981,20 @@ mod tests {
         assert!(!enabled("tasks"));
         assert!(install(parse(r#"{ "tasks": true }"#).unwrap()));
         assert!(enabled("tasks") && enabled("sessions"));
-        assert!(parse(r#"{ "taks": true }"#).unwrap_err().contains("not a feature"));
-        assert!(parse(r#"{ "tasks": "yes" }"#).unwrap_err().contains("true or false"));
-        assert!(!install(parse(r#"{ "tasks": true, "sessions": true }"#).unwrap()), "same features on is no change");
+        assert!(
+            parse(r#"{ "taks": true }"#)
+                .unwrap_err()
+                .contains("not a feature")
+        );
+        assert!(
+            parse(r#"{ "tasks": "yes" }"#)
+                .unwrap_err()
+                .contains("true or false")
+        );
+        assert!(
+            !install(parse(r#"{ "tasks": true, "sessions": true }"#).unwrap()),
+            "same features on is no change"
+        );
     }
 
     #[test]
@@ -720,8 +1004,14 @@ mod tests {
         install(parse(r#"{ "sessions": false }"#).unwrap());
         assert!(!mod_enabled("changes") && !mod_enabled("files"));
         assert!(!command_enabled("changes.refresh"));
-        assert!(mod_enabled("agents") && command_enabled("space.new") && command_enabled("agents.next"));
-        assert!(refusal(mod_owner("files")).unwrap().contains("Coding sessions"));
+        assert!(
+            mod_enabled("agents") && command_enabled("space.new") && command_enabled("agents.next")
+        );
+        assert!(
+            refusal(mod_owner("files"))
+                .unwrap()
+                .contains("Coding sessions")
+        );
         assert!(refusal(mod_owner("agents")).is_none());
         assert!(layout_enabled("main") && node_enabled("sidebar"));
     }
@@ -731,7 +1021,10 @@ mod tests {
         reset_for_test();
         assert!(!views().iter().any(|v| v.kind == "diagram"));
         install(parse(r#"{ "drive": true }"#).unwrap());
-        let kind = views().into_iter().find(|v| v.kind == "diagram").expect("a diagram kind");
+        let kind = views()
+            .into_iter()
+            .find(|v| v.kind == "diagram")
+            .expect("a diagram kind");
         assert_eq!(kind.view, "diagram");
         assert_eq!(kind.places, ["commands"], "no menu lists it");
         install(parse(r#"{ "drive": false }"#).unwrap());
@@ -749,11 +1042,23 @@ mod tests {
     #[test]
     fn mods_can_name_their_feature() {
         reset_for_test();
-        set_manifest_owners([("todo".to_owned(), "tasks".to_owned()), ("odd".to_owned(), "nope".to_owned())].into());
+        set_manifest_owners(
+            [
+                ("todo".to_owned(), "tasks".to_owned()),
+                ("odd".to_owned(), "nope".to_owned()),
+            ]
+            .into(),
+        );
         assert_eq!(mod_owner("todo").as_deref(), Some("tasks"));
         assert!(!mod_enabled("todo"));
         assert!(mod_enabled("odd"), "an unknown feature can't hide a mod");
-        let tasks = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "tasks").cloned().unwrap();
+        let tasks = snapshot()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "tasks")
+            .cloned()
+            .unwrap();
         assert_eq!(tasks["adds"]["mods"], json!(["todo"]));
         assert_eq!(tasks["enabled"], json!(false));
         install(parse(r#"{ "tasks": true }"#).unwrap());
@@ -768,13 +1073,21 @@ mod tests {
             let _ = std::fs::remove_dir_all(&home);
             std::fs::create_dir_all(&home).unwrap();
             let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "features::tests::features_json_reloads_and_keeps_the_last_good_choices", "--nocapture"])
+                .args([
+                    "--exact",
+                    "features::tests::features_json_reloads_and_keeps_the_last_good_choices",
+                    "--nocapture",
+                ])
                 .env("KTRLR_FEATURES_CHILD", "1")
                 .env(crate::mods::TEST_APP_HOME, &home)
                 .output()
                 .unwrap();
             let _ = std::fs::remove_dir_all(&home);
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             return;
         }
         reset_for_test();
@@ -786,10 +1099,16 @@ mod tests {
         assert!(!enabled("sessions"));
         std::fs::write(path(), r#"{ "sessions": tru"#).unwrap();
         assert!(load().is_err());
-        assert!(!enabled("sessions"), "a broken edit keeps the last good choices");
+        assert!(
+            !enabled("sessions"),
+            "a broken edit keeps the last good choices"
+        );
         std::fs::write(path(), r#"{ "sessions": false }"#).unwrap();
         set("tasks", true).unwrap();
-        assert_eq!(parse(&std::fs::read_to_string(path()).unwrap()).unwrap(), [("sessions".into(), false), ("tasks".into(), true)].into());
+        assert_eq!(
+            parse(&std::fs::read_to_string(path()).unwrap()).unwrap(),
+            [("sessions".into(), false), ("tasks".into(), true)].into()
+        );
         assert!(enabled("tasks"));
         assert!(set("nope", true).is_err());
     }

@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(windows)]
-use uds_windows::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 fn socket() -> PathBuf {
     mods::app_dir().join("ktrlr.sock")
@@ -20,7 +20,10 @@ fn socket() -> PathBuf {
 pub fn listen(tx: async_channel::Sender<Request>) {
     let path = socket();
     if UnixStream::connect(&path).is_ok() {
-        tracing::warn!("another Ktrlr is serving {}; `ktrlr do` goes there", path.display());
+        tracing::warn!(
+            "another Ktrlr is serving {}; `ktrlr do` goes there",
+            path.display()
+        );
         return;
     }
     let _ = std::fs::remove_file(&path);
@@ -28,12 +31,14 @@ pub fn listen(tx: async_channel::Sender<Request>) {
         Ok(l) => l,
         Err(e) => return tracing::warn!("cannot serve {}: {e}", path.display()),
     };
-    let _ = std::thread::Builder::new().name("ktrlr-control".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let tx = tx.clone();
-            std::thread::spawn(move || serve(stream, tx));
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("ktrlr-control".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let tx = tx.clone();
+                std::thread::spawn(move || serve(stream, tx));
+            }
+        });
 }
 
 fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
@@ -43,11 +48,20 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     }
     let reply = match serde_json::from_str::<Value>(&line) {
         Ok(cmd) => {
-            let slow = cmd.get("shot").is_some() || cmd.get("do").and_then(Value::as_str).is_some_and(crate::commands::replies_later);
+            let slow = cmd.get("shot").is_some()
+                || cmd
+                    .get("do")
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::commands::replies_later);
             let timeout = Duration::from_secs(if slow { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-            let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
-            reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            let _ = tx.send_blocking(Request::Control {
+                cmd,
+                reply: reply_tx,
+            });
+            reply_rx
+                .recv_timeout(timeout)
+                .unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
         }
         Err(e) => json!({ "error": format!("bad request: {e}") }),
     };
@@ -68,7 +82,9 @@ pub fn open_link_in_running(link: &str) -> bool {
 }
 
 fn raise_running_at(path: &std::path::Path, link: Option<&str>) -> bool {
-    let Ok(mut stream) = UnixStream::connect(path) else { return false };
+    let Ok(mut stream) = UnixStream::connect(path) else {
+        return false;
+    };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let mut cmd = json!({ "raise": true });
     if let Some(link) = link {
@@ -86,7 +102,10 @@ pub fn client(args: &[String]) -> i32 {
         return crate::record::main(&args[1..]);
     }
     if args == ["commands"] {
-        println!("{}", serde_json::to_string_pretty(&crate::commands::listing()).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::commands::listing()).unwrap()
+        );
         return 0;
     }
     let cmd = match args {
@@ -96,18 +115,25 @@ pub fn client(args: &[String]) -> i32 {
                 Ok(path) => path,
                 Err(e) => return fail(&format!("cannot resolve screenshot path: {e}")),
             };
-            if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
+            if path
+                .extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("png"))
+            {
                 return fail("screenshot path must end in .png");
             }
             json!({ "shot": path })
-        },
+        }
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: ktrlr ls | ktrlr commands | ktrlr status | ktrlr shot [file.png] | ktrlr record <seconds> [file.mp4] [--fps n] | ktrlr do <command> [--arg value ... | json]"),
+        _ => {
+            return fail(
+                "usage: ktrlr ls | ktrlr commands | ktrlr status | ktrlr shot [file.png] | ktrlr record <seconds> [file.mp4] [--fps n] | ktrlr do <command> [--arg value ... | json]",
+            );
+        }
     };
     let reply = match request(&cmd) {
         Ok(reply) => reply,
@@ -122,7 +148,10 @@ pub fn client(args: &[String]) -> i32 {
         };
         println!("{path}");
     } else {
-        println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&reply).unwrap_or_default()
+        );
     }
     if reply.get("error").is_some() { 1 } else { 0 }
 }
@@ -145,10 +174,13 @@ impl std::fmt::Display for RequestError {
 /// One round trip with the window on `$KTRLR_APP_HOME/ktrlr.sock`. The reply
 /// may itself carry an `error`.
 pub fn request(cmd: &Value) -> Result<Value, RequestError> {
-    let mut stream = UnixStream::connect(socket()).map_err(|e| RequestError::NoWindow(e.to_string()))?;
+    let mut stream =
+        UnixStream::connect(socket()).map_err(|e| RequestError::NoWindow(e.to_string()))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
     let mut line = String::new();
-    if stream.write_all(format!("{cmd}\n").as_bytes()).is_err() || BufReader::new(&stream).read_line(&mut line).is_err() {
+    if stream.write_all(format!("{cmd}\n").as_bytes()).is_err()
+        || BufReader::new(&stream).read_line(&mut line).is_err()
+    {
         return Err(RequestError::HungUp);
     }
     Ok(serde_json::from_str(&line).unwrap_or(Value::Null))
@@ -158,14 +190,21 @@ pub fn request(cmd: &Value) -> Result<Value, RequestError> {
 fn parse_args(rest: &[String]) -> Result<Value, String> {
     match rest {
         [] => Ok(Value::Null),
-        [raw] if raw.trim_start().starts_with('{') => serde_json::from_str(raw).map_err(|e| format!("args are not JSON: {e}")),
+        [raw] if raw.trim_start().starts_with('{') => {
+            serde_json::from_str(raw).map_err(|e| format!("args are not JSON: {e}"))
+        }
         _ => {
             let mut out = serde_json::Map::new();
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
-                let key = flag.strip_prefix("--").ok_or_else(|| format!("expected --<arg>, got {flag:?}"))?;
+                let key = flag
+                    .strip_prefix("--")
+                    .ok_or_else(|| format!("expected --<arg>, got {flag:?}"))?;
                 let value = it.next().ok_or_else(|| format!("--{key} needs a value"))?;
-                let v = serde_json::from_str::<Value>(value).ok().filter(|v| !v.is_string()).unwrap_or_else(|| Value::String(value.clone()));
+                let v = serde_json::from_str::<Value>(value)
+                    .ok()
+                    .filter(|v| !v.is_string())
+                    .unwrap_or_else(|| Value::String(value.clone()));
                 out.insert(key.to_owned(), v);
             }
             Ok(Value::Object(out))
@@ -190,7 +229,10 @@ pub fn save_shot<C: gpui::AppContext>(
     }
     // A sibling temporary file keeps publication on the same filesystem.
     let temporary = path.with_file_name(format!(".ktrlr-shot-{}.png", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
     let result = (|| -> anyhow::Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -230,15 +272,31 @@ mod tests {
 
     #[test]
     fn flag_values_that_parse_as_json_are_json() {
-        let args: Vec<String> = ["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#].map(String::from).into();
-        assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
+        let args: Vec<String> = [
+            "--name",
+            "eng-123",
+            "--focus",
+            "false",
+            "--argv",
+            r#"["claude"]"#,
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(
+            parse_args(&args).unwrap(),
+            json!({ "name": "eng-123", "focus": false, "argv": ["claude"] })
+        );
     }
 
     #[test]
     fn a_person_call_is_refused_when_the_app_started_without_the_variable() {
         let person = json!({ "do": "drive.delete", "args": { "path": "a.md" }, "person": true });
         assert_eq!(person_call_when(&person, true), Ok(true));
-        assert!(person_call_when(&person, false).unwrap_err().contains("KTRLR_CONTROL_AS_PERSON=1"));
+        assert!(
+            person_call_when(&person, false)
+                .unwrap_err()
+                .contains("KTRLR_CONTROL_AS_PERSON=1")
+        );
         let agent = json!({ "do": "drive.delete", "args": { "path": "a.md" } });
         assert_eq!(person_call_when(&agent, true), Ok(false));
         assert_eq!(person_call_when(&agent, false), Ok(false));
@@ -271,7 +329,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ktrlr.sock");
         let link = "ktrlr://file/box/srv/notes/plan.md";
-        assert!(!raise_running_at(&path, Some(link)), "nothing running: this launch opens the link itself");
+        assert!(
+            !raise_running_at(&path, Some(link)),
+            "nothing running: this launch opens the link itself"
+        );
         let listener = UnixListener::bind(&path).unwrap();
         let asked = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -281,7 +342,10 @@ mod tests {
             serde_json::from_str::<Value>(&line).unwrap()
         });
         assert!(raise_running_at(&path, Some(link)));
-        assert_eq!(asked.join().unwrap(), json!({ "raise": true, "link": link }));
+        assert_eq!(
+            asked.join().unwrap(),
+            json!({ "raise": true, "link": link })
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

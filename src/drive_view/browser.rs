@@ -16,20 +16,37 @@ pub fn open(doc: &Document, root: &Path) -> Result<(), String> {
 /// lands on the same file and an open browser tab picks up a newer copy on reload.
 fn write_copy(doc: &Document, root: &Path) -> Result<PathBuf, String> {
     let mut path = root.join(safe(&doc.project));
-    for part in doc.path.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..") {
+    for part in doc
+        .path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+    {
         path.push(safe(part));
     }
-    if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("html") && !e.eq_ignore_ascii_case("htm")) {
+    if path
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("html") && !e.eq_ignore_ascii_case("htm"))
+    {
         path.set_extension("html");
     }
     let folder = path.parent().ok_or("no folder for the copy")?;
-    std::fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
-    std::fs::write(&path, &doc.body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    std::fs::write(&path, &doc.body)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
 }
 
 fn safe(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -38,13 +55,23 @@ mod tests {
     use crate::drive_view::data::Kind;
 
     fn root(test: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("ktrlr-drive-browser-{test}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ktrlr-drive-browser-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         root
     }
 
     fn doc(path: &str) -> Document {
-        Document { project: "box/drive/acme/web".into(), path: path.into(), kind: Kind::Html, title: None, front_matter: None, body: "<h1>x</h1>".into(), modified: String::new(), pixels: None }
+        Document {
+            project: "box/drive/acme/web".into(),
+            path: path.into(),
+            kind: Kind::Html,
+            title: None,
+            front_matter: None,
+            body: "<h1>x</h1>".into(),
+            modified: String::new(),
+            pixels: None,
+        }
     }
 
     #[test]
@@ -53,7 +80,11 @@ mod tests {
         let copy = write_copy(&doc("plans/My Plan.html"), &root).unwrap();
         assert_eq!(copy, root.join("box_drive_acme_web/plans/My_Plan.html"));
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "<h1>x</h1>");
-        assert_eq!(write_copy(&doc("plans/My Plan.html"), &root).unwrap(), copy, "the same document reuses its file");
+        assert_eq!(
+            write_copy(&doc("plans/My Plan.html"), &root).unwrap(),
+            copy,
+            "the same document reuses its file"
+        );
     }
 
     #[test]
@@ -61,6 +92,12 @@ mod tests {
         let root = root("escape");
         let copy = write_copy(&doc("../../etc/x.htm"), &root).unwrap();
         assert!(copy.starts_with(&root));
-        assert_eq!(write_copy(&doc("page"), &root).unwrap().extension().unwrap(), "html");
+        assert_eq!(
+            write_copy(&doc("page"), &root)
+                .unwrap()
+                .extension()
+                .unwrap(),
+            "html"
+        );
     }
 }

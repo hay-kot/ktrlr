@@ -27,7 +27,12 @@ pub struct Body {
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None }
+        Body {
+            id: id.into(),
+            source: source.into(),
+            hard_breaks: false,
+            long_form: None,
+        }
     }
 
     /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
@@ -49,11 +54,15 @@ impl Body {
 
 impl RenderOnce for Body {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let width = window.use_keyed_state(SharedString::from(format!("{}-width", self.id)), cx, |_, _| {
-            let width = ColumnWidth::default();
-            width.set(px(FIRST_WIDTH));
-            width
-        });
+        let width = window.use_keyed_state(
+            SharedString::from(format!("{}-width", self.id)),
+            cx,
+            |_, _| {
+                let width = ColumnWidth::default();
+                width.set(px(FIRST_WIDTH));
+                width
+            },
+        );
         let column = width.read(cx).clone();
         let measure = canvas(
             {
@@ -70,19 +79,36 @@ impl RenderOnce for Body {
         )
         .absolute()
         .size_full();
-        let source = if self.hard_breaks { hard_breaks(&self.source) } else { self.source };
+        let source = if self.hard_breaks {
+            hard_breaks(&self.source)
+        } else {
+            self.source
+        };
         let reader = self.long_form;
-        let density = if reader.is_some() { Density::Full } else { Density::Compact };
+        let density = if reader.is_some() {
+            Density::Full
+        } else {
+            Density::Compact
+        };
         let view = TextView::markdown(self.id, source)
             .selectable(true)
             .markdown_extensions(fences::extensions(column, None, density))
             .shared_code_block_highlighter(super::highlight::fences())
             .code_block_actions(ui::copy_button::for_code_block)
-            .when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
+            .when_some(reader, |view, reader| {
+                view.style(super::typography::style(
+                    crate::mods::text_view_style(&gpui_base::Theme::global(cx)),
+                    &reader,
+                ))
+            });
         div()
             .relative()
             .w_full()
-            .when_some(reader, |d, reader| d.max_w(crate::settings::z(reader.width)).text_size(crate::settings::z(reader.text_size)).line_height(relative(reader.line_spacing)))
+            .when_some(reader, |d, reader| {
+                d.max_w(crate::settings::z(reader.width))
+                    .text_size(crate::settings::z(reader.text_size))
+                    .line_height(relative(reader.line_spacing))
+            })
             .child(measure)
             .child(view)
     }
@@ -111,7 +137,10 @@ pub fn hard_breaks(text: &str) -> String {
         }
         out.push_str(line);
         if let Some(next) = lines.peek() {
-            let breaks = !fenced && !line.trim().is_empty() && !next.trim().is_empty() && !line.ends_with("  ");
+            let breaks = !fenced
+                && !line.trim().is_empty()
+                && !next.trim().is_empty()
+                && !line.ends_with("  ");
             out.push_str(if breaks { "  \n" } else { "\n" });
         }
     }

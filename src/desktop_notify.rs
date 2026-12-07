@@ -25,12 +25,13 @@ pub fn attention() {
 #[cfg(target_os = "macos")]
 mod imp {
     use block2::RcBlock;
-    use objc2::runtime::Bool;
     use objc2::MainThreadMarker;
+    use objc2::runtime::Bool;
     use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
     use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
+        UNUserNotificationCenter,
     };
     use std::sync::Once;
 
@@ -53,12 +54,14 @@ mod imp {
         }
         let ids: Vec<_> = keys.iter().map(|k| identifier(k)).collect();
         let refs: Vec<&NSString> = ids.iter().map(|i| &**i).collect();
-        UNUserNotificationCenter::currentNotificationCenter().removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&refs));
+        UNUserNotificationCenter::currentNotificationCenter()
+            .removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&refs));
     }
 
     pub fn attention() {
         if let Some(mtm) = MainThreadMarker::new() {
-            NSApplication::sharedApplication(mtm).requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+            NSApplication::sharedApplication(mtm)
+                .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
         }
     }
 
@@ -71,14 +74,25 @@ mod imp {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         AUTHORIZE.call_once(|| {
             let done = RcBlock::new(|granted: Bool, error: *mut NSError| {
-                tracing::debug!(granted = granted.as_bool(), error = !error.is_null(), "notification authorization");
+                tracing::debug!(
+                    granted = granted.as_bool(),
+                    error = !error.is_null(),
+                    "notification authorization"
+                );
             });
-            center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &done);
+            center.requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert,
+                &done,
+            );
         });
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier(key), &content, None);
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &identifier(key),
+            &content,
+            None,
+        );
         let done = RcBlock::new(|error: *mut NSError| {
             if !error.is_null() {
                 tracing::debug!("desktop notification was not delivered");
@@ -96,8 +110,15 @@ mod imp {
     // for the same key stacks and `clear` takes nothing back.
     pub fn send(_key: &str, title: &str, body: &str) {
         // The child is reaped on a thread so a slow notification daemon can't stall the UI.
-        match Command::new("notify-send").arg("--app-name=ktrlr").arg("--").arg(title).arg(body)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        match Command::new("notify-send")
+            .arg("--app-name=ktrlr")
+            .arg("--")
+            .arg(title)
+            .arg(body)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
         {
             Ok(mut child) => {
                 std::thread::spawn(move || _ = child.wait());

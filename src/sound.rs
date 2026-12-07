@@ -3,9 +3,9 @@
 //! `<app home>/sounds/`, so it survives the original moving.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 #[cfg(not(windows))]
 use std::process::Stdio;
+use std::sync::Mutex;
 #[cfg(not(windows))]
 use std::time::{Duration, Instant};
 
@@ -80,17 +80,28 @@ pub fn plan(sounds: &Sounds, dir: &Path, exists: impl Fn(&Path) -> bool) -> Plan
     if !sounds.enabled {
         return Plan::Silent;
     }
-    let Some(file) = sounds.file.as_deref().filter(|f| !f.is_empty()) else { return Plan::Bundled };
-    let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { dir.join(file) };
+    let Some(file) = sounds.file.as_deref().filter(|f| !f.is_empty()) else {
+        return Plan::Bundled;
+    };
+    let path = if Path::new(file).is_absolute() {
+        PathBuf::from(file)
+    } else {
+        dir.join(file)
+    };
     if exists(&path) {
         Plan::Custom(path)
     } else {
-        Plan::Fallback(format!("{} is missing. Playing Ktrlr's sound.", name_of(file)))
+        Plan::Fallback(format!(
+            "{} is missing. Playing Ktrlr's sound.",
+            name_of(file)
+        ))
     }
 }
 
 pub fn name_of(file: &str) -> String {
-    Path::new(file).file_name().map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned())
+    Path::new(file)
+        .file_name()
+        .map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 /// Plays the sound for an alert, if sounds are on. Off the UI thread.
@@ -99,7 +110,11 @@ pub fn play(alert: Alert) {
         return;
     }
     // Settings are local to the UI thread; resolve them before handing playback off.
-    let plan = plan(&crate::settings::get().sounds, &crate::mods::app_dir(), Path::exists);
+    let plan = plan(
+        &crate::settings::get().sounds,
+        &crate::mods::app_dir(),
+        Path::exists,
+    );
     std::thread::spawn(move || perform(plan, alert));
 }
 
@@ -110,7 +125,11 @@ pub fn play_named(sound: &str) {
         "done" => play(Alert::Done),
         "blocked" => play(Alert::Blocked),
         file if std::env::var_os("KTRLR_APP_NO_SOUND").is_none() => {
-            let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { crate::mods::app_dir().join(file) };
+            let path = if Path::new(file).is_absolute() {
+                PathBuf::from(file)
+            } else {
+                crate::mods::app_dir().join(file)
+            };
             std::thread::spawn(move || {
                 if let Err(e) = play_file(&path) {
                     tracing::warn!("sound {}: {e}", path.display());
@@ -133,7 +152,10 @@ fn perform(plan: Plan, alert: Alert) {
             Ok(()) => return set_problem(None),
             Err(e) => {
                 tracing::warn!("sound {}: {e}", path.display());
-                set_problem(Some(format!("{} would not play. Playing Ktrlr's sound.", name_of(&path.to_string_lossy()))));
+                set_problem(Some(format!(
+                    "{} would not play. Playing Ktrlr's sound.",
+                    name_of(&path.to_string_lossy())
+                )));
             }
         }
     } else {
@@ -148,19 +170,37 @@ fn perform(plan: Plan, alert: Alert) {
 /// An older copy of the same name is replaced; the previously chosen copy goes when it
 /// is a different file inside the folder.
 pub fn adopt(source: &Path, dir: &Path, previous: Option<&str>) -> Result<String, String> {
-    let name = source.file_name().and_then(|n| n.to_str()).ok_or_else(|| format!("{} is not a file", source.display()))?;
-    let extension = source.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{} is not a file", source.display()))?;
+    let extension = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     if !EXTENSIONS.contains(&extension.as_str()) {
-        return Err(format!("{name}: a sound must be a {} file", EXTENSIONS.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ")));
+        return Err(format!(
+            "{name}: a sound must be a {} file",
+            EXTENSIONS
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
     if !source.is_file() {
         return Err(format!("{}: no such file", source.display()));
     }
     let folder = dir.join(FOLDER);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
     let target = folder.join(name);
     // Choosing the copy again must not truncate it by copying it onto itself.
-    let same = std::fs::canonicalize(source).ok().zip(std::fs::canonicalize(&target).ok()).is_some_and(|(a, b)| a == b);
+    let same = std::fs::canonicalize(source)
+        .ok()
+        .zip(std::fs::canonicalize(&target).ok())
+        .is_some_and(|(a, b)| a == b);
     if !same {
         std::fs::copy(source, &target).map_err(|e| format!("cannot copy {name}: {e}"))?;
     }
@@ -174,7 +214,9 @@ pub fn adopt(source: &Path, dir: &Path, previous: Option<&str>) -> Result<String
 
 /// Deletes a chosen copy, only when it is a plain file name inside `<dir>/sounds/`.
 pub fn discard(dir: &Path, file: Option<&str>) {
-    let Some(name) = file.and_then(|f| f.strip_prefix("sounds/")) else { return };
+    let Some(name) = file.and_then(|f| f.strip_prefix("sounds/")) else {
+        return;
+    };
     if name.is_empty() || name.contains(['/', '\\']) || name == ".." {
         return;
     }
@@ -184,10 +226,15 @@ pub fn discard(dir: &Path, file: Option<&str>) {
 
 /// The bundled sound, written once to a temp file players can open.
 fn bundled(alert: Alert) -> Result<PathBuf, String> {
-    let (name, bytes) = if alert == Alert::Done { ("done", DONE) } else { ("blocked", BLOCKED) };
+    let (name, bytes) = if alert == Alert::Done {
+        ("done", DONE)
+    } else {
+        ("blocked", BLOCKED)
+    };
     let path = std::env::temp_dir().join(format!("ktrlr-{}-{name}.mp3", std::process::id()));
     if !path.exists() {
-        std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        std::fs::write(&path, bytes)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(path)
 }
@@ -202,12 +249,17 @@ fn play_file(path: &Path) -> Result<(), String> {
     let alias = format!("ktrlr{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let mci = |cmd: String| {
         let wide: Vec<u16> = cmd.encode_utf16().chain([0]).collect();
-        match unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) } {
+        match unsafe {
+            mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut())
+        } {
             0 => Ok(()),
             code => Err(format!("MCI error {code}")),
         }
     };
-    mci(format!("open \"{}\" type mpegvideo alias {alias}", path.display()))?;
+    mci(format!(
+        "open \"{}\" type mpegvideo alias {alias}",
+        path.display()
+    ))?;
     let played = mci(format!("play {alias} wait"));
     let _ = mci(format!("close {alias}"));
     played
@@ -256,26 +308,43 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ktrlr-sound-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ktrlr-sound-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     fn chosen(file: Option<&str>, enabled: bool) -> Sounds {
-        Sounds { enabled, file: file.map(str::to_owned) }
+        Sounds {
+            enabled,
+            file: file.map(str::to_owned),
+        }
     }
 
     #[test]
     fn plan_follows_the_setting_and_falls_back_for_a_missing_file() {
         let dir = Path::new("/app");
         assert_eq!(plan(&chosen(None, true), dir, |_| true), Plan::Bundled);
-        assert_eq!(plan(&chosen(Some("sounds/a.wav"), false), dir, |_| true), Plan::Silent, "None wins over a file");
-        assert_eq!(plan(&chosen(Some("sounds/a.wav"), true), dir, |_| true), Plan::Custom(dir.join("sounds/a.wav")));
-        assert_eq!(plan(&chosen(Some("/abs/b.mp3"), true), dir, |_| true), Plan::Custom(PathBuf::from("/abs/b.mp3")));
+        assert_eq!(
+            plan(&chosen(Some("sounds/a.wav"), false), dir, |_| true),
+            Plan::Silent,
+            "None wins over a file"
+        );
+        assert_eq!(
+            plan(&chosen(Some("sounds/a.wav"), true), dir, |_| true),
+            Plan::Custom(dir.join("sounds/a.wav"))
+        );
+        assert_eq!(
+            plan(&chosen(Some("/abs/b.mp3"), true), dir, |_| true),
+            Plan::Custom(PathBuf::from("/abs/b.mp3"))
+        );
         assert_eq!(plan(&chosen(Some(""), true), dir, |_| false), Plan::Bundled);
         match plan(&chosen(Some("sounds/a.wav"), true), dir, |_| false) {
-            Plan::Fallback(reason) => assert!(reason.contains("a.wav") && reason.contains("missing"), "{reason}"),
+            Plan::Fallback(reason) => assert!(
+                reason.contains("a.wav") && reason.contains("missing"),
+                "{reason}"
+            ),
             other => panic!("{other:?}"),
         }
     }
@@ -292,13 +361,38 @@ mod tests {
         assert_eq!(adopt(&first, &home, None).unwrap(), "sounds/ping.WAV");
         assert_eq!(std::fs::read(home.join("sounds/ping.WAV")).unwrap(), b"one");
         std::fs::write(&first, b"newer").unwrap();
-        assert_eq!(adopt(&first, &home, Some("sounds/ping.WAV")).unwrap(), "sounds/ping.WAV");
-        assert_eq!(std::fs::read(home.join("sounds/ping.WAV")).unwrap(), b"newer", "the same name is replaced and kept");
-        assert_eq!(adopt(&home.join("sounds/ping.WAV"), &home, Some("sounds/ping.WAV")).unwrap(), "sounds/ping.WAV");
-        assert_eq!(std::fs::read(home.join("sounds/ping.WAV")).unwrap(), b"newer", "choosing the copy again does not empty it");
+        assert_eq!(
+            adopt(&first, &home, Some("sounds/ping.WAV")).unwrap(),
+            "sounds/ping.WAV"
+        );
+        assert_eq!(
+            std::fs::read(home.join("sounds/ping.WAV")).unwrap(),
+            b"newer",
+            "the same name is replaced and kept"
+        );
+        assert_eq!(
+            adopt(
+                &home.join("sounds/ping.WAV"),
+                &home,
+                Some("sounds/ping.WAV")
+            )
+            .unwrap(),
+            "sounds/ping.WAV"
+        );
+        assert_eq!(
+            std::fs::read(home.join("sounds/ping.WAV")).unwrap(),
+            b"newer",
+            "choosing the copy again does not empty it"
+        );
 
-        assert_eq!(adopt(&second, &home, Some("sounds/ping.WAV")).unwrap(), "sounds/pong.mp3");
-        assert!(!home.join("sounds/ping.WAV").exists(), "the previous copy is removed");
+        assert_eq!(
+            adopt(&second, &home, Some("sounds/ping.WAV")).unwrap(),
+            "sounds/pong.mp3"
+        );
+        assert!(
+            !home.join("sounds/ping.WAV").exists(),
+            "the previous copy is removed"
+        );
         assert!(first.exists(), "the original is never touched");
         discard(&home, Some("sounds/pong.mp3"));
         assert!(!home.join("sounds/pong.mp3").exists());
@@ -311,10 +405,16 @@ mod tests {
         let text = elsewhere.join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
         let error = adopt(&text, &home, None).unwrap_err();
-        assert!(error.contains("notes.txt") && error.contains(".wav"), "{error}");
+        assert!(
+            error.contains("notes.txt") && error.contains(".wav"),
+            "{error}"
+        );
         let error = adopt(&elsewhere.join("gone.wav"), &home, None).unwrap_err();
         assert!(error.contains("no such file"), "{error}");
-        assert!(!home.join("sounds").exists(), "nothing is made for a refused file");
+        assert!(
+            !home.join("sounds").exists(),
+            "nothing is made for a refused file"
+        );
     }
 
     #[test]
@@ -323,7 +423,14 @@ mod tests {
         std::fs::create_dir_all(home.join("sounds")).unwrap();
         std::fs::write(home.join("settings.json"), b"{}").unwrap();
         std::fs::write(home.join("sounds/keep.wav"), b"x").unwrap();
-        for risky in ["settings.json", "sounds/../settings.json", "/abs/keep.wav", "sounds/", "sounds/..", "sounds/a/b.wav"] {
+        for risky in [
+            "settings.json",
+            "sounds/../settings.json",
+            "/abs/keep.wav",
+            "sounds/",
+            "sounds/..",
+            "sounds/a/b.wav",
+        ] {
             discard(&home, Some(risky));
         }
         assert!(home.join("settings.json").exists() && home.join("sounds/keep.wav").exists());

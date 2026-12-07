@@ -44,23 +44,40 @@ pub struct Procs {
 }
 
 impl Procs {
-    pub fn start(&mut self, mut cmd: std::process::Command, command: &str) -> Result<String, String> {
+    pub fn start(
+        &mut self,
+        mut cmd: std::process::Command,
+        command: &str,
+    ) -> Result<String, String> {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot run {command}: {e}"))?;
-        let queue = Arc::new(Mutex::new(Queue { readers_left: 2, ..Default::default() }));
+        let queue = Arc::new(Mutex::new(Queue {
+            readers_left: 2,
+            ..Default::default()
+        }));
         let (signal, ready) = async_channel::bounded(1);
-        let stdout = child.stdout.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>);
-        let stderr = child.stderr.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>);
+        let stdout = child
+            .stdout
+            .take()
+            .map(|r| Box::new(r) as Box<dyn std::io::Read + Send>);
+        let stderr = child
+            .stderr
+            .take()
+            .map(|r| Box::new(r) as Box<dyn std::io::Read + Send>);
         for (stream, err) in [(stdout, false), (stderr, true)] {
             let Some(stream) = stream else { continue };
             let (queue, signal) = (queue.clone(), signal.clone());
             std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stream).split(b'\n').map_while(Result::ok) {
-                    let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(&line)).into_owned();
+                for line in std::io::BufReader::new(stream)
+                    .split(b'\n')
+                    .map_while(Result::ok)
+                {
+                    let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(&line))
+                        .into_owned();
                     let mut q = queue.lock().unwrap();
                     if q.out.stdout.len() + q.out.stderr.len() >= MAX_LINES {
                         q.out.dropped += 1;
@@ -88,13 +105,24 @@ impl Procs {
         }
         self.next_id += 1;
         let id = format!("p{}", self.next_id);
-        self.procs.insert(id.clone(), Proc { pid, stdin, queue, ready });
+        self.procs.insert(
+            id.clone(),
+            Proc {
+                pid,
+                stdin,
+                queue,
+                ready,
+            },
+        );
         Ok(id)
     }
 
     /// The next output of `id`: lines since the last call, then (once every line
     /// was read) its exit. None after the exit was returned, or for an unknown id.
-    pub fn next(&self, id: &str) -> Option<impl std::future::Future<Output = Option<Output>> + Send + use<>> {
+    pub fn next(
+        &self,
+        id: &str,
+    ) -> Option<impl std::future::Future<Output = Option<Output>> + Send + use<>> {
         let p = self.procs.get(id)?;
         let (queue, ready) = (p.queue.clone(), p.ready.clone());
         Some(async move {
@@ -109,7 +137,10 @@ impl Procs {
                     }
                     if let (true, Some(code)) = (q.readers_left == 0 || q.killed, q.exited) {
                         q.reported = true;
-                        return Some(Output { exit: Some(code), ..Default::default() });
+                        return Some(Output {
+                            exit: Some(code),
+                            ..Default::default()
+                        });
                     }
                 }
                 if ready.recv().await.is_err() {
@@ -120,9 +151,15 @@ impl Procs {
     }
 
     pub fn write(&mut self, id: &str, text: &str) -> Result<(), String> {
-        let p = self.procs.get_mut(id).ok_or_else(|| format!("no program {id}"))?;
+        let p = self
+            .procs
+            .get_mut(id)
+            .ok_or_else(|| format!("no program {id}"))?;
         let stdin = p.stdin.as_mut().ok_or("its input is closed")?;
-        stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()).map_err(|e| format!("cannot write to {id}: {e}"))
+        stdin
+            .write_all(text.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|e| format!("cannot write to {id}: {e}"))
     }
 
     /// Ends `id` and everything it started. Its remaining output and exit can still be read.
@@ -161,7 +198,11 @@ fn end(pid: u32, queue: &Mutex<Queue>) {
     });
     // Windows has no process group here: only the program itself ends.
     #[cfg(windows)]
-    let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(all(test, unix))]
@@ -211,39 +252,64 @@ mod tests {
     #[test]
     fn output_arrives_as_written_and_the_exit_comes_last() {
         let mut procs = Procs::default();
-        let id = procs.start(sh("echo a; sleep 0.3; echo b; echo oops >&2; exit 3"), "sh").unwrap();
+        let id = procs
+            .start(sh("echo a; sleep 0.3; echo b; echo oops >&2; exit 3"), "sh")
+            .unwrap();
         let first = block_on(procs.next(&id).unwrap()).unwrap();
         assert_eq!(first.stdout, ["a"], "before the program ends");
         let rest = drain(&procs, &id);
-        assert_eq!((rest.stdout, rest.stderr, rest.exit), (vec!["b".to_owned()], vec!["oops".to_owned()], Some(3)));
-        assert_eq!(block_on(procs.next(&id).unwrap()), None, "after the exit, nothing");
+        assert_eq!(
+            (rest.stdout, rest.stderr, rest.exit),
+            (vec!["b".to_owned()], vec!["oops".to_owned()], Some(3))
+        );
+        assert_eq!(
+            block_on(procs.next(&id).unwrap()),
+            None,
+            "after the exit, nothing"
+        );
         assert!(procs.next("p99").is_none());
     }
 
     #[test]
     fn input_reaches_the_program_and_kill_ends_what_it_started() {
         let mut procs = Procs::default();
-        let id = procs.start(sh("read line; echo got $line; sleep 100 & sleep 100"), "sh").unwrap();
+        let id = procs
+            .start(sh("read line; echo got $line; sleep 100 & sleep 100"), "sh")
+            .unwrap();
         procs.write(&id, "hello\n").unwrap();
-        assert_eq!(block_on(procs.next(&id).unwrap()).unwrap().stdout, ["got hello"]);
+        assert_eq!(
+            block_on(procs.next(&id).unwrap()).unwrap().stdout,
+            ["got hello"]
+        );
         let started = Instant::now();
         procs.kill(&id);
 
         assert_eq!(drain(&procs, &id).exit, Some(-1));
-        assert!(started.elapsed() < Duration::from_secs(5), "the background sleep did not hold the output open");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the background sleep did not hold the output open"
+        );
         assert!(procs.write(&id, "x").is_err());
     }
 
     #[test]
     fn a_reader_that_falls_behind_keeps_the_first_lines_and_counts_the_rest() {
         let mut procs = Procs::default();
-        let id = procs.start(sh("i=0; while [ $i -lt 10005 ]; do echo $i; i=$((i+1)); done"), "sh").unwrap();
+        let id = procs
+            .start(
+                sh("i=0; while [ $i -lt 10005 ]; do echo $i; i=$((i+1)); done"),
+                "sh",
+            )
+            .unwrap();
         while procs.procs[&id].queue.lock().unwrap().exited.is_none() {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_millis(100));
         let all = drain(&procs, &id);
-        assert_eq!((all.stdout.len(), all.dropped, all.exit), (MAX_LINES, 5, Some(0)));
+        assert_eq!(
+            (all.stdout.len(), all.dropped, all.exit),
+            (MAX_LINES, 5, Some(0))
+        );
     }
 
     #[test]

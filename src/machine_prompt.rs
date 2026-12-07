@@ -40,23 +40,48 @@ mod tests {
 
     fn rows(outdated: &[&str], current: &[&str]) -> Vec<Value> {
         let row = |name: &&str, outdated| json!({"name": name, "link": "connected", "outdated": outdated});
-        outdated.iter().map(|n| row(n, true)).chain(current.iter().map(|n| row(n, false))).collect()
+        outdated
+            .iter()
+            .map(|n| row(n, true))
+            .chain(current.iter().map(|n| row(n, false)))
+            .collect()
     }
 
     #[test]
     fn it_asks_once_per_outdated_machine_and_again_for_one_it_never_asked_about() {
         let mut prompt = MachinePrompt::default();
-        assert!(!prompt.due(&rows(&[], &["box"]), true, false), "nothing outdated");
-        assert!(prompt.due(&rows(&["box"], &[]), true, false), "box after an update");
-        assert!(!prompt.due(&rows(&["box"], &[]), true, false), "Later: not again for box");
-        assert!(prompt.due(&rows(&["box", "cloud"], &[]), true, false), "cloud connected outdated");
+        assert!(
+            !prompt.due(&rows(&[], &["box"]), true, false),
+            "nothing outdated"
+        );
+        assert!(
+            prompt.due(&rows(&["box"], &[]), true, false),
+            "box after an update"
+        );
+        assert!(
+            !prompt.due(&rows(&["box"], &[]), true, false),
+            "Later: not again for box"
+        );
+        assert!(
+            prompt.due(&rows(&["box", "cloud"], &[]), true, false),
+            "cloud connected outdated"
+        );
     }
 
     #[test]
     fn an_open_dialog_or_the_setting_off_opens_nothing_and_an_open_one_counts_as_asked() {
         let mut prompt = MachinePrompt::default();
-        assert!(!prompt.due(&rows(&["box"], &[]), false, false), "machine_update_prompt: false");
-        assert!(!prompt.due(&rows(&["box"], &[]), true, true), "the dialog already shows box");
-        assert!(!prompt.due(&rows(&["box"], &[]), true, false), "closed after it showed box");
+        assert!(
+            !prompt.due(&rows(&["box"], &[]), false, false),
+            "machine_update_prompt: false"
+        );
+        assert!(
+            !prompt.due(&rows(&["box"], &[]), true, true),
+            "the dialog already shows box"
+        );
+        assert!(
+            !prompt.due(&rows(&["box"], &[]), true, false),
+            "closed after it showed box"
+        );
     }
 }

@@ -15,15 +15,23 @@ fn validate_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Result<()
             return Err("Paths containing control characters cannot be pasted safely");
         }
     }
-    if any { Ok(()) } else { Err("No files were dropped") }
+    if any {
+        Ok(())
+    } else {
+        Err("No files were dropped")
+    }
 }
 
 pub(super) fn same_machine(paths: &DraggedPaths, target: &str) -> Result<bool, &'static str> {
     validate_paths(&paths.paths)?;
     match paths.on.as_deref() {
         None => Ok(false),
-        Some(source) if target.split_once('/').map(|(machine, _)| machine) == Some(source) => Ok(true),
-        Some(_) => Err("Drop these files into a terminal on their own machine. Copying from another machine is not supported yet."),
+        Some(source) if target.split_once('/').map(|(machine, _)| machine) == Some(source) => {
+            Ok(true)
+        }
+        Some(_) => Err(
+            "Drop these files into a terminal on their own machine. Copying from another machine is not supported yet.",
+        ),
     }
 }
 
@@ -38,17 +46,31 @@ pub(super) fn validate_upload(paths: &[PathBuf]) -> Result<(), &'static str> {
 pub(super) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
     static PACKS: AtomicU64 = AtomicU64::new(0);
     let name = folder.file_name().ok_or("the folder has no name")?;
-    let dir = std::env::temp_dir().join("ktrlr-drops").join(format!("{}-{}", std::process::id(), PACKS.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join("ktrlr-drops").join(format!(
+        "{}-{}",
+        std::process::id(),
+        PACKS.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let pack = dir.join(name);
     // `-C folder .` keeps the folder's name out of the entries; COPYFILE_DISABLE keeps macOS tar from adding `._` files.
-    let packed = Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-cf").arg(&pack).arg("-C").arg(folder).arg(".").output();
+    let packed = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-cf")
+        .arg(&pack)
+        .arg("-C")
+        .arg(folder)
+        .arg(".")
+        .output();
     match packed {
         Ok(out) if out.status.success() => Ok(pack),
         failed => {
             discard_pack(&pack);
             Err(match failed {
-                Ok(out) => format!("tar could not pack it: {}", String::from_utf8_lossy(&out.stderr).trim()),
+                Ok(out) => format!(
+                    "tar could not pack it: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
                 Err(e) => format!("cannot run tar: {e}"),
             })
         }
@@ -71,7 +93,11 @@ tar -xf "$1.tar" -C "$1" || { rm -rf -- "$1"; exit 1; }"#;
 
 /// `hc exec` argv that unpacks the pack `hc put` landed at `landed` on `machine`.
 pub(super) fn unpack_args(machine: &str, landed: &str) -> Vec<String> {
-    ["exec", "--json", "--on", machine, "--", "sh", "-c", UNPACK, "sh", landed].map(str::to_owned).to_vec()
+    [
+        "exec", "--json", "--on", machine, "--", "sh", "-c", UNPACK, "sh", landed,
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 /// `hc exec --json`'s answer: ok when the program exited 0, else what it or hc said.
@@ -81,7 +107,11 @@ pub(super) fn exec_answer(stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
     if reply["code"] == 0 {
         return Ok(());
     }
-    let said = reply["stderr"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()).map(|b| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default();
+    let said = reply["stderr"]
+        .as_str()
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+        .unwrap_or_default();
     let hc_said = String::from_utf8_lossy(stderr).trim().to_owned();
     Err(match (said.is_empty(), hc_said.is_empty()) {
         (false, _) => format!("unpacking it there failed: {said}"),
@@ -91,16 +121,26 @@ pub(super) fn exec_answer(stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
 }
 
 /// Paths as the destination shell reads them, with a trailing space, never Enter.
-pub(super) fn quote_paths(paths: impl IntoIterator<Item = String>, target: &str, local_windows: bool) -> Result<String, &'static str> {
+pub(super) fn quote_paths(
+    paths: impl IntoIterator<Item = String>,
+    target: &str,
+    local_windows: bool,
+) -> Result<String, &'static str> {
     let paths: Vec<_> = paths.into_iter().collect();
     validate_paths(&paths)?;
     // Remote Files and file transfers currently target Unix machines, even from Windows.
     let windows = local_windows && !target.contains('/');
     let quote = |p: String| {
-        if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%~".contains(c) || (!windows && c == ',')) {
+        if p.chars().all(|c| {
+            c.is_ascii_alphanumeric() || "/._-+=:@%~".contains(c) || (!windows && c == ',')
+        }) {
             return p;
         }
-        if windows { format!("'{}'", p.replace('\'', "''")) } else { format!("'{}'", p.replace('\'', "'\\''")) }
+        if windows {
+            format!("'{}'", p.replace('\'', "''"))
+        } else {
+            format!("'{}'", p.replace('\'', "'\\''"))
+        }
     };
     let mut out = paths.into_iter().map(quote).collect::<Vec<_>>().join(" ");
     out.push(' ');
@@ -119,7 +159,13 @@ mod tests {
     use super::*;
 
     fn paths(on: Option<&str>) -> DraggedPaths {
-        DraggedPaths { paths: vec!["/work/中文 O'Brien/notes.txt".into(), "/work/a folder".into()], on: on.map(str::to_owned) }
+        DraggedPaths {
+            paths: vec![
+                "/work/中文 O'Brien/notes.txt".into(),
+                "/work/a folder".into(),
+            ],
+            on: on.map(str::to_owned),
+        }
     }
 
     #[test]
@@ -132,7 +178,10 @@ mod tests {
     fn remote_paths_are_pasted_only_on_their_source_machine() {
         assert_eq!(same_machine(&paths(Some("remote")), "remote/t1"), Ok(true));
         for target in ["t1", "another/t1", "remote-copy/t1"] {
-            assert!(same_machine(&paths(Some("remote")), target).is_err(), "{target}");
+            assert!(
+                same_machine(&paths(Some("remote")), target).is_err(),
+                "{target}"
+            );
         }
     }
 
@@ -149,7 +198,12 @@ mod tests {
     fn remote_paths_use_posix_quoting_from_either_viewer() {
         for local_windows in [false, true] {
             assert_eq!(
-                quote_paths(vec!["/remote/O'Brien.png".into()], "remote/t1", local_windows).unwrap(),
+                quote_paths(
+                    vec!["/remote/O'Brien.png".into()],
+                    "remote/t1",
+                    local_windows
+                )
+                .unwrap(),
                 "'/remote/O'\\''Brien.png' ",
             );
         }
@@ -170,14 +224,27 @@ mod tests {
         for local_windows in [false, true] {
             for target in ["t1", "remote/t1"] {
                 let text = quote_paths(files.paths.clone(), target, local_windows).unwrap();
-                let apostrophe = if local_windows && target == "t1" { "''" } else { "'\\''" };
-                assert_eq!(text, format!("'/work/中文 O{apostrophe}Brien/notes.txt' '/work/a folder' "));
+                let apostrophe = if local_windows && target == "t1" {
+                    "''"
+                } else {
+                    "'\\''"
+                };
+                assert_eq!(
+                    text,
+                    format!("'/work/中文 O{apostrophe}Brien/notes.txt' '/work/a folder' ")
+                );
                 let mut vt = crate::vt::Vt::new(80, 24);
                 for bracketed in [false, true] {
-                    if bracketed { vt.write(b"\x1b[?2004h"); }
+                    if bracketed {
+                        vt.write(b"\x1b[?2004h");
+                    }
                     let bytes = vt.paste_bytes(&text);
                     assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n'));
-                    let expected = if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.as_bytes().to_vec() };
+                    let expected = if bracketed {
+                        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+                    } else {
+                        text.as_bytes().to_vec()
+                    };
                     assert_eq!(bytes, expected);
                 }
             }
@@ -186,18 +253,48 @@ mod tests {
 
     #[test]
     fn control_characters_are_rejected_at_the_shared_paste_boundary() {
-        for path in ["/work/a\nb", "/work/a\rb", "/work/\x1b[201~", "/work/\tfile", "/work/\x7ffile", ""] {
-            let files = DraggedPaths { paths: vec![path.into()], on: None };
+        for path in [
+            "/work/a\nb",
+            "/work/a\rb",
+            "/work/\x1b[201~",
+            "/work/\tfile",
+            "/work/\x7ffile",
+            "",
+        ] {
+            let files = DraggedPaths {
+                paths: vec![path.into()],
+                on: None,
+            };
             assert!(same_machine(&files, "t1").is_err(), "{path:?}");
             assert!(validate_upload(&[PathBuf::from(path)]).is_err(), "{path:?}");
             for target in ["t1", "remote/t1"] {
                 for local_windows in [false, true] {
-                    assert!(quote_paths(files.paths.clone(), target, local_windows).is_err(), "{path:?}");
-                    assert!(quote_paths(vec!["/work/safe.txt".into(), path.into()], target, local_windows).is_err(), "{path:?}");
+                    assert!(
+                        quote_paths(files.paths.clone(), target, local_windows).is_err(),
+                        "{path:?}"
+                    );
+                    assert!(
+                        quote_paths(
+                            vec!["/work/safe.txt".into(), path.into()],
+                            target,
+                            local_windows
+                        )
+                        .is_err(),
+                        "{path:?}"
+                    );
                 }
             }
         }
-        assert!(same_machine(&DraggedPaths { paths: vec![], on: None }, "t1").is_err());
+        assert!(
+            same_machine(
+                &DraggedPaths {
+                    paths: vec![],
+                    on: None
+                },
+                "t1"
+            )
+            .is_err()
+        );
         assert!(quote_paths(vec![], "t1", false).is_err());
         assert!(validate_upload(&[]).is_err());
     }
@@ -206,10 +303,17 @@ mod tests {
     fn a_folder_packs_under_its_own_name_and_unpacks_into_a_folder_of_the_landed_name() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = Scratch(std::env::temp_dir().join(format!("ktrlr-paths-{}-{stamp}", std::process::id())));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("ktrlr-paths-{}-{stamp}", std::process::id())),
+        );
         let folder = root.0.join("O'Brien 中文");
         std::fs::create_dir_all(folder.join("sub")).unwrap();
         std::fs::write(folder.join("sub/a.txt"), "test").unwrap();
@@ -217,7 +321,11 @@ mod tests {
         assert!(validate_upload(&[folder.clone()]).is_ok());
 
         let pack = pack_folder(&folder).unwrap();
-        assert_eq!(pack.file_name(), folder.file_name(), "the pack keeps the folder's name for hc put");
+        assert_eq!(
+            pack.file_name(),
+            folder.file_name(),
+            "the pack keeps the folder's name for hc put"
+        );
         let landed = root.0.join("landed");
         std::fs::copy(&pack, &landed).unwrap();
         discard_pack(&pack);
@@ -229,27 +337,61 @@ mod tests {
             assert_eq!(&args[..5], ["exec", "--json", "--on", "box", "--"]);
             let unpacked = Command::new(&args[5]).args(&args[6..]).status().unwrap();
             assert!(unpacked.success());
-            assert_eq!(std::fs::read_to_string(landed.join("sub/a.txt")).unwrap(), "test");
-            assert_eq!(std::fs::read_to_string(landed.join(".hidden")).unwrap(), "h");
-            assert!(!root.0.join("landed.tar").exists(), "the pack is gone once unpacked");
+            assert_eq!(
+                std::fs::read_to_string(landed.join("sub/a.txt")).unwrap(),
+                "test"
+            );
+            assert_eq!(
+                std::fs::read_to_string(landed.join(".hidden")).unwrap(),
+                "h"
+            );
+            assert!(
+                !root.0.join("landed.tar").exists(),
+                "the pack is gone once unpacked"
+            );
 
             let broken = root.0.join("broken");
             std::fs::write(&broken, "not a tar").unwrap();
             let args = unpack_args("box", &broken.to_string_lossy());
-            assert!(!Command::new(&args[5]).args(&args[6..]).status().unwrap().success());
-            assert!(!broken.exists() && !root.0.join("broken.tar").exists(), "a failed unpack leaves nothing");
+            assert!(
+                !Command::new(&args[5])
+                    .args(&args[6..])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                !broken.exists() && !root.0.join("broken.tar").exists(),
+                "a failed unpack leaves nothing"
+            );
         }
         // Local and same-machine remote folder paths still paste as paths.
-        assert!(quote_paths(vec![folder.to_string_lossy().into_owned()], "t1", cfg!(windows)).is_ok());
+        assert!(
+            quote_paths(
+                vec![folder.to_string_lossy().into_owned()],
+                "t1",
+                cfg!(windows)
+            )
+            .is_ok()
+        );
         assert!(quote_paths(vec!["/remote/a folder".into()], "remote/t1", true).is_ok());
     }
 
     #[test]
     fn exec_answer_says_why_an_unpack_failed() {
-        assert_eq!(exec_answer(br#"{"code":0,"stdout":"","stderr":""}"#, b""), Ok(()));
+        assert_eq!(
+            exec_answer(br#"{"code":0,"stdout":"","stderr":""}"#, b""),
+            Ok(())
+        );
         // "tar: bad\n"
         let failed = exec_answer(br#"{"code":1,"stdout":"","stderr":"dGFyOiBiYWQK"}"#, b"");
-        assert_eq!(failed, Err("unpacking it there failed: tar: bad".to_owned()));
-        assert_eq!(exec_answer(b"", b"error: no machine box"), Err("error: no machine box".to_owned()));
+        assert_eq!(
+            failed,
+            Err("unpacking it there failed: tar: bad".to_owned())
+        );
+        assert_eq!(
+            exec_answer(b"", b"error: no machine box"),
+            Err("error: no machine box".to_owned())
+        );
     }
 }

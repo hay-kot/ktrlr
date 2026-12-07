@@ -4,13 +4,22 @@ use std::path::{Path, PathBuf};
 
 /// Where the save chooser opens: the home folder, as Hive's does.
 pub fn home_dir() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// Asks `choose` (the native save dialog in the app) for a path, starting in `dir` with `name`, and writes `bytes`
 /// there unchanged. A cancelled chooser answers `Ok(None)`: nothing is written and nobody is told.
-pub fn save_markdown(bytes: &[u8], dir: &Path, name: &str, choose: impl FnOnce(&Path, &str) -> Option<PathBuf>) -> std::io::Result<Option<PathBuf>> {
-    let Some(path) = choose(dir, name) else { return Ok(None) };
+pub fn save_markdown(
+    bytes: &[u8],
+    dir: &Path,
+    name: &str,
+    choose: impl FnOnce(&Path, &str) -> Option<PathBuf>,
+) -> std::io::Result<Option<PathBuf>> {
+    let Some(path) = choose(dir, name) else {
+        return Ok(None);
+    };
     std::fs::write(&path, bytes)?;
     Ok(Some(path))
 }
@@ -20,7 +29,8 @@ mod tests {
     use super::*;
 
     fn scratch(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ktrlr-drive-export-{test}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ktrlr-drive-export-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -44,7 +54,10 @@ mod tests {
     #[test]
     fn a_cancelled_chooser_writes_nothing_and_is_not_an_error() {
         let dir = scratch("cancel");
-        assert_eq!(save_markdown(b"x", &dir, "a.md", |_, _| None).unwrap(), None);
+        assert_eq!(
+            save_markdown(b"x", &dir, "a.md", |_, _| None).unwrap(),
+            None
+        );
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 

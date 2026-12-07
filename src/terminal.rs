@@ -3,23 +3,23 @@
 
 mod drag_paths;
 
-use core_client::{Core, Stream};
+use crate::links;
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
+use core_client::{Core, Stream};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::future::Future;
-use std::task::Poll;
-use crate::links;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 
@@ -36,7 +36,9 @@ fn output_turn(
             first
         } else {
             // Released cores send frames of at most 16 KiB; a turn can overshoot by one frame.
-            if ended || Instant::now() >= deadline { return None; }
+            if ended || Instant::now() >= deadline {
+                return None;
+            }
             rx.try_recv().ok()?
         };
         ended = matches!(item, Stream::Closed(_) | Stream::Lost);
@@ -52,13 +54,23 @@ fn pad() -> (f32, f32) {
 
 pub(crate) fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
     let (px_, py_) = pad();
-    let cols = ((f32::from(bounds.width) - 2.0 * px_) / f32::from(cell.width)).floor().max(2.0) as u16;
-    let rows = ((f32::from(bounds.height) - 2.0 * py_) / f32::from(cell.height)).floor().max(1.0) as u16;
+    let cols = ((f32::from(bounds.width) - 2.0 * px_) / f32::from(cell.width))
+        .floor()
+        .max(2.0) as u16;
+    let rows = ((f32::from(bounds.height) - 2.0 * py_) / f32::from(cell.height))
+        .floor()
+        .max(1.0) as u16;
     (cols, rows)
 }
 
 pub fn hsla(c: Rgb) -> Hsla {
-    Rgba { r: c.0 as f32 / 255.0, g: c.1 as f32 / 255.0, b: c.2 as f32 / 255.0, a: 1.0 }.into()
+    Rgba {
+        r: c.0 as f32 / 255.0,
+        g: c.1 as f32 / 255.0,
+        b: c.2 as f32 / 255.0,
+        a: 1.0,
+    }
+    .into()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +87,16 @@ struct LinkQuery {
 
 impl LinkQuery {
     fn resolve(&self, current: impl Fn() -> bool) -> HashMap<String, links::Resolved> {
-        self.paths.iter().take_while(|_| current()).map(|path| (path.clone(), links::resolve(path, self.cwd.as_deref(), false))).collect()
+        self.paths
+            .iter()
+            .take_while(|_| current())
+            .map(|path| {
+                (
+                    path.clone(),
+                    links::resolve(path, self.cwd.as_deref(), false),
+                )
+            })
+            .collect()
     }
 }
 
@@ -87,14 +108,18 @@ struct LinkCache {
 
 impl LinkCache {
     fn request(&mut self, query: Option<LinkQuery>) -> bool {
-        if self.query == query { return false; }
+        if self.query == query {
+            return false;
+        }
         self.query = query;
         self.resolved = None;
         true
     }
 
     fn complete(&mut self, query: &LinkQuery, resolved: HashMap<String, links::Resolved>) -> bool {
-        if self.query.as_ref() != Some(query) { return false; }
+        if self.query.as_ref() != Some(query) {
+            return false;
+        }
         self.resolved = Some(resolved);
         true
     }
@@ -112,7 +137,10 @@ pub enum TerminalEvent {
     /// Right-click where the program doesn't take the mouse: the pane menu.
     ContextMenu(Point<Pixels>),
     /// Something the person asked for failed: an error toast.
-    Notice { title: String, body: String },
+    Notice {
+        title: String,
+        body: String,
+    },
 }
 
 /// Rows of scrollback history as Ghostty's scrollbar reports them. `from_bottom`
@@ -280,18 +308,34 @@ struct DisplayFacts {
 }
 
 /// Only send changed facts; a theme switch need not change the cell size.
-fn display_update(told: &mut Option<DisplayFacts>, theme: &vt::Theme, cell: (u32, u32)) -> Option<serde_json::Value> {
-    let facts = DisplayFacts { fg: theme.fg, bg: theme.bg, cursor: theme.cursor, cell };
+fn display_update(
+    told: &mut Option<DisplayFacts>,
+    theme: &vt::Theme,
+    cell: (u32, u32),
+) -> Option<serde_json::Value> {
+    let facts = DisplayFacts {
+        fg: theme.fg,
+        bg: theme.bg,
+        cursor: theme.cursor,
+        cell,
+    };
     if *told == Some(facts) {
         return None;
     }
     *told = Some(facts);
     let hex = |c: Rgb| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2);
-    Some(json!({"fg": hex(facts.fg), "bg": hex(facts.bg), "cursor": hex(facts.cursor), "cell": [cell.0, cell.1]}))
+    Some(
+        json!({"fg": hex(facts.fg), "bg": hex(facts.bg), "cursor": hex(facts.cursor), "cell": [cell.0, cell.1]}),
+    )
 }
 
 pub fn initial_display(window: &Window) -> serde_json::Value {
-    display_update(&mut None, &vt::theme(), device_cell(cell_size(window), window.scale_factor())).unwrap()
+    display_update(
+        &mut None,
+        &vt::theme(),
+        device_cell(cell_size(window), window.scale_factor()),
+    )
+    .unwrap()
 }
 
 impl Grid {
@@ -302,12 +346,18 @@ impl Grid {
         }
     }
 
-    fn refresh_theme(&mut self, theme: &vt::Theme, cell: (u32, u32), preference: Option<(u16, u16)>) {
+    fn refresh_theme(
+        &mut self,
+        theme: &vt::Theme,
+        cell: (u32, u32),
+        preference: Option<(u16, u16)>,
+    ) {
         self.vt.set_theme(theme.clone());
         if let Some(chan) = self.channel {
             let mut facts = display_update(&mut self.told_display, theme, cell);
             if let Some((cols, rows)) = preference {
-                facts.get_or_insert_with(|| json!({}))["size"] = json!({"cols": cols, "rows": rows});
+                facts.get_or_insert_with(|| json!({}))["size"] =
+                    json!({"cols": cols, "rows": rows});
             }
             if let Some(facts) = facts {
                 self.core.facts(chan, &facts);
@@ -322,10 +372,17 @@ impl Grid {
             return None;
         }
         let frame = self.vt.frame();
-        padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
+        padding.choice = frame
+            .alt_screen
+            .then(|| padding_background(&frame, padding.choice))
+            .flatten();
         padding.background = match padding.choice {
             Some(Some(color)) => Some(color),
-            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
+            Some(None)
+                if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. =>
+            {
+                Some(frame.bg)
+            }
             _ => None,
         };
         Some(frame)
@@ -337,7 +394,11 @@ impl Grid {
         let changed = self.fitted != (cols, rows);
         self.fitted = (cols, rows);
         let dev = device_cell(cell, scale);
-        self.refresh_theme(&vt::theme(), dev, (self.size_control && changed).then_some(self.fitted));
+        self.refresh_theme(
+            &vt::theme(),
+            dev,
+            (self.size_control && changed).then_some(self.fitted),
+        );
         self.ready_to_attach();
         if !self.size_control && self.resize_vt(cols, rows) {
             self.request_fit();
@@ -376,7 +437,11 @@ fn device_cell(cell: Size<Pixels>, scale: f32) -> (u32, u32) {
 }
 
 // Held-button events belong to the pane that received the press.
-fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction, button: Option<MouseButton>) -> bool {
+fn track_mouse_button(
+    buttons: &mut Vec<MouseButton>,
+    action: GhosttyMouseAction,
+    button: Option<MouseButton>,
+) -> bool {
     if let Some(button) = button {
         if action == GHOSTTY_MOUSE_ACTION_PRESS {
             if !buttons.contains(&button) {
@@ -393,7 +458,12 @@ fn track_mouse_button(buttons: &mut Vec<MouseButton>, action: GhosttyMouseAction
 
 impl TerminalView {
     /// Waits for pane layout before replay, bounded so an unpainted view still attaches.
-    pub fn attach(core: Arc<Core>, address: String, size_hint: (u16, u16), cx: &mut Context<Self>) -> Self {
+    pub fn attach(
+        core: Arc<Core>,
+        address: String,
+        size_hint: (u16, u16),
+        cx: &mut Context<Self>,
+    ) -> Self {
         let attach_deadline = cx.background_executor().now() + Duration::from_millis(100);
         let mut view = TerminalView {
             address: address.clone(),
@@ -466,7 +536,10 @@ impl TerminalView {
 
     /// Attaches to the same terminal on a (new) core connection.
     pub fn reattach(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
-        if matches!(self.ended.as_deref(), Some("exited" | "killed" | "finished")) {
+        if matches!(
+            self.ended.as_deref(),
+            Some("exited" | "killed" | "finished")
+        ) {
             return;
         }
         self.ended = None;
@@ -477,7 +550,9 @@ impl TerminalView {
 
     /// A kept terminal can restart without its core connection changing.
     pub fn reattach_if_needed(&mut self, core: Arc<Core>, cx: &mut Context<Self>) {
-        if self.lost || self.ended.is_some() { self.reattach(core, cx); }
+        if self.lost || self.ended.is_some() {
+            self.reattach(core, cx);
+        }
     }
 
     /// Attaches off the UI thread: a terminal on a machine still dialing can
@@ -510,7 +585,10 @@ impl TerminalView {
         };
         self.selection_changed(cx);
         let address = self.address.clone();
-        let deadline = cx.background_executor().timer(self.attach_deadline.saturating_duration_since(cx.background_executor().now()));
+        let deadline = cx.background_executor().timer(
+            self.attach_deadline
+                .saturating_duration_since(cx.background_executor().now()),
+        );
         // Replacing the task drops an attach still in flight for an older connection.
         self._reader = Some(cx.spawn(async move |this, cx| {
             if let Some(ready) = fit_ready {
@@ -522,7 +600,8 @@ impl TerminalView {
                     } else {
                         Poll::Pending
                     }
-                }).await;
+                })
+                .await;
             }
             let Ok((cols, rows, facts)) = this.update(cx, |this, _| {
                 let mut g = this.grid.borrow_mut();
@@ -530,15 +609,24 @@ impl TerminalView {
                 let cell = device_cell(g.cell, g.scale);
                 let facts = display_update(&mut g.told_display, &vt::theme(), cell).unwrap();
                 (g.fitted.0, g.fitted.1, facts)
-            }) else { return };
-            let attached = cx.background_executor().spawn(async move { core.attach(&address, cols, rows, facts, true) }).await;
-            let Ok(Some(rx)) = this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx)) else {
+            }) else {
+                return;
+            };
+            let attached = cx
+                .background_executor()
+                .spawn(async move { core.attach(&address, cols, rows, facts, true) })
+                .await;
+            let Ok(Some(rx)) =
+                this.update(cx, |this, cx| this.attached(attached, (cols, rows), cx))
+            else {
                 return;
             };
             // Keep the first history paint together; live output gets the shorter budget.
             let mut budget = Duration::from_millis(250);
             while let Ok(first) = rx.recv().await {
-                let alive = this.update(cx, |this, cx| this.ingest(output_turn(first, &rx, budget), cx));
+                let alive = this.update(cx, |this, cx| {
+                    this.ingest(output_turn(first, &rx, budget), cx)
+                });
                 budget = OUTPUT_TIME_PER_TURN;
                 if !matches!(alive, Ok(true)) {
                     break;
@@ -553,7 +641,8 @@ impl TerminalView {
                             cx.waker().wake_by_ref();
                             Poll::Pending
                         }
-                    }).await;
+                    })
+                    .await;
                 }
             }
         }));
@@ -585,20 +674,30 @@ impl TerminalView {
                     g.resize_vt(attached_size.0, attached_size.1);
                 }
                 let cell = device_cell(g.cell, g.scale);
-                let preference = (attached.size_control && g.fitted != attached_size).then_some(g.fitted);
+                let preference =
+                    (attached.size_control && g.fitted != attached_size).then_some(g.fitted);
                 g.refresh_theme(&vt::theme(), cell, preference);
                 if std::mem::take(&mut self.pending_focus) {
                     g.core.focus(attached.channel, true);
                 }
                 drop(g);
-                if let Some(t) = attached.terminal.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
+                if let Some(t) = attached
+                    .terminal
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .filter(|t| !t.is_empty())
+                {
                     self.set_title(t, cx);
                 }
                 cx.emit(TerminalEvent::SelectionChanged);
                 Some(attached.stream)
             }
             // Gone for good (removed, finished, unknown) versus a connection problem.
-            Err(e) if core_client::error_kind(&e) == Some("unavailable") || format!("{e:#}").contains("lost the core") || format!("{e:#}").contains("no reply") => {
+            Err(e)
+                if core_client::error_kind(&e) == Some("unavailable")
+                    || format!("{e:#}").contains("lost the core")
+                    || format!("{e:#}").contains("no reply") =>
+            {
                 self.lost = true;
                 None
             }
@@ -650,7 +749,8 @@ impl TerminalView {
     }
 
     pub fn focus_target(&self, cx: &App) -> FocusHandle {
-        if self.search_open && self.search_keys
+        if self.search_open
+            && self.search_keys
             && let Some(input) = &self.search_input
         {
             return input.read(cx).focus_handle(cx);
@@ -660,7 +760,10 @@ impl TerminalView {
 
     fn find_field_focused(&self, window: &Window, cx: &App) -> bool {
         self.search_open
-            && self.search_input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            && self
+                .search_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn detach(&self) {
@@ -703,7 +806,9 @@ impl TerminalView {
                             g.core.automatic_input(ch, &replies);
                         }
                     }
-                    Stream::SizeControl { cols, rows, leads } if g.size_control && cols > 0 && rows > 0 => {
+                    Stream::SizeControl { cols, rows, leads }
+                        if g.size_control && cols > 0 && rows > 0 =>
+                    {
                         size_changed |= g.leads != Some(leads);
                         g.leads = Some(leads);
                         size_changed |= g.resize_vt(cols, rows);
@@ -718,7 +823,12 @@ impl TerminalView {
                     Stream::Closed(why) => {
                         open = false;
                         g.channel = None;
-                        self.ended = Some(why.get("reason").and_then(|r| r.as_str()).unwrap_or("ended").to_owned());
+                        self.ended = Some(
+                            why.get("reason")
+                                .and_then(|r| r.as_str())
+                                .unwrap_or("ended")
+                                .to_owned(),
+                        );
                     }
                     Stream::Lost => {
                         g.channel = None;
@@ -731,7 +841,11 @@ impl TerminalView {
             g.vt.take_title()
         };
         if let Some(title) = title {
-            let title = if title.is_empty() { self.address.clone() } else { title };
+            let title = if title.is_empty() {
+                self.address.clone()
+            } else {
+                title
+            };
             self.set_title(&title, cx);
         }
         self.selection_changed(cx);
@@ -742,14 +856,21 @@ impl TerminalView {
         // Wake it at the sync deadline even if the program sends no more bytes.
         let deadline = self.grid.borrow().vt.render_hold_deadline();
         if self._render_hold.as_ref().map(|(deadline, _)| *deadline) != deadline {
-            self._render_hold = deadline.map(|deadline| (deadline, cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.on_screen_this_frame() {
-                        cx.notify();
-                    }
-                });
-            })));
+            self._render_hold = deadline.map(|deadline| {
+                (
+                    deadline,
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(deadline.saturating_duration_since(Instant::now()))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.on_screen_this_frame() {
+                                cx.notify();
+                            }
+                        });
+                    }),
+                )
+            });
         }
         self.publish_scroll_if_changed(cx);
         // Output in a terminal nobody sees doesn't redraw the window; it's
@@ -768,7 +889,11 @@ impl TerminalView {
     /// Output is drawn on a shared clock (~30 a second), so panes printing
     /// out of step share window frames; right after typing, at once.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
-        if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+        if self
+            .typed_at
+            .get()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
+        {
             cx.notify();
             return;
         }
@@ -782,14 +907,20 @@ impl TerminalView {
         });
         if start {
             cx.spawn(async |_, cx| {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
                 cx.update(flush_output_clock);
             })
             .detach();
         }
     }
 
-    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) -> Option<Rgb> {
+    pub(crate) fn set_padding_extension(
+        view: &Entity<Self>,
+        extend: bool,
+        cx: &mut App,
+    ) -> Option<Rgb> {
         let (background, redraw) = {
             let mut grid = view.read(cx).grid.borrow_mut();
             let changed = grid.padding.is_some() != extend;
@@ -797,7 +928,10 @@ impl TerminalView {
                 grid.padding = extend.then(ProgramPadding::default);
             }
             let redraw = changed && grid.vt.rendered_alt_screen();
-            (grid.padding.as_ref().and_then(|padding| padding.background), redraw)
+            (
+                grid.padding.as_ref().and_then(|padding| padding.background),
+                redraw,
+            )
         };
         if redraw {
             let id = view.entity_id();
@@ -807,7 +941,11 @@ impl TerminalView {
     }
 
     pub(crate) fn program_background(&self) -> Option<Rgb> {
-        self.grid.borrow().padding.as_ref().and_then(|padding| padding.background)
+        self.grid
+            .borrow()
+            .padding
+            .as_ref()
+            .and_then(|padding| padding.background)
     }
 
     /// The window puts this terminal on screen in the frame it's building.
@@ -827,7 +965,6 @@ impl TerminalView {
             }
         }
     }
-
 
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
     pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
@@ -861,7 +998,12 @@ impl TerminalView {
         }
     }
 
-    fn dropped_from_mod(&mut self, paths: &ktrlr_shell::DraggedPaths, window: &mut Window, cx: &mut Context<Self>) {
+    fn dropped_from_mod(
+        &mut self,
+        paths: &ktrlr_shell::DraggedPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match drag_paths::same_machine(paths, &self.address) {
             Ok(same) => {
                 self.focus.focus(window, cx);
@@ -887,14 +1029,21 @@ impl TerminalView {
             // Guest paths: the shell is inside the distribution, and wslpath
             // spawns a process, so convert off the UI thread.
             cx.spawn(async move |this, cx| {
-                let paths = cx.background_executor().spawn(async move {
-                    paths.iter().map(|p| crate::wsl::linux_path_if_active(p)).collect::<Result<Vec<_>, _>>()
-                }).await;
+                let paths = cx
+                    .background_executor()
+                    .spawn(async move {
+                        paths
+                            .iter()
+                            .map(|p| crate::wsl::linux_path_if_active(p))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .await;
                 let _ = this.update(cx, |this, _| match paths {
                     Ok(paths) => this.paste_paths(paths),
                     Err(e) => tracing::warn!("cannot paste dropped paths: {e}"),
                 });
-            }).detach();
+            })
+            .detach();
             return;
         }
         self.put_there(paths, false, cx);
@@ -932,8 +1081,18 @@ impl TerminalView {
                 .spawn(async move {
                     let (mut there, mut refused) = (Vec::new(), Vec::new());
                     for p in &paths {
-                        let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
-                        let pack = match p.is_dir().then(|| drag_paths::pack_folder(p)).transpose() {
+                        let name = || {
+                            if copies {
+                                "the pasted image".to_owned()
+                            } else {
+                                p.file_name()
+                                    .unwrap_or(p.as_os_str())
+                                    .to_string_lossy()
+                                    .into_owned()
+                            }
+                        };
+                        let pack = match p.is_dir().then(|| drag_paths::pack_folder(p)).transpose()
+                        {
                             Ok(pack) => pack,
                             Err(why) => {
                                 refused.push((name(), why));
@@ -952,16 +1111,24 @@ impl TerminalView {
                                 continue;
                             }
                         };
-                        let out = crate::core_bin::command().args(["put", "--json", &addr]).arg(path).output();
+                        let out = crate::core_bin::command()
+                            .args(["put", "--json", &addr])
+                            .arg(path)
+                            .output();
                         if copies {
                             let _ = std::fs::remove_file(p);
                         }
-                        let mut landed = out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr));
+                        let mut landed = out
+                            .map_err(|e| e.to_string())
+                            .and_then(|o| put_answer(&o.stdout, &o.stderr));
                         if let Some(pack) = pack {
                             drag_paths::discard_pack(&pack);
                             let machine = addr.split_once('/').map_or("", |(machine, _)| machine);
                             landed = landed.and_then(|there| {
-                                let out = crate::core_bin::command().args(drag_paths::unpack_args(machine, &there)).output().map_err(|e| e.to_string())?;
+                                let out = crate::core_bin::command()
+                                    .args(drag_paths::unpack_args(machine, &there))
+                                    .output()
+                                    .map_err(|e| e.to_string())?;
                                 drag_paths::exec_answer(&out.stdout, &out.stderr).map(|()| there)
                             });
                         }
@@ -992,13 +1159,19 @@ impl TerminalView {
     /// Text as a paste; copied files (Finder, a clipboard manager's image) as
     /// if dropped; an image alone (a screenshot) as Ctrl+V pastes it.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return };
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
         if let Some(paths) = copied_files(&item) {
             self.dropped(paths, cx);
         } else if let Some(text) = item.text() {
             let bytes = self.grid.borrow().vt.paste_bytes(&text);
             self.send(&bytes);
-        } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) {
+        } else if item
+            .entries()
+            .iter()
+            .any(|e| matches!(e, ClipboardEntry::Image(_)))
+        {
             self.paste_image(cx);
         }
     }
@@ -1008,7 +1181,11 @@ impl TerminalView {
         if self.send_image(cx) {
             return;
         }
-        let text = if cfg!(windows) { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
+        let text = if cfg!(windows) {
+            cx.read_from_clipboard().and_then(|c| c.text())
+        } else {
+            None
+        };
         let bytes = paste_image_fallback(&mut self.grid.borrow_mut().vt, text.as_deref());
         if let Some(bytes) = bytes {
             self.send(&bytes);
@@ -1022,7 +1199,9 @@ impl TerminalView {
         if !self.address.contains('/') {
             return false;
         }
-        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else { return false };
+        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else {
+            return false;
+        };
         self.put_there(vec![path], true, cx);
         true
     }
@@ -1059,7 +1238,12 @@ impl TerminalView {
         }
     }
 
-    pub fn selection_command(&mut self, name: &str, args: &serde_json::Value, cx: &mut Context<Self>) -> Result<(), String> {
+    pub fn selection_command(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let mut grid = self.grid.borrow_mut();
         match name {
             "terminal.select" => {
@@ -1071,16 +1255,25 @@ impl TerminalView {
                 };
                 let mode = match args.get("mode") {
                     None => "cell",
-                    Some(value) => value.as_str().ok_or("terminal.select mode is cell, word or line")?,
+                    Some(value) => value
+                        .as_str()
+                        .ok_or("terminal.select mode is cell, word or line")?,
                 };
-                let to = args.get("to").map(|value| {
-                    serde_json::from_value::<vt::CellPosition>(value.clone())
-                        .map_err(|_| "terminal.select to is {row, col} with nonnegative whole numbers")
-                }).transpose()?;
+                let to = args
+                    .get("to")
+                    .map(|value| {
+                        serde_json::from_value::<vt::CellPosition>(value.clone()).map_err(
+                            |_| "terminal.select to is {row, col} with nonnegative whole numbers",
+                        )
+                    })
+                    .transpose()?;
                 grid.vt.select_at(at, to, mode)?;
             }
             "terminal.adjust_selection" => {
-                let direction = args.get("direction").and_then(serde_json::Value::as_str).ok_or("terminal.adjust_selection needs a direction")?;
+                let direction = args
+                    .get("direction")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("terminal.adjust_selection needs a direction")?;
                 grid.vt.adjust_selection(direction)?;
             }
             "terminal.clear_selection" => grid.vt.clear_selection(),
@@ -1119,7 +1312,10 @@ impl TerminalView {
                 InputEvent::Change => {
                     this.search_query = input.read(cx).value().to_string();
                     this.pending_search_nav = None;
-                    this.grid.borrow_mut().vt.set_search_needle(&this.search_query);
+                    this.grid
+                        .borrow_mut()
+                        .vt
+                        .set_search_needle(&this.search_query);
                     this.ensure_search_task(cx);
                     cx.notify();
                 }
@@ -1184,42 +1380,54 @@ impl TerminalView {
         if !self.search_open || self.search_query.is_empty() || self.search_task.is_some() {
             return;
         }
-        self.search_task = Some(cx.spawn(async move |this, cx| loop {
-            let delay = this.update(cx, |this, cx| {
-                if !this.search_open {
-                    return None;
-                }
-                if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
-                    return Some(Duration::from_millis(250));
-                }
-                if this.search_query.is_empty() {
-                    return Some(Duration::from_millis(200));
-                }
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let delay = this
+                    .update(cx, |this, cx| {
+                        if !this.search_open {
+                            return None;
+                        }
+                        if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                            return Some(Duration::from_millis(250));
+                        }
+                        if this.search_query.is_empty() {
+                            return Some(Duration::from_millis(200));
+                        }
 
-                let mut grid = this.grid.borrow_mut();
-                let mut changed = grid.vt.progress_search();
-                if grid.vt.search_progress().complete
-                    && let Some(previous) = this.pending_search_nav.take()
-                {
-                    changed |= grid.vt.search_navigate(previous);
-                }
-                let busy = !grid.vt.search_progress().complete || this.pending_search_nav.is_some();
-                drop(grid);
-                if changed {
-                    this.publish_scroll_if_changed(cx);
-                    cx.notify();
-                }
-                Some(if busy { Duration::from_millis(33) } else { Duration::from_millis(200) })
-            }).unwrap_or(None);
-            let Some(delay) = delay else { break };
-            cx.background_executor().timer(delay).await;
+                        let mut grid = this.grid.borrow_mut();
+                        let mut changed = grid.vt.progress_search();
+                        if grid.vt.search_progress().complete
+                            && let Some(previous) = this.pending_search_nav.take()
+                        {
+                            changed |= grid.vt.search_navigate(previous);
+                        }
+                        let busy = !grid.vt.search_progress().complete
+                            || this.pending_search_nav.is_some();
+                        drop(grid);
+                        if changed {
+                            this.publish_scroll_if_changed(cx);
+                            cx.notify();
+                        }
+                        Some(if busy {
+                            Duration::from_millis(33)
+                        } else {
+                            Duration::from_millis(200)
+                        })
+                    })
+                    .unwrap_or(None);
+                let Some(delay) = delay else { break };
+                cx.background_executor().timer(delay).await;
+            }
         }));
     }
 
     pub fn send_key(&mut self, keys: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let event = synthetic_key(keys)?;
         if self.grid.borrow().channel.is_none() {
-            return Err(format!("terminal {:?} has no attached input channel", self.address));
+            return Err(format!(
+                "terminal {:?} has no attached input channel",
+                self.address
+            ));
         }
         self.send_key_event(&event, true, cx);
         Ok(())
@@ -1241,10 +1449,16 @@ impl TerminalView {
         }
     }
 
-    fn send_key_event(&mut self, ev: &KeyDownEvent, force_alt: bool, cx: &mut Context<Self>) -> bool {
+    fn send_key_event(
+        &mut self,
+        ev: &KeyDownEvent,
+        force_alt: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let k = &ev.keystroke;
         // Typing clears a selection, as in Ktrlr.
-        if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt") {
+        if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt")
+        {
             self.clear_selection(cx);
         }
         let bytes = key_bytes_with_alt_override(&mut self.grid.borrow_mut().vt, ev, force_alt);
@@ -1258,7 +1472,15 @@ impl TerminalView {
     fn scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let mut g = self.grid.borrow_mut();
-        let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
+        let steps = scroll_delta_steps(
+            &mut self.scrolled,
+            ev.delta,
+            ev.touch_phase,
+            g.cell,
+            g.vt.cols,
+            g.vt.rows,
+            crate::settings::get().terminal_scroll_speed,
+        );
         let n = steps.y.unsigned_abs() as usize;
         if steps.x == 0 && n == 0 {
             return;
@@ -1273,7 +1495,11 @@ impl TerminalView {
         } else if n == 0 {
             return;
         } else if g.vt.alt_screen() {
-            let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
+            let key = if up {
+                GHOSTTY_KEY_ARROW_UP
+            } else {
+                GHOSTTY_KEY_ARROW_DOWN
+            };
             let mut out = Vec::new();
             for _ in 0..n {
                 out.extend(g.vt.encode_key(key, 0, 0, None, None));
@@ -1316,7 +1542,12 @@ impl TerminalView {
         }
         let sb = g.vt.scrollbar();
         let from_bottom = sb.total.saturating_sub(sb.offset.saturating_add(sb.len));
-        Some(ScrollMetrics { total: sb.total, offset: sb.offset, len: sb.len, from_bottom })
+        Some(ScrollMetrics {
+            total: sb.total,
+            offset: sb.offset,
+            len: sb.len,
+            from_bottom,
+        })
     }
 
     fn publish_scroll_if_changed(&mut self, cx: &mut Context<Self>) {
@@ -1335,7 +1566,13 @@ impl TerminalView {
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
     /// (shift keeps the mouse for Ktrlr: selecting, the menu).
-    fn mouse(&mut self, action: GhosttyMouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
+    fn mouse(
+        &mut self,
+        action: GhosttyMouseAction,
+        button: Option<MouseButton>,
+        pos: Point<Pixels>,
+        mods: Modifiers,
+    ) -> bool {
         let mut g = self.grid.borrow_mut();
         if !track_mouse_button(&mut g.buttons_down, action, button) {
             return false;
@@ -1357,7 +1594,8 @@ impl TerminalView {
             x = bidi_shift_x(&cells, x, size.2, false);
         }
         let any = !g.buttons_down.is_empty();
-        let bytes = g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
+        let bytes =
+            g.vt.encode_mouse(action, b, mouse_mods(mods), x, y, size, any);
         if let Some(ch) = g.channel {
             g.core.input(ch, &bytes);
         }
@@ -1372,21 +1610,38 @@ impl TerminalView {
     fn link_query(&self, pos: Point<Pixels>) -> (Option<(LinkTarget, vt::Spans)>, LinkQuery) {
         let mut paths = Vec::new();
         let terminal = self.link_at_with(pos, |path| {
-            if !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
+            if !paths.iter().any(|p| p == path) {
+                paths.push(path.to_owned());
+            }
             None
         });
-        (terminal, LinkQuery { cwd: self.cwd.clone(), paths })
+        (
+            terminal,
+            LinkQuery {
+                cwd: self.cwd.clone(),
+                paths,
+            },
+        )
     }
 
     /// WSL filesystem checks spawn processes; render only collects candidates and
     /// reads a view-local result. Clicks reuse it when the query matches.
-    fn link_at(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> Option<(LinkTarget, vt::Spans)> {
+    fn link_at(
+        &mut self,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<(LinkTarget, vt::Spans)> {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
-            return self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote)));
+            return self.link_at_with(pos, |path| {
+                Some(links::resolve(path, self.cwd.as_deref(), remote))
+            });
         }
         let (terminal, query) = self.link_query(pos);
-        if query.paths.is_empty() { self.clear_link_query(); return terminal; }
+        if query.paths.is_empty() {
+            self.clear_link_query();
+            return terminal;
+        }
         if self.link_cache.request(Some(query.clone())) {
             self.link_generation.fetch_add(1, Ordering::Relaxed);
         }
@@ -1399,12 +1654,17 @@ impl TerminalView {
             let requested = query.clone();
             self.link_resolver = Some(cx.spawn(async move |this, cx| {
                 let completed = requested.clone();
-                let resolved = cx.background_executor().spawn(async move {
-                    requested.resolve(|| generation.load(Ordering::Relaxed) == ticket)
-                }).await;
+                let resolved = cx
+                    .background_executor()
+                    .spawn(async move {
+                        requested.resolve(|| generation.load(Ordering::Relaxed) == ticket)
+                    })
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     this.link_resolver = None;
-                    if this.link_generation.load(Ordering::Relaxed) == ticket && this.cwd == completed.cwd {
+                    if this.link_generation.load(Ordering::Relaxed) == ticket
+                        && this.cwd == completed.cwd
+                    {
                         this.link_cache.complete(&completed, resolved);
                     }
                     cx.notify();
@@ -1415,13 +1675,17 @@ impl TerminalView {
     }
 
     fn clear_link_query(&mut self) {
-        if self.link_cache.request(None) { self.link_generation.fetch_add(1, Ordering::Relaxed); }
+        if self.link_cache.request(None) {
+            self.link_generation.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
-            if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
+            if let Some((target, _)) = self.link_at_with(pos, |path| {
+                Some(links::resolve(path, self.cwd.as_deref(), remote))
+            }) {
                 self.open_link(target, cx);
                 return true;
             }
@@ -1447,12 +1711,17 @@ impl TerminalView {
         }
         self.link_click_resolver = Some(cx.spawn(async move |this, cx| {
             let requested = query.clone();
-            let resolved = cx.background_executor().spawn(async move { requested.resolve(|| true) }).await;
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { requested.resolve(|| true) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 let (current_terminal, current) = this.link_query(pos);
                 this.link_click_resolver = None;
-                if current == query && current_terminal == terminal
-                    && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
+                if current == query
+                    && current_terminal == terminal
+                    && let Some((target, _)) =
+                        this.link_at_with(pos, |path| resolved.get(path).cloned())
                 {
                     this.open_link(target, cx);
                 }
@@ -1463,9 +1732,16 @@ impl TerminalView {
 
     fn open_link(&self, target: LinkTarget, cx: &mut Context<Self>) {
         // A loopback link from another machine's terminal means that machine's port: the window forwards it first.
-        let remote_loopback = |click: &links::Click| self.address.contains('/') && matches!(&click.native, Some(links::Target::Url(url)) if links::Loopback::parse(url).is_some());
+        let remote_loopback = |click: &links::Click| {
+            self.address.contains('/')
+                && matches!(&click.native, Some(links::Target::Url(url)) if links::Loopback::parse(url).is_some())
+        };
         match target {
-            LinkTarget::External(click) if !click.handlers.is_empty() || remote_loopback(&click) => cx.emit(TerminalEvent::Link(click)),
+            LinkTarget::External(click)
+                if !click.handlers.is_empty() || remote_loopback(&click) =>
+            {
+                cx.emit(TerminalEvent::Link(click))
+            }
             LinkTarget::External(click) => {
                 if let Some(target) = click.native {
                     links::open(&target);
@@ -1478,10 +1754,17 @@ impl TerminalView {
     /// The link at a window position, and where it shows. A `None` from
     /// `resolve` means the candidate has not been checked yet; a resolved
     /// candidate without a native opener may still have a mod handler.
-    fn link_at_with(&self, pos: Point<Pixels>, mut resolve: impl FnMut(&str) -> Option<links::Resolved>) -> Option<(LinkTarget, vt::Spans)> {
+    fn link_at_with(
+        &self,
+        pos: Point<Pixels>,
+        mut resolve: impl FnMut(&str) -> Option<links::Resolved>,
+    ) -> Option<(LinkTarget, vt::Spans)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
-        let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
+        let (mut col, row) = (
+            (x / f32::from(g.cell.width)) as u16,
+            (y / f32::from(g.cell.height)) as u16,
+        );
         // The link is in logical columns, the pointer in visual ones.
         if crate::settings::get().terminal_rtl
             && let Some(cells) = g.vt.viewport_row(row)
@@ -1519,7 +1802,11 @@ impl TerminalView {
             Some(range)
         })?;
         // OSC 8 bypasses text detection. The URI is already the full destination.
-        let target = target.or_else(|| resolve(&hit.target)?.click(&active).map(LinkTarget::External))?;
+        let target = target.or_else(|| {
+            resolve(&hit.target)?
+                .click(&active)
+                .map(LinkTarget::External)
+        })?;
         Some((target, hit.spans))
     }
 
@@ -1537,25 +1824,33 @@ impl TerminalView {
         self.select(Select::Press, pos, cx);
         self.selection_scroll = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                let keep = this.update(cx, |this, cx| {
-                    if !this.selecting { return false; }
-                    if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
-                        this.finish_selection(None, cx);
-                        return false;
-                    }
-                    let mut g = this.grid.borrow_mut();
-                    let y = f32::from(this.selection_pointer.y - g.origin.y);
-                    let lines = selection_scroll_lines(y, f32::from(g.cell.height), g.vt.rows);
-                    if lines != 0 && this.selection_press.is_none() {
-                        g.vt.scroll_viewport(lines);
-                        drop(g);
-                        this.select(Select::Drag, this.selection_pointer, cx);
-                        this.publish_scroll_if_changed(cx);
-                    }
-                    true
-                }).unwrap_or(false);
-                if !keep { break; }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.selecting {
+                            return false;
+                        }
+                        if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                            this.finish_selection(None, cx);
+                            return false;
+                        }
+                        let mut g = this.grid.borrow_mut();
+                        let y = f32::from(this.selection_pointer.y - g.origin.y);
+                        let lines = selection_scroll_lines(y, f32::from(g.cell.height), g.vt.rows);
+                        if lines != 0 && this.selection_press.is_none() {
+                            g.vt.scroll_viewport(lines);
+                            drop(g);
+                            this.select(Select::Drag, this.selection_pointer, cx);
+                            this.publish_scroll_if_changed(cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
             }
         }));
     }
@@ -1627,13 +1922,19 @@ pub enum ScrollTarget {
 }
 
 pub fn scroll_target(args: &Value) -> Result<ScrollTarget, String> {
-    let given: Vec<&str> = ["lines", "pages", "to"].into_iter().filter(|key| is_given(args, key)).collect();
+    let given: Vec<&str> = ["lines", "pages", "to"]
+        .into_iter()
+        .filter(|key| is_given(args, key))
+        .collect();
     match given.as_slice() {
         [] => Err("terminal.scroll needs one of lines, pages, to".into()),
         ["lines"] => whole_lines_arg(args).map(ScrollTarget::Lines),
         ["pages"] => pages_arg(args).map(ScrollTarget::Pages),
         ["to"] => edge_arg(args),
-        _ => Err(format!("terminal.scroll takes one of lines, pages, to, not {}", given.join(" and "))),
+        _ => Err(format!(
+            "terminal.scroll takes one of lines, pages, to, not {}",
+            given.join(" and ")
+        )),
     }
 }
 
@@ -1643,12 +1944,18 @@ fn is_given(args: &Value, key: &str) -> bool {
 
 fn whole_lines_arg(args: &Value) -> Result<isize, String> {
     let value = &args["lines"];
-    value.as_i64().and_then(|lines| isize::try_from(lines).ok()).ok_or_else(|| format!("terminal.scroll lines is not a whole number: {value}"))
+    value
+        .as_i64()
+        .and_then(|lines| isize::try_from(lines).ok())
+        .ok_or_else(|| format!("terminal.scroll lines is not a whole number: {value}"))
 }
 
 fn pages_arg(args: &Value) -> Result<f64, String> {
     let value = &args["pages"];
-    value.as_f64().filter(|pages| pages.is_finite()).ok_or_else(|| format!("terminal.scroll pages is not a finite number: {value}"))
+    value
+        .as_f64()
+        .filter(|pages| pages.is_finite())
+        .ok_or_else(|| format!("terminal.scroll pages is not a finite number: {value}"))
 }
 
 fn edge_arg(args: &Value) -> Result<ScrollTarget, String> {
@@ -1656,7 +1963,9 @@ fn edge_arg(args: &Value) -> Result<ScrollTarget, String> {
     match value.as_str() {
         Some("top") => Ok(ScrollTarget::Top),
         Some("bottom") => Ok(ScrollTarget::Bottom),
-        _ => Err(format!("terminal.scroll to is \"top\" or \"bottom\", not {value}")),
+        _ => Err(format!(
+            "terminal.scroll to is \"top\" or \"bottom\", not {value}"
+        )),
     }
 }
 
@@ -1676,8 +1985,15 @@ fn past_drag_threshold(press: Point<Pixels>, at: Point<Pixels>) -> bool {
 
 fn selection_scroll_lines(y: f32, cell_height: f32, rows: u16) -> isize {
     let height = cell_height * rows as f32;
-    let outside = if y < 0.0 { y } else if y >= height { y - height + 1.0 } else { return 0 };
-    (outside / cell_height).abs().ceil().clamp(1.0, 5.0) as isize * if outside < 0.0 { -1 } else { 1 }
+    let outside = if y < 0.0 {
+        y
+    } else if y >= height {
+        y - height + 1.0
+    } else {
+        return 0;
+    };
+    (outside / cell_height).abs().ceil().clamp(1.0, 5.0) as isize
+        * if outside < 0.0 { -1 } else { 1 }
 }
 
 /// A scroll thumb's top and length in px inside a `track` px lane: the
@@ -1690,26 +2006,43 @@ fn scrollbar_thumb(total: u64, offset: u64, len: u64, track: f32, min: f32) -> O
     }
     let thumb = (track * len as f32 / total as f32).clamp(min.min(track), track);
     let travel = track - thumb;
-    let top = if travel <= 0.0 { 0.0 } else { offset.min(total - len) as f32 / (total - len) as f32 * travel };
+    let top = if travel <= 0.0 {
+        0.0
+    } else {
+        offset.min(total - len) as f32 / (total - len) as f32 * travel
+    };
     Some((top, thumb))
 }
 
 // Use existing padding when possible, otherwise overlay the last few pixels.
 // Scrollback appearing must not resize the terminal or reflow its output.
-fn scrollbar_lane(bounds: Bounds<Pixels>, origin: Point<Pixels>, text_width: Pixels, height: Pixels) -> Bounds<Pixels> {
+fn scrollbar_lane(
+    bounds: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    text_width: Pixels,
+    height: Pixels,
+) -> Bounds<Pixels> {
     let edge = bounds.origin.x + bounds.size.width;
-    let left = (origin.x + text_width).min(edge - px(8.0)).max(bounds.origin.x);
+    let left = (origin.x + text_width)
+        .min(edge - px(8.0))
+        .max(bounds.origin.x);
     Bounds::new(point(left, origin.y), size(edge - left, height))
 }
 
 fn scrollbar_grab_at(top: f32, len: f32, y: f32) -> f32 {
-    if y >= top && y < top + len { y - top } else { len / 2.0 }
+    if y >= top && y < top + len {
+        y - top
+    } else {
+        len / 2.0
+    }
 }
 
 /// The scroll position a thumb dragged to `top` px lands on, as a row offset
 /// from the scrollback's top (`Vt::scroll_to_row`'s).
 fn scrollbar_row_at(total: u64, len: u64, track: f32, min: f32, top: f32) -> usize {
-    let Some((_, thumb)) = scrollbar_thumb(total, 0, len, track, min) else { return 0 };
+    let Some((_, thumb)) = scrollbar_thumb(total, 0, len, track, min) else {
+        return 0;
+    };
     let travel = track - thumb;
     if travel <= 0.0 {
         return 0;
@@ -1725,18 +2058,25 @@ pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     // Frames agents spin, not status icons (\u{2713} build stays): braille dots,
     // Claude Code's stars and its half circles.
-    let spinner = |c: char| {
-        matches!(c, '\u{2800}'..='\u{28ff}' | '\u{00b7}' | '\u{2722}' | '\u{2733}' | '\u{2736}' | '\u{273b}' | '\u{273d}' | '\u{25d0}'..='\u{25d3}')
-    };
+    let spinner = |c: char| matches!(c, '\u{2800}'..='\u{28ff}' | '\u{00b7}' | '\u{2722}' | '\u{2733}' | '\u{2736}' | '\u{273b}' | '\u{273d}' | '\u{25d0}'..='\u{25d3}');
     let rest = title.trim_start_matches(|c: char| spinner(c) || c.is_whitespace());
     let led = title.len() - rest.len();
-    if !rest.is_empty() && title[..led].chars().any(spinner) && title[..led].ends_with(char::is_whitespace) {
+    if !rest.is_empty()
+        && title[..led].chars().any(spinner)
+        && title[..led].ends_with(char::is_whitespace)
+    {
         return Cow::Borrowed(rest);
     }
-    let braille = |w: &str| !w.is_empty() && w.chars().all(|c| matches!(c, '\u{2800}'..='\u{28ff}'));
+    let braille =
+        |w: &str| !w.is_empty() && w.chars().all(|c| matches!(c, '\u{2800}'..='\u{28ff}'));
     let mut words = title.splitn(3, ' ');
     match (words.next(), words.next()) {
-        (Some(prefix), Some(frame)) if !prefix.is_empty() && prefix.chars().count() <= 3 && !braille(prefix) && braille(frame) => {
+        (Some(prefix), Some(frame))
+            if !prefix.is_empty()
+                && prefix.chars().count() <= 3
+                && !braille(prefix)
+                && braille(frame) =>
+        {
             match words.next().map(str::trim_start).filter(|r| !r.is_empty()) {
                 Some(rest) => Cow::Owned(format!("{prefix} {rest}")),
                 None => Cow::Borrowed(prefix),
@@ -1745,7 +2085,6 @@ pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
         _ => Cow::Borrowed(title),
     }
 }
-
 
 /// A live macOS screenshot thumbnail, dropped before it saved.
 ///
@@ -1794,7 +2133,10 @@ fn stage_temporary_screenshot(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
     }
     let directory = std::env::temp_dir().join("ktrlr-drops");
     std::fs::create_dir_all(&directory).ok()?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
     let name = path.file_name()?.to_str()?;
     let staged = directory.join(format!("{stamp}-{name}"));
     std::fs::write(&staged, &bytes).ok()?;
@@ -1821,7 +2163,11 @@ fn put_answer(stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
         return Err(why.to_owned());
     }
     let text = String::from_utf8_lossy(stderr).trim().to_owned();
-    Err(if text.is_empty() { "hc put gave no path".to_owned() } else { text })
+    Err(if text.is_empty() {
+        "hc put gave no path".to_owned()
+    } else {
+        text
+    })
 }
 
 fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
@@ -1831,7 +2177,10 @@ fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
         many => {
             let mut why: Vec<&str> = many.iter().map(|(_, w)| w.as_str()).collect();
             why.dedup();
-            Some((format!("Couldn't send {} files", many.len()), why.join("; ")))
+            Some((
+                format!("Couldn't send {} files", many.len()),
+                why.join("; "),
+            ))
         }
     }
 }
@@ -1849,13 +2198,19 @@ fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
         ImageFormat::Svg => "svg",
         _ => "png",
     };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     let path = std::env::temp_dir().join(format!("ktrlr-paste-{stamp}.{ext}"));
     std::fs::write(&path, bytes).ok()?;
     Some(path)
 }
 
-fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {
+fn paste_image_bytes(
+    format: ImageFormat,
+    bytes: &[u8],
+) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {
     let source = match format {
         ImageFormat::Tiff => image::ImageFormat::Tiff,
         ImageFormat::Bmp => image::ImageFormat::Bmp,
@@ -1882,39 +2237,87 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
 }
 
 fn link_mods(m: &Modifiers) -> bool {
-    let key = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+    let key = if cfg!(target_os = "macos") {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    };
     key && !m.alt && !m.shift
 }
 
 fn local(g: &Grid, p: Point<Pixels>) -> (f32, f32) {
-    (f32::from(p.x - g.origin.x).max(0.0), f32::from(p.y - g.origin.y).max(0.0))
+    (
+        f32::from(p.x - g.origin.x).max(0.0),
+        f32::from(p.y - g.origin.y).max(0.0),
+    )
 }
 
-fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: TouchPhase, cell: Size<Pixels>, cols: u16, rows: u16, speed: f32) -> Point<i32> {
+fn scroll_delta_steps(
+    scrolled: &mut Point<f32>,
+    delta: ScrollDelta,
+    phase: TouchPhase,
+    cell: Size<Pixels>,
+    cols: u16,
+    rows: u16,
+    speed: f32,
+) -> Point<i32> {
     let lines = match delta {
         // As in Ghostty, a sideways notch moves one column; a vertical one, three lines.
         ScrollDelta::Lines(p) if cfg!(target_os = "macos") => {
             if speed == 1.0 {
                 return point(macos_wheel_steps(p.x) / 3, macos_wheel_steps(p.y));
             }
-            let y = if p.y == 0.0 { 0.0 } else { p.y.signum() * p.y.abs().max(1.0) * 3.0 * speed };
-            return point(macos_wheel_steps(p.x) / 3, scroll_steps(&mut scrolled.y, phase, y, rows as f32));
-        },
+            let y = if p.y == 0.0 {
+                0.0
+            } else {
+                p.y.signum() * p.y.abs().max(1.0) * 3.0 * speed
+            };
+            return point(
+                macos_wheel_steps(p.x) / 3,
+                scroll_steps(&mut scrolled.y, phase, y, rows as f32),
+            );
+        }
         ScrollDelta::Lines(p) => p,
         ScrollDelta::Pixels(p) => point(p.x / cell.width, p.y / cell.height),
     };
-    point(scroll_steps(&mut scrolled.x, phase, lines.x, cols as f32), scroll_steps(&mut scrolled.y, phase, lines.y * speed, rows as f32))
+    point(
+        scroll_steps(&mut scrolled.x, phase, lines.x, cols as f32),
+        scroll_steps(&mut scrolled.y, phase, lines.y * speed, rows as f32),
+    )
 }
 
-fn scroll_mouse_bytes(vt: &mut Vt, steps: Point<i32>, mods: Modifiers, x: f32, y: f32, size: (u32, u32, f32, f32)) -> Vec<u8> {
+fn scroll_mouse_bytes(
+    vt: &mut Vt,
+    steps: Point<i32>,
+    mods: Modifiers,
+    x: f32,
+    y: f32,
+    size: (u32, u32, f32, f32),
+) -> Vec<u8> {
     let mut out = Vec::new();
     for (steps, positive, negative) in [
-        (steps.y, GHOSTTY_MOUSE_BUTTON_FOUR, GHOSTTY_MOUSE_BUTTON_FIVE),
-        (steps.x, GHOSTTY_MOUSE_BUTTON_SIX, GHOSTTY_MOUSE_BUTTON_SEVEN),
+        (
+            steps.y,
+            GHOSTTY_MOUSE_BUTTON_FOUR,
+            GHOSTTY_MOUSE_BUTTON_FIVE,
+        ),
+        (
+            steps.x,
+            GHOSTTY_MOUSE_BUTTON_SIX,
+            GHOSTTY_MOUSE_BUTTON_SEVEN,
+        ),
     ] {
         let button = if steps > 0 { positive } else { negative };
         for _ in 0..steps.unsigned_abs() {
-            out.extend(vt.encode_mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(button), mouse_mods(mods), x, y, size, false));
+            out.extend(vt.encode_mouse(
+                GHOSTTY_MOUSE_ACTION_PRESS,
+                Some(button),
+                mouse_mods(mods),
+                x,
+                y,
+                size,
+                false,
+            ));
         }
     }
     out
@@ -1956,7 +2359,15 @@ fn macos_wheel_steps(ticks: f32) -> i32 {
 /// (SGR-pixels mode reports pixels, as in Ghostty).
 fn mouse_at(g: &Grid, p: Point<Pixels>) -> ((f32, f32), (u32, u32, f32, f32)) {
     let ((x, y), s) = (local(g, p), g.scale);
-    ((x * s, y * s), (g.vt.cols as u32, g.vt.rows as u32, f32::from(g.cell.width) * s, f32::from(g.cell.height) * s))
+    (
+        (x * s, y * s),
+        (
+            g.vt.cols as u32,
+            g.vt.rows as u32,
+            f32::from(g.cell.width) * s,
+            f32::from(g.cell.height) * s,
+        ),
+    )
 }
 
 /// An icon's glyph in the bundled symbols font, with its outline's bounds in
@@ -1981,7 +2392,14 @@ fn icon_glyph(c: char) -> Option<IconGlyph> {
         let face = face.as_ref()?;
         let id = face.glyph_index(c)?;
         let b = face.glyph_bounding_box(id)?;
-        Some(IconGlyph { id: id.0 as u32, units_per_em: face.units_per_em() as f32, x0: b.x_min as f32, y0: b.y_min as f32, x1: b.x_max as f32, y1: b.y_max as f32 })
+        Some(IconGlyph {
+            id: id.0 as u32,
+            units_per_em: face.units_per_em() as f32,
+            x0: b.x_min as f32,
+            y0: b.y_min as f32,
+            x1: b.x_max as f32,
+            y1: b.y_max as f32,
+        })
     })
 }
 
@@ -2003,11 +2421,20 @@ fn fallback_icon(text: &str, font: &Font, ts: &gpui::TextSystem) -> Option<IconG
 
 fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> {
     // Windows console programs expect the terminal to paste clipboard text.
-    if cfg!(windows) && let Some(text) = text {
+    if cfg!(windows)
+        && let Some(text) = text
+    {
         return Some(vt.paste_bytes(text));
     }
     let keystroke = Keystroke::parse("ctrl-v").ok()?;
-    key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+    key_bytes(
+        vt,
+        &KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        },
+    )
 }
 
 fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
@@ -2028,7 +2455,9 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
     if !(modifiers.control || cfg!(target_os = "macos") && modifiers.platform) {
         keystroke.key_char = base.map(|base| {
             let text = if shifted || modifiers.shift {
-                SHIFTED_KEYS.iter().find(|(_, unshifted)| *unshifted == base)
+                SHIFTED_KEYS
+                    .iter()
+                    .find(|(_, unshifted)| *unshifted == base)
                     .map_or_else(|| base.to_ascii_uppercase(), |(shifted, _)| *shifted)
             } else {
                 base
@@ -2036,7 +2465,11 @@ fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
             text.to_string()
         });
     }
-    Ok(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+    Ok(KeyDownEvent {
+        keystroke,
+        is_held: false,
+        prefer_character_input: false,
+    })
 }
 
 /// What a key press sends to the program: the key described to libghostty,
@@ -2045,7 +2478,11 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     key_bytes_with_alt_override(vt, ev, false)
 }
 
-fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bool) -> Option<Vec<u8>> {
+fn key_bytes_with_alt_override(
+    vt: &mut vt::Vt,
+    ev: &KeyDownEvent,
+    force_alt: bool,
+) -> Option<Vec<u8>> {
     // GPUI sets this preference on replayed shortcut prefixes too; only
     // Windows' native composition previews defer to the text input handler.
     #[cfg(windows)]
@@ -2056,7 +2493,13 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     let m = k.modifiers;
     // libghostty leaves these aliases to fixterms, but GPUI drops their
     // control text. Legacy needs explicit aliases; negotiated modes keep the chord.
-    if !vt.win32.on && vt.kitty_keyboard_flags() == 0 && m.control && !m.alt && !m.platform && !m.function {
+    if !vt.win32.on
+        && vt.kitty_keyboard_flags() == 0
+        && m.control
+        && !m.alt
+        && !m.platform
+        && !m.function
+    {
         let alias = match k.key.as_str() {
             "[" if !m.shift => Some((GHOSTTY_KEY_BRACKET_LEFT, GHOSTTY_KEY_ESCAPE)),
             "i" if !m.shift => Some((GHOSTTY_KEY_I, GHOSTTY_KEY_TAB)),
@@ -2070,7 +2513,13 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
         if matches!(k.key.as_str(), "-" | "_") {
             let shifted = m.shift || k.key == "_";
             let text = if shifted { "_" } else { "-" };
-            return Some(control_alias_bytes(vt, GHOSTTY_KEY_MINUS, text, shifted, vec![0x1f]));
+            return Some(control_alias_bytes(
+                vt,
+                GHOSTTY_KEY_MINUS,
+                text,
+                shifted,
+                vec![0x1f],
+            ));
         }
     }
     if vt.win32.on && vt.kitty_keyboard_flags() == 0 {
@@ -2096,7 +2545,8 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
         mods |= GHOSTTY_MODS_ALT as GhosttyMods;
         #[cfg(target_os = "macos")]
         if k.option_side == Some(gpui::OptionSide::Right)
-            || (k.option_side == Some(gpui::OptionSide::Both) && gpui_macos::option_as_alt() == gpui_macos::OptionAsAlt::Right)
+            || (k.option_side == Some(gpui::OptionSide::Both)
+                && gpui_macos::option_as_alt() == gpui_macos::OptionAsAlt::Right)
         {
             mods |= GHOSTTY_MODS_ALT_SIDE as GhosttyMods;
         }
@@ -2116,28 +2566,77 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     let force_alt = force_alt && m.alt;
     let option_as_alt = force_alt || {
         #[cfg(target_os = "macos")]
-        { gpui_macos::option_as_alt().uses_alt(k.option_side) }
+        {
+            gpui_macos::option_as_alt().uses_alt(k.option_side)
+        }
         #[cfg(not(target_os = "macos"))]
-        { false }
+        {
+            false
+        }
     };
-    if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
+    if m.alt
+        && !option_as_alt
+        && text
+            .as_deref()
+            .is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii()))
+    {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
-    Some(vt.encode_key_with_alt_override(key, mods, consumed, text.as_deref(), unshifted, force_alt))
+    Some(vt.encode_key_with_alt_override(
+        key,
+        mods,
+        consumed,
+        text.as_deref(),
+        unshifted,
+        force_alt,
+    ))
 }
 
-fn control_alias_bytes(vt: &mut vt::Vt, key: GhosttyKey, text: &str, shifted: bool, legacy: Vec<u8>) -> Vec<u8> {
+fn control_alias_bytes(
+    vt: &mut vt::Vt,
+    key: GhosttyKey,
+    text: &str,
+    shifted: bool,
+    legacy: Vec<u8>,
+) -> Vec<u8> {
     // libghostty has no mode-2 getter. Probe with printable base text so its
     // encoder can preserve the chord when modifyOtherKeys requests CSI 27.
-    let mods = GHOSTTY_MODS_CTRL as GhosttyMods | if shifted { GHOSTTY_MODS_SHIFT as GhosttyMods } else { 0 };
+    let mods = GHOSTTY_MODS_CTRL as GhosttyMods
+        | if shifted {
+            GHOSTTY_MODS_SHIFT as GhosttyMods
+        } else {
+            0
+        };
     let encoded = vt.encode_key(key, mods, 0, Some(text), text.chars().next());
-    if encoded.starts_with(b"\x1b[27;") { encoded } else { legacy }
+    if encoded.starts_with(b"\x1b[27;") {
+        encoded
+    } else {
+        legacy
+    }
 }
 
 const SHIFTED_KEYS: &[(char, char)] = &[
-    ('~', '`'), ('!', '1'), ('@', '2'), ('#', '3'), ('$', '4'), ('%', '5'), ('^', '6'), ('&', '7'),
-    ('*', '8'), ('(', '9'), (')', '0'), ('_', '-'), ('+', '='), ('{', '['), ('}', ']'), ('|', '\\'),
-    (':', ';'), ('"', '\''), ('<', ','), ('>', '.'), ('?', '/'),
+    ('~', '`'),
+    ('!', '1'),
+    ('@', '2'),
+    ('#', '3'),
+    ('$', '4'),
+    ('%', '5'),
+    ('^', '6'),
+    ('&', '7'),
+    ('*', '8'),
+    ('(', '9'),
+    (')', '0'),
+    ('_', '-'),
+    ('+', '='),
+    ('{', '['),
+    ('}', ']'),
+    ('|', '\\'),
+    (':', ';'),
+    ('"', '\''),
+    ('<', ','),
+    ('>', '.'),
+    ('?', '/'),
 ];
 
 fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
@@ -2169,7 +2668,9 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
         return Some((GHOSTTY_KEY_F1 + (n - 1) as GhosttyKey, false, None));
     }
     let mut chars = key.chars();
-    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
     let (base, shifted) = match SHIFTED_KEYS.iter().find(|(s, _)| *s == c) {
         Some((_, b)) => (*b, true),
         None => (c, false),
@@ -2195,7 +2696,13 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
 
 fn ligature_features(enabled: bool) -> FontFeatures {
     static FEATURES: std::sync::LazyLock<[FontFeatures; 2]> = std::sync::LazyLock::new(|| {
-        [0, 1].map(|value| FontFeatures(Arc::new(vec![("calt".into(), value), ("liga".into(), value), ("dlig".into(), 0)])))
+        [0, 1].map(|value| {
+            FontFeatures(Arc::new(vec![
+                ("calt".into(), value),
+                ("liga".into(), value),
+                ("dlig".into(), 0),
+            ]))
+        })
     });
     FEATURES[usize::from(enabled)].clone()
 }
@@ -2204,9 +2711,18 @@ fn cell_font(bold: bool, italic: bool) -> Font {
     let mut f = font(crate::settings::terminal_font());
     f.features = ligature_features(false);
     let s = crate::settings::get();
-    let weight = if bold { s.font_weight_bold } else { s.font_weight }.clamp(100, 900);
+    let weight = if bold {
+        s.font_weight_bold
+    } else {
+        s.font_weight
+    }
+    .clamp(100, 900);
     f.weight = FontWeight(weight as f32);
-    f.style = if italic { FontStyle::Italic } else { FontStyle::Normal };
+    f.style = if italic {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    };
     f
 }
 
@@ -2215,7 +2731,10 @@ fn cell_font(bold: bool, italic: bool) -> Font {
 fn needs_ligatures(text: &str, font: &Font) -> bool {
     font.family.as_ref() != crate::settings::DEFAULT_FONT
         || !text.is_ascii()
-        || text.as_bytes().windows(2).any(|pair| pair[0].is_ascii_punctuation() && pair[1].is_ascii_punctuation())
+        || text
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0].is_ascii_punctuation() && pair[1].is_ascii_punctuation())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2238,7 +2757,13 @@ fn cell_metrics(window: &Window) -> CellMetrics {
     thread_local!(static LAST: Cell<Option<((FontId, u32, u32, u32, u32), CellMetrics)>> = const { Cell::new(None) });
     let s = crate::settings::get();
     let (line_height, cell_width) = (s.terminal_line_height, s.terminal_cell_width);
-    let key = (id, fs.to_bits(), scale.to_bits(), line_height.to_bits(), cell_width.to_bits());
+    let key = (
+        id,
+        fs.to_bits(),
+        scale.to_bits(),
+        line_height.to_bits(),
+        cell_width.to_bits(),
+    );
     if let Some((_, metrics)) = LAST.get().filter(|(last, _)| *last == key) {
         return metrics;
     }
@@ -2247,58 +2772,122 @@ fn cell_metrics(window: &Window) -> CellMetrics {
     metrics
 }
 
-fn font_cell_metrics(ts: &WindowTextSystem, id: FontId, fs: f32, scale: f32, line_height: f32, cell_width: f32) -> CellMetrics {
+fn font_cell_metrics(
+    ts: &WindowTextSystem,
+    id: FontId,
+    fs: f32,
+    scale: f32,
+    line_height: f32,
+    cell_width: f32,
+) -> CellMetrics {
     // FreeType uses integer y_ppem for metrics; CoreText uses the requested size.
-    let em = if cfg!(target_os = "macos") { fs * scale } else { (fs * scale).round().max(1.0) };
+    let em = if cfg!(target_os = "macos") {
+        fs * scale
+    } else {
+        (fs * scale).round().max(1.0)
+    };
     let metrics = ts.font_metrics(id);
     let unit = em / metrics.units_per_em.max(1) as f32;
     let hhea_data = ts.font_table(id, *b"hhea");
     let os2_data = ts.font_table(id, *b"OS/2");
     let post_data = ts.font_table(id, *b"post");
-    let hhea = hhea_data.as_deref().and_then(ttf_parser::hhea::Table::parse);
+    let hhea = hhea_data
+        .as_deref()
+        .and_then(ttf_parser::hhea::Table::parse);
     let os2 = os2_data.as_deref().and_then(ttf_parser::os2::Table::parse);
-    let post = post_data.as_deref().and_then(ttf_parser::post::Table::parse);
+    let post = post_data
+        .as_deref()
+        .and_then(ttf_parser::post::Table::parse);
     // Match Ghostty's hhea / USE_TYPO_METRICS / typo / Windows fallback order.
     let (ascent, descent, gap) = if let Some(hhea) = hhea {
         if let Some(os2) = os2 {
             if os2.use_typographic_metrics() {
-                (os2.typographic_ascender() as f32, os2.typographic_descender() as f32, os2.typographic_line_gap() as f32)
+                (
+                    os2.typographic_ascender() as f32,
+                    os2.typographic_descender() as f32,
+                    os2.typographic_line_gap() as f32,
+                )
             } else if hhea.ascender != 0 || hhea.descender != 0 {
-                (hhea.ascender as f32, hhea.descender as f32, hhea.line_gap as f32)
+                (
+                    hhea.ascender as f32,
+                    hhea.descender as f32,
+                    hhea.line_gap as f32,
+                )
             } else if os2.typographic_ascender() != 0 || os2.typographic_descender() != 0 {
-                (os2.typographic_ascender() as f32, os2.typographic_descender() as f32, os2.typographic_line_gap() as f32)
+                (
+                    os2.typographic_ascender() as f32,
+                    os2.typographic_descender() as f32,
+                    os2.typographic_line_gap() as f32,
+                )
             } else {
-                (os2.windows_ascender() as f32, -(os2.windows_descender() as f32), 0.0)
+                (
+                    os2.windows_ascender() as f32,
+                    -(os2.windows_descender() as f32),
+                    0.0,
+                )
             }
         } else {
-            (hhea.ascender as f32, hhea.descender as f32, hhea.line_gap as f32)
+            (
+                hhea.ascender as f32,
+                hhea.descender as f32,
+                hhea.line_gap as f32,
+            )
         }
     } else {
         (metrics.ascent, metrics.descent, metrics.line_gap)
     };
     let face_height = (ascent - descent + gap) * unit;
     let height = face_height.round().max(1.0);
-    let baseline_bottom = (gap * unit / 2.0 - descent * unit - (height - face_height) / 2.0).round();
+    let baseline_bottom =
+        (gap * unit / 2.0 - descent * unit - (height - face_height) / 2.0).round();
     let baseline = height - baseline_bottom;
     let face_baseline = gap * unit / 2.0 - descent * unit;
-    let (height, top) = adjusted_cell_height(height, face_height, baseline_bottom - face_baseline, line_height);
+    let (height, top) = adjusted_cell_height(
+        height,
+        face_height,
+        baseline_bottom - face_baseline,
+        line_height,
+    );
     let baseline = baseline + top;
-    let measured_height = |ch| ts.typographic_bounds(id, px(metrics.units_per_em as f32), ch).ok()
-        .map(|b| f32::from(b.size.height)).filter(|h| *h > 0.0);
-    let ex = os2.and_then(|o| o.x_height()).filter(|h| *h > 0).map(|h| h as f32)
-        .or_else(|| measured_height('x')).unwrap_or_else(|| {
-            let cap = os2.and_then(|o| o.capital_height()).filter(|h| *h > 0).map(|h| h as f32)
-                .or_else(|| measured_height('H')).unwrap_or(ascent * 0.75);
+    let measured_height = |ch| {
+        ts.typographic_bounds(id, px(metrics.units_per_em as f32), ch)
+            .ok()
+            .map(|b| f32::from(b.size.height))
+            .filter(|h| *h > 0.0)
+    };
+    let ex = os2
+        .and_then(|o| o.x_height())
+        .filter(|h| *h > 0)
+        .map(|h| h as f32)
+        .or_else(|| measured_height('x'))
+        .unwrap_or_else(|| {
+            let cap = os2
+                .and_then(|o| o.capital_height())
+                .filter(|h| *h > 0)
+                .map(|h| h as f32)
+                .or_else(|| measured_height('H'))
+                .unwrap_or(ascent * 0.75);
             cap * 0.75
         });
     let ul = post.map(|p| p.underline_metrics);
     let st = os2.map(|o| o.strikeout_metrics());
-    let ul_thick = ul.filter(|m| m.thickness > 0).map_or(ex * unit * 0.15, |m| m.thickness as f32 * unit);
-    let st_thick = st.filter(|m| m.thickness > 0).map_or(ul_thick, |m| m.thickness as f32 * unit);
-    let ul_pos = ul.filter(|m| m.thickness != 0 || m.position != 0).map_or(-ul_thick, |m| m.position as f32 * unit);
-    let st_pos = st.filter(|m| m.thickness != 0 || m.position != 0).map_or((ex * unit + st_thick) * 0.5, |m| m.position as f32 * unit);
-    let face_width = (' '..='~').filter_map(|c| ts.advance(id, px(fs * scale), c).ok())
-        .map(|s| f32::from(s.width)).reduce(f32::max).unwrap_or(fs * scale * 0.6);
+    let ul_thick = ul
+        .filter(|m| m.thickness > 0)
+        .map_or(ex * unit * 0.15, |m| m.thickness as f32 * unit);
+    let st_thick = st
+        .filter(|m| m.thickness > 0)
+        .map_or(ul_thick, |m| m.thickness as f32 * unit);
+    let ul_pos = ul
+        .filter(|m| m.thickness != 0 || m.position != 0)
+        .map_or(-ul_thick, |m| m.position as f32 * unit);
+    let st_pos = st
+        .filter(|m| m.thickness != 0 || m.position != 0)
+        .map_or((ex * unit + st_thick) * 0.5, |m| m.position as f32 * unit);
+    let face_width = (' '..='~')
+        .filter_map(|c| ts.advance(id, px(fs * scale), c).ok())
+        .map(|s| f32::from(s.width))
+        .reduce(f32::max)
+        .unwrap_or(fs * scale * 0.6);
     // As Ghostty's adjust-cell-width: scale the rounded cell; glyph_x re-centres the face in it.
     let width = adjusted_cell_width(face_width.round().max(1.0), cell_width);
     CellMetrics {
@@ -2323,7 +2912,11 @@ fn adjusted_cell_width(width: f32, multiplier: f32) -> f32 {
 fn adjusted_cell_height(height: f32, face_height: f32, face_y: f32, multiplier: f32) -> (f32, f32) {
     let adjusted = (height * multiplier).round().max(1.0);
     let half = (adjusted - height) / 2.0;
-    let top = if face_y - (height - face_height) / 2.0 > 0.0 { half.ceil() } else { half.floor() };
+    let top = if face_y - (height - face_height) / 2.0 > 0.0 {
+        half.ceil()
+    } else {
+        half.floor()
+    };
     (adjusted, top)
 }
 
@@ -2354,13 +2947,31 @@ fn text_origin(line: &ShapedLine, origin: Point<Pixels>, metrics: CellMetrics) -
     origin + point(metrics.glyph_x, metrics.baseline - gpui_baseline)
 }
 
-fn paint_cell_text(line: &ShapedLine, origin: Point<Pixels>, metrics: CellMetrics, window: &mut Window, cx: &mut App) {
+fn paint_cell_text(
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    metrics: CellMetrics,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let origin = text_origin(line, origin, metrics);
-    let _ = line.paint(origin, metrics.size.height, TextAlign::Left, None, window, cx);
+    let _ = line.paint(
+        origin,
+        metrics.size.height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 // Force-width shaping moves glyph origins, but does not resize fallback glyphs.
-fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowTextSystem) -> Option<Pixels> {
+fn fallback_size(
+    c: &vt::Cell,
+    font: &Font,
+    width: Pixels,
+    ts: &gpui::WindowTextSystem,
+) -> Option<Pixels> {
     if c.wide || c.text.is_ascii() {
         return None;
     }
@@ -2370,7 +2981,11 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
     if ts.advance(primary, size, first).is_ok() {
         return None;
     }
-    let run = TextRun { len: c.text.len(), font: font.clone(), ..Default::default() };
+    let run = TextRun {
+        len: c.text.len(),
+        font: font.clone(),
+        ..Default::default()
+    };
     let line = ts.shape_line(c.text.clone().into(), size, &[run], None);
     (line.width() > width).then(|| size * f32::from(width) / f32::from(line.width()))
 }
@@ -2387,7 +3002,11 @@ struct BidiRow {
 /// base direction (as WezTerm's AutoLeftToRight), and those runs never move, so
 /// table frames keep their columns. A wide character moves with its tail cell.
 fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
-    if !row.iter().any(|c| c.text.chars().any(|ch| !ch.is_ascii() && starts_right_to_left(ch))) {
+    if !row.iter().any(|c| {
+        c.text
+            .chars()
+            .any(|ch| !ch.is_ascii() && starts_right_to_left(ch))
+    }) {
         return None;
     }
     let mut cells = row.to_vec();
@@ -2417,13 +3036,21 @@ fn bidi_row(row: &[vt::Cell]) -> Option<BidiRow> {
 /// Resolves one paragraph of `row`: mirrors single brackets at right-to-left
 /// levels in `cells`, and writes its visual order and directions. Returns
 /// whether the displayed cells changed.
-fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::Range<usize>, map: &mut [usize], rtl: &mut [bool]) -> bool {
+fn reorder_paragraph(
+    row: &[vt::Cell],
+    cells: &mut [vt::Cell],
+    range: std::ops::Range<usize>,
+    map: &mut [usize],
+    rtl: &mut [bool],
+) -> bool {
     // Each unit is the cell range of one grapheme; a wide tail joins its head.
     let mut units: Vec<(usize, usize)> = Vec::new();
     let mut offsets = Vec::new();
     let mut text = String::new();
     for index in range.clone() {
-        if index > range.start && row[index - 1].wide && row[index].text.is_empty()
+        if index > range.start
+            && row[index - 1].wide
+            && row[index].text.is_empty()
             && let Some(unit) = units.last_mut()
         {
             unit.1 = index + 1;
@@ -2431,7 +3058,11 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
         }
         offsets.push(text.len());
         units.push((index, index + 1));
-        text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
+        text.push_str(if row[index].text.is_empty() {
+            " "
+        } else {
+            &row[index].text
+        });
     }
 
     let info = unicode_bidi::ParagraphBidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
@@ -2439,7 +3070,8 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
         return false;
     }
     let levels = info.reordered_levels(0..text.len());
-    let unit_levels: Vec<unicode_bidi::Level> = offsets.iter().map(|&offset| levels[offset]).collect();
+    let unit_levels: Vec<unicode_bidi::Level> =
+        offsets.iter().map(|&offset| levels[offset]).collect();
 
     let mut mirrored = false;
     for (&(first, end), level) in units.iter().zip(&unit_levels) {
@@ -2471,11 +3103,17 @@ fn reorder_paragraph(row: &[vt::Cell], cells: &mut [vt::Cell], range: std::ops::
 
 fn starts_right_to_left(c: char) -> bool {
     use unicode_bidi::BidiClass::*;
-    matches!(unicode_bidi::bidi_class(c), R | AL | AN | RLE | RLO | RLI | FSI)
+    matches!(
+        unicode_bidi::bidi_class(c),
+        R | AL | AN | RLE | RLO | RLI | FSI
+    )
 }
 
 fn is_box_drawing(cell: &vt::Cell) -> bool {
-    cell.text.chars().next().is_some_and(|c| ('\u{2500}'..='\u{259F}').contains(&c))
+    cell.text
+        .chars()
+        .next()
+        .is_some_and(|c| ('\u{2500}'..='\u{259F}').contains(&c))
 }
 
 /// Rule L4 for common paired brackets (Bidi_Mirroring_Glyph).
@@ -2505,8 +3143,12 @@ fn bidi_shift_x(row: &[vt::Cell], x: f32, cell_w: f32, mirror_fraction: bool) ->
         return x;
     }
     let col = (x / cell_w) as usize;
-    let Some(visual) = bidi_row(row) else { return x };
-    let Some(&logical) = visual.map.get(col) else { return x };
+    let Some(visual) = bidi_row(row) else {
+        return x;
+    };
+    let Some(&logical) = visual.map.get(col) else {
+        return x;
+    };
     if mirror_fraction && visual.rtl[col] {
         let offset = x - col as f32 * cell_w;
         let start = logical as f32 * cell_w;
@@ -2546,15 +3188,28 @@ fn bidi_visual_runs(map: &[usize], from: usize, to: usize) -> Vec<(usize, usize)
 /// A cell holding only right-to-left letters (Hebrew, Arabic), which a shaper
 /// joins or places by their logical neighbours.
 fn is_rtl_letter(cell: &vt::Cell) -> bool {
-    !cell.wide && !cell.text.is_empty() && cell.text.chars().next().is_some_and(|c| matches!(unicode_bidi::bidi_class(c), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL))
+    !cell.wide
+        && !cell.text.is_empty()
+        && cell.text.chars().next().is_some_and(|c| {
+            matches!(
+                unicode_bidi::bidi_class(c),
+                unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+            )
+        })
 }
 
 /// The order in which the cells `range` of a visual row go to the shaper. A
 /// stretch of right-to-left letters, which `map` shows in reverse, goes in
 /// logical order: Arabic letters take their joined form from the letters
 /// before and after them in reading order, and the shaper applies its own bidi.
-fn bidi_shaping_order(row: &[vt::Cell], range: std::ops::Range<usize>, map: Option<&[usize]>) -> Vec<usize> {
-    let Some(map) = map else { return range.collect() };
+fn bidi_shaping_order(
+    row: &[vt::Cell],
+    range: std::ops::Range<usize>,
+    map: Option<&[usize]>,
+) -> Vec<usize> {
+    let Some(map) = map else {
+        return range.collect();
+    };
     let mut order = Vec::with_capacity(range.len());
     let mut i = range.start;
     while i < range.end {
@@ -2576,24 +3231,60 @@ fn bidi_shaping_order(row: &[vt::Cell], range: std::ops::Range<usize>, map: Opti
 
 /// One piece of a row's drawing, in cells from the row's start.
 enum RowOp {
-    Bg { from: usize, to: usize, color: Hsla, selected: bool },
-    Sprite { x: usize, text: String, color: Hsla },
-    Icon { x: usize, offset: Point<Pixels>, font: FontId, glyph: GlyphId, size: Pixels, color: Hsla },
-    Text { x: usize, line: ShapedLine },
+    Bg {
+        from: usize,
+        to: usize,
+        color: Hsla,
+        selected: bool,
+    },
+    Sprite {
+        x: usize,
+        text: String,
+        color: Hsla,
+    },
+    Icon {
+        x: usize,
+        offset: Point<Pixels>,
+        font: FontId,
+        glyph: GlyphId,
+        size: Pixels,
+        color: Hsla,
+    },
+    Text {
+        x: usize,
+        line: ShapedLine,
+    },
     /// An underline in its style and color, a strikethrough in the text's color.
-    Decoration { from: usize, to: usize, underline: Option<(vt::Underline, Hsla)>, strike: Option<Hsla> },
+    Decoration {
+        from: usize,
+        to: usize,
+        underline: Option<(vt::Underline, Hsla)>,
+        strike: Option<Hsla>,
+    },
 }
 
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
 /// text in runs of one style (wide characters, sprites and icons on their own),
 /// then its underlines and strikethroughs.
-fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
+fn row_ops(
+    row: &[vt::Cell],
+    cell: Size<Pixels>,
+    cursor: Option<usize>,
+    window: &mut Window,
+) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
     // Right-to-left text is drawn in visual order; the cursor follows its cell.
     let settings = crate::settings::get();
-    let visual = if settings.terminal_rtl { bidi_row(row) } else { None };
+    let visual = if settings.terminal_rtl {
+        bidi_row(row)
+    } else {
+        None
+    };
     let (row, cursor) = match &visual {
-        Some(BidiRow { cells, map, .. }) => (cells.as_slice(), cursor.and_then(|c| map.iter().position(|&l| l == c))),
+        Some(BidiRow { cells, map, .. }) => (
+            cells.as_slice(),
+            cursor.and_then(|c| map.iter().position(|&l| l == c)),
+        ),
         None => (row, cursor),
     };
     let map = visual.as_ref().map(|visual| visual.map.as_slice());
@@ -2607,10 +3298,18 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         };
         let start = x;
         let selected = row[x].selection_bg.is_some();
-        while x < row.len() && row[x].painted_bg() == Some(bg) && row[x].selection_bg.is_some() == selected {
+        while x < row.len()
+            && row[x].painted_bg() == Some(bg)
+            && row[x].selection_bg.is_some() == selected
+        {
             x += 1;
         }
-        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
+        ops.push(RowOp::Bg {
+            from: start,
+            to: x,
+            color: hsla(bg),
+            selected,
+        });
     }
     let mut x = 0;
     while x < row.len() {
@@ -2624,7 +3323,11 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         }
         let color = cell_color(c);
         if crate::sprites::is_sprite(&c.text) {
-            ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
+            ops.push(RowOp::Sprite {
+                x: start,
+                text: c.text.clone(),
+                color,
+            });
             continue;
         }
         let mut text_font = cell_font(c.bold, c.italic);
@@ -2632,7 +3335,11 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
             // follows (prompts, statuslines, file trees).
-            let room = if row.get(x).is_none_or(|d| d.text.trim().is_empty()) { 2.0 } else { 1.0 };
+            let room = if row.get(x).is_none_or(|d| d.text.trim().is_empty()) {
+                2.0
+            } else {
+                1.0
+            };
             let (w, h) = (f32::from(cell.width) * room, f32::from(cell.height));
             let (gw, gh) = ((icon.x1 - icon.x0).max(1.0), (icon.y1 - icon.y0).max(1.0));
             // Up to ~1.5 cells of two, so it doesn't touch the next word.
@@ -2642,13 +3349,26 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             let cw = f32::from(cell.width);
             let left = ((cw - gw * scale) / 2.0).max(0.0) - icon.x0 * scale;
             let baseline = (h - gh * scale) / 2.0 + icon.y1 * scale;
-            let font = window.text_system().resolve_font(&font(crate::settings::SYMBOLS_FONT));
+            let font = window
+                .text_system()
+                .resolve_font(&font(crate::settings::SYMBOLS_FONT));
             let size = px(scale * icon.units_per_em);
-            ops.push(RowOp::Icon { x: start, offset: point(px(left), px(baseline)), font, glyph: GlyphId(icon.id), size, color });
+            ops.push(RowOp::Icon {
+                x: start,
+                offset: point(px(left), px(baseline)),
+                font,
+                glyph: GlyphId(icon.id),
+                size,
+                color,
+            });
             continue;
         }
         let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
-        let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
+        let mut text = if c.text.is_empty() {
+            " ".to_owned()
+        } else {
+            c.text.clone()
+        };
         let mut positions = vec![(0, px(0.0))];
         // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
         if !c.wide && fitted_size.is_none() && cursor != Some(start) {
@@ -2663,7 +3383,13 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.underline == c.underline
                     && d.strike == c.strike;
                 // Bundled fallback icons are fitted separately from the text run.
-                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
+                if !same
+                    || cursor == Some(x)
+                    || (d.text.is_empty() && d.underline.is_none() && !d.strike)
+                    || crate::sprites::is_sprite(&d.text)
+                    || fallback_icon(&d.text, &text_font, window.text_system()).is_some()
+                    || fallback_size(d, &text_font, cell.width, window.text_system()).is_some()
+                {
                     break;
                 }
                 positions.push((text.len(), cell.width * (x - start) as f32));
@@ -2680,7 +3406,11 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                 positions.clear();
                 for index in order {
                     positions.push((text.len(), cell.width * (index - start) as f32));
-                    text.push_str(if row[index].text.is_empty() { " " } else { &row[index].text });
+                    text.push_str(if row[index].text.is_empty() {
+                        " "
+                    } else {
+                        &row[index].text
+                    });
                 }
             }
         }
@@ -2699,7 +3429,14 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             strikethrough: None,
         };
         let width = cell.width * if c.wide { 2.0 } else { (x - start) as f32 };
-        let line = window.text_system().shape_line(text.into(), fitted_size.unwrap_or_else(|| px(crate::settings::font_size())), &[run], None)
+        let line = window
+            .text_system()
+            .shape_line(
+                text.into(),
+                fitted_size.unwrap_or_else(|| px(crate::settings::font_size())),
+                &[run],
+                None,
+            )
             .with_cell_positions(&positions, width);
         ops.push(RowOp::Text { x: start, line });
     }
@@ -2724,11 +3461,27 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
             continue;
         }
         let color = cell_color(c);
-        let underline = c.underline.map(|s| (s, c.underline_color.map_or(color, |u| hsla(u).opacity(color.a))));
+        let underline = c.underline.map(|s| {
+            (
+                s,
+                c.underline_color
+                    .map_or(color, |u| hsla(u).opacity(color.a)),
+            )
+        });
         let strike = c.strike.then_some(color);
         match ops.last_mut() {
-            Some(RowOp::Decoration { to, underline: u, strike: s, .. }) if *to == start && *u == underline && *s == strike => *to = x,
-            _ => ops.push(RowOp::Decoration { from: start, to: x, underline, strike }),
+            Some(RowOp::Decoration {
+                to,
+                underline: u,
+                strike: s,
+                ..
+            }) if *to == start && *u == underline && *s == strike => *to = x,
+            _ => ops.push(RowOp::Decoration {
+                from: start,
+                to: x,
+                underline,
+                strike,
+            }),
         }
     }
 }
@@ -2762,10 +3515,17 @@ mod padding_tests;
 fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
     let (top, rest) = frame.rows.split_first()?;
     if let Some(previous) = previous {
-        let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
-        let perimeter = top.iter().chain(bottom).chain(middle.iter().flat_map(|row| {
-            row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
-        }));
+        let (bottom, middle) = rest
+            .split_last()
+            .map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
+        let perimeter = top
+            .iter()
+            .chain(bottom)
+            .chain(middle.iter().flat_map(|row| {
+                row.first()
+                    .into_iter()
+                    .chain(row.last().filter(|_| row.len() > 1))
+            }));
         let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
             (matches + usize::from(cell.bg == previous), total + 1)
         });
@@ -2795,7 +3555,11 @@ fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Optio
     (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
 }
 
-fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base: Option<Rgb>) -> Option<Option<Rgb>> {
+fn padding_edge_band(
+    len: usize,
+    background: impl Fn(usize) -> Option<Rgb>,
+    base: Option<Rgb>,
+) -> Option<Option<Rgb>> {
     let mut band = None;
     let mut previous_accent = false;
     let mut from = 0;
@@ -2822,13 +3586,24 @@ fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base
     band
 }
 
-fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
+fn padding_runs(
+    frame: &vt::Frame,
+    base: Option<Rgb>,
+    mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla),
+) {
     use GridEdge::*;
-    let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else { return };
+    let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else {
+        return;
+    };
     let rows = frame.rows.len();
     let cols = first.len();
     let top = padding_edge_band(cols, |x| first[x].bg, base).unwrap_or(base);
-    let bottom = padding_edge_band(cols, |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
+    let bottom = padding_edge_band(
+        cols,
+        |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg),
+        base,
+    )
+    .unwrap_or(base);
     if let Some(color) = top {
         paint(Top, 0..cols, hsla(color));
     }
@@ -2839,7 +3614,12 @@ fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(Grid
         // A full-width bar also covers the side margins beside its first or last row.
         let start = usize::from(top != base);
         let end = rows.saturating_sub(usize::from(bottom != base)).max(start);
-        let side = padding_edge_band(end - start, |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
+        let side = padding_edge_band(
+            end - start,
+            |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg),
+            base,
+        )
+        .unwrap_or(base);
         if let Some(color) = top.filter(|_| start > 0) {
             paint(edge, 0..start, hsla(color));
         }
@@ -2871,19 +3651,36 @@ fn paint_size_hatch(pane: Bounds<Pixels>, content: Bounds<Pixels>, window: &mut 
         }
     };
     if content.right() < pane.right() {
-        let unused = Bounds::from_corners(point(content.right(), pane.top()), point(pane.right(), content.bottom()));
+        let unused = Bounds::from_corners(
+            point(content.right(), pane.top()),
+            point(pane.right(), content.bottom()),
+        );
         hatch(unused, window);
-        window.paint_quad(fill(Bounds::new(unused.origin, size(px(1.0), unused.size.height)), border));
+        window.paint_quad(fill(
+            Bounds::new(unused.origin, size(px(1.0), unused.size.height)),
+            border,
+        ));
     }
     if content.bottom() < pane.bottom() {
-        let unused = Bounds::from_corners(point(pane.left(), content.bottom()), pane.bottom_right());
+        let unused =
+            Bounds::from_corners(point(pane.left(), content.bottom()), pane.bottom_right());
         hatch(unused, window);
         let edge_width = (content.size.width + px(1.0)).min(unused.size.width);
-        window.paint_quad(fill(Bounds::new(unused.origin, size(edge_width, px(1.0))), border));
+        window.paint_quad(fill(
+            Bounds::new(unused.origin, size(edge_width, px(1.0))),
+            border,
+        ));
     }
 }
 
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
+fn paint_grid(
+    bounds: Bounds<Pixels>,
+    grid: &Rc<RefCell<Grid>>,
+    focused: bool,
+    frame: Option<vt::Frame>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     #[derive(PartialEq)]
     enum ImageLayer {
         BelowBackground,
@@ -2900,7 +3697,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // row: above the first it reads as a blank line over the prompt.
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
-    let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
+    let padding = g
+        .padding
+        .as_ref()
+        .filter(|_| frame.alt_screen)
+        .map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y));
     let origin = point(snap(origin.x), snap(origin.y));
@@ -2915,10 +3716,16 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             && let Some((w, h, bgra)) = g.vt.image_bgra(p.image, p.source)
             && let Some(buf) = image::RgbaImage::from_raw(w, h, bgra)
         {
-            g.images.insert(key, Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)])));
+            g.images.insert(
+                key,
+                Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                    buf
+                )])),
+            );
         }
         if let Some(img) = g.images.get(&key) {
-            let [x, y, width, height] = p.pixel_geometry(f32::from(cell.width), f32::from(cell.height), scale);
+            let [x, y, width, height] =
+                p.pixel_geometry(f32::from(cell.width), f32::from(cell.height), scale);
             let pos = origin + point(px(x), px(y));
             // Placeholder runs contain no text and keep their fixed layer.
             let layer = if p.cell_pixels.is_some() || p.z >= 0 {
@@ -2928,7 +3735,11 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             } else {
                 ImageLayer::BelowText
             };
-            images.push((layer, Bounds::new(pos, size(px(width), px(height))), img.clone()));
+            images.push((
+                layer,
+                Bounds::new(pos, size(px(width), px(height))),
+                img.clone(),
+            ));
         }
     }
     g.images.retain(|k, _| keep.contains(k));
@@ -2936,7 +3747,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    window.paint_quad(fill(
+        bounds,
+        hsla(frame.bg).opacity(crate::settings::get().terminal_opacity),
+    ));
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -2971,11 +3785,18 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 GridEdge::Top | GridEdge::Bottom => {
                     let x0 = if start == 0 { left } else { at(start, 0).x };
                     let x1 = if end == cols { right } else { at(end, 0).x };
-                    let (y0, y1) = if edge == GridEdge::Top { (top, origin.y) } else { (grid_end.y, bottom) };
+                    let (y0, y1) = if edge == GridEdge::Top {
+                        (top, origin.y)
+                    } else {
+                        (grid_end.y, bottom)
+                    };
                     (point(x0, y0), point(x1, y1))
                 }
                 GridEdge::Left => (point(left, at(0, start).y), point(origin.x, at(0, end).y)),
-                GridEdge::Right => (point(grid_end.x, at(0, start).y), point(right, at(0, end).y)),
+                GridEdge::Right => (
+                    point(grid_end.x, at(0, start).y),
+                    point(right, at(0, end).y),
+                ),
             };
             if a.x < b.x && a.y < b.y {
                 let b = snap_box(Bounds::from_corners(a, b)).intersect(&pane);
@@ -2991,7 +3812,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let ligatures = settings.font_ligatures;
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font and the bold weight, so a weight change redraws kept rows too.
-    let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), settings.font_weight_bold, crate::settings::fonts_added(), ligatures, settings.terminal_rtl);
+    let with = (
+        crate::settings::font_size().to_bits(),
+        cell,
+        cell_font(false, false),
+        settings.font_weight_bold,
+        crate::settings::fonts_added(),
+        ligatures,
+        settings.terminal_rtl,
+    );
     // When every row changed (output scrolling), nothing is kept: the next
     // frame would find none of them the same.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
@@ -3000,8 +3829,14 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     painted.truncate(frame.rows.len());
     for (y, row) in frame.rows.iter().enumerate() {
-        let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
-        if frame.all || painted.get(y).is_none_or(|(r, _, c)| !Rc::ptr_eq(r, row) || *c != column) {
+        let column = cursor
+            .filter(|(_, cy)| *cy as usize == y)
+            .map(|(x, _)| x as usize);
+        if frame.all
+            || painted
+                .get(y)
+                .is_none_or(|(r, _, c)| !Rc::ptr_eq(r, row) || *c != column)
+        {
             let ops = row_ops(row, cell, column, window);
             if y < painted.len() {
                 painted[y] = (row.clone(), ops, column);
@@ -3014,8 +3849,17 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let mut selection = Vec::new();
     for (y, (_, ops, _)) in painted.iter().enumerate() {
         for op in ops {
-            if let RowOp::Bg { from, to, color, selected } = op {
-                let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+            if let RowOp::Bg {
+                from,
+                to,
+                color,
+                selected,
+            } = op
+            {
+                let b = Bounds::new(
+                    at(*from, y),
+                    size(cell.width * (to - from) as f32, cell.height),
+                );
                 let quad = fill(snap_box(b), *color);
                 if *selected {
                     selection.push(quad);
@@ -3033,13 +3877,27 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
     // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
     let visual_row = |y: usize| {
-        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+        if settings.terminal_rtl {
+            frame.rows.get(y).and_then(|row| bidi_row(row))
+        } else {
+            None
+        }
     };
-    let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
+    let visual_column = |x: u16, y: u16| {
+        visual_row(y as usize)
+            .and_then(|visual| visual.map.iter().position(|&l| l == x as usize))
+            .unwrap_or(x as usize)
+    };
     for selected in [false, true] {
-        for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
+        for span in frame
+            .search_spans
+            .iter()
+            .filter(|span| span.selected == selected)
+        {
             let y = span.row as usize;
-            let Some(row) = frame.rows.get(y) else { continue };
+            let Some(row) = frame.rows.get(y) else {
+                continue;
+            };
             let start = span.start as usize;
             let end = (span.end as usize + 1).min(row.len());
             if start >= end {
@@ -3049,7 +3907,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             let highlight = crate::settings::color("accent").opacity(opacity);
             let runs = visual_row(y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
             for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
-                let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
+                let b = Bounds::new(
+                    at(from, y),
+                    size(cell.width * (to + 1 - from) as f32, cell.height),
+                );
                 window.paint_quad(fill(snap_box(b), highlight));
             }
         }
@@ -3058,20 +3919,41 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         for op in ops {
             match op {
                 RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
-                RowOp::Icon { x, offset, font, glyph, size, color } => {
+                RowOp::Sprite { x, text, color } => {
+                    crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window)
+                }
+                RowOp::Icon {
+                    x,
+                    offset,
+                    font,
+                    glyph,
+                    size,
+                    color,
+                } => {
                     let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
                 }
                 RowOp::Text { x, line } => {
                     paint_cell_text(line, at(*x, y), metrics, window, cx);
                 }
-                RowOp::Decoration { from, to, underline, strike } => {
+                RowOp::Decoration {
+                    from,
+                    to,
+                    underline,
+                    strike,
+                } => {
                     let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
+                    let line = |offset: Pixels, thickness: Pixels| {
+                        snap_box(Bounds::new(
+                            at(*from, y) + point(px(0.0), offset),
+                            size(width, thickness),
+                        ))
+                    };
                     let (top, thick) = (metrics.underline, metrics.underline_thickness);
                     match *underline {
                         None => {}
-                        Some((vt::Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
+                        Some((vt::Underline::Single, color)) => {
+                            window.paint_quad(fill(line(top, thick), color))
+                        }
                         Some((vt::Underline::Double, color)) => {
                             // A line above and a line below where the single one is, as Ghostty draws it.
                             let top = top.min(cell.height - thick * 2.0);
@@ -3081,17 +3963,36 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                         Some((vt::Underline::Curly, color)) => {
                             // GPUI's wave is three thicknesses tall, around its middle.
                             let offset = (top - thick).min(cell.height - thick * 3.0);
-                            let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
+                            let style = UnderlineStyle {
+                                thickness: thick,
+                                color: Some(color),
+                                wavy: true,
+                            };
+                            window.paint_underline(
+                                at(*from, y) + point(px(0.0), offset),
+                                width,
+                                &style,
+                            );
                         }
                         Some((vt::Underline::Dotted, color)) => {
                             // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
-                            let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
-                            let count = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
+                            let (width, radius) = (
+                                f32::from(cell.width) * scale,
+                                std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale,
+                            );
+                            let count = (width / (4.0 * radius))
+                                .ceil()
+                                .min((width / (3.0 * radius)).floor())
+                                .min((width / (2.0 * radius + 1.0)).floor())
+                                .max(1.0);
                             let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
                             let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
                             for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
+                                let b = Bounds::new(
+                                    at(*from, y)
+                                        + point(step * (i as f32 + 0.5) - dot / 2.0, offset),
+                                    size(dot, dot),
+                                );
                                 window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
                             }
                         }
@@ -3100,15 +4001,24 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                             let width = f32::from(cell.width) * scale;
                             let dash = (width / 3.0).floor() + 1.0;
                             for x in *from..*to {
-                                for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
+                                for (start, len) in [
+                                    (0.0, dash.min(width)),
+                                    (2.0 * dash, (width - 2.0 * dash).max(0.0)),
+                                ] {
+                                    let b = Bounds::new(
+                                        at(x, y) + point(px(start / scale), top),
+                                        size(px(len / scale), thick),
+                                    );
                                     window.paint_quad(fill(snap_box(b), color));
                                 }
                             }
                         }
                     }
                     if let Some(color) = *strike {
-                        window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
+                        window.paint_quad(fill(
+                            line(metrics.strike, metrics.strike_thickness),
+                            color,
+                        ));
                     }
                 }
             }
@@ -3120,15 +4030,25 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
 
     for &(y, x0, x1) in &link_spans {
-        let Some(row) = frame.rows.get(y as usize) else { continue };
-        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
+        let Some(row) = frame.rows.get(y as usize) else {
+            continue;
+        };
+        let color = row
+            .get(x0 as usize)
+            .map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
         let (x0, x1) = (x0 as usize, (x1 as usize + 1).min(row.len()));
         if x0 >= x1 {
             continue;
         }
         let runs = visual_row(y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
         for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
-            let line = Bounds::new(at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
+            let line = Bounds::new(
+                at(from, y as usize) + point(px(0.0), metrics.underline),
+                size(
+                    cell.width * (to + 1 - from) as f32,
+                    metrics.underline_thickness,
+                ),
+            );
             window.paint_quad(fill(snap_box(line), color));
         }
     }
@@ -3140,7 +4060,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         // The cursor stays on its logical cell, wherever that shows.
         let shown = visual_row(y);
         let (x, row) = match &shown {
-            Some(BidiRow { cells, map, .. }) => (map.iter().position(|&l| l == x).unwrap_or(x), Some(cells.as_slice())),
+            Some(BidiRow { cells, map, .. }) => (
+                map.iter().position(|&l| l == x).unwrap_or(x),
+                Some(cells.as_slice()),
+            ),
             None => (x, frame.rows.get(y).map(|r| r.as_slice())),
         };
         let wide = row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
@@ -3159,16 +4082,31 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                         underline: None,
                         strikethrough: None,
                     };
-                    let line = window.text_system().shape_line(c.text.clone().into(), px(crate::settings::font_size()), &[run], None);
+                    let line = window.text_system().shape_line(
+                        c.text.clone().into(),
+                        px(crate::settings::font_size()),
+                        &[run],
+                        None,
+                    );
                     paint_cell_text(&line, p, metrics, window, cx);
                 }
             }
-            (true, CursorShape::Bar) => window.paint_quad(fill(snap_box(Bounds::new(p, size(px(2.0), cell.height))), color)),
-            (true, CursorShape::Underline) => window.paint_quad(fill(
-                snap_box(Bounds::new(p + point(px(0.0), cell.height - px(2.0)), size(w, px(2.0)))),
+            (true, CursorShape::Bar) => window.paint_quad(fill(
+                snap_box(Bounds::new(p, size(px(2.0), cell.height))),
                 color,
             )),
-            _ => window.paint_quad(outline(snap_box(Bounds::new(p, size(w, cell.height))), color, BorderStyle::Solid)),
+            (true, CursorShape::Underline) => window.paint_quad(fill(
+                snap_box(Bounds::new(
+                    p + point(px(0.0), cell.height - px(2.0)),
+                    size(w, px(2.0)),
+                )),
+                color,
+            )),
+            _ => window.paint_quad(outline(
+                snap_box(Bounds::new(p, size(w, cell.height))),
+                color,
+                BorderStyle::Solid,
+            )),
         }
     }
     // What an input method is composing, at the cursor (hidden or not):
@@ -3185,15 +4123,28 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             underline: None,
             strikethrough: None,
         };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
-        window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
+        let line = window.text_system().shape_line(
+            text.into(),
+            px(crate::settings::font_size()),
+            &[run],
+            None,
+        );
+        window.paint_quad(fill(
+            snap_box(Bounds::new(p, size(line.width, cell.height))),
+            hsla(frame.bg),
+        ));
         paint_cell_text(&line, p, metrics, window, cx);
-        let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
+        let underline = Bounds::new(
+            p + point(px(0.0), metrics.underline),
+            size(line.width, metrics.underline_thickness),
+        );
         window.paint_quad(fill(snap_box(underline), fg));
     }
     {
         let mut g = grid.borrow_mut();
-        g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
+        g.cursor_at = frame
+            .cursor_cell
+            .map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
         // As in Ktrlr, hide on the alternate screen and below five columns.
         g.thumb = None;
         g.track = None;
@@ -3202,17 +4153,24 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if crate::settings::get().pane_scrollbars
             && !g.vt.alt_screen()
             && g.vt.cols > 4
-            && let Some((top, len)) = scrollbar_thumb(sb.total, sb.offset, sb.len, track, f32::from(cell.height))
+            && let Some((top, len)) =
+                scrollbar_thumb(sb.total, sb.offset, sb.len, track, f32::from(cell.height))
         {
             let lane = scrollbar_lane(bounds, origin, cell.width * f32::from(g.vt.cols), px(track));
             let w = px(4.0);
             let x = lane.origin.x + lane.size.width - w - px(2.0);
             let color = crate::settings::color("muted");
-            let rail = Bounds::new(point(x + w / 2.0 - px(0.5), origin.y), size(px(1.0), px(track)));
+            let rail = Bounds::new(
+                point(x + w / 2.0 - px(0.5), origin.y),
+                size(px(1.0), px(track)),
+            );
             window.paint_quad(fill(snap_box(rail), color.opacity(0.35)));
             let thumb = Bounds::new(point(x, origin.y + px(top)), size(w, px(len)));
             window.paint_quad(fill(snap_box(thumb), color).corner_radii(w / 2.0));
-            g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
+            g.thumb = Some(Bounds::new(
+                point(lane.origin.x, thumb.origin.y),
+                size(lane.size.width, thumb.size.height),
+            ));
             g.track = Some(lane);
         }
     }
@@ -3222,7 +4180,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 /// Native composition previews reach this handler; other keys go through
 /// `key_bytes`. The program gets the finished text as it is.
 impl EntityInputHandler for TerminalView {
-    fn text_for_range(&mut self, range: std::ops::Range<usize>, adjusted: &mut Option<std::ops::Range<usize>>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<String> {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted: &mut Option<std::ops::Range<usize>>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
         let marked = self.grid.borrow().marked.clone().unwrap_or_default();
         let units: Vec<u16> = marked.encode_utf16().collect();
         let range = range.start.min(units.len())..range.end.min(units.len());
@@ -3230,13 +4194,35 @@ impl EntityInputHandler for TerminalView {
         Some(String::from_utf16_lossy(&units[range]))
     }
 
-    fn selected_text_range(&mut self, _ignore_disabled: bool, _w: &mut Window, _cx: &mut Context<Self>) -> Option<UTF16Selection> {
-        let len = self.grid.borrow().marked.as_ref().map_or(0, |m| m.encode_utf16().count());
-        Some(UTF16Selection { range: len..len, reversed: false })
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled: bool,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self
+            .grid
+            .borrow()
+            .marked
+            .as_ref()
+            .map_or(0, |m| m.encode_utf16().count());
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
     }
 
-    fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
-        self.grid.borrow().marked.as_ref().filter(|m| !m.is_empty()).map(|m| 0..m.encode_utf16().count())
+    fn marked_text_range(
+        &self,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.grid
+            .borrow()
+            .marked
+            .as_ref()
+            .filter(|m| !m.is_empty())
+            .map(|m| 0..m.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
@@ -3244,7 +4230,13 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
-    fn replace_text_in_range(&mut self, _range: Option<std::ops::Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.grid.borrow_mut().marked = None;
         // While the find field holds the keys, the input-method path must not
         // be a way around that (see `key_down`); with the terminal focused,
@@ -3272,13 +4264,27 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
-    fn bounds_for_range(&mut self, range: std::ops::Range<usize>, _element: Bounds<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+    fn bounds_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _element: Bounds<Pixels>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
         let g = self.grid.borrow();
         let at = g.cursor_at?;
-        Some(Bounds::new(at.origin + point(g.cell.width * range.start as f32, px(0.0)), at.size))
+        Some(Bounds::new(
+            at.origin + point(g.cell.width * range.start as f32, px(0.0)),
+            at.size,
+        ))
     }
 
-    fn character_index_for_point(&mut self, _point: Point<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
         None
     }
 }
@@ -3315,7 +4321,10 @@ impl Render for TerminalView {
         let hover = self.grid.borrow().hover;
         let found = match hover.filter(|_| link_mods(&window.modifiers())) {
             Some(pos) => self.link_at(pos, cx),
-            None => { self.clear_link_query(); None }
+            None => {
+                self.clear_link_query();
+                None
+            }
         };
         let (link, spans) = found.unzip();
         self.link = link;
@@ -3325,13 +4334,23 @@ impl Render for TerminalView {
         let fit_view = cx.entity().downgrade();
         let selection_view = fit_view.clone();
         let (input_focus, input_view) = (self.focus.clone(), cx.entity());
-        let ended = self.ended.clone().or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
-        let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
+        let ended = self
+            .ended
+            .clone()
+            .or_else(|| self.lost.then(|| "reconnecting to core…".to_owned()));
+        let search_input = self
+            .search_open
+            .then(|| self.search_input.clone())
+            .flatten();
         let search_progress = self.grid.borrow().vt.search_progress();
         let search_label = if self.search_query.is_empty() {
             String::new()
         } else if !search_progress.complete {
-            if search_progress.total == 0 { "Searching…".to_owned() } else { format!("{}+", search_progress.total) }
+            if search_progress.total == 0 {
+                "Searching…".to_owned()
+            } else {
+                format!("{}+", search_progress.total)
+            }
         } else if search_progress.total == 0 {
             "No matches".to_owned()
         } else if let Some(selected) = search_progress.selected {
@@ -3349,28 +4368,32 @@ impl Render for TerminalView {
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
-            .on_action(cx.listener(|this, a: &ktrlr_shell::action::ShellAction, window, cx| {
-                if this.find_field_focused(window, cx) {
-                    let action: Option<Box<dyn gpui::Action>> = match a.id() {
-                        "terminal.copy" => Some(Box::new(gpui_base::input::Copy)),
-                        "terminal.paste" => Some(Box::new(gpui_base::input::Paste)),
-                        _ => None,
-                    };
-                    if let Some(action) = action {
-                        window.dispatch_action(action, cx);
-                        cx.stop_propagation();
-                        return;
+            .on_action(
+                cx.listener(|this, a: &ktrlr_shell::action::ShellAction, window, cx| {
+                    if this.find_field_focused(window, cx) {
+                        let action: Option<Box<dyn gpui::Action>> = match a.id() {
+                            "terminal.copy" => Some(Box::new(gpui_base::input::Copy)),
+                            "terminal.paste" => Some(Box::new(gpui_base::input::Paste)),
+                            _ => None,
+                        };
+                        if let Some(action) = action {
+                            window.dispatch_action(action, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                     }
-                }
-                // `send:<text>` bindings from keys.json type into this terminal.
-                match a.id().strip_prefix("send:") {
-                    Some(_) if this.find_field_focused(window, cx) => cx.stop_propagation(),
-                    Some(text) => this.send(text.as_bytes()),
-                    None => cx.propagate(),
-                }
-            }))
+                    // `send:<text>` bindings from keys.json type into this terminal.
+                    match a.id().strip_prefix("send:") {
+                        Some(_) if this.find_field_focused(window, cx) => cx.stop_propagation(),
+                        Some(text) => this.send(text.as_bytes()),
+                        None => cx.propagate(),
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::key_down))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.dropped(paths.paths().to_vec(), cx)
+            }))
             .on_drop(cx.listener(Self::dropped_from_mod))
             .on_scroll(cx.listener(Self::scroll))
             .when(self.link.is_some(), |d| d.cursor_pointer())
@@ -3383,60 +4406,104 @@ impl Render for TerminalView {
                     }
                 }
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                this.focus.focus(window, cx);
-                this.grid.borrow().request_fit();
-                cx.notify();
-                if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) { return; }
-                let mut g = this.grid.borrow_mut();
-                if let (Some(track), Some(thumb)) = (g.track, g.thumb)
-                    && track.contains(&ev.position)
-                {
-                    let grab = scrollbar_grab_at(f32::from(thumb.origin.y), f32::from(thumb.size.height), f32::from(ev.position.y));
-                    this.scrollbar_grab = Some(grab);
-                    if !thumb.contains(&ev.position) {
-                        let sb = g.vt.scrollbar();
-                        let top = f32::from(ev.position.y - track.origin.y) - grab;
-                        let min = f32::from(g.cell.height);
-                        g.vt.scroll_to_row(scrollbar_row_at(sb.total, sb.len, f32::from(track.size.height), min, top));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.grid.borrow().request_fit();
+                    cx.notify();
+                    if link_mods(&ev.modifiers) && this.click_link(ev.position, cx) {
+                        return;
+                    }
+                    let mut g = this.grid.borrow_mut();
+                    if let (Some(track), Some(thumb)) = (g.track, g.thumb)
+                        && track.contains(&ev.position)
+                    {
+                        let grab = scrollbar_grab_at(
+                            f32::from(thumb.origin.y),
+                            f32::from(thumb.size.height),
+                            f32::from(ev.position.y),
+                        );
+                        this.scrollbar_grab = Some(grab);
+                        if !thumb.contains(&ev.position) {
+                            let sb = g.vt.scrollbar();
+                            let top = f32::from(ev.position.y - track.origin.y) - grab;
+                            let min = f32::from(g.cell.height);
+                            g.vt.scroll_to_row(scrollbar_row_at(
+                                sb.total,
+                                sb.len,
+                                f32::from(track.size.height),
+                                min,
+                                top,
+                            ));
+                        }
+                        drop(g);
+                        this.publish_scroll_if_changed(cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
                     }
                     drop(g);
-                    this.publish_scroll_if_changed(cx);
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                drop(g);
-                if this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
-                    // The program took the click: Ktrlr's old selection ends, so a copy can't repeat it.
-                    this.clear_selection(cx);
-                } else {
-                    this.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, cx);
-                }
-            }))
+                    if this.mouse(
+                        GHOSTTY_MOUSE_ACTION_PRESS,
+                        Some(ev.button),
+                        ev.position,
+                        ev.modifiers,
+                    ) {
+                        // The program took the click: Ktrlr's old selection ends, so a copy can't repeat it.
+                        this.clear_selection(cx);
+                    } else {
+                        this.start_selection(
+                            ev.position,
+                            ev.modifiers.shift && ev.click_count <= 1,
+                            cx,
+                        );
+                    }
+                }),
+            )
             // Right-click is Ktrlr's menu, even when the program tracks the mouse
             // (agent TUIs do, and then a pane had no menu at all), unless the pane
             // sends right-clicks to its program.
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
-                    this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
-                } else {
-                    cx.emit(TerminalEvent::ContextMenu(ev.position));
-                }
-            }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
-                if !this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
-                    // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
-                    #[cfg(target_os = "linux")]
-                    if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
-                        let bytes = this.grid.borrow().vt.paste_bytes(&text);
-                        this.send(&bytes);
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
+                        this.mouse(
+                            GHOSTTY_MOUSE_ACTION_PRESS,
+                            Some(ev.button),
+                            ev.position,
+                            ev.modifiers,
+                        );
+                    } else {
+                        cx.emit(TerminalEvent::ContextMenu(ev.position));
                     }
-                    #[cfg(target_os = "windows")]
-                    this.paste(_cx);
-                }
-            }))
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, _, _cx| {
+                    if !this.mouse(
+                        GHOSTTY_MOUSE_ACTION_PRESS,
+                        Some(ev.button),
+                        ev.position,
+                        ev.modifiers,
+                    ) {
+                        // macOS has no PRIMARY selection, so an unclaimed middle-click does nothing.
+                        #[cfg(target_os = "linux")]
+                        if let Some(text) = _cx
+                            .read_from_primary()
+                            .and_then(|item| item.text())
+                            .filter(|text| !text.is_empty())
+                        {
+                            let bytes = this.grid.borrow().vt.paste_bytes(&text);
+                            this.send(&bytes);
+                        }
+                        #[cfg(target_os = "windows")]
+                        this.paste(_cx);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.grid.borrow_mut().hover = Some(ev.position);
                 if link_mods(&ev.modifiers) || this.link.is_some() {
@@ -3463,10 +4530,14 @@ impl Render for TerminalView {
                         if foreign {
                             let (pad_x, pad_y) = pad();
                             if grid.vt.cols < cols {
-                                content.size.width = (cell.width * f32::from(grid.vt.cols) + px(2.0 * pad_x)).min(bounds.size.width);
+                                content.size.width = (cell.width * f32::from(grid.vt.cols)
+                                    + px(2.0 * pad_x))
+                                .min(bounds.size.width);
                             }
                             if grid.vt.rows < rows {
-                                content.size.height = (cell.height * f32::from(grid.vt.rows) + px(2.0 * pad_y)).min(bounds.size.height);
+                                content.size.height = (cell.height * f32::from(grid.vt.rows)
+                                    + px(2.0 * pad_y))
+                                .min(bounds.size.height);
                             }
                         }
                         (grid.frame_for_padding(), content, foreign)
@@ -3489,20 +4560,37 @@ impl Render for TerminalView {
                                         }
                                         let mut g = this.grid.borrow_mut();
                                         let sb = g.vt.scrollbar();
-                                        let (track, min) = (f32::from(g.cell.height) * f32::from(g.vt.rows), f32::from(g.cell.height));
-                                        let top = f32::from(ev.position.y - g.origin.y) - this.scrollbar_grab.unwrap_or(0.0);
-                                        g.vt.scroll_to_row(scrollbar_row_at(sb.total, sb.len, track, min, top));
+                                        let (track, min) = (
+                                            f32::from(g.cell.height) * f32::from(g.vt.rows),
+                                            f32::from(g.cell.height),
+                                        );
+                                        let top = f32::from(ev.position.y - g.origin.y)
+                                            - this.scrollbar_grab.unwrap_or(0.0);
+                                        g.vt.scroll_to_row(scrollbar_row_at(
+                                            sb.total, sb.len, track, min, top,
+                                        ));
                                         drop(g);
                                         this.publish_scroll_if_changed(cx);
                                         cx.notify();
                                         return;
                                     }
-                                    if !this.selecting && ev.pressed_button.is_some() && !this.grid.borrow().buttons_down.is_empty() {
-                                        this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, ev.pressed_button, ev.position, ev.modifiers);
+                                    if !this.selecting
+                                        && ev.pressed_button.is_some()
+                                        && !this.grid.borrow().buttons_down.is_empty()
+                                    {
+                                        this.mouse(
+                                            GHOSTTY_MOUSE_ACTION_MOTION,
+                                            ev.pressed_button,
+                                            ev.position,
+                                            ev.modifiers,
+                                        );
                                     }
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
-                                        if this.selection_press.is_some_and(|p| past_drag_threshold(p, ev.position)) {
+                                        if this
+                                            .selection_press
+                                            .is_some_and(|p| past_drag_threshold(p, ev.position))
+                                        {
                                             this.selection_press = None;
                                         }
                                         if ev.pressed_button == Some(MouseButton::Left) {
@@ -3527,8 +4615,15 @@ impl Render for TerminalView {
                                         }
                                         return;
                                     }
-                                    if (!this.selecting || ev.button != MouseButton::Left) && this.grid.borrow().buttons_down.contains(&ev.button) {
-                                        this.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(ev.button), ev.position, ev.modifiers);
+                                    if (!this.selecting || ev.button != MouseButton::Left)
+                                        && this.grid.borrow().buttons_down.contains(&ev.button)
+                                    {
+                                        this.mouse(
+                                            GHOSTTY_MOUSE_ACTION_RELEASE,
+                                            Some(ev.button),
+                                            ev.position,
+                                            ev.modifiers,
+                                        );
                                     }
                                     if this.selecting && ev.button == MouseButton::Left {
                                         this.selection_scroll = None;
@@ -3541,7 +4636,11 @@ impl Render for TerminalView {
                         // While focused, the OS input methods (Pinyin, Japanese,
                         // dead keys) type into this terminal.
                         if terminal_focused {
-                            window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_view), cx);
+                            window.handle_input(
+                                &input_focus,
+                                ElementInputHandler::new(bounds, input_view),
+                                cx,
+                            );
                         }
                     },
                 )
@@ -3552,7 +4651,11 @@ impl Render for TerminalView {
                 d.child(
                     div()
                         .absolute()
-                        .top(if search_input.is_some() { px(52.0) } else { px(8.0) })
+                        .top(if search_input.is_some() {
+                            px(52.0)
+                        } else {
+                            px(8.0)
+                        })
                         .left_2()
                         .right_2()
                         .flex()
@@ -3574,8 +4677,19 @@ impl Render for TerminalView {
                                 .text_xs()
                                 .text_color(color("foreground"))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(div().flex_none().size(px(6.0)).rounded_full().bg(color("accent")))
-                                .child(div().min_w_0().truncate().child("Another client is controlling this pane"))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(6.0))
+                                        .rounded_full()
+                                        .bg(color("accent")),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child("Another client is controlling this pane"),
+                                )
                                 .child(
                                     div()
                                         .id("fit-terminal")
@@ -3618,7 +4732,13 @@ impl Render for TerminalView {
                         .bg(crate::settings::color("popover"))
                         .shadow_md()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(48.0))
+                                .self_stretch()
+                                .child(Input::new(&input)),
+                        )
                         .when(!search_label.is_empty(), |bar| {
                             bar.child(
                                 div()
@@ -3693,7 +4813,11 @@ impl Render for TerminalView {
                                 .rounded_sm()
                                 .hover(|d| d.bg(crate::settings::color("hover")))
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_search(window, cx)
+                                    }),
+                                )
                                 .child("×"),
                         ),
                 )
@@ -3739,12 +4863,18 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollTarget, pages_to_lines, past_drag_threshold, scroll_target, scroll_state_changed};
+    use super::{
+        ScrollTarget, pages_to_lines, past_drag_threshold, scroll_state_changed, scroll_target,
+    };
 
     struct FullRoot(gpui::Entity<super::TerminalView>);
 
     impl gpui::Render for FullRoot {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
             use gpui::{ParentElement, Styled};
             gpui::div().size_full().child(self.0.clone())
         }
@@ -3774,7 +4904,11 @@ mod tests {
             (None, Some(10), true),
             (None, None, false),
         ] {
-            assert_eq!(scroll_state_changed(previous, current), changed, "{previous:?} -> {current:?}");
+            assert_eq!(
+                scroll_state_changed(previous, current),
+                changed,
+                "{previous:?} -> {current:?}"
+            );
         }
     }
 
@@ -3787,16 +4921,27 @@ mod tests {
         let payload: Vec<u8> = (0..50_000).map(|n| n as u8).collect();
         for (i, chunk) in payload.chunks(997).enumerate() {
             if i == 1 {
-                tx.try_send(Stream::SizeControl { cols: 90, rows: 24, leads: true }).unwrap();
+                tx.try_send(Stream::SizeControl {
+                    cols: 90,
+                    rows: 24,
+                    leads: true,
+                })
+                .unwrap();
             }
             tx.try_send(Stream::Data(chunk.to_vec())).unwrap();
         }
-        tx.try_send(Stream::Closed(json!({"reason": "exited"}))).unwrap();
+        tx.try_send(Stream::Closed(json!({"reason": "exited"})))
+            .unwrap();
         drop(tx);
         let first = rx.try_recv().unwrap();
         let mut turn = super::output_turn(first, &rx, Duration::ZERO);
-        let Some(Stream::Data(first)) = turn.next() else { panic!("missing first frame") };
-        assert!(turn.next().is_none(), "an expired turn must leave queued data for later");
+        let Some(Stream::Data(first)) = turn.next() else {
+            panic!("missing first frame")
+        };
+        assert!(
+            turn.next().is_none(),
+            "an expired turn must leave queued data for later"
+        );
         let mut received = first;
         let mut ended = false;
         while let Ok(first) = rx.try_recv() {
@@ -3811,7 +4956,11 @@ mod tests {
                         assert_eq!(received, payload);
                         ended = true;
                     }
-                    Stream::SizeControl { cols: 90, rows: 24, leads: true } => assert_eq!(received.len(), 997),
+                    Stream::SizeControl {
+                        cols: 90,
+                        rows: 24,
+                        leads: true,
+                    } => assert_eq!(received.len(), 997),
                     Stream::SizeControl { .. } => panic!("unexpected geometry"),
                     Stream::Lost => panic!("unexpected lost connection"),
                 }
@@ -3822,16 +4971,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn terminal_link_scans_keep_peeks_and_verified_joins_ahead_of_missing_paths(cx: &mut gpui::TestAppContext) {
+    fn terminal_link_scans_keep_peeks_and_verified_joins_ahead_of_missing_paths(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use super::{LinkTarget, TerminalView};
         use crate::{links, mods};
         use gpui::*;
 
-        let cwd = std::env::temp_dir().join(format!("ktrlr-terminal-link-scan-{}", std::process::id()));
+        let cwd =
+            std::env::temp_dir().join(format!("ktrlr-terminal-link-scan-{}", std::process::id()));
         let joined = cwd.join("./abc/defg/x.png");
         std::fs::create_dir_all(joined.parent().unwrap()).unwrap();
         std::fs::write(&joined, "").unwrap();
-        let view = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (18, 5), cx));
+        let view = cx
+            .new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (18, 5), cx));
         view.update(cx, |view, _| {
             view.cwd = Some(cwd.clone());
             view.grid.borrow_mut().vt.write(b"./gone.png\r\npeer.test/t7\r\n  see ./abc/de\r\n  fg/x.png ok");
@@ -3867,26 +5020,41 @@ mod tests {
     #[gpui::test]
     fn attach_errors_do_not_announce_a_terminal_exit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
-        let view = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "remote/t1".into(), (40, 5), cx));
+        let view = cx.new(|cx| {
+            super::TerminalView::attach(
+                core_client::Core::offline(),
+                "remote/t1".into(),
+                (40, 5),
+                cx,
+            )
+        });
         let ends = cx.new(|cx| {
-            cx.subscribe(&view, |count: &mut usize, _, event: &super::TerminalEvent, _| {
-                if matches!(event, super::TerminalEvent::Ended) {
-                    *count += 1;
-                }
-            }).detach();
+            cx.subscribe(
+                &view,
+                |count: &mut usize, _, event: &super::TerminalEvent, _| {
+                    if matches!(event, super::TerminalEvent::Ended) {
+                        *count += 1;
+                    }
+                },
+            )
+            .detach();
             0usize
         });
         cx.run_until_parked();
         for kind in ["not_found", "unavailable", "permission_denied"] {
             view.update(cx, |view, cx| {
-                let error = core_client::RpcError(json!({ "message": "attach failed", "data": { "kind": kind } }));
+                let error = core_client::RpcError(
+                    json!({ "message": "attach failed", "data": { "kind": kind } }),
+                );
                 view.attached(Err(error.into()), (40, 5), cx);
             });
             cx.run_until_parked();
             assert_eq!(ends.read_with(cx, |count, _| *count), 0, "{kind}");
         }
         view.update(cx, |view, cx| {
-            let error = core_client::RpcError(json!({ "message": "program finished", "data": { "kind": "finished" } }));
+            let error = core_client::RpcError(
+                json!({ "message": "program finished", "data": { "kind": "finished" } }),
+            );
             view.attached(Err(error.into()), (40, 5), cx);
         });
         cx.run_until_parked();
@@ -3897,10 +5065,16 @@ mod tests {
     fn terminal_attaches_only_after_its_first_fit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx)
+        });
         cx.run_until_parked();
-        terminal.read_with(cx, |terminal, _| assert!(!terminal.lost, "must not contact the core before layout"));
-        terminal.update(cx, |terminal, _| terminal.fit(114, 30, size(px(8.), px(18.)), 1.));
+        terminal.read_with(cx, |terminal, _| {
+            assert!(!terminal.lost, "must not contact the core before layout")
+        });
+        terminal.update(cx, |terminal, _| {
+            terminal.fit(114, 30, size(px(8.), px(18.)), 1.)
+        });
         cx.run_until_parked();
         terminal.read_with(cx, |terminal, _| {
             assert!(terminal.lost, "the fitted pane must attempt to attach");
@@ -3912,12 +5086,16 @@ mod tests {
     fn an_unpainted_terminal_attaches_at_its_creation_deadline(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx)
+        });
         cx.run_until_parked();
-        cx.executor().advance_clock(std::time::Duration::from_millis(99));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(99));
         cx.run_until_parked();
         terminal.read_with(cx, |terminal, _| assert!(!terminal.lost));
-        cx.executor().advance_clock(std::time::Duration::from_millis(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1));
         cx.run_until_parked();
         terminal.read_with(cx, |terminal, _| {
             assert!(terminal.lost, "an unpainted view must not wait forever");
@@ -3927,27 +5105,55 @@ mod tests {
 
     #[gpui::test]
     fn fit_and_claim_keep_the_stream_grid_until_the_core_confirms(cx: &mut gpui::TestAppContext) {
-        use gpui::*;
         use super::TerminalView;
+        use gpui::*;
 
-        let terminal = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| {
+            TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx)
+        });
         let (_tx, stream) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
-            let attached = core_client::Attached { channel: 7, stream, terminal: Value::Null, size_control: true };
+            let attached = core_client::Attached {
+                channel: 7,
+                stream,
+                terminal: Value::Null,
+                size_control: true,
+            };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_some());
 
-            terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
+            terminal.ingest(
+                [super::Stream::SizeControl {
+                    cols: 88,
+                    rows: 24,
+                    leads: false,
+                }],
+                cx,
+            );
             assert!(terminal.grid.borrow().show_fit());
             terminal.fit(110, 30, size(px(8.), px(18.)), 1.);
             terminal.grid.borrow().request_fit();
             assert_eq!(terminal.dimensions(), (88, 24));
             assert!(terminal.grid.borrow().show_fit());
 
-            terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: true }], cx);
+            terminal.ingest(
+                [super::Stream::SizeControl {
+                    cols: 88,
+                    rows: 24,
+                    leads: true,
+                }],
+                cx,
+            );
             assert_eq!(terminal.dimensions(), (88, 24));
             assert!(!terminal.grid.borrow().show_fit());
-            terminal.ingest([super::Stream::SizeControl { cols: 110, rows: 30, leads: true }], cx);
+            terminal.ingest(
+                [super::Stream::SizeControl {
+                    cols: 110,
+                    rows: 30,
+                    leads: true,
+                }],
+                cx,
+            );
             assert_eq!(terminal.dimensions(), (110, 30));
         });
     }
@@ -3956,15 +5162,25 @@ mod tests {
     fn terminal_discards_replay_for_an_outdated_pane_size(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx)
+        });
         let (tx, rx) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
-            let attached = core_client::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}), size_control: false };
+            let attached = core_client::Attached {
+                channel: 7,
+                stream: rx,
+                terminal: json!({"title": "outdated replay"}),
+                size_control: false,
+            };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_none());
             assert!(terminal.grid.borrow().channel.is_none());
             assert_ne!(terminal.title, "outdated replay");
-            assert!(tx.is_closed(), "the wrong-sized replay must not be consumed");
+            assert!(
+                tx.is_closed(),
+                "the wrong-sized replay must not be consumed"
+            );
         });
     }
 
@@ -3979,7 +5195,11 @@ mod tests {
         }
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().flex().flex_col().w(px(400.)).child(TextSelectionLayer)
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(400.))
+                    .child(TextSelectionLayer)
                     .child(div().w_full().h(px(100.)).child(self.terminal.clone()))
                     // Separate mod roots install layers on both sides of the terminal.
                     .child(TextSelectionLayer)
@@ -3989,28 +5209,41 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
-            terminal: cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)),
-            text: cx.new(|cx| TextViewState::markdown("Move the pointer over this selectable text.", cx)),
+            terminal: cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)
+            }),
+            text: cx.new(|cx| {
+                TextViewState::markdown("Move the pointer over this selectable text.", cx)
+            }),
         });
         cx.run_until_parked();
         let terminal = point(px(50.), px(50.));
         let (start, end) = root.read_with(cx, |root, cx| {
             let bounds = root.text.read(cx).bounds();
             assert!(bounds.size.height > px(0.));
-            (point(bounds.left() + px(2.), bounds.top() + px(10.)),
-             point(bounds.left() + px(150.), bounds.top() + px(10.)))
+            (
+                point(bounds.left() + px(2.), bounds.top() + px(10.)),
+                point(bounds.left() + px(150.), bounds.top() + px(10.)),
+            )
         });
         for _ in 0..2 {
             cx.simulate_mouse_down(terminal, MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_up(terminal, MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_move(start, None, Modifiers::default());
             cx.simulate_mouse_move(end, None, Modifiers::default());
-            assert!(root.read_with(cx, |root, cx| root.text.read(cx).selected_text()).is_empty());
+            assert!(
+                root.read_with(cx, |root, cx| root.text.read(cx).selected_text())
+                    .is_empty()
+            );
 
             cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
             cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
-            assert!(!root.read_with(cx, |root, cx| root.text.read(cx).selected_text()).is_empty());
+            assert!(
+                !root
+                    .read_with(cx, |root, cx| root.text.read(cx).selected_text())
+                    .is_empty()
+            );
         }
     }
 
@@ -4019,20 +5252,41 @@ mod tests {
         use gpui::*;
 
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx);
-            terminal.grid.borrow_mut().vt.write(b"alpha beta gamma\r\nsecond row here\r\nthird row");
-            terminal
-        })));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            FullRoot(cx.new(|cx| {
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t1".into(),
+                    (40, 5),
+                    cx,
+                );
+                terminal
+                    .grid
+                    .borrow_mut()
+                    .vt
+                    .write(b"alpha beta gamma\r\nsecond row here\r\nthird row");
+                terminal
+            }))
+        });
         cx.run_until_parked();
-        let at = |cx: &mut gpui::VisualTestContext, col: f32, row: f32| root.read_with(cx, |root, cx| {
-            let g = root.0.read(cx).grid.borrow();
-            point(g.origin.x + g.cell.width * (col + 0.25), g.origin.y + g.cell.height * (row + 0.5))
-        });
-        let selected = |cx: &mut gpui::VisualTestContext| root.read_with(cx, |root, cx| {
-            root.0.read(cx).grid.borrow().vt.selection_text()
-        });
-        let shift = Modifiers { shift: true, ..Default::default() };
+        let at = |cx: &mut gpui::VisualTestContext, col: f32, row: f32| {
+            root.read_with(cx, |root, cx| {
+                let g = root.0.read(cx).grid.borrow();
+                point(
+                    g.origin.x + g.cell.width * (col + 0.25),
+                    g.origin.y + g.cell.height * (row + 0.5),
+                )
+            })
+        };
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                root.0.read(cx).grid.borrow().vt.selection_text()
+            })
+        };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
 
         // A drag takes a cell once the pointer passes its middle.
         let (from, to) = (at(cx, 6., 0.), at(cx, 9.5, 0.));
@@ -4044,17 +5298,33 @@ mod tests {
         let far = at(cx, 5., 1.);
         cx.simulate_mouse_down(far, MouseButton::Left, shift);
         cx.simulate_mouse_up(far, MouseButton::Left, shift);
-        assert_eq!(selected(cx).as_deref(), Some("beta gamma\nsecond"), "Shift+click keeps the start and moves the end");
+        assert_eq!(
+            selected(cx).as_deref(),
+            Some("beta gamma\nsecond"),
+            "Shift+click keeps the start and moves the end"
+        );
 
         // In a program that tracks the mouse, Shift keeps the click Ktrlr's and still extends.
-        root.update(cx, |root, cx| root.0.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h")));
+        root.update(cx, |root, cx| {
+            root.0.update(cx, |t, _| {
+                t.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h")
+            })
+        });
         let back = at(cx, 0., 0.);
         cx.simulate_mouse_down(back, MouseButton::Left, shift);
         cx.simulate_mouse_up(back, MouseButton::Left, shift);
-        assert_eq!(selected(cx).as_deref(), Some("alpha b"), "clicking before the start reverses it");
+        assert_eq!(
+            selected(cx).as_deref(),
+            Some("alpha b"),
+            "clicking before the start reverses it"
+        );
 
         // A plain click still starts over.
-        root.update(cx, |root, cx| root.0.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000l\x1b[?1006l")));
+        root.update(cx, |root, cx| {
+            root.0.update(cx, |t, _| {
+                t.grid.borrow_mut().vt.write(b"\x1b[?1000l\x1b[?1006l")
+            })
+        });
         cx.simulate_mouse_down(far, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(far, MouseButton::Left, Modifiers::default());
         assert_eq!(selected(cx), None);
@@ -4069,14 +5339,39 @@ mod tests {
         click(cx, far, shift);
         assert_eq!(selected(cx).as_deref(), Some("beta gamma\nsecond"));
         click(cx, from, Modifiers::default());
-        assert_eq!(selected(cx), None, "the Shift+click ended the earlier click sequence");
+        assert_eq!(
+            selected(cx),
+            None,
+            "the Shift+click ended the earlier click sequence"
+        );
 
-        root.update(cx, |root, cx| root.0.update(cx, |t, _| t.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h")));
-        for (click_count, expected) in [(1, None), (2, Some("gamma")), (3, Some("alpha beta gamma"))] {
+        root.update(cx, |root, cx| {
+            root.0.update(cx, |t, _| {
+                t.grid.borrow_mut().vt.write(b"\x1b[?1000h\x1b[?1006h")
+            })
+        });
+        for (click_count, expected) in
+            [(1, None), (2, Some("gamma")), (3, Some("alpha beta gamma"))]
+        {
             let position = at(cx, 13., 0.);
-            cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position, modifiers: shift, click_count, first_mouse: false });
-            cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position, modifiers: shift, click_count });
-            assert_eq!(selected(cx).as_deref(), expected, "Shift+click count {click_count} with mouse tracking");
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: shift,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: shift,
+                click_count,
+            });
+            assert_eq!(
+                selected(cx).as_deref(),
+                expected,
+                "Shift+click count {click_count} with mouse tracking"
+            );
         }
     }
 
@@ -4090,7 +5385,9 @@ mod tests {
         }
         impl Render for Root {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().flex().size_full()
+                div()
+                    .flex()
+                    .size_full()
                     .child(div().w(px(320.0)).h(px(150.0)).child(self.first.clone()))
                     .child(div().w(px(320.0)).h(px(150.0)).child(self.second.clone()))
             }
@@ -4099,12 +5396,22 @@ mod tests {
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
             first: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (32, 6), cx);
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t1".into(),
+                    (32, 6),
+                    cx,
+                );
                 terminal.grid.borrow_mut().vt.write(b"alpha result");
                 terminal
             }),
             second: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(core_client::Core::offline(), "t2".into(), (32, 6), cx);
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t2".into(),
+                    (32, 6),
+                    cx,
+                );
                 terminal.grid.borrow_mut().vt.write(b"beta result");
                 terminal
             }),
@@ -4113,7 +5420,8 @@ mod tests {
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.first.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.first
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4128,7 +5436,8 @@ mod tests {
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.second.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.second
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4147,18 +5456,25 @@ mod tests {
     fn find_input_does_not_type_into_terminal_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
-            terminal.grid.borrow_mut().vt.write(b"needle appears here");
-            terminal
-        })));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            FullRoot(cx.new(|cx| {
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t1".into(),
+                    (40, 6),
+                    cx,
+                );
+                terminal.grid.borrow_mut().vt.write(b"needle appears here");
+                terminal
+            }))
+        });
         cx.run_until_parked();
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4168,8 +5484,14 @@ mod tests {
             let terminal = root.0.read(cx);
             assert_eq!(terminal.search_query, "needle");
             let frame = terminal.grid.borrow_mut().vt.frame();
-            let text: String = frame.rows[0].iter().map(|cell| cell.text.as_str()).collect();
-            assert!(text.starts_with("needle appears here"), "search input leaked into the shell: {text:?}");
+            let text: String = frame.rows[0]
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect();
+            assert!(
+                text.starts_with("needle appears here"),
+                "search input leaked into the shell: {text:?}"
+            );
         });
 
         cx.simulate_keystrokes("escape");
@@ -4182,68 +5504,138 @@ mod tests {
         use gpui::*;
 
         cx.update(gpui_base::init);
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
+        });
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-        cx.update(|window, app| terminal.update(app, |terminal, cx| {
-            terminal.open_search(window, cx);
-            terminal.search_query = "needle".into();
-            terminal.reattach(core_client::Core::offline(), cx);
-            let mut grid = terminal.grid.borrow_mut();
-            grid.vt.write(b"replayed needle\r\n");
-            for _ in 0..1000 {
-                grid.vt.progress_search();
-                if grid.vt.search_progress().complete { break; }
-            }
-            assert!(grid.vt.search_progress().complete);
-            assert_eq!(grid.vt.search_progress().total, 1);
-            assert_eq!(grid.vt.frame().search_spans.len(), 1);
-            grid.vt.set_search_needle("replayed");
-            for _ in 0..1000 {
-                grid.vt.progress_search();
-                if grid.vt.search_progress().complete { break; }
-            }
-            assert_eq!(grid.vt.search_progress().total, 1, "query edits must keep working after reconnect");
-        }));
+        cx.update(|window, app| {
+            terminal.update(app, |terminal, cx| {
+                terminal.open_search(window, cx);
+                terminal.search_query = "needle".into();
+                terminal.reattach(core_client::Core::offline(), cx);
+                let mut grid = terminal.grid.borrow_mut();
+                grid.vt.write(b"replayed needle\r\n");
+                for _ in 0..1000 {
+                    grid.vt.progress_search();
+                    if grid.vt.search_progress().complete {
+                        break;
+                    }
+                }
+                assert!(grid.vt.search_progress().complete);
+                assert_eq!(grid.vt.search_progress().total, 1);
+                assert_eq!(grid.vt.frame().search_spans.len(), 1);
+                grid.vt.set_search_needle("replayed");
+                for _ in 0..1000 {
+                    grid.vt.progress_search();
+                    if grid.vt.search_progress().complete {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    grid.vt.search_progress().total,
+                    1,
+                    "query edits must keep working after reconnect"
+                );
+            })
+        });
     }
 
     #[gpui::test]
     fn keyboard_selection_copies_through_the_existing_clipboard(cx: &mut gpui::TestAppContext) {
         use gpui::*;
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (20, 3), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (20, 3), cx)
+        });
         terminal.update(cx, |terminal, cx| {
-            terminal.grid.borrow_mut().vt.write(b"hello world\r\nsecond line");
+            terminal
+                .grid
+                .borrow_mut()
+                .vt
+                .write(b"hello world\r\nsecond line");
             cx.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
-            terminal.selection_command("terminal.select", &serde_json::json!({"at": {"row": 0, "col": 1}, "mode": "line"}), cx).unwrap();
-            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("untouched"));
+            terminal
+                .selection_command(
+                    "terminal.select",
+                    &serde_json::json!({"at": {"row": 0, "col": 1}, "mode": "line"}),
+                    cx,
+                )
+                .unwrap();
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("untouched")
+            );
             #[cfg(target_os = "linux")]
-            assert_eq!(cx.read_from_primary().unwrap().text().as_deref(), Some("hello world"));
+            assert_eq!(
+                cx.read_from_primary().unwrap().text().as_deref(),
+                Some("hello world")
+            );
             assert!(terminal.copy(cx));
-            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("hello world"));
-            terminal.selection_command("terminal.clear_selection", &serde_json::json!({}), cx).unwrap();
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("hello world")
+            );
+            terminal
+                .selection_command("terminal.clear_selection", &serde_json::json!({}), cx)
+                .unwrap();
             assert!(!terminal.copy(cx));
-            assert!(terminal.selection_command("terminal.adjust_selection", &serde_json::json!({"direction": "left"}), cx).is_err());
-            for at in [serde_json::json!({"row": -1, "col": 0}), serde_json::json!({"row": 0.5, "col": 0}), serde_json::json!("viewport")] {
-                assert!(terminal.selection_command("terminal.select", &serde_json::json!({"at": at}), cx).is_err());
+            assert!(
+                terminal
+                    .selection_command(
+                        "terminal.adjust_selection",
+                        &serde_json::json!({"direction": "left"}),
+                        cx
+                    )
+                    .is_err()
+            );
+            for at in [
+                serde_json::json!({"row": -1, "col": 0}),
+                serde_json::json!({"row": 0.5, "col": 0}),
+                serde_json::json!("viewport"),
+            ] {
+                assert!(
+                    terminal
+                        .selection_command("terminal.select", &serde_json::json!({"at": at}), cx)
+                        .is_err()
+                );
             }
-            terminal.selection_command("terminal.select", &serde_json::json!({"at": "cursor"}), cx).unwrap();
+            terminal
+                .selection_command("terminal.select", &serde_json::json!({"at": "cursor"}), cx)
+                .unwrap();
             let selection = terminal.selection().unwrap();
             assert_eq!(selection.start, crate::vt::CellPosition { row: 1, col: 11 });
             assert_eq!(selection.end, selection.start);
 
             let at = serde_json::json!({"row": 0, "col": 6});
             let to = serde_json::json!({"row": 1, "col": 5});
-            terminal.selection_command("terminal.select", &serde_json::json!({"at": at, "to": to}), cx).unwrap();
+            terminal
+                .selection_command(
+                    "terminal.select",
+                    &serde_json::json!({"at": at, "to": to}),
+                    cx,
+                )
+                .unwrap();
             let expected = crate::vt::SelectionPositions {
                 start: crate::vt::CellPosition { row: 0, col: 6 },
                 end: crate::vt::CellPosition { row: 1, col: 5 },
             };
             assert_eq!(terminal.selection(), Some(expected));
-            for to in [serde_json::json!({"row": -1, "col": 0}), serde_json::json!({"row": 0.5, "col": 0}), serde_json::json!("cursor")] {
-                assert!(terminal.selection_command("terminal.select", &serde_json::json!({"to": to}), cx).is_err());
+            for to in [
+                serde_json::json!({"row": -1, "col": 0}),
+                serde_json::json!({"row": 0.5, "col": 0}),
+                serde_json::json!("cursor"),
+            ] {
+                assert!(
+                    terminal
+                        .selection_command("terminal.select", &serde_json::json!({"to": to}), cx)
+                        .is_err()
+                );
                 assert_eq!(terminal.selection(), Some(expected));
             }
             assert!(terminal.copy(cx));
-            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("world\nsecond"));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("world\nsecond")
+            );
         });
     }
 
@@ -4251,24 +5643,36 @@ mod tests {
     fn select_all_waits_for_copy_and_typing_clears_it(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (20, 3), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (20, 3), cx)
+        });
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         cx.update(|window, app| {
             app.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
             terminal.update(app, |terminal, cx| {
                 terminal.grid.borrow_mut().vt.write(b"history\r\nscreen");
                 terminal.select_all(cx);
-                assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("untouched"));
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("untouched")
+                );
                 assert!(terminal.copy(cx));
-                assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("history\nscreen"));
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("history\nscreen")
+                );
                 terminal.clear_selection(cx);
                 assert!(!terminal.copy(cx));
                 terminal.select_all(cx);
-                terminal.key_down(&KeyDownEvent {
-                    keystroke: Keystroke::parse("x").unwrap(),
-                    is_held: false,
-                    prefer_character_input: false,
-                }, window, cx);
+                terminal.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("x").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
                 assert_eq!(terminal.grid.borrow().vt.selection_text(), None);
             });
         });
@@ -4287,13 +5691,21 @@ mod tests {
         }
         impl Render for Root {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().size_full()
+                div()
+                    .size_full()
                     .on_action(cx.listener(|this, action: &ShellAction, window, cx| {
-                        if crate::macos::dispatch_edit(action, this.terminal.read(cx).owns_keyboard_focus(window, cx), window, cx) {
+                        if crate::macos::dispatch_edit(
+                            action,
+                            this.terminal.read(cx).owns_keyboard_focus(window, cx),
+                            window,
+                            cx,
+                        ) {
                             return;
                         }
                         this.terminal.update(cx, |terminal, cx| match action.id() {
-                            "terminal.copy" => { terminal.copy(cx); }
+                            "terminal.copy" => {
+                                terminal.copy(cx);
+                            }
                             "terminal.paste" => terminal.paste(cx),
                             _ => cx.propagate(),
                         });
@@ -4305,21 +5717,39 @@ mod tests {
         }
 
         let menu_action = |title: &str| {
-            crate::macos::menus(&[], None).into_iter()
-                .find(|menu| menu.name == "Edit").unwrap().items.into_iter()
+            crate::macos::menus(&[], None)
+                .into_iter()
+                .find(|menu| menu.name == "Edit")
+                .unwrap()
+                .items
+                .into_iter()
                 .find_map(|item| match item {
-                    MenuItem::Action { name, action, .. } if name == title => Some(action.as_any().downcast_ref::<ShellAction>().unwrap().clone()),
+                    MenuItem::Action { name, action, .. } if name == title => Some(
+                        action
+                            .as_any()
+                            .downcast_ref::<ShellAction>()
+                            .unwrap()
+                            .clone(),
+                    ),
                     _ => None,
-                }).unwrap()
+                })
+                .unwrap()
         };
         cx.update(gpui_base::init);
-        cx.update(|app| app.bind_keys([
-            KeyBinding::new("cmd-v", ShellAction::new("terminal.paste"), None),
-            KeyBinding::new("cmd-c", ShellAction::new("terminal.copy"), None),
-        ]));
+        cx.update(|app| {
+            app.bind_keys([
+                KeyBinding::new("cmd-v", ShellAction::new("terminal.paste"), None),
+                KeyBinding::new("cmd-c", ShellAction::new("terminal.copy"), None),
+            ])
+        });
         let (root, cx) = cx.add_window_view(|window, cx| Root {
             terminal: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t1".into(),
+                    (40, 6),
+                    cx,
+                );
                 terminal.grid.borrow_mut().vt.write(b"terminal selection");
                 terminal
             }),
@@ -4327,34 +5757,55 @@ mod tests {
             plain: cx.focus_handle(),
         });
         cx.run_until_parked();
-        cx.update(|window, app| root.update(app, |root, app| {
-            root.terminal.update(app, |terminal, cx| {
-                terminal.selection_command("terminal.select", &serde_json::json!({"at": {"row": 0, "col": 0}, "mode": "line"}), cx).unwrap();
-            });
-            root.input.update(app, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
-        }));
+        cx.update(|window, app| {
+            root.update(app, |root, app| {
+                root.terminal.update(app, |terminal, cx| {
+                    terminal
+                        .selection_command(
+                            "terminal.select",
+                            &serde_json::json!({"at": {"row": 0, "col": 0}, "mode": "line"}),
+                            cx,
+                        )
+                        .unwrap();
+                });
+                root.input.update(app, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
+            })
+        });
         cx.run_until_parked();
 
         cx.dispatch_action(menu_action("Copy"));
         cx.run_until_parked();
-        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("field selection")));
-        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("pasted\ntext".into())));
+        cx.update(|_, app| {
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some("field selection")
+            )
+        });
+        cx.update(|_, app| {
+            app.write_to_clipboard(ClipboardItem::new_string("pasted\ntext".into()))
+        });
         cx.dispatch_action(menu_action("Paste"));
         cx.run_until_parked();
         root.read_with(cx, |root, app| {
             assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
-            assert!(root.terminal.read(app).typed_at.get().is_none(), "paste reached the terminal behind the field");
+            assert!(
+                root.terminal.read(app).typed_at.get().is_none(),
+                "paste reached the terminal behind the field"
+            );
         });
 
         for from_menu in [true, false] {
-            cx.update(|window, app| root.update(app, |root, app| {
-                root.plain.focus(window, app);
-                root.terminal.update(app, |terminal, _| terminal.typed_at.set(None));
-                app.write_to_clipboard(ClipboardItem::new_string("plain focus paste".into()));
-            }));
+            cx.update(|window, app| {
+                root.update(app, |root, app| {
+                    root.plain.focus(window, app);
+                    root.terminal
+                        .update(app, |terminal, _| terminal.typed_at.set(None));
+                    app.write_to_clipboard(ClipboardItem::new_string("plain focus paste".into()));
+                })
+            });
             cx.run_until_parked();
             if from_menu {
                 cx.dispatch_action(menu_action("Paste"));
@@ -4363,7 +5814,10 @@ mod tests {
             }
             cx.run_until_parked();
             root.read_with(cx, |root, app| {
-                assert!(root.terminal.read(app).typed_at.get().is_some(), "plain focus swallowed paste (menu={from_menu})");
+                assert!(
+                    root.terminal.read(app).typed_at.get().is_some(),
+                    "plain focus swallowed paste (menu={from_menu})"
+                );
                 assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
             });
             if from_menu {
@@ -4372,27 +5826,46 @@ mod tests {
                 cx.simulate_keystrokes("cmd-c");
             }
             cx.run_until_parked();
-            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("terminal selection")));
+            cx.update(|_, app| {
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("terminal selection")
+                )
+            });
         }
 
-        cx.update(|window, app| root.read_with(app, |root, _| root.terminal.clone()).update(app, |terminal, cx| {
-            terminal.focus_handle().focus(window, cx);
-        }));
+        cx.update(|window, app| {
+            root.read_with(app, |root, _| root.terminal.clone())
+                .update(app, |terminal, cx| {
+                    terminal.focus_handle().focus(window, cx);
+                })
+        });
         cx.run_until_parked();
         cx.dispatch_action(menu_action("Copy"));
         cx.run_until_parked();
-        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("terminal selection")));
+        cx.update(|_, app| {
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some("terminal selection")
+            )
+        });
         cx.dispatch_action(menu_action("Paste"));
         cx.run_until_parked();
         root.read_with(cx, |root, app| {
-            assert!(root.terminal.read(app).typed_at.get().is_some(), "focused terminal did not receive paste");
+            assert!(
+                root.terminal.read(app).typed_at.get().is_some(),
+                "focused terminal did not receive paste"
+            );
             assert_eq!(root.input.read(app).value().as_str(), "pastedtext");
         });
 
-        cx.update(|window, app| root.read_with(app, |root, _| root.terminal.clone()).update(app, |terminal, cx| {
-            terminal.typed_at.set(None);
-            terminal.open_search(window, cx);
-        }));
+        cx.update(|window, app| {
+            root.read_with(app, |root, _| root.terminal.clone())
+                .update(app, |terminal, cx| {
+                    terminal.typed_at.set(None);
+                    terminal.open_search(window, cx);
+                })
+        });
         cx.run_until_parked();
         cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("find needle".into())));
         cx.dispatch_action(menu_action("Paste"));
@@ -4400,14 +5873,29 @@ mod tests {
         root.read_with(cx, |root, app| {
             let terminal = root.terminal.read(app);
             assert_eq!(terminal.search_query, "find needle");
-            assert!(terminal.typed_at.get().is_none(), "Find paste reached the terminal");
+            assert!(
+                terminal.typed_at.get().is_none(),
+                "Find paste reached the terminal"
+            );
         });
-        cx.update(|window, app| root.read_with(app, |root, _| root.terminal.clone()).update(app, |terminal, cx| {
-            terminal.search_input.as_ref().unwrap().update(cx, |input, cx| input.select_all(window, cx));
-        }));
+        cx.update(|window, app| {
+            root.read_with(app, |root, _| root.terminal.clone())
+                .update(app, |terminal, cx| {
+                    terminal
+                        .search_input
+                        .as_ref()
+                        .unwrap()
+                        .update(cx, |input, cx| input.select_all(window, cx));
+                })
+        });
         cx.dispatch_action(menu_action("Copy"));
         cx.run_until_parked();
-        cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("find needle")));
+        cx.update(|_, app| {
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some("find needle")
+            )
+        });
     }
 
     #[gpui::test]
@@ -4417,34 +5905,48 @@ mod tests {
         struct Root(Entity<super::TerminalView>);
         impl Render for Root {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().key_context("Ktrlr").size_full()
-                    .on_action(cx.listener(|this, action: &ktrlr_shell::action::ShellAction, _, cx| {
-                        match action.id() {
-                            "terminal.paste" => this.0.update(cx, |terminal, cx| terminal.paste(cx)),
-                            "terminal.copy" => { this.0.update(cx, |terminal, cx| terminal.copy(cx)); }
+                div()
+                    .key_context("Ktrlr")
+                    .size_full()
+                    .on_action(cx.listener(
+                        |this, action: &ktrlr_shell::action::ShellAction, _, cx| match action.id() {
+                            "terminal.paste" => {
+                                this.0.update(cx, |terminal, cx| terminal.paste(cx))
+                            }
+                            "terminal.copy" => {
+                                this.0.update(cx, |terminal, cx| terminal.copy(cx));
+                            }
                             _ => cx.propagate(),
-                        }
-                    }))
+                        },
+                    ))
                     .child(self.0.clone())
             }
         }
 
         cx.update(gpui_base::init);
-        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
+        let bindings = cx
+            .read(|app| crate::keys::parse(crate::keys::DEFAULTS, app))
+            .expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)))
+            Root(cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
+            }))
         });
         cx.run_until_parked();
         let aliases: &[(&str, &str)] = if cfg!(target_os = "macos") {
             &[("cmd-v", "cmd-c")]
         } else {
-            &[("ctrl-shift-v", "ctrl-shift-c"), ("shift-insert", "ctrl-insert")]
+            &[
+                ("ctrl-shift-v", "ctrl-shift-c"),
+                ("shift-insert", "ctrl-insert"),
+            ]
         };
         for &(paste, copy) in aliases {
             cx.update(|window, app| {
                 root.update(app, |root, app| {
-                    root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
+                    root.0
+                        .update(app, |terminal, cx| terminal.open_search(window, cx));
                 });
                 app.write_to_clipboard(ClipboardItem::new_string("needle".into()));
             });
@@ -4454,14 +5956,34 @@ mod tests {
             root.read_with(cx, |root, cx| {
                 let terminal = root.0.read(cx);
                 assert_eq!(terminal.search_query, "needle", "{paste}");
-                assert!(terminal.typed_at.get().is_none(), "{paste} sent terminal input");
+                assert!(
+                    terminal.typed_at.get().is_none(),
+                    "{paste} sent terminal input"
+                );
             });
-            cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" });
-            cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            });
+            cx.update(|_, app| {
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()))
+            });
             cx.simulate_keystrokes(copy);
             cx.run_until_parked();
-            cx.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("needle"), "{copy}"));
-            root.read_with(cx, |root, cx| assert!(root.0.read(cx).typed_at.get().is_none(), "{copy} sent terminal input"));
+            cx.update(|_, app| {
+                assert_eq!(
+                    app.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("needle"),
+                    "{copy}"
+                )
+            });
+            root.read_with(cx, |root, cx| {
+                assert!(
+                    root.0.read(cx).typed_at.get().is_none(),
+                    "{copy} sent terminal input"
+                )
+            });
         }
     }
 
@@ -4469,24 +5991,33 @@ mod tests {
     fn reopening_the_find_bar_selects_the_kept_query(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
-            terminal.grid.borrow_mut().vt.write(b"needle appears here");
-            terminal
-        })));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            FullRoot(cx.new(|cx| {
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t1".into(),
+                    (40, 6),
+                    cx,
+                );
+                terminal.grid.borrow_mut().vt.write(b"needle appears here");
+                terminal
+            }))
+        });
         cx.run_until_parked();
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("n e e d l e");
         cx.run_until_parked();
-        root.read_with(cx, |root, cx| assert_eq!(root.0.read(cx).search_query, "needle"));
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.0.read(cx).search_query, "needle")
+        });
 
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -4496,7 +6027,8 @@ mod tests {
         // of appending to the stale needle.
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4509,25 +6041,38 @@ mod tests {
         });
         cx.simulate_keystrokes("x y z");
         cx.run_until_parked();
-        root.read_with(cx, |root, cx| assert_eq!(root.0.read(cx).search_query, "xyz"));
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.0.read(cx).search_query, "xyz")
+        });
     }
 
     #[gpui::test]
     fn find_bar_chevrons_step_older_up_and_newer_down(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx);
-            terminal.grid.borrow_mut().vt.write(b"old alpha\r\nbetween\r\nnew alpha");
-            terminal
-        })));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            FullRoot(cx.new(|cx| {
+                let terminal = super::TerminalView::attach(
+                    core_client::Core::offline(),
+                    "t1".into(),
+                    (40, 5),
+                    cx,
+                );
+                terminal
+                    .grid
+                    .borrow_mut()
+                    .vt
+                    .write(b"old alpha\r\nbetween\r\nnew alpha");
+                terminal
+            }))
+        });
         cx.run_until_parked();
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4535,7 +6080,10 @@ mod tests {
         cx.run_until_parked();
 
         let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is laid out")).center();
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is laid out"))
+                .center();
             cx.simulate_mouse_move(at, None, Modifiers::default());
             cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
@@ -4543,8 +6091,14 @@ mod tests {
         };
         let selected_row = |cx: &mut gpui::VisualTestContext| {
             root.read_with(cx, |root, cx| {
-                root.0.read(cx).grid.borrow_mut().vt.frame()
-                    .search_spans.iter()
+                root.0
+                    .read(cx)
+                    .grid
+                    .borrow_mut()
+                    .vt
+                    .frame()
+                    .search_spans
+                    .iter()
                     .filter(|span| span.selected)
                     .map(|span| span.row)
                     .collect::<Vec<_>>()
@@ -4552,37 +6106,58 @@ mod tests {
         };
 
         click(cx, "find-up");
-        assert_eq!(selected_row(cx), vec![2], "the newest match, at the bottom, is selected first");
+        assert_eq!(
+            selected_row(cx),
+            vec![2],
+            "the newest match, at the bottom, is selected first"
+        );
         click(cx, "find-up");
-        assert_eq!(selected_row(cx), vec![0], "the second press up is the older match");
+        assert_eq!(
+            selected_row(cx),
+            vec![0],
+            "the second press up is the older match"
+        );
         click(cx, "find-down");
         assert_eq!(selected_row(cx), vec![2]);
     }
 
     #[gpui::test]
-    fn input_methods_follow_keyboard_focus_while_the_find_bar_is_open(cx: &mut gpui::TestAppContext) {
+    fn input_methods_follow_keyboard_focus_while_the_find_bar_is_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use gpui::*;
 
-
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
-            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
-        })));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            FullRoot(cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
+            }))
+        });
         cx.run_until_parked();
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
                 root.0.update(app, |terminal, cx| {
                     terminal.open_search(window, cx);
-                    gpui::EntityInputHandler::replace_text_in_range(terminal, None, "leak", window, cx);
-                    gpui::EntityInputHandler::replace_and_mark_text_in_range(terminal, None, "leak", None, window, cx);
+                    gpui::EntityInputHandler::replace_text_in_range(
+                        terminal, None, "leak", window, cx,
+                    );
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                        terminal, None, "leak", None, window, cx,
+                    );
                 });
             });
         });
         root.read_with(cx, |root, cx| {
             let terminal = root.0.read(cx);
-            assert!(terminal.typed_at.get().is_none(), "text reached the program while the find field held the keys");
-            assert!(terminal.grid.borrow().marked.is_none(), "composition previewed while the find field held the keys");
+            assert!(
+                terminal.typed_at.get().is_none(),
+                "text reached the program while the find field held the keys"
+            );
+            assert!(
+                terminal.grid.borrow().marked.is_none(),
+                "composition previewed while the find field held the keys"
+            );
         });
 
         // The terminal canvas was clicked: the terminal root (not the find
@@ -4592,14 +6167,19 @@ mod tests {
             root.update(app, |root, app| {
                 root.0.update(app, |terminal, cx| {
                     terminal.focus.focus(window, cx);
-                    gpui::EntityInputHandler::replace_text_in_range(terminal, None, "typed", window, cx);
+                    gpui::EntityInputHandler::replace_text_in_range(
+                        terminal, None, "typed", window, cx,
+                    );
                 });
             });
         });
         root.read_with(cx, |root, cx| {
             let terminal = root.0.read(cx);
             assert!(terminal.search_open);
-            assert!(terminal.typed_at.get().is_some(), "text did not reach the program once the terminal held the keys");
+            assert!(
+                terminal.typed_at.get().is_some(),
+                "text did not reach the program once the terminal held the keys"
+            );
         });
     }
 
@@ -4607,16 +6187,18 @@ mod tests {
     fn typing_reaches_the_program_while_the_find_bar_is_open(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
-            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
-        })));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            FullRoot(cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
+            }))
+        });
         cx.run_until_parked();
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.open_search(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.open_search(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4625,12 +6207,16 @@ mod tests {
         root.read_with(cx, |root, cx| {
             let terminal = root.0.read(cx);
             assert_eq!(terminal.search_query, "ls");
-            assert!(terminal.typed_at.get().is_none(), "keystrokes reached the program while the find field held the keys");
+            assert!(
+                terminal.typed_at.get().is_none(),
+                "keystrokes reached the program while the find field held the keys"
+            );
         });
 
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.focus.focus(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.focus.focus(window, cx));
             });
         });
         cx.run_until_parked();
@@ -4639,23 +6225,34 @@ mod tests {
         root.read_with(cx, |root, cx| {
             let terminal = root.0.read(cx);
             assert!(terminal.search_open);
-            assert!(terminal.typed_at.get().is_some(), "keystrokes did not reach the program once the terminal held the keys");
+            assert!(
+                terminal.typed_at.get().is_some(),
+                "keystrokes did not reach the program once the terminal held the keys"
+            );
         });
 
-        cx.update(|_, app| root.update(app, |root, app| {
-            root.0.update(app, |terminal, _| terminal.typed_at.set(None));
-        }));
+        cx.update(|_, app| {
+            root.update(app, |root, app| {
+                root.0
+                    .update(app, |terminal, _| terminal.typed_at.set(None));
+            })
+        });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         root.read_with(cx, |root, cx| {
             let terminal = root.0.read(cx);
             assert!(terminal.search_open, "terminal Escape must not close Find");
-            assert!(terminal.typed_at.get().is_some(), "Escape must reach the program");
+            assert!(
+                terminal.typed_at.get().is_some(),
+                "Escape must reach the program"
+            );
         });
     }
 
     #[gpui::test]
-    fn shipped_find_binding_opens_search_but_ctrl_f_reaches_the_program(cx: &mut gpui::TestAppContext) {
+    fn shipped_find_binding_opens_search_but_ctrl_f_reaches_the_program(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use gpui::*;
 
         struct Root(Entity<super::TerminalView>);
@@ -4664,27 +6261,35 @@ mod tests {
                 div()
                     .key_context("Ktrlr")
                     .size_full()
-                    .on_action(cx.listener(|this, action: &ktrlr_shell::action::ShellAction, window, cx| {
-                        if action.id() == "terminal.search" {
-                            this.0.update(cx, |terminal, cx| terminal.open_search(window, cx));
-                        } else {
-                            cx.propagate();
-                        }
-                    }))
+                    .on_action(cx.listener(
+                        |this, action: &ktrlr_shell::action::ShellAction, window, cx| {
+                            if action.id() == "terminal.search" {
+                                this.0
+                                    .update(cx, |terminal, cx| terminal.open_search(window, cx));
+                            } else {
+                                cx.propagate();
+                            }
+                        },
+                    ))
                     .child(self.0.clone())
             }
         }
 
         cx.update(gpui_base::init);
-        let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
+        let bindings = cx
+            .read(|app| crate::keys::parse(crate::keys::DEFAULTS, app))
+            .expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)))
+            Root(cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
+            }))
         });
         cx.run_until_parked();
         cx.update(|window, app| {
             root.update(app, |root, app| {
-                root.0.update(app, |terminal, cx| terminal.focus.focus(window, cx));
+                root.0
+                    .update(app, |terminal, cx| terminal.focus.focus(window, cx));
             });
         });
 
@@ -4693,9 +6298,16 @@ mod tests {
         root.read_with(cx, |root, cx| {
             let terminal = root.0.read(cx);
             assert!(!terminal.search_open);
-            assert!(terminal.typed_at.get().is_some(), "Ctrl+F must reach the program");
+            assert!(
+                terminal.typed_at.get().is_some(),
+                "Ctrl+F must reach the program"
+            );
         });
-        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-shift-f" });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-shift-f"
+        });
         cx.run_until_parked();
         root.read_with(cx, |root, cx| assert!(root.0.read(cx).search_open));
         assert!(cx.debug_bounds("find-bar").is_some());
@@ -4704,10 +6316,19 @@ mod tests {
     #[test]
     fn link_cache_never_applies_another_hover_or_folder_result() {
         use super::*;
-        let first = LinkQuery { cwd: Some("/first".into()), paths: vec!["src/main.rs".into()] };
-        let second = LinkQuery { cwd: Some("/second".into()), paths: first.paths.clone() };
+        let first = LinkQuery {
+            cwd: Some("/first".into()),
+            paths: vec!["src/main.rs".into()],
+        };
+        let second = LinkQuery {
+            cwd: Some("/second".into()),
+            paths: first.paths.clone(),
+        };
         let mut cache = LinkCache::default();
-        assert!(first.resolve(|| false).is_empty(), "a stale hover must not start filesystem checks");
+        assert!(
+            first.resolve(|| false).is_empty(),
+            "a stale hover must not start filesystem checks"
+        );
         assert!(cache.request(Some(first.clone())));
         assert!(cache.resolved.is_none());
         assert!(cache.request(Some(second.clone())));
@@ -4725,22 +6346,74 @@ mod tests {
         let mut buttons = Vec::new();
         let left = Some(MouseButton::Left);
         let right = Some(MouseButton::Right);
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, None));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_PRESS, left));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, right));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_MOTION,
+            None
+        ));
+        assert!(!track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_MOTION,
+            left
+        ));
+        assert!(!track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_RELEASE,
+            left
+        ));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_PRESS,
+            left
+        ));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_MOTION,
+            left
+        ));
+        assert!(!track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_RELEASE,
+            right
+        ));
         assert_eq!(buttons, vec![MouseButton::Left]);
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_PRESS, right));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, right));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_PRESS,
+            right
+        ));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_RELEASE,
+            right
+        ));
         assert_eq!(buttons, vec![MouseButton::Left]);
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, right));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
+        assert!(!track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_MOTION,
+            right
+        ));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_RELEASE,
+            left
+        ));
         assert!(buttons.is_empty());
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, left));
-        assert!(!track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_RELEASE, left));
-        assert!(track_mouse_button(&mut buttons, GHOSTTY_MOUSE_ACTION_MOTION, None));
+        assert!(!track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_MOTION,
+            left
+        ));
+        assert!(!track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_RELEASE,
+            left
+        ));
+        assert!(track_mouse_button(
+            &mut buttons,
+            GHOSTTY_MOUSE_ACTION_MOTION,
+            None
+        ));
     }
 
     #[test]
@@ -4764,8 +6437,14 @@ mod tests {
         use super::*;
         use std::borrow::Cow;
 
-        let system = Arc::new(TextSystem::new(Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT))));
-        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"))]).unwrap();
+        let system = Arc::new(TextSystem::new(Arc::new(
+            gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT),
+        )));
+        system
+            .add_fonts(vec![Cow::Borrowed(include_bytes!(
+                "../assets/fonts/JetBrainsMono-Variable.ttf"
+            ))])
+            .unwrap();
         let text_system = WindowTextSystem::new(system);
         let original = crate::settings::get();
         let mut settings = (*original).clone();
@@ -4780,23 +6459,46 @@ mod tests {
                     font.features = ligature_features(enabled);
                     let font_id = text_system.resolve_font(&font);
                     let width = text_system.advance(font_id, font_size, 'M').unwrap().width;
-                    let run = TextRun { len: text.len(), font, ..Default::default() };
-                    let line = text_system.shape_line(text.into(), font_size, std::slice::from_ref(&run), Some(width));
+                    let run = TextRun {
+                        len: text.len(),
+                        font,
+                        ..Default::default()
+                    };
+                    let line = text_system.shape_line(
+                        text.into(),
+                        font_size,
+                        std::slice::from_ref(&run),
+                        Some(width),
+                    );
 
-                    assert!(f32::from(line.width() - width * text.len() as f32).abs() < 0.1, "{text}: width drift");
+                    assert!(
+                        f32::from(line.width() - width * text.len() as f32).abs() < 0.1,
+                        "{text}: width drift"
+                    );
                     let glyphs: Vec<_> = line.runs.iter().flat_map(|run| &run.glyphs).collect();
                     for glyph in &glyphs {
-                        assert!(f32::from(glyph.position.x - width * glyph.index as f32).abs() < 0.1, "{text}: glyph drift");
+                        assert!(
+                            f32::from(glyph.position.x - width * glyph.index as f32).abs() < 0.1,
+                            "{text}: glyph drift"
+                        );
                     }
                     variants.push(glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>());
                     let cell = px(f32::from(width).round());
                     let positions: Vec<_> = (0..text.len()).map(|i| (i, cell * i as f32)).collect();
-                    let aligned = text_system.shape_line(text.into(), font_size, &[run], None).with_cell_positions(&positions, cell * text.len() as f32);
+                    let aligned = text_system
+                        .shape_line(text.into(), font_size, &[run], None)
+                        .with_cell_positions(&positions, cell * text.len() as f32);
                     for glyph in aligned.runs.iter().flat_map(|run| &run.glyphs) {
-                        assert!((f32::from(glyph.position.x - cell * glyph.index as f32)).abs() < 0.1, "{text}: rounded grid drift");
+                        assert!(
+                            (f32::from(glyph.position.x - cell * glyph.index as f32)).abs() < 0.1,
+                            "{text}: rounded grid drift"
+                        );
                     }
                 }
-                assert_ne!(variants[0], variants[1], "{text}: ligatures must change the glyphs");
+                assert_ne!(
+                    variants[0], variants[1],
+                    "{text}: ligatures must change the glyphs"
+                );
             }
         }
         crate::settings::set((*original).clone());
@@ -4807,17 +6509,26 @@ mod tests {
     fn ghostty_cells_and_clusters_at_fractional_scales() {
         use super::*;
         use std::borrow::Cow;
-        let system = Arc::new(TextSystem::new(Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT))));
-        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"))]).unwrap();
+        let system = Arc::new(TextSystem::new(Arc::new(
+            gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT),
+        )));
+        system
+            .add_fonts(vec![Cow::Borrowed(include_bytes!(
+                "../assets/fonts/JetBrainsMono-Variable.ttf"
+            ))])
+            .unwrap();
         let ts = WindowTextSystem::new(system);
         let font = font(crate::settings::DEFAULT_FONT);
         let id = ts.resolve_font(&font);
         // Ghostty's font tables at 14/16px; zoom and display scaling use physical cells.
         for (fs, scale, width, height, baseline) in [
-            (14., 1., 8., 18., 14.), (16., 1., 10., 21., 16.),
-            (14., 1.25, 11., 24., 19.), (14., 1.5, 13., 28., 22.),
+            (14., 1., 8., 18., 14.),
+            (16., 1., 10., 21., 16.),
+            (14., 1.25, 11., 24., 19.),
+            (14., 1.5, 13., 28., 22.),
             (14., 2., 17., 37., 29.),
-            (16., 0.9, 9., 18., 14.), (16., 1.1, 11., 24., 19.),
+            (16., 0.9, 9., 18., 14.),
+            (16., 1.1, 11., 24., 19.),
             (13.5, 1., 8., 18., 14.),
         ] {
             let metrics = font_cell_metrics(&ts, id, fs, scale, 1.0, 1.0);
@@ -4826,11 +6537,17 @@ mod tests {
             for multiplier in [0.8, 1.3, 2.0] {
                 let adjusted = font_cell_metrics(&ts, id, fs, scale, multiplier, 1.0);
                 assert_eq!(adjusted.size.width, metrics.size.width);
-                assert_eq!(adjusted.size.height * scale, px((height * multiplier).round()));
+                assert_eq!(
+                    adjusted.size.height * scale,
+                    px((height * multiplier).round())
+                );
                 let shift = adjusted.baseline - metrics.baseline;
                 let half = (f32::from(adjusted.size.height - metrics.size.height) * scale) / 2.0;
                 let physical_shift = f32::from(shift) * scale;
-                assert!((physical_shift - half.floor()).abs() < 1e-4 || (physical_shift - half.ceil()).abs() < 1e-4);
+                assert!(
+                    (physical_shift - half.floor()).abs() < 1e-4
+                        || (physical_shift - half.ceil()).abs() < 1e-4
+                );
                 assert!((f32::from(adjusted.underline - metrics.underline - shift)).abs() < 1e-4);
                 assert!((f32::from(adjusted.strike - metrics.strike - shift)).abs() < 1e-4);
                 assert_eq!(adjusted.underline_thickness, metrics.underline_thickness);
@@ -4838,28 +6555,57 @@ mod tests {
             for multiplier in [0.8, 0.95, 1.3, 2.0] {
                 let adjusted = font_cell_metrics(&ts, id, fs, scale, 1.0, multiplier);
                 assert_eq!(adjusted.size.height, metrics.size.height);
-                assert_eq!(adjusted.size.width * scale, px(adjusted_cell_width(width, multiplier)));
-                assert_eq!((adjusted.baseline, adjusted.underline, adjusted.strike), (metrics.baseline, metrics.underline, metrics.strike));
+                assert_eq!(
+                    adjusted.size.width * scale,
+                    px(adjusted_cell_width(width, multiplier))
+                );
+                assert_eq!(
+                    (adjusted.baseline, adjusted.underline, adjusted.strike),
+                    (metrics.baseline, metrics.underline, metrics.strike)
+                );
             }
             let text = "H".repeat(60);
-            let run = TextRun { len: text.len(), font: font.clone(), ..Default::default() };
-            let positions: Vec<_> = (0..60).map(|i| (i, metrics.size.width * i as f32)).collect();
-            let line = ts.shape_line(text.into(), px(fs), &[run], None).with_cell_positions(&positions, metrics.size.width * 60.);
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                ..Default::default()
+            };
+            let positions: Vec<_> = (0..60)
+                .map(|i| (i, metrics.size.width * i as f32))
+                .collect();
+            let line = ts
+                .shape_line(text.into(), px(fs), &[run], None)
+                .with_cell_positions(&positions, metrics.size.width * 60.);
             for glyph in line.runs.iter().flat_map(|r| &r.glyphs) {
                 assert_eq!(glyph.position.x, metrics.size.width * glyph.index as f32);
             }
         }
         // Two code points in one terminal cell retain their shaped relative offset.
         let text = "x\u{301}b";
-        let run = TextRun { len: text.len(), font, ..Default::default() };
+        let run = TextRun {
+            len: text.len(),
+            font,
+            ..Default::default()
+        };
         let line = ts.shape_line(text.into(), px(14.), &[run], None);
-        let original: Vec<_> = line.runs.iter().flat_map(|r| &r.glyphs).map(|g| (g.index, g.position.x)).collect();
-        assert!(original.iter().filter(|(index, _)| *index < 3).count() >= 2, "fixture must shape a separate combining mark");
+        let original: Vec<_> = line
+            .runs
+            .iter()
+            .flat_map(|r| &r.glyphs)
+            .map(|g| (g.index, g.position.x))
+            .collect();
+        assert!(
+            original.iter().filter(|(index, _)| *index < 3).count() >= 2,
+            "fixture must shape a separate combining mark"
+        );
         let aligned = line.with_cell_positions(&[(0, px(0.)), (3, px(8.))], px(16.));
         let glyphs: Vec<_> = aligned.runs.iter().flat_map(|r| &r.glyphs).collect();
         for ((index, x), glyph) in original.iter().zip(&glyphs) {
-            if *index < 3 { assert_eq!(glyph.position.x - glyphs[0].position.x, *x - original[0].1); }
-            else { assert_eq!(glyph.position.x, px(8.)); }
+            if *index < 3 {
+                assert_eq!(glyph.position.x - glyphs[0].position.x, *x - original[0].1);
+            } else {
+                assert_eq!(glyph.position.x, px(8.));
+            }
         }
     }
 
@@ -4873,13 +6619,20 @@ mod tests {
             (7.0, 7.2, -0.1, 0.0),   // JetBrains Mono 12 pt at 1x
             (14.0, 14.4, -0.2, 0.0), // and at 2x
             (8.0, 8.0, 0.0, 0.0),
-            (7.0, 9.6, -0.3, 0.0),   // -1.3: the whole pixel is dropped
-            (8.0, 7.6, 0.2, 0.0),    // a wider cell: all the way, or the nearest whole pixel
+            (7.0, 9.6, -0.3, 0.0), // -1.3: the whole pixel is dropped
+            (8.0, 7.6, 0.2, 0.0),  // a wider cell: all the way, or the nearest whole pixel
             (9.0, 7.2, 0.9, 1.0),
         ] {
-            let want = if cfg!(target_os = "macos") { core_text } else { free_type };
+            let want = if cfg!(target_os = "macos") {
+                core_text
+            } else {
+                free_type
+            };
             let got = super::glyph_x(cell, face);
-            assert!((got - want).abs() < 1e-5, "cell {cell}, face {face}: {got}, want {want}");
+            assert!(
+                (got - want).abs() < 1e-5,
+                "cell {cell}, face {face}: {got}, want {want}"
+            );
         }
     }
 
@@ -4906,12 +6659,20 @@ mod tests {
             for column in [0.0, 1.0, 5.0] {
                 let cell = point(px(7.0 * column), px(34.0));
                 let at = text_origin(&line, cell, metrics);
-                assert!(f32::from(at.x - cell.x - metrics.glyph_x).abs() < 1e-4, "column {column} at {scale}x: {:?}", at.x);
+                assert!(
+                    f32::from(at.x - cell.x - metrics.glyph_x).abs() < 1e-4,
+                    "column {column} at {scale}x: {:?}",
+                    at.x
+                );
                 if cfg!(target_os = "macos") {
-                    let placed = quarter(f32::from(at.x) * scale) - quarter(f32::from(cell.x) * scale);
+                    let placed =
+                        quarter(f32::from(at.x) * scale) - quarter(f32::from(cell.x) * scale);
                     assert_eq!(placed, device, "column {column} at {scale}x");
                 } else {
-                    assert_eq!(at.x, cell.x, "FreeType keeps glyphs on a cell narrower than the face");
+                    assert_eq!(
+                        at.x, cell.x,
+                        "FreeType keeps glyphs on a cell narrower than the face"
+                    );
                 }
             }
         }
@@ -4927,17 +6688,29 @@ mod tests {
         impl Render for KittyGrid {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let grid = self.0.clone();
-                canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, None, window, cx);
-                }).size_full()
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        paint_grid(bounds, &grid, false, None, window, cx);
+                    },
+                )
+                .size_full()
             }
         }
 
-        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
-        TextSystem::new(platform.clone()).add_fonts(vec![
-            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
-        ]).unwrap();
-        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(
+            crate::settings::DEFAULT_FONT,
+        ));
+        TextSystem::new(platform.clone())
+            .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
+                "../assets/fonts/JetBrainsMono-Variable.ttf"
+            ))])
+            .unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            platform,
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
         let window = cx.open_window(size(px(160.), px(100.)), |window, cx| {
             let view = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (6, 3), cx));
             let grid = view.read(cx).grid.clone();
@@ -4977,17 +6750,50 @@ mod tests {
             };
             let blue = [0, 0, 255, 255];
             let white = [255, 255, 255, 255];
-            assert_eq!(pixel(0., 0.), [255, 0, 0, 255], "deep negative image stays below the cell background");
-            assert_eq!(pixel(0., 2.), blue, "deep negative image remains visible on the default background");
-            assert_eq!(pixel(2., 2.25), [255, 255, 0, 255], "selection stays visible above the image at z=-1");
-            assert_eq!(pixel(2., 1.75), white, "selected glyph stays above the selection background");
-            assert_eq!(pixel(1., 0.), blue, "the cutoff itself is above the cell background");
-            assert_eq!(pixel(2., 0.), blue, "the higher negative z wins over the overlapping image");
-            assert_eq!(pixel(1., 1.), white, "glyph stays above the image at the cutoff");
+            assert_eq!(
+                pixel(0., 0.),
+                [255, 0, 0, 255],
+                "deep negative image stays below the cell background"
+            );
+            assert_eq!(
+                pixel(0., 2.),
+                blue,
+                "deep negative image remains visible on the default background"
+            );
+            assert_eq!(
+                pixel(2., 2.25),
+                [255, 255, 0, 255],
+                "selection stays visible above the image at z=-1"
+            );
+            assert_eq!(
+                pixel(2., 1.75),
+                white,
+                "selected glyph stays above the selection background"
+            );
+            assert_eq!(
+                pixel(1., 0.),
+                blue,
+                "the cutoff itself is above the cell background"
+            );
+            assert_eq!(
+                pixel(2., 0.),
+                blue,
+                "the higher negative z wins over the overlapping image"
+            );
+            assert_eq!(
+                pixel(1., 1.),
+                white,
+                "glyph stays above the image at the cutoff"
+            );
             assert_eq!(pixel(2., 1.), white, "glyph stays above the image at z=-1");
-            assert_eq!(pixel(3., 0.), blue, "image at z=0 covers the cell background");
+            assert_eq!(
+                pixel(3., 0.),
+                blue,
+                "image at z=0 covers the cell background"
+            );
             assert_eq!(pixel(3., 1.), blue, "image at z=0 covers the glyph");
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[cfg(target_os = "linux")]
@@ -4999,61 +6805,125 @@ mod tests {
         struct Symbols;
         impl Render for Symbols {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().bg(rgb(0x000000)).child(canvas(
-                    |_, _, _| {},
-                    |_, _, window, cx| {
-                        let cell = cell_size(window);
-                        for (y, text) in ["🕹", "🖥", "🌡", "🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}", "M"].iter().enumerate() {
-                            let wide = text.contains('\u{fe0f}');
-                            let mut row = vec![vt::Cell { text: text.to_string(), wide, fg: vt::Rgb(255, 0, 0), ..Default::default() }];
-                            if wide { row.push(vt::Cell::default()); }
-                            row.push(vt::Cell { text: "a".into(), fg: vt::Rgb(255, 255, 255), ..Default::default() });
-                            for op in row_ops(&row, cell, None, window) {
-                                if let RowOp::Text { x, line } = op {
-                                    line.paint(point(px(4.) + cell.width * x as f32, cell.height * y as f32), cell.height, TextAlign::Left, None, window, cx).unwrap();
+                div().size_full().bg(rgb(0x000000)).child(
+                    canvas(
+                        |_, _, _| {},
+                        |_, _, window, cx| {
+                            let cell = cell_size(window);
+                            for (y, text) in
+                                ["🕹", "🖥", "🌡", "🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}", "M"]
+                                    .iter()
+                                    .enumerate()
+                            {
+                                let wide = text.contains('\u{fe0f}');
+                                let mut row = vec![vt::Cell {
+                                    text: text.to_string(),
+                                    wide,
+                                    fg: vt::Rgb(255, 0, 0),
+                                    ..Default::default()
+                                }];
+                                if wide {
+                                    row.push(vt::Cell::default());
+                                }
+                                row.push(vt::Cell {
+                                    text: "a".into(),
+                                    fg: vt::Rgb(255, 255, 255),
+                                    ..Default::default()
+                                });
+                                for op in row_ops(&row, cell, None, window) {
+                                    if let RowOp::Text { x, line } = op {
+                                        line.paint(
+                                            point(
+                                                px(4.) + cell.width * x as f32,
+                                                cell.height * y as f32,
+                                            ),
+                                            cell.height,
+                                            TextAlign::Left,
+                                            None,
+                                            window,
+                                            cx,
+                                        )
+                                        .unwrap();
+                                    }
                                 }
                             }
-                        }
-                    },
-                ).size_full())
+                        },
+                    )
+                    .size_full(),
+                )
             }
         }
 
-        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(
+            crate::settings::DEFAULT_FONT,
+        ));
         let system = TextSystem::new(platform.clone());
-        system.add_fonts(vec![
-            Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
-            Cow::Borrowed(include_bytes!("../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf")),
-        ]).unwrap();
-        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        system
+            .add_fonts(vec![
+                Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
+                Cow::Borrowed(include_bytes!(
+                    "../vendor/ghostty/src/font/res/NotoEmoji-Regular.ttf"
+                )),
+            ])
+            .unwrap();
+        let mut cx = HeadlessAppContext::with_platform(
+            platform,
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
         let original = crate::settings::get();
         let mut settings = (*original).clone();
         settings.font_family = crate::settings::DEFAULT_FONT.into();
         settings.font_size = 24.;
         crate::settings::set(settings);
-        let window = cx.open_window(size(px(120.), px(280.)), |_, cx| cx.new(|_| Symbols)).unwrap();
+        let window = cx
+            .open_window(size(px(120.), px(280.)), |_, cx| cx.new(|_| Symbols))
+            .unwrap();
         cx.update_window(window.into(), |_, window, cx| {
             let _ = window.draw(cx);
             let image = window.render_to_image().unwrap();
-            let row: Vec<_> = ["a", "🕹", "a", "🖥", "a", "🌡", "a"].into_iter()
-                .map(|text| vt::Cell { text: text.into(), ..Default::default() }).collect();
+            let row: Vec<_> = ["a", "🕹", "a", "🖥", "a", "🌡", "a"]
+                .into_iter()
+                .map(|text| vt::Cell {
+                    text: text.into(),
+                    ..Default::default()
+                })
+                .collect();
             let ops = row_ops(&row, cell_size(window), None, window);
-            let text: Vec<_> = ops.iter().filter_map(|op| match op {
-                RowOp::Text { x, line } => Some((*x, line.font_size)),
-                _ => None,
-            }).collect();
-            assert_eq!(text.len(), 7, "oversized fallback must break a same-style run");
+            let text: Vec<_> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    RowOp::Text { x, line } => Some((*x, line.font_size)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                text.len(),
+                7,
+                "oversized fallback must break a same-style run"
+            );
             for (x, size) in text {
-                if x % 2 == 0 { assert_eq!(size, px(24.)); }
-                else { assert!(size < px(24.)); }
-            }
-            for text in ["🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}"] {
-                let row = [vt::Cell { text: text.into(), wide: true, ..Default::default() }];
-                for op in row_ops(&row, cell_size(window), None, window) {
-                    if let RowOp::Text { line, .. } = op { assert_eq!(line.font_size, px(24.)); }
+                if x % 2 == 0 {
+                    assert_eq!(size, px(24.));
+                } else {
+                    assert!(size < px(24.));
                 }
             }
-            if let Ok(path) = std::env::var("KTRLR_SYMBOL_PIXELS") { image.save(path).unwrap(); }
+            for text in ["🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}"] {
+                let row = [vt::Cell {
+                    text: text.into(),
+                    wide: true,
+                    ..Default::default()
+                }];
+                for op in row_ops(&row, cell_size(window), None, window) {
+                    if let RowOp::Text { line, .. } = op {
+                        assert_eq!(line.font_size, px(24.));
+                    }
+                }
+            }
+            if let Ok(path) = std::env::var("KTRLR_SYMBOL_PIXELS") {
+                image.save(path).unwrap();
+            }
             let scale = window.scale_factor();
             let cell = cell_size(window);
             for (y, slots) in [1, 1, 1, 2, 2, 2, 1].into_iter().enumerate() {
@@ -5061,16 +6931,25 @@ mod tests {
                 let mut outside = 0;
                 for (x, py, pixel) in image.enumerate_pixels() {
                     let logical_y = py as f32 / scale;
-                    if logical_y < f32::from(cell.height) * y as f32 || logical_y >= f32::from(cell.height) * (y + 1) as f32 { continue; }
+                    if logical_y < f32::from(cell.height) * y as f32
+                        || logical_y >= f32::from(cell.height) * (y + 1) as f32
+                    {
+                        continue;
+                    }
                     if pixel[0] > 80 && pixel[1] < 20 && pixel[2] < 20 {
-                        if x as f32 / scale < 4. + f32::from(cell.width) * slots as f32 { inside += 1; } else { outside += 1; }
+                        if x as f32 / scale < 4. + f32::from(cell.width) * slots as f32 {
+                            inside += 1;
+                        } else {
+                            outside += 1;
+                        }
                     }
                 }
                 println!("symbol row {y}: inside={inside}, overflow={outside}");
                 assert!(inside > 10, "fixture must draw row {y}");
                 assert_eq!(outside, 0, "row {y} glyph must fit its {slots} cell(s)");
             }
-        }).unwrap();
+        })
+        .unwrap();
         crate::settings::set((*original).clone());
     }
 
@@ -5090,24 +6969,46 @@ mod tests {
     fn unicode_spaces_are_shaped_but_blank_cells_are_skipped(cx: &mut gpui::TestAppContext) {
         use super::*;
         let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            for (text, wide) in [("\u{3000}", true), ("\u{a0}", false), ("\u{2003}", false)] {
-                let row = [vt::Cell { text: text.into(), wide, ..Default::default() }, vt::Cell::default()];
-                let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
-                let runs: Vec<_> = ops.iter().filter_map(|op| match op {
-                    RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
-                    _ => None,
-                }).collect();
-                assert_eq!(runs, vec![(0, text)]);
-            }
-            for text in ["", " ", "   "] {
-                for (underline, strike) in [(false, false), (true, false), (false, true)] {
-                    let row = [vt::Cell { text: text.into(), underline: underline.then_some(vt::Underline::Single), strike, ..Default::default() }];
+        window
+            .update(cx, |_, window, _| {
+                for (text, wide) in [("\u{3000}", true), ("\u{a0}", false), ("\u{2003}", false)] {
+                    let row = [
+                        vt::Cell {
+                            text: text.into(),
+                            wide,
+                            ..Default::default()
+                        },
+                        vt::Cell::default(),
+                    ];
                     let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
-                    assert_eq!(ops.iter().filter(|op| matches!(op, RowOp::Text { .. })).count(), usize::from(underline || strike));
+                    let runs: Vec<_> = ops
+                        .iter()
+                        .filter_map(|op| match op {
+                            RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(runs, vec![(0, text)]);
                 }
-            }
-        }).unwrap();
+                for text in ["", " ", "   "] {
+                    for (underline, strike) in [(false, false), (true, false), (false, true)] {
+                        let row = [vt::Cell {
+                            text: text.into(),
+                            underline: underline.then_some(vt::Underline::Single),
+                            strike,
+                            ..Default::default()
+                        }];
+                        let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+                        assert_eq!(
+                            ops.iter()
+                                .filter(|op| matches!(op, RowOp::Text { .. }))
+                                .count(),
+                            usize::from(underline || strike)
+                        );
+                    }
+                }
+            })
+            .unwrap();
     }
 
     #[gpui::test]
@@ -5115,36 +7016,87 @@ mod tests {
         use super::*;
         use vt::{Rgb, Underline};
         let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            let (fg, red, blue) = (Rgb(200, 200, 200), Rgb(255, 0, 0), Rgb(0, 0, 255));
-            let cell = |text: &str, underline, underline_color| vt::Cell { text: text.into(), fg, underline, underline_color, ..Default::default() };
-            let decorations = |row: &[vt::Cell], window: &mut Window| -> Vec<_> {
-                row_ops(row, size(px(8.), px(16.)), None, window).iter().filter_map(|op| match op {
-                    RowOp::Decoration { from, to, underline, strike } => Some((*from, *to, *underline, *strike)),
-                    _ => None,
-                }).collect()
-            };
-            // A tab of bufferline.nvim: a blank, a bar (a sprite), text, a wide character and its tail, a powerline icon.
-            let mut row: Vec<_> = ["", "\u{258e}", "a", "\u{754c}", "", "\u{e0b0}"].iter().map(|t| cell(t, Some(Underline::Single), Some(red))).collect();
-            row[3].wide = true;
-            assert_eq!(decorations(&row, window), vec![(0, 6, Some((Underline::Single, hsla(red))), None)]);
-            // A run ends where the style or the color changes; plain cells have none.
-            let row = [cell("a", Some(Underline::Curly), Some(red)), cell("b", Some(Underline::Curly), None), cell("c", Some(Underline::Dashed), None), cell("d", None, None), cell("e", Some(Underline::Dashed), None)];
-            assert_eq!(decorations(&row, window), vec![
-                (0, 1, Some((Underline::Curly, hsla(red))), None),
-                (1, 2, Some((Underline::Curly, hsla(fg))), None),
-                (2, 3, Some((Underline::Dashed, hsla(fg))), None),
-                (4, 5, Some((Underline::Dashed, hsla(fg))), None),
-            ]);
-            // Faint dims the underline with the text; a strikethrough is in the text's color.
-            let struck = |c: vt::Cell| vt::Cell { strike: true, ..c };
-            let faint = vt::Cell { faint: true, ..struck(cell("a", Some(Underline::Dotted), Some(red))) };
-            assert_eq!(decorations(&[faint], window), vec![(0, 1, Some((Underline::Dotted, hsla(red).opacity(0.6))), Some(hsla(fg).opacity(0.6)))]);
-            // Another text color joins an underline that has its own color, but not a strikethrough.
-            let row = [cell("a", Some(Underline::Single), Some(red)), vt::Cell { fg: blue, ..cell("b", Some(Underline::Single), Some(red)) }];
-            assert_eq!(decorations(&row, window), vec![(0, 2, Some((Underline::Single, hsla(red))), None)]);
-            assert_eq!(decorations(&row.map(struck), window).len(), 2);
-        }).unwrap();
+        window
+            .update(cx, |_, window, _| {
+                let (fg, red, blue) = (Rgb(200, 200, 200), Rgb(255, 0, 0), Rgb(0, 0, 255));
+                let cell = |text: &str, underline, underline_color| vt::Cell {
+                    text: text.into(),
+                    fg,
+                    underline,
+                    underline_color,
+                    ..Default::default()
+                };
+                let decorations = |row: &[vt::Cell], window: &mut Window| -> Vec<_> {
+                    row_ops(row, size(px(8.), px(16.)), None, window)
+                        .iter()
+                        .filter_map(|op| match op {
+                            RowOp::Decoration {
+                                from,
+                                to,
+                                underline,
+                                strike,
+                            } => Some((*from, *to, *underline, *strike)),
+                            _ => None,
+                        })
+                        .collect()
+                };
+                // A tab of bufferline.nvim: a blank, a bar (a sprite), text, a wide character and its tail, a powerline icon.
+                let mut row: Vec<_> = ["", "\u{258e}", "a", "\u{754c}", "", "\u{e0b0}"]
+                    .iter()
+                    .map(|t| cell(t, Some(Underline::Single), Some(red)))
+                    .collect();
+                row[3].wide = true;
+                assert_eq!(
+                    decorations(&row, window),
+                    vec![(0, 6, Some((Underline::Single, hsla(red))), None)]
+                );
+                // A run ends where the style or the color changes; plain cells have none.
+                let row = [
+                    cell("a", Some(Underline::Curly), Some(red)),
+                    cell("b", Some(Underline::Curly), None),
+                    cell("c", Some(Underline::Dashed), None),
+                    cell("d", None, None),
+                    cell("e", Some(Underline::Dashed), None),
+                ];
+                assert_eq!(
+                    decorations(&row, window),
+                    vec![
+                        (0, 1, Some((Underline::Curly, hsla(red))), None),
+                        (1, 2, Some((Underline::Curly, hsla(fg))), None),
+                        (2, 3, Some((Underline::Dashed, hsla(fg))), None),
+                        (4, 5, Some((Underline::Dashed, hsla(fg))), None),
+                    ]
+                );
+                // Faint dims the underline with the text; a strikethrough is in the text's color.
+                let struck = |c: vt::Cell| vt::Cell { strike: true, ..c };
+                let faint = vt::Cell {
+                    faint: true,
+                    ..struck(cell("a", Some(Underline::Dotted), Some(red)))
+                };
+                assert_eq!(
+                    decorations(&[faint], window),
+                    vec![(
+                        0,
+                        1,
+                        Some((Underline::Dotted, hsla(red).opacity(0.6))),
+                        Some(hsla(fg).opacity(0.6))
+                    )]
+                );
+                // Another text color joins an underline that has its own color, but not a strikethrough.
+                let row = [
+                    cell("a", Some(Underline::Single), Some(red)),
+                    vt::Cell {
+                        fg: blue,
+                        ..cell("b", Some(Underline::Single), Some(red))
+                    },
+                ];
+                assert_eq!(
+                    decorations(&row, window),
+                    vec![(0, 2, Some((Underline::Single, hsla(red))), None)]
+                );
+                assert_eq!(decorations(&row.map(struck), window).len(), 2);
+            })
+            .unwrap();
     }
 
     #[gpui::test]
@@ -5154,17 +7106,28 @@ mod tests {
         let mut settings = (*original).clone();
         settings.font_ligatures = false;
         crate::settings::set(settings);
-        let mut row: Vec<_> = "a=>b 42".chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
+        let mut row: Vec<_> = "a=>b 42"
+            .chars()
+            .map(|ch| vt::Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect();
         row[2].bg = Some(vt::Rgb(10, 20, 30));
         let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
-            let runs: Vec<_> = ops.iter().filter_map(|op| match op {
-                RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
-                _ => None,
-            }).collect();
-            assert_eq!(runs, vec![(0, "a=>b 42")]);
-        }).unwrap();
+        window
+            .update(cx, |_, window, _| {
+                let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
+                let runs: Vec<_> = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(runs, vec![(0, "a=>b 42")]);
+            })
+            .unwrap();
         crate::settings::set((*original).clone());
     }
 
@@ -5175,23 +7138,34 @@ mod tests {
         let mut settings = (*original).clone();
         settings.font_ligatures = true;
         crate::settings::set(settings);
-        let row: Vec<_> = "a=>b".chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
+        let row: Vec<_> = "a=>b"
+            .chars()
+            .map(|ch| vt::Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect();
         let window = cx.add_window(|_, _| Empty);
 
-        window.update(cx, |_, window, _| {
-            for (cursor, expected) in [
-                (None, vec![(0, "a=>b")]),
-                (Some(1), vec![(0, "a"), (1, "="), (2, ">b")]),
-                (Some(2), vec![(0, "a="), (2, ">"), (3, "b")]),
-            ] {
-                let ops = row_ops(&row, size(px(8.), px(16.)), cursor, window);
-                let runs: Vec<_> = ops.iter().filter_map(|op| match op {
-                    RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
-                    _ => None,
-                }).collect();
-                assert_eq!(runs, expected, "cursor: {cursor:?}");
-            }
-        }).unwrap();
+        window
+            .update(cx, |_, window, _| {
+                for (cursor, expected) in [
+                    (None, vec![(0, "a=>b")]),
+                    (Some(1), vec![(0, "a"), (1, "="), (2, ">b")]),
+                    (Some(2), vec![(0, "a="), (2, ">"), (3, "b")]),
+                ] {
+                    let ops = row_ops(&row, size(px(8.), px(16.)), cursor, window);
+                    let runs: Vec<_> = ops
+                        .iter()
+                        .filter_map(|op| match op {
+                            RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(runs, expected, "cursor: {cursor:?}");
+                }
+            })
+            .unwrap();
         crate::settings::set((*original).clone());
     }
 
@@ -5208,7 +7182,9 @@ mod tests {
         cx.update(gpui_base::init);
         let original = crate::settings::get();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)))
+            Root(cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)
+            }))
         });
         cx.run_until_parked();
 
@@ -5227,7 +7203,9 @@ mod tests {
             cx.run_until_parked();
         };
         root.update(cx, |root, cx| {
-            root.0.update(cx, |terminal, _| terminal.grid.borrow_mut().vt.write(b"hello"));
+            root.0.update(cx, |terminal, _| {
+                terminal.grid.borrow_mut().vt.write(b"hello")
+            });
         });
 
         let mut settings = (*original).clone();
@@ -5240,11 +7218,21 @@ mod tests {
         });
         drag(&root, cx);
         #[cfg(target_os = "linux")]
-        let selected = root.read_with(cx, |root, cx| root.0.read_with(cx, |terminal, _| terminal.grid.borrow().vt.selection_text().unwrap()));
+        let selected = root.read_with(cx, |root, cx| {
+            root.0.read_with(cx, |terminal, _| {
+                terminal.grid.borrow().vt.selection_text().unwrap()
+            })
+        });
         cx.update(|_, app| {
-            assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some("unchanged"));
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some("unchanged")
+            );
             #[cfg(target_os = "linux")]
-            assert_eq!(app.read_from_primary().unwrap().text().as_deref(), Some(selected.as_str()));
+            assert_eq!(
+                app.read_from_primary().unwrap().text().as_deref(),
+                Some(selected.as_str())
+            );
         });
         let selected = root.update(cx, |root, cx| {
             root.0.update(cx, |terminal, cx| {
@@ -5255,9 +7243,15 @@ mod tests {
             })
         });
         cx.update(|_, app| {
-            assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some(selected.as_str()));
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some(selected.as_str())
+            );
             #[cfg(target_os = "linux")]
-            assert_eq!(app.read_from_primary().unwrap().text().as_deref(), Some(selected.as_str()));
+            assert_eq!(
+                app.read_from_primary().unwrap().text().as_deref(),
+                Some(selected.as_str())
+            );
             app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
         });
 
@@ -5265,10 +7259,17 @@ mod tests {
         settings.copy_on_select = true;
         crate::settings::set(settings);
         drag(&root, cx);
-        let selected = root.read_with(cx, |root, cx| root.0.read_with(cx, |terminal, _| terminal.grid.borrow().vt.selection_text().unwrap()));
+        let selected = root.read_with(cx, |root, cx| {
+            root.0.read_with(cx, |terminal, _| {
+                terminal.grid.borrow().vt.selection_text().unwrap()
+            })
+        });
         assert!(!selected.is_empty());
         cx.update(|_, app| {
-            assert_eq!(app.read_from_clipboard().unwrap().text().as_deref(), Some(selected.as_str()));
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().as_deref(),
+                Some(selected.as_str())
+            );
         });
         crate::settings::set((*original).clone());
     }
@@ -5285,7 +7286,9 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)))
+            Root(cx.new(|cx| {
+                super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)
+            }))
         });
         cx.run_until_parked();
         let terminal = root.read_with(cx, |root, _| root.0.clone());
@@ -5299,9 +7302,20 @@ mod tests {
             assert!(g.vt.mouse_tracking());
             assert!(g.vt.selection_text().is_some());
         });
-        cx.simulate_mouse_down(point(px(50.), px(50.)), MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(point(px(50.), px(50.)), MouseButton::Left, Modifiers::default());
-        assert_eq!(terminal.read_with(cx, |t, _| t.grid.borrow().vt.selection_text()), None);
+        cx.simulate_mouse_down(
+            point(px(50.), px(50.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(50.), px(50.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(
+            terminal.read_with(cx, |t, _| t.grid.borrow().vt.selection_text()),
+            None
+        );
     }
 
     #[gpui::test]
@@ -5319,14 +7333,19 @@ mod tests {
         assert_eq!(vt.selection_text().as_deref(), Some(">"));
         let window = cx.add_window(|_, _| Empty);
 
-        window.update(cx, |_, window, _| {
-            let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, window);
-            let runs: Vec<_> = ops.iter().filter_map(|op| match op {
-                RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
-                _ => None,
-            }).collect();
-            assert_eq!(runs, vec![(0, "a="), (2, ">"), (3, "b")]);
-        }).unwrap();
+        window
+            .update(cx, |_, window, _| {
+                let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, window);
+                let runs: Vec<_> = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(runs, vec![(0, "a="), (2, ">"), (3, "b")]);
+            })
+            .unwrap();
         crate::settings::set((*original).clone());
     }
 
@@ -5337,27 +7356,46 @@ mod tests {
         let window = cx.add_window(|_, _| Empty);
         let mut vt = Vt::new(30, 2);
         vt.write("界->😀=>中!=x".as_bytes());
-        window.update(cx, |_, window, _| {
-            for (font_size, zoom) in [(10.0, 1.0), (18.0, 1.5), (24.0, 2.0)] {
-                let mut settings = (*original).clone();
-                settings.font_ligatures = true;
-                settings.font_size = font_size;
-                settings.zoom = zoom;
-                crate::settings::set(settings);
-                let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, window);
-                let runs: Vec<_> = ops.iter().filter_map(|op| match op {
-                    RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
-                    _ => None,
-                }).collect();
-                assert_eq!(runs, vec![(0, "界"), (2, "->"), (4, "😀"), (6, "=>"), (8, "中"), (10, "!=x")]);
-            }
-        }).unwrap();
+        window
+            .update(cx, |_, window, _| {
+                for (font_size, zoom) in [(10.0, 1.0), (18.0, 1.5), (24.0, 2.0)] {
+                    let mut settings = (*original).clone();
+                    settings.font_ligatures = true;
+                    settings.font_size = font_size;
+                    settings.zoom = zoom;
+                    crate::settings::set(settings);
+                    let ops = row_ops(&vt.frame().rows[0], size(px(8.), px(16.)), None, window);
+                    let runs: Vec<_> = ops
+                        .iter()
+                        .filter_map(|op| match op {
+                            RowOp::Text { x, line } => Some((*x, line.text.as_ref())),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(
+                        runs,
+                        vec![
+                            (0, "界"),
+                            (2, "->"),
+                            (4, "😀"),
+                            (6, "=>"),
+                            (8, "中"),
+                            (10, "!=x")
+                        ]
+                    );
+                }
+            })
+            .unwrap();
         crate::settings::set((*original).clone());
     }
 
     struct Empty;
     impl gpui::Render for Empty {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
             gpui::div()
         }
     }
@@ -5365,87 +7403,176 @@ mod tests {
     #[gpui::test]
     fn missing_icons_render_as_text_at_every_position(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            for missing in ['\u{f557}', '\u{f85a}'] {
-                assert!(super::icon_glyph(missing).is_none());
-                assert!(super::icon_glyph('\u{f10d}').is_some());
-                for (underline, strike) in [(false, false), (true, false), (false, true), (true, true)] {
-                    for text in [format!("{missing}a\u{f10d}"), format!("\u{f10d}{missing}a"), format!("a\u{f10d}{missing}")] {
-                        let row: Vec<_> = text.chars().map(|c| crate::vt::Cell {
-                            text: c.to_string(), underline: underline.then_some(crate::vt::Underline::Single), strike, ..Default::default()
-                        }).collect();
-                        let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
-                        let rendered: String = ops.iter().filter_map(|op| match op {
-                            super::RowOp::Text { line, .. } => Some(line.text.as_ref()),
-                            _ => None,
-                        }).collect();
-                        assert!(rendered.contains(missing), "{text:?}, underline={underline}, strike={strike}");
-                        assert!(rendered.contains('\u{f10d}'));
-                        assert!(!ops.iter().any(|op| matches!(op, super::RowOp::Icon { .. })));
-                        let positions: Vec<_> = ops.iter().filter_map(|op| match op {
-                            super::RowOp::Text { x, line } => { assert!(!line.text.is_empty()); Some(*x) }
-                            super::RowOp::Icon { x, .. } => Some(*x),
-                            _ => None,
-                        }).collect();
-                        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        window
+            .update(cx, |_, window, _| {
+                for missing in ['\u{f557}', '\u{f85a}'] {
+                    assert!(super::icon_glyph(missing).is_none());
+                    assert!(super::icon_glyph('\u{f10d}').is_some());
+                    for (underline, strike) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        for text in [
+                            format!("{missing}a\u{f10d}"),
+                            format!("\u{f10d}{missing}a"),
+                            format!("a\u{f10d}{missing}"),
+                        ] {
+                            let row: Vec<_> = text
+                                .chars()
+                                .map(|c| crate::vt::Cell {
+                                    text: c.to_string(),
+                                    underline: underline.then_some(crate::vt::Underline::Single),
+                                    strike,
+                                    ..Default::default()
+                                })
+                                .collect();
+                            let ops = super::row_ops(
+                                &row,
+                                gpui::size(gpui::px(8.0), gpui::px(16.0)),
+                                None,
+                                window,
+                            );
+                            let rendered: String = ops
+                                .iter()
+                                .filter_map(|op| match op {
+                                    super::RowOp::Text { line, .. } => Some(line.text.as_ref()),
+                                    _ => None,
+                                })
+                                .collect();
+                            assert!(
+                                rendered.contains(missing),
+                                "{text:?}, underline={underline}, strike={strike}"
+                            );
+                            assert!(rendered.contains('\u{f10d}'));
+                            assert!(!ops.iter().any(|op| matches!(op, super::RowOp::Icon { .. })));
+                            let positions: Vec<_> = ops
+                                .iter()
+                                .filter_map(|op| match op {
+                                    super::RowOp::Text { x, line } => {
+                                        assert!(!line.text.is_empty());
+                                        Some(*x)
+                                    }
+                                    super::RowOp::Icon { x, .. } => Some(*x),
+                                    _ => None,
+                                })
+                                .collect();
+                            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+                        }
                     }
                 }
-            }
-        }).unwrap();
+            })
+            .unwrap();
     }
 
     #[gpui::test]
     fn icons_available_in_the_terminal_font_stay_in_one_text_run(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            // The test text system supplies every glyph in the requested font.
-            for (bold, italic) in [(false, false), (true, false), (false, true)] {
-                for text in ["\u{f1c0}\u{f0e7} 99.6%", "\u{f0e4} 54 t/s", "\u{f233} \u{f0e7}"] {
-                    let row: Vec<_> = text.chars().map(|c| crate::vt::Cell {
-                        text: c.to_string(), bold, italic, ..Default::default()
-                    }).collect();
-                    let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
-                    assert_eq!(ops.len(), 1, "{text:?}");
-                    let super::RowOp::Text { x, line } = &ops[0] else { panic!("configured font was bypassed") };
-                    assert_eq!(*x, 0);
-                    assert_eq!(line.text.as_ref(), text);
+        window
+            .update(cx, |_, window, _| {
+                // The test text system supplies every glyph in the requested font.
+                for (bold, italic) in [(false, false), (true, false), (false, true)] {
+                    for text in [
+                        "\u{f1c0}\u{f0e7} 99.6%",
+                        "\u{f0e4} 54 t/s",
+                        "\u{f233} \u{f0e7}",
+                    ] {
+                        let row: Vec<_> = text
+                            .chars()
+                            .map(|c| crate::vt::Cell {
+                                text: c.to_string(),
+                                bold,
+                                italic,
+                                ..Default::default()
+                            })
+                            .collect();
+                        let ops = super::row_ops(
+                            &row,
+                            gpui::size(gpui::px(8.0), gpui::px(16.0)),
+                            None,
+                            window,
+                        );
+                        assert_eq!(ops.len(), 1, "{text:?}");
+                        let super::RowOp::Text { x, line } = &ops[0] else {
+                            panic!("configured font was bypassed")
+                        };
+                        assert_eq!(*x, 0);
+                        assert_eq!(line.text.as_ref(), text);
+                    }
                 }
-            }
-        }).unwrap();
+            })
+            .unwrap();
     }
 
     #[gpui::test]
     fn private_use_rows_always_advance(cx: &mut gpui::TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            for code in (0xe000..=0xf8ff).chain(0xf0000..=0xf0fff) {
-                let text = char::from_u32(code).unwrap().to_string();
-                for decorated in [false, true] {
-                    let row = [crate::vt::Cell { text: text.clone(), underline: decorated.then_some(crate::vt::Underline::Single), strike: decorated, ..Default::default() }];
-                    let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
-                    assert_eq!(ops.iter().filter(|op| !matches!(op, super::RowOp::Decoration { .. })).count(), 1, "U+{code:X}");
-                    match &ops[0] {
-                        super::RowOp::Text { x, line } => { assert_eq!(*x, 0); assert_eq!(line.text.as_ref(), text); }
-                        super::RowOp::Icon { x, .. } => assert_eq!(*x, 0),
-                        super::RowOp::Sprite { x, text: rendered, .. } => { assert_eq!(*x, 0); assert_eq!(*rendered, text); }
-                        _ => panic!("PUA cell was not rendered: U+{code:X}"),
+        window
+            .update(cx, |_, window, _| {
+                for code in (0xe000..=0xf8ff).chain(0xf0000..=0xf0fff) {
+                    let text = char::from_u32(code).unwrap().to_string();
+                    for decorated in [false, true] {
+                        let row = [crate::vt::Cell {
+                            text: text.clone(),
+                            underline: decorated.then_some(crate::vt::Underline::Single),
+                            strike: decorated,
+                            ..Default::default()
+                        }];
+                        let ops = super::row_ops(
+                            &row,
+                            gpui::size(gpui::px(8.0), gpui::px(16.0)),
+                            None,
+                            window,
+                        );
+                        assert_eq!(
+                            ops.iter()
+                                .filter(|op| !matches!(op, super::RowOp::Decoration { .. }))
+                                .count(),
+                            1,
+                            "U+{code:X}"
+                        );
+                        match &ops[0] {
+                            super::RowOp::Text { x, line } => {
+                                assert_eq!(*x, 0);
+                                assert_eq!(line.text.as_ref(), text);
+                            }
+                            super::RowOp::Icon { x, .. } => assert_eq!(*x, 0),
+                            super::RowOp::Sprite {
+                                x, text: rendered, ..
+                            } => {
+                                assert_eq!(*x, 0);
+                                assert_eq!(*rendered, text);
+                            }
+                            _ => panic!("PUA cell was not rendered: U+{code:X}"),
+                        }
                     }
                 }
-            }
-        }).unwrap();
+            })
+            .unwrap();
     }
 
     #[test]
     fn clipboard_tiff_and_bmp_become_png() {
-        use super::{paste_image_bytes, ImageFormat};
-        let original = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 3, image::Rgba([12, 34, 56, 255])));
-        for (source, format) in [(image::ImageFormat::Tiff, ImageFormat::Tiff), (image::ImageFormat::Bmp, ImageFormat::Bmp)] {
+        use super::{ImageFormat, paste_image_bytes};
+        let original = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            3,
+            image::Rgba([12, 34, 56, 255]),
+        ));
+        for (source, format) in [
+            (image::ImageFormat::Tiff, ImageFormat::Tiff),
+            (image::ImageFormat::Bmp, ImageFormat::Bmp),
+        ] {
             let mut encoded = std::io::Cursor::new(Vec::new());
             original.write_to(&mut encoded, source).unwrap();
             let (format, bytes) = paste_image_bytes(format, encoded.get_ref()).unwrap();
             assert_eq!(format, ImageFormat::Png);
-            assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Png);
-            assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8(), original.to_rgba8());
+            assert_eq!(
+                image::guess_format(&bytes).unwrap(),
+                image::ImageFormat::Png
+            );
+            assert_eq!(
+                image::load_from_memory(&bytes).unwrap().to_rgba8(),
+                original.to_rgba8()
+            );
         }
         assert!(paste_image_bytes(ImageFormat::Tiff, b"broken").is_none());
         let (_, bytes) = paste_image_bytes(ImageFormat::Jpeg, b"unchanged").unwrap();
@@ -5456,26 +7583,74 @@ mod tests {
     #[test]
     fn a_titles_spinner_is_not_part_of_it() {
         use super::shown_title;
-        assert_eq!(shown_title("\u{2733} Fix the tests"), "Fix the tests", "Claude Code's");
+        assert_eq!(
+            shown_title("\u{2733} Fix the tests"),
+            "Fix the tests",
+            "Claude Code's"
+        );
         assert_eq!(shown_title("\u{280b} working"), "working", "braille");
         assert_eq!(shown_title("\u{25d0} \u{2733}  two of them"), "two of them");
-        assert_eq!(shown_title("~/Projects/ktrlr"), "~/Projects/ktrlr", "a folder keeps its ~");
-        assert_eq!(shown_title("\u{03c0} - pi"), "\u{03c0} - pi", "a letter is no spinner");
-        assert_eq!(shown_title("\u{2733}"), "\u{2733}", "nothing after it: kept");
-        assert_eq!(shown_title("\u{2713} build"), "\u{2713} build", "a status icon stays");
+        assert_eq!(
+            shown_title("~/Projects/ktrlr"),
+            "~/Projects/ktrlr",
+            "a folder keeps its ~"
+        );
+        assert_eq!(
+            shown_title("\u{03c0} - pi"),
+            "\u{03c0} - pi",
+            "a letter is no spinner"
+        );
+        assert_eq!(
+            shown_title("\u{2733}"),
+            "\u{2733}",
+            "nothing after it: kept"
+        );
+        assert_eq!(
+            shown_title("\u{2713} build"),
+            "\u{2713} build",
+            "a status icon stays"
+        );
         assert_eq!(shown_title("\u{2717} build"), "\u{2717} build");
     }
 
     #[test]
     fn a_spinner_after_a_short_prefix_is_not_part_of_it() {
         use super::shown_title;
-        assert_eq!(shown_title("\u{03c0} \u{2839} fix the tests"), "\u{03c0} fix the tests", "omp's");
-        assert_eq!(shown_title("\u{03c0} \u{2827} fix the tests"), "\u{03c0} fix the tests", "every frame alike");
-        assert_eq!(shown_title("\u{03c0} \u{2839}"), "\u{03c0}", "nothing after it");
-        assert_eq!(shown_title("\u{2839} fix the tests"), "fix the tests", "codex's, in front");
-        assert_eq!(shown_title("repo \u{00b7} branch"), "repo \u{00b7} branch", "a middle dot between words stays");
-        assert_eq!(shown_title("\u{03c0} \u{00b7} task"), "\u{03c0} \u{00b7} task", "only braille after a prefix");
-        assert_eq!(shown_title("ktrlr \u{2839} task"), "ktrlr \u{2839} task", "a word is no prefix");
+        assert_eq!(
+            shown_title("\u{03c0} \u{2839} fix the tests"),
+            "\u{03c0} fix the tests",
+            "omp's"
+        );
+        assert_eq!(
+            shown_title("\u{03c0} \u{2827} fix the tests"),
+            "\u{03c0} fix the tests",
+            "every frame alike"
+        );
+        assert_eq!(
+            shown_title("\u{03c0} \u{2839}"),
+            "\u{03c0}",
+            "nothing after it"
+        );
+        assert_eq!(
+            shown_title("\u{2839} fix the tests"),
+            "fix the tests",
+            "codex's, in front"
+        );
+        assert_eq!(
+            shown_title("repo \u{00b7} branch"),
+            "repo \u{00b7} branch",
+            "a middle dot between words stays"
+        );
+        assert_eq!(
+            shown_title("\u{03c0} \u{00b7} task"),
+            "\u{03c0} \u{00b7} task",
+            "only braille after a prefix"
+        );
+        assert_eq!(
+            shown_title("ktrlr \u{2839} task"),
+            "ktrlr \u{2839} task",
+            "a word is no prefix"
+        );
         assert_eq!(shown_title("\u{2839}"), "\u{2839}", "only a spinner: kept");
         assert_eq!(shown_title("\u{2839} \u{2838}"), "\u{2839} \u{2838}");
     }
@@ -5491,10 +7666,36 @@ mod tests {
         for mode in [0, 1005, 1006, 1015, 1016] {
             for (mods, bits) in [
                 (Modifiers::default(), 0),
-                (Modifiers { shift: true, ..Modifiers::default() }, 4),
-                (Modifiers { alt: true, ..Modifiers::default() }, 8),
-                (Modifiers { control: true, ..Modifiers::default() }, 16),
-                (Modifiers { shift: true, alt: true, control: true, ..Modifiers::default() }, 28),
+                (
+                    Modifiers {
+                        shift: true,
+                        ..Modifiers::default()
+                    },
+                    4,
+                ),
+                (
+                    Modifiers {
+                        alt: true,
+                        ..Modifiers::default()
+                    },
+                    8,
+                ),
+                (
+                    Modifiers {
+                        control: true,
+                        ..Modifiers::default()
+                    },
+                    16,
+                ),
+                (
+                    Modifiers {
+                        shift: true,
+                        alt: true,
+                        control: true,
+                        ..Modifiers::default()
+                    },
+                    28,
+                ),
             ] {
                 let mut vt = Vt::new(80, 24);
                 vt.write(b"\x1b[?1002h");
@@ -5502,10 +7703,33 @@ mod tests {
                     vt.write(format!("\x1b[?{mode}h").as_bytes());
                 }
                 let expected = |button: u8, release, x: u8| match mode {
-                    1006 => format!("\x1b[<{};{};2{}", button + bits, x / 10 + 1, if release { 'm' } else { 'M' }).into_bytes(),
-                    1016 => format!("\x1b[<{};{x};25{}", button + bits, if release { 'm' } else { 'M' }).into_bytes(),
-                    1015 => format!("\x1b[{};{};2M", if release { 3 } else { button } + bits + 32, x / 10 + 1).into_bytes(),
-                    _ => vec![0x1b, b'[', b'M', if release { 3 } else { button } + bits + 32, x / 10 + 33, 34],
+                    1006 => format!(
+                        "\x1b[<{};{};2{}",
+                        button + bits,
+                        x / 10 + 1,
+                        if release { 'm' } else { 'M' }
+                    )
+                    .into_bytes(),
+                    1016 => format!(
+                        "\x1b[<{};{x};25{}",
+                        button + bits,
+                        if release { 'm' } else { 'M' }
+                    )
+                    .into_bytes(),
+                    1015 => format!(
+                        "\x1b[{};{};2M",
+                        if release { 3 } else { button } + bits + 32,
+                        x / 10 + 1
+                    )
+                    .into_bytes(),
+                    _ => vec![
+                        0x1b,
+                        b'[',
+                        b'M',
+                        if release { 3 } else { button } + bits + 32,
+                        x / 10 + 33,
+                        34,
+                    ],
                 };
                 for (action, button, release, x) in [
                     (GHOSTTY_MOUSE_ACTION_PRESS, 0, false, 15),
@@ -5513,57 +7737,142 @@ mod tests {
                     (GHOSTTY_MOUSE_ACTION_RELEASE, 0, true, 25),
                 ] {
                     assert_eq!(
-                        vt.encode_mouse(action, Some(GHOSTTY_MOUSE_BUTTON_LEFT), super::mouse_mods(mods), x as f32, 25.0, size, true),
+                        vt.encode_mouse(
+                            action,
+                            Some(GHOSTTY_MOUSE_BUTTON_LEFT),
+                            super::mouse_mods(mods),
+                            x as f32,
+                            25.0,
+                            size,
+                            true
+                        ),
                         expected(button, release, x),
                         "mode {mode}, modifiers {bits}, action {action}",
                     );
                 }
-                let wheels = super::scroll_mouse_bytes(&mut vt, gpui::point(1, 1), mods, 15.0, 25.0, size);
-                assert_eq!(wheels, [expected(64, false, 15), expected(66, false, 15)].concat(), "mode {mode}, modifiers {bits}");
+                let wheels =
+                    super::scroll_mouse_bytes(&mut vt, gpui::point(1, 1), mods, 15.0, 25.0, size);
+                assert_eq!(
+                    wheels,
+                    [expected(64, false, 15), expected(66, false, 15)].concat(),
+                    "mode {mode}, modifiers {bits}"
+                );
             }
         }
     }
 
     #[test]
     fn scroll_speed_accumulates_wheel_and_trackpad_remainders_in_mouse_reports() {
-        use gpui::{point, px, size, ScrollDelta, TouchPhase};
+        use gpui::{ScrollDelta, TouchPhase, point, px, size};
         let cell = size(px(10.0), px(20.0));
         for (delta, expected) in [
-            (ScrollDelta::Lines(point(0.0, 1.0)), if cfg!(target_os = "macos") { vec![1, 2, 1, 2] } else { vec![0, 1, 0, 1] }),
-            (ScrollDelta::Pixels(point(px(0.0), px(10.0))), vec![0, 0, 0, 1]),
+            (
+                ScrollDelta::Lines(point(0.0, 1.0)),
+                if cfg!(target_os = "macos") {
+                    vec![1, 2, 1, 2]
+                } else {
+                    vec![0, 1, 0, 1]
+                },
+            ),
+            (
+                ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+                vec![0, 0, 0, 1],
+            ),
         ] {
             let mut scrolled = point(0.0, 0.0);
             let mut vt = Vt::new(80, 24);
             vt.write(b"\x1b[?1000h\x1b[?1006h");
             for count in expected {
-                let steps = super::scroll_delta_steps(&mut scrolled, delta, TouchPhase::Moved, cell, 80, 24, 0.5);
+                let steps = super::scroll_delta_steps(
+                    &mut scrolled,
+                    delta,
+                    TouchPhase::Moved,
+                    cell,
+                    80,
+                    24,
+                    0.5,
+                );
                 assert_eq!(steps, point(0, count));
-                assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15.0, 25.0, (80, 24, 10.0, 20.0)),
-                    b"\x1b[<64;2;2M".repeat(count as usize));
+                assert_eq!(
+                    super::scroll_mouse_bytes(
+                        &mut vt,
+                        steps,
+                        Modifiers::default(),
+                        15.0,
+                        25.0,
+                        (80, 24, 10.0, 20.0)
+                    ),
+                    b"\x1b[<64;2;2M".repeat(count as usize)
+                );
             }
         }
         // Ghostty's multiplier affects the vertical axis only.
         let mut scrolled = point(0.0, 0.0);
-        assert_eq!(super::scroll_delta_steps(&mut scrolled, ScrollDelta::Lines(point(1.0, 0.0)), TouchPhase::Moved, cell, 80, 24, 0.5), point(1, 0));
-        assert_eq!(super::scroll_delta_steps(&mut scrolled, ScrollDelta::Pixels(point(px(10.0), px(-40.0))), TouchPhase::Moved, cell, 80, 24, 0.5), point(1, -1));
+        assert_eq!(
+            super::scroll_delta_steps(
+                &mut scrolled,
+                ScrollDelta::Lines(point(1.0, 0.0)),
+                TouchPhase::Moved,
+                cell,
+                80,
+                24,
+                0.5
+            ),
+            point(1, 0)
+        );
+        assert_eq!(
+            super::scroll_delta_steps(
+                &mut scrolled,
+                ScrollDelta::Pixels(point(px(10.0), px(-40.0))),
+                TouchPhase::Moved,
+                cell,
+                80,
+                24,
+                0.5
+            ),
+            point(1, -1)
+        );
     }
 
     #[test]
     fn adjusted_cell_width_rounds_half_pixels_like_ghostty() {
         for (width, multiplier, expected) in [
-            (10.0, 0.95, 10.0), (14.0, 0.95, 13.0), (16.0, 0.95, 15.0), (10.0, 1.05, 11.0),
-            (30.0, 1.05, 32.0), (50.0, 1.05, 53.0), (50.0, 1.15, 57.0), (45.0, 1.3, 59.0), (8.0, 1.0, 8.0),
+            (10.0, 0.95, 10.0),
+            (14.0, 0.95, 13.0),
+            (16.0, 0.95, 15.0),
+            (10.0, 1.05, 11.0),
+            (30.0, 1.05, 32.0),
+            (50.0, 1.05, 53.0),
+            (50.0, 1.15, 57.0),
+            (45.0, 1.3, 59.0),
+            (8.0, 1.0, 8.0),
         ] {
-            assert_eq!(super::adjusted_cell_width(width, multiplier), expected, "{width} x {multiplier}");
+            assert_eq!(
+                super::adjusted_cell_width(width, multiplier),
+                expected,
+                "{width} x {multiplier}"
+            );
         }
     }
 
     #[test]
     fn adjusted_rows_split_odd_pixels_like_ghostty() {
-        assert_eq!(super::adjusted_cell_height(20.0, 20.0, 0.1, 1.3), (26.0, 3.0));
-        assert_eq!(super::adjusted_cell_height(21.0, 21.0, 0.1, 2.0), (42.0, 11.0));
-        assert_eq!(super::adjusted_cell_height(21.0, 21.0, -0.1, 2.0), (42.0, 10.0));
-        assert_eq!(super::adjusted_cell_height(21.0, 21.0, 0.1, 0.8), (17.0, -2.0));
+        assert_eq!(
+            super::adjusted_cell_height(20.0, 20.0, 0.1, 1.3),
+            (26.0, 3.0)
+        );
+        assert_eq!(
+            super::adjusted_cell_height(21.0, 21.0, 0.1, 2.0),
+            (42.0, 11.0)
+        );
+        assert_eq!(
+            super::adjusted_cell_height(21.0, 21.0, -0.1, 2.0),
+            (42.0, 10.0)
+        );
+        assert_eq!(
+            super::adjusted_cell_height(21.0, 21.0, 0.1, 0.8),
+            (17.0, -2.0)
+        );
     }
 
     #[test]
@@ -5571,16 +7880,22 @@ mod tests {
         use gpui::TouchPhase::*;
         let mut s = 0.0;
         assert_eq!(super::scroll_steps(&mut s, Started, 0.0, 40.0), 0);
-        let total: i32 = (0..12).map(|_| super::scroll_steps(&mut s, Moved, 0.25, 40.0)).sum();
+        let total: i32 = (0..12)
+            .map(|_| super::scroll_steps(&mut s, Moved, 0.25, 40.0))
+            .sum();
         assert_eq!(total, 3, "twelve quarter lines: not twelve lines");
         assert_eq!(super::scroll_steps(&mut s, Started, 0.0, 40.0), 0);
-        assert_eq!(super::scroll_steps(&mut s, Moved, -0.5, 40.0), 0, "a new gesture forgets the last one's leftover");
+        assert_eq!(
+            super::scroll_steps(&mut s, Moved, -0.5, 40.0),
+            0,
+            "a new gesture forgets the last one's leftover"
+        );
         assert_eq!(super::scroll_steps(&mut s, Moved, -0.6, 40.0), -1);
     }
 
     #[test]
     fn horizontal_and_vertical_scroll_report_sgr_wheel_buttons() {
-        use gpui::{point, px, size, ScrollDelta, TouchPhase};
+        use gpui::{ScrollDelta, TouchPhase, point, px, size};
         let mut vt = Vt::new(80, 24);
         vt.write(b"\x1b[?1000h\x1b[?1006h");
         let cell = size(px(10.0), px(20.0));
@@ -5592,20 +7907,70 @@ mod tests {
             (point(0.0, -20.0), b"\x1b[<65;2;2M".as_slice()),
             (point(-10.0, 20.0), b"\x1b[<64;2;2M\x1b[<67;2;2M".as_slice()),
         ] {
-            let steps = super::scroll_delta_steps(&mut scrolled, ScrollDelta::Pixels(point(px(delta.x), px(delta.y))), TouchPhase::Moved, cell, 80, 24, 1.0);
-            assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15.0, 25.0, (80, 24, 10.0, 20.0)), expected);
+            let steps = super::scroll_delta_steps(
+                &mut scrolled,
+                ScrollDelta::Pixels(point(px(delta.x), px(delta.y))),
+                TouchPhase::Moved,
+                cell,
+                80,
+                24,
+                1.0,
+            );
+            assert_eq!(
+                super::scroll_mouse_bytes(
+                    &mut vt,
+                    steps,
+                    Modifiers::default(),
+                    15.0,
+                    25.0,
+                    (80, 24, 10.0, 20.0)
+                ),
+                expected
+            );
         }
-        let steps = super::scroll_delta_steps(&mut scrolled, ScrollDelta::Lines(point(1.0, -1.0)), TouchPhase::Moved, cell, 80, 24, 1.0);
+        let steps = super::scroll_delta_steps(
+            &mut scrolled,
+            ScrollDelta::Lines(point(1.0, -1.0)),
+            TouchPhase::Moved,
+            cell,
+            80,
+            24,
+            1.0,
+        );
         let count = if cfg!(target_os = "macos") { 3 } else { 1 };
         assert_eq!(steps, point(1, -count));
-        assert_eq!(super::scroll_mouse_bytes(&mut vt, steps, Modifiers::default(), 15.0, 25.0, (80, 24, 10.0, 20.0)), [b"\x1b[<65;2;2M".repeat(count as usize), b"\x1b[<66;2;2M".to_vec()].concat());
+        assert_eq!(
+            super::scroll_mouse_bytes(
+                &mut vt,
+                steps,
+                Modifiers::default(),
+                15.0,
+                25.0,
+                (80, 24, 10.0, 20.0)
+            ),
+            [
+                b"\x1b[<65;2;2M".repeat(count as usize),
+                b"\x1b[<66;2;2M".to_vec()
+            ]
+            .concat()
+        );
     }
 
     #[test]
     fn scroll_axes_accumulate_independently_and_reset_together() {
-        use gpui::{point, px, size, ScrollDelta, TouchPhase::*};
+        use gpui::{ScrollDelta, TouchPhase::*, point, px, size};
         let mut scrolled = point(0.0, 0.0);
-        let mut steps = |phase, x, y| super::scroll_delta_steps(&mut scrolled, ScrollDelta::Pixels(point(px(x), px(y))), phase, size(px(10.0), px(20.0)), 80, 24, 1.0);
+        let mut steps = |phase, x, y| {
+            super::scroll_delta_steps(
+                &mut scrolled,
+                ScrollDelta::Pixels(point(px(x), px(y))),
+                phase,
+                size(px(10.0), px(20.0)),
+                80,
+                24,
+                1.0,
+            )
+        };
         assert_eq!(steps(Moved, 6.0, 8.0), point(0, 0));
         assert_eq!(steps(Moved, 5.0, 8.0), point(1, 0));
         assert_eq!(steps(Moved, 0.0, 8.0), point(0, 1));
@@ -5631,12 +7996,21 @@ mod tests {
         let mut vt = Vt::new(12, 10);
         let base = Rgb(24, 87, 149);
         let band = Rgb(65, 43, 21);
-        let full = [(Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)), (Left, 0..10, hsla(base)), (Right, 0..10, hsla(base))];
+        let full = [
+            (Top, 0..12, hsla(base)),
+            (Bottom, 0..12, hsla(base)),
+            (Left, 0..10, hsla(base)),
+            (Right, 0..10, hsla(base)),
+        ];
         let runs = |vt: &mut Vt| {
             let frame = vt.frame();
             let mut runs = Vec::new();
             if frame.alt_screen {
-                padding_runs(&frame, padding_background(&frame, None).flatten(), |edge, cells, color| runs.push((edge, cells, color)));
+                padding_runs(
+                    &frame,
+                    padding_background(&frame, None).flatten(),
+                    |edge, cells, color| runs.push((edge, cells, color)),
+                );
             }
             runs
         };
@@ -5656,17 +8030,24 @@ mod tests {
         }
         vt.write(b"\x1b[1;5H\x1b[48;2;65;43;21m   \x1b[0m");
         assert_eq!(runs(&mut vt), full);
-        vt.select_at(Some(vt::CellPosition { row: 0, col: 0 }), None, "cell").unwrap();
+        vt.select_at(Some(vt::CellPosition { row: 0, col: 0 }), None, "cell")
+            .unwrap();
         assert!(vt.frame().rows[0][0].selection_bg.is_some());
         assert_eq!(runs(&mut vt), full);
 
         fill(&mut vt);
         vt.write(b"\x1b[10;1H\x1b[48;2;65;43;21m\x1b[2K\x1b[0m");
-        assert_eq!(runs(&mut vt), [
-            (Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(band)),
-            (Left, 0..9, hsla(base)), (Left, 9..10, hsla(band)),
-            (Right, 0..9, hsla(base)), (Right, 9..10, hsla(band)),
-        ]);
+        assert_eq!(
+            runs(&mut vt),
+            [
+                (Top, 0..12, hsla(base)),
+                (Bottom, 0..12, hsla(band)),
+                (Left, 0..9, hsla(base)),
+                (Left, 9..10, hsla(band)),
+                (Right, 0..9, hsla(base)),
+                (Right, 9..10, hsla(band)),
+            ]
+        );
         vt.write(b"\x1b[?1049l");
         assert!(runs(&mut vt).is_empty());
     }
@@ -5706,7 +8087,11 @@ mod tests {
         let mut vt = Vt::new(100, 80);
         vt.write(b"\x1b[?1049h");
         let draw_row = |vt: &mut Vt, row, logical_row| {
-            let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
+            let sgr = if logical_row % 5 == 3 {
+                "173;55;79"
+            } else {
+                "24;87;149"
+            };
             vt.write(format!("\x1b[{row};1H\x1b[48;2;{sgr}m\x1b[2K").as_bytes());
         };
         for row in 1..=80 {
@@ -5750,12 +8135,20 @@ mod tests {
         let blue = Rgb(24, 87, 149);
         let pink = hsla(Rgb(173, 55, 79));
         let mut runs = Vec::new();
-        padding_runs(&frame, Some(blue), |edge, cells, color| runs.push((edge, cells, color)));
-        assert_eq!(runs, [
-            (Top, 0..14, pink), (Bottom, 0..14, hsla(blue)),
-            (Left, 0..1, pink), (Left, 1..8, hsla(blue)),
-            (Right, 0..1, pink), (Right, 1..8, hsla(blue)),
-        ]);
+        padding_runs(&frame, Some(blue), |edge, cells, color| {
+            runs.push((edge, cells, color))
+        });
+        assert_eq!(
+            runs,
+            [
+                (Top, 0..14, pink),
+                (Bottom, 0..14, hsla(blue)),
+                (Left, 0..1, pink),
+                (Left, 1..8, hsla(blue)),
+                (Right, 0..1, pink),
+                (Right, 1..8, hsla(blue)),
+            ]
+        );
     }
 
     #[test]
@@ -5766,15 +8159,20 @@ mod tests {
         let frame = vt.frame();
         assert_eq!(padding_background(&frame, None), None);
         let mut runs = Vec::new();
-        padding_runs(&frame, None, |edge, cells, color| runs.push((edge, cells, color)));
-        assert_eq!(runs, [
-            (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
-            (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
-            (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
-            (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
-            (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
-            (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
-        ]);
+        padding_runs(&frame, None, |edge, cells, color| {
+            runs.push((edge, cells, color))
+        });
+        assert_eq!(
+            runs,
+            [
+                (GridEdge::Top, 0..8, hsla(vt::theme().palette16[2])),
+                (GridEdge::Bottom, 0..8, hsla(vt::theme().palette16[1])),
+                (GridEdge::Left, 0..1, hsla(vt::theme().palette16[2])),
+                (GridEdge::Left, 5..6, hsla(vt::theme().palette16[1])),
+                (GridEdge::Right, 0..1, hsla(vt::theme().palette16[2])),
+                (GridEdge::Right, 5..6, hsla(vt::theme().palette16[1])),
+            ]
+        );
     }
 
     #[test]
@@ -5792,7 +8190,7 @@ mod tests {
 
     #[test]
     fn scrollbar_lane_survives_zero_and_small_padding_without_resizing() {
-        use gpui::{point, px, size, Bounds};
+        use gpui::{Bounds, point, px, size};
         let bounds = Bounds::new(point(px(20.0), px(30.0)), size(px(400.0), px(200.0)));
         for padding in [0.0, 1.0, 2.0, 14.0] {
             for remainder in [0.0, 0.5, 7.0] {
@@ -5809,7 +8207,9 @@ mod tests {
 
     #[test]
     fn track_click_centers_the_thumb_and_preserves_a_thumb_grab() {
-        use super::{scrollbar_grab_at as grab, scrollbar_row_at as row_at, scrollbar_thumb as thumb};
+        use super::{
+            scrollbar_grab_at as grab, scrollbar_row_at as row_at, scrollbar_thumb as thumb,
+        };
         let (top, len) = thumb(1000, 800, 40, 100.0, 4.0).unwrap();
         assert_eq!(grab(top, len, top + 1.0), 1.0);
         let offset = grab(top, len, 50.0);
@@ -5834,14 +8234,24 @@ mod tests {
     #[test]
     fn a_file_the_core_refuses_is_named_with_its_reason() {
         use super::{put_answer, refusal_notice};
-        assert_eq!(put_answer(br#"{"path":"/tmp/a b.png"}"#, b""), Ok("/tmp/a b.png".to_owned()));
+        assert_eq!(
+            put_answer(br#"{"path":"/tmp/a b.png"}"#, b""),
+            Ok("/tmp/a b.png".to_owned())
+        );
         let big = br#"{"error":{"hint":"see `hc schema`","kind":"invalid_params","message":"too big to send to studio (16 MB at most)"}}"#;
         let why = put_answer(b"", big).unwrap_err();
         assert_eq!(why, "too big to send to studio (16 MB at most)");
-        assert_eq!(put_answer(b"", b"no such machine\n"), Err("no such machine".to_owned()));
+        assert_eq!(
+            put_answer(b"", b"no such machine\n"),
+            Err("no such machine".to_owned())
+        );
         assert_eq!(refusal_notice(&[]), None);
-        assert_eq!(refusal_notice(&[("clip.mp4".into(), why.clone())]), Some(("Couldn't send clip.mp4".into(), why.clone())));
-        let two = refusal_notice(&[("a.mp4".into(), why.clone()), ("b.mov".into(), why.clone())]).unwrap();
+        assert_eq!(
+            refusal_notice(&[("clip.mp4".into(), why.clone())]),
+            Some(("Couldn't send clip.mp4".into(), why.clone()))
+        );
+        let two = refusal_notice(&[("a.mp4".into(), why.clone()), ("b.mov".into(), why.clone())])
+            .unwrap();
         assert_eq!(two.0, "Couldn't send 2 files");
         assert_eq!(two.1, why);
     }
@@ -5851,7 +8261,9 @@ mod tests {
     fn a_screenshot_thumbnail_is_staged_where_a_pane_can_read_it() {
         use super::{is_temporary_screenshot, stage_temporary_screenshot};
         let root = std::env::temp_dir().join(format!("ktrlr-drop-test-{}", std::process::id()));
-        let thumbnail = root.join("T/TemporaryItems/NSIRD_screencaptureui_vKTdfp/Screenshot 2026-10-16 at 2.09.54 PM.png");
+        let thumbnail = root.join(
+            "T/TemporaryItems/NSIRD_screencaptureui_vKTdfp/Screenshot 2026-10-16 at 2.09.54 PM.png",
+        );
         std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
         std::fs::write(&thumbnail, b"\x89PNG\r\n\x1a\nrest").unwrap();
         assert!(is_temporary_screenshot(&thumbnail));
@@ -5869,18 +8281,30 @@ mod tests {
     fn other_drops_are_left_alone() {
         use super::{is_temporary_screenshot, stage_temporary_screenshot};
         // A saved screenshot is readable by the pane's processes.
-        assert!(!is_temporary_screenshot(&std::path::PathBuf::from("/Users/me/Desktop/Screenshot.png")));
+        assert!(!is_temporary_screenshot(&std::path::PathBuf::from(
+            "/Users/me/Desktop/Screenshot.png"
+        )));
         // A look-alike directory, the wrong parent, and a relative path.
-        assert!(!is_temporary_screenshot(&std::path::PathBuf::from("/T/TemporaryItems/NSIRDx/a.png")));
-        assert!(!is_temporary_screenshot(&std::path::PathBuf::from("/T/Items/NSIRD_screencaptureui_x/a.png")));
-        assert!(!is_temporary_screenshot(&std::path::PathBuf::from("TemporaryItems/NSIRD_x/a.png")));
+        assert!(!is_temporary_screenshot(&std::path::PathBuf::from(
+            "/T/TemporaryItems/NSIRDx/a.png"
+        )));
+        assert!(!is_temporary_screenshot(&std::path::PathBuf::from(
+            "/T/Items/NSIRD_screencaptureui_x/a.png"
+        )));
+        assert!(!is_temporary_screenshot(&std::path::PathBuf::from(
+            "TemporaryItems/NSIRD_x/a.png"
+        )));
         // One file at a time: a multi-file drop keeps its paths.
-        let many = vec![std::path::PathBuf::from("/a.png"), std::path::PathBuf::from("/b.png")];
+        let many = vec![
+            std::path::PathBuf::from("/a.png"),
+            std::path::PathBuf::from("/b.png"),
+        ];
         assert!(stage_temporary_screenshot(&many).is_none());
         // A file that is not an image is not staged either.
         // A root of its own: a shared $TMPDIR/T left by another run can be
         // unreadable to this process (macOS answered EPERM there).
-        let root = std::env::temp_dir().join(format!("ktrlr-other-drops-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ktrlr-other-drops-test-{}", std::process::id()));
         let notes = root.join("T/TemporaryItems/NSIRD_x/notes.txt");
         std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
         std::fs::write(&notes, b"hello").unwrap();
@@ -5891,15 +8315,21 @@ mod tests {
     #[test]
     fn copied_files_paste_as_files_not_their_bare_path_text() {
         use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
-        let shot = std::path::PathBuf::from("/Users/me/Library/Application Support/clip/file-1.png");
+        let shot =
+            std::path::PathBuf::from("/Users/me/Library/Application Support/clip/file-1.png");
         let item = ClipboardItem {
             entries: vec![
                 ClipboardEntry::ExternalPaths(ExternalPaths(smallvec::smallvec![shot.clone()])),
-                ClipboardItem::new_string(shot.to_string_lossy().into_owned()).entries.remove(0),
+                ClipboardItem::new_string(shot.to_string_lossy().into_owned())
+                    .entries
+                    .remove(0),
             ],
         };
         assert_eq!(super::copied_files(&item), Some(vec![shot]));
-        assert_eq!(super::copied_files(&ClipboardItem::new_string("hello".into())), None);
+        assert_eq!(
+            super::copied_files(&ClipboardItem::new_string("hello".into())),
+            None
+        );
     }
 
     /// A key as the OS hands it over: "shift-;" with what it typed (":"), as
@@ -5911,7 +8341,13 @@ mod tests {
         let has = |m: &str| parts.contains(&m);
         KeyDownEvent {
             keystroke: Keystroke {
-                modifiers: Modifiers { control: has("ctrl"), alt: has("alt"), shift: has("shift"), platform: has("cmd"), function: false },
+                modifiers: Modifiers {
+                    control: has("ctrl"),
+                    alt: has("alt"),
+                    shift: has("shift"),
+                    platform: has("cmd"),
+                    function: false,
+                },
                 key: key.into(),
                 key_char: typed.map(str::to_owned),
                 #[cfg(target_os = "macos")]
@@ -5927,7 +8363,12 @@ mod tests {
     #[test]
     fn synthetic_keys_follow_the_terminal_keyboard_mode() {
         for (setup, ctrl_b, shift_1, left) in [
-            (b"".as_slice(), b"\x02".as_slice(), b"!".as_slice(), b"\x1b[D".as_slice()),
+            (
+                b"".as_slice(),
+                b"\x02".as_slice(),
+                b"!".as_slice(),
+                b"\x1b[D".as_slice(),
+            ),
             (b"\x1b[>1u", b"\x1b[98;5u", b"!", b"\x1b[D"),
             (b"\x1b[>9u", b"\x1b[98;5u", b"\x1b[49;2u", b"\x1b[D"),
             (b"\x1b[?1h", b"\x02", b"!", b"\x1bOD"),
@@ -5936,29 +8377,53 @@ mod tests {
             vt.write(setup);
             for (spec, expected) in [("ctrl-b", ctrl_b), ("shift-1", shift_1), ("left", left)] {
                 let event = super::synthetic_key(spec).unwrap();
-                assert_eq!(super::key_bytes_with_alt_override(&mut vt, &event, true).as_deref(), Some(expected), "{spec}, setup={setup:?}");
+                assert_eq!(
+                    super::key_bytes_with_alt_override(&mut vt, &event, true).as_deref(),
+                    Some(expected),
+                    "{spec}, setup={setup:?}"
+                );
             }
         }
         for spec in ["ctrl-frobnicate", "ctrl-b ctrl-b", "b->text", ""] {
-            assert!(super::synthetic_key(spec).unwrap_err().contains("unknown terminal key"));
+            assert!(
+                super::synthetic_key(spec)
+                    .unwrap_err()
+                    .contains("unknown terminal key")
+            );
         }
     }
 
     #[test]
     #[cfg(target_os = "macos")]
     fn synthetic_alt_keys_stay_alt_regardless_of_option_setting() {
-        use gpui_macos::OptionAsAlt;
         use super::key_bytes_with_alt_override;
+        use gpui_macos::OptionAsAlt;
         let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
         let event = super::synthetic_key("alt-b").unwrap();
-        for option in [OptionAsAlt::Left, OptionAsAlt::Right, OptionAsAlt::Both, OptionAsAlt::None] {
+        for option in [
+            OptionAsAlt::Left,
+            OptionAsAlt::Right,
+            OptionAsAlt::Both,
+            OptionAsAlt::None,
+        ] {
             gpui_macos::set_option_as_alt(Some(option));
             let mut vt = Vt::new(20, 3);
-            assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1bb", "{option:?}");
+            assert_eq!(
+                key_bytes_with_alt_override(&mut vt, &event, true).unwrap(),
+                b"\x1bb",
+                "{option:?}"
+            );
             vt.write(b"\x1b[>1u");
-            assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1b[98;3u", "{option:?}");
+            assert_eq!(
+                key_bytes_with_alt_override(&mut vt, &event, true).unwrap(),
+                b"\x1b[98;3u",
+                "{option:?}"
+            );
             if option == OptionAsAlt::None {
-                assert_eq!(key_bytes(&mut vt, &press("alt-b", Some("∫"))).unwrap(), "∫".as_bytes());
+                assert_eq!(
+                    key_bytes(&mut vt, &press("alt-b", Some("∫"))).unwrap(),
+                    "∫".as_bytes()
+                );
             }
         }
     }
@@ -5968,9 +8433,15 @@ mod tests {
         let mut vt = Vt::new(20, 3);
         vt.write(b"\x1b[?9001h");
         let enter = super::synthetic_key("shift-enter").unwrap();
-        assert_eq!(super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(), b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
+        assert_eq!(
+            super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(),
+            b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_"
+        );
         vt.write(b"\x1b[>1u");
-        assert_eq!(super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(), b"\x1b[13;2u");
+        assert_eq!(
+            super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(),
+            b"\x1b[13;2u"
+        );
     }
 
     #[test]
@@ -5978,9 +8449,17 @@ mod tests {
         let mut vt = Vt::new(20, 3);
         assert_eq!(super::paste_image_fallback(&mut vt, None).unwrap(), b"\x16");
         for bracketed in [false, true] {
-            vt.write(if bracketed { b"\x1b[?2004h" } else { b"\x1b[?2004l" });
+            vt.write(if bracketed {
+                b"\x1b[?2004h"
+            } else {
+                b"\x1b[?2004l"
+            });
             let bytes = super::paste_image_fallback(&mut vt, Some("paste-probe")).unwrap();
-            let expected = if cfg!(windows) { vt.paste_bytes("paste-probe") } else { vec![0x16] };
+            let expected = if cfg!(windows) {
+                vt.paste_bytes("paste-probe")
+            } else {
+                vec![0x16]
+            };
             assert_eq!(bytes, expected);
         }
     }
@@ -5994,25 +8473,48 @@ mod tests {
         let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::Both));
         let mut vt = Vt::new(20, 3);
-        for (key, text, bytes) in [("alt-p", "p", b"\x1bp"), ("alt-e", "e", b"\x1be"), ("alt-b", "b", b"\x1bb")] {
+        for (key, text, bytes) in [
+            ("alt-p", "p", b"\x1bp"),
+            ("alt-e", "e", b"\x1be"),
+            ("alt-b", "b", b"\x1bb"),
+        ] {
             assert_eq!(key_bytes(&mut vt, &press(key, Some(text))).unwrap(), bytes);
         }
         vt.write(b"\x1b[>1u");
-        assert_eq!(key_bytes(&mut vt, &press("alt-e", Some("e"))).unwrap(), b"\x1b[101;3u");
+        assert_eq!(
+            key_bytes(&mut vt, &press("alt-e", Some("e"))).unwrap(),
+            b"\x1b[101;3u"
+        );
         vt.write(b"\x1b[<u");
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::None));
-        assert_eq!(key_bytes(&mut vt, &press("alt-p", Some("π"))).unwrap(), "π".as_bytes());
+        assert_eq!(
+            key_bytes(&mut vt, &press("alt-p", Some("π"))).unwrap(),
+            "π".as_bytes()
+        );
         for setup in [b"".as_slice(), b"\x1b[>1u"] {
             let mut vt = Vt::new(20, 3);
             vt.write(setup);
             for (key, text) in [
-                ("alt-shift-2", "@"), ("alt-l", "@"), ("alt-5", "["),
-                ("alt-6", "]"), ("alt-7", "|"), ("alt-8", "{"),
-                ("alt-9", "}"), ("alt-shift-7", "\\"), ("alt-n", "~"),
+                ("alt-shift-2", "@"),
+                ("alt-l", "@"),
+                ("alt-5", "["),
+                ("alt-6", "]"),
+                ("alt-7", "|"),
+                ("alt-8", "{"),
+                ("alt-9", "}"),
+                ("alt-shift-7", "\\"),
+                ("alt-n", "~"),
             ] {
-                assert_eq!(key_bytes(&mut vt, &press(key, Some(text))).unwrap(), text.as_bytes(), "{key}, mode={setup:?}");
+                assert_eq!(
+                    key_bytes(&mut vt, &press(key, Some(text))).unwrap(),
+                    text.as_bytes(),
+                    "{key}, mode={setup:?}"
+                );
             }
-            assert_eq!(key_bytes(&mut vt, &press("alt-left", None)).unwrap(), b"\x1b[1;3D");
+            assert_eq!(
+                key_bytes(&mut vt, &press("alt-left", None)).unwrap(),
+                b"\x1b[1;3D"
+            );
         }
     }
 
@@ -6025,16 +8527,29 @@ mod tests {
         for setting in [OptionAsAlt::Left, OptionAsAlt::Right] {
             gpui_macos::set_option_as_alt(Some(setting));
             for side in [OptionSide::Left, OptionSide::Right, OptionSide::Both] {
-                let as_alt = side == OptionSide::Both || matches!((setting, side), (OptionAsAlt::Left, OptionSide::Left) | (OptionAsAlt::Right, OptionSide::Right));
+                let as_alt = side == OptionSide::Both
+                    || matches!(
+                        (setting, side),
+                        (OptionAsAlt::Left, OptionSide::Left)
+                            | (OptionAsAlt::Right, OptionSide::Right)
+                    );
                 for kitty in [false, true] {
                     let mut vt = Vt::new(20, 3);
-                    if kitty { vt.write(b"\x1b[>1u"); }
+                    if kitty {
+                        vt.write(b"\x1b[>1u");
+                    }
                     for native in ["π", "@"] {
                         let mut event = press("alt-p", Some(if as_alt { "p" } else { native }));
                         event.keystroke.option_side = Some(side);
                         let expected = if as_alt {
-                            if kitty { b"\x1b[112;3u".as_slice() } else { b"\x1bp".as_slice() }
-                        } else { native.as_bytes() };
+                            if kitty {
+                                b"\x1b[112;3u".as_slice()
+                            } else {
+                                b"\x1bp".as_slice()
+                            }
+                        } else {
+                            native.as_bytes()
+                        };
                         assert_eq!(key_bytes(&mut vt, &event).unwrap(), expected);
                         // Shortcut-prefix replay must retain the original Option side.
                         let mut replay = event.clone();
@@ -6072,7 +8587,11 @@ mod tests {
             ] {
                 let mut replay = press(spec, text);
                 replay.prefer_character_input = true;
-                assert_eq!(key_bytes(&mut vt, &replay).as_deref(), Some(expected), "{spec}");
+                assert_eq!(
+                    key_bytes(&mut vt, &replay).as_deref(),
+                    Some(expected),
+                    "{spec}"
+                );
             }
         }
     }
@@ -6088,8 +8607,16 @@ mod tests {
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::None));
         // Ktrlr keeps native Option text on macOS (libghostty's default
         // option-as-alt=false); other platforms prefix an unconsumed Alt.
-        const ALT_B: &[u8] = if cfg!(target_os = "macos") { b"b" } else { b"\x1bb" };
-        const KITTY_ALT_B: &[u8] = if cfg!(target_os = "macos") { b"b" } else { b"\x1b[98;3u" };
+        const ALT_B: &[u8] = if cfg!(target_os = "macos") {
+            b"b"
+        } else {
+            b"\x1bb"
+        };
+        const KITTY_ALT_B: &[u8] = if cfg!(target_os = "macos") {
+            b"b"
+        } else {
+            b"\x1b[98;3u"
+        };
         const KEYS: &[(&str, Option<&str>, &[u8], &[u8], &[u8])] = &[
             // key, typed, plain, kitty disambiguate (>1u, Neovim), kitty report-all (>9u)
             ("a", Some("a"), b"a", b"a", b"\x1b[97u"),
@@ -6112,11 +8639,29 @@ mod tests {
             ("ctrl-\\", None, b"\x1c", b"\x1b[92;5u", b"\x1b[92;5u"),
             ("ctrl-space", None, b"\x00", b"\x1b[32;5u", b"\x1b[32;5u"),
             ("alt-b", Some("b"), ALT_B, KITTY_ALT_B, b"\x1b[98;3u"),
-            ("alt-b", Some("∫"), "∫".as_bytes(), "∫".as_bytes(), b"\x1b[98;3u"),
-            ("alt-s", Some("\u{df}"), "\u{df}".as_bytes(), "\u{df}".as_bytes(), b"\x1b[115;3u"),
+            (
+                "alt-b",
+                Some("∫"),
+                "∫".as_bytes(),
+                "∫".as_bytes(),
+                b"\x1b[98;3u",
+            ),
+            (
+                "alt-s",
+                Some("\u{df}"),
+                "\u{df}".as_bytes(),
+                "\u{df}".as_bytes(),
+                b"\x1b[115;3u",
+            ),
             ("escape", None, b"\x1b", b"\x1b[27u", b"\x1b[27u"),
             ("enter", None, b"\r", b"\r", b"\x1b[13u"),
-            ("shift-enter", None, b"\x1b[27;2;13~", b"\x1b[13;2u", b"\x1b[13;2u"),
+            (
+                "shift-enter",
+                None,
+                b"\x1b[27;2;13~",
+                b"\x1b[13;2u",
+                b"\x1b[13;2u",
+            ),
             ("tab", None, b"\t", b"\t", b"\x1b[9u"),
             ("shift-tab", None, b"\x1b[Z", b"\x1b[9;2u", b"\x1b[9;2u"),
             ("backspace", None, b"\x7f", b"\x7f", b"\x1b[127u"),
@@ -6125,7 +8670,11 @@ mod tests {
             ("f1", None, b"\x1bOP", b"\x1b[P", b"\x1b[P"),
             ("f5", None, b"\x1b[15~", b"\x1b[15~", b"\x1b[15~"),
         ];
-        let modes: [(&str, &[u8]); 3] = [("plain", b""), ("kitty >1u", b"\x1b[>1u"), ("kitty >9u", b"\x1b[>9u")];
+        let modes: [(&str, &[u8]); 3] = [
+            ("plain", b""),
+            ("kitty >1u", b"\x1b[>1u"),
+            ("kitty >9u", b"\x1b[>9u"),
+        ];
         let mut wrong = Vec::new();
         for (m, (name, setup)) in modes.iter().enumerate() {
             for (spec, typed, plain, dis, all) in KEYS {
@@ -6134,7 +8683,11 @@ mod tests {
                 let want: &[u8] = [*plain, *dis, *all][m];
                 let got = key_bytes(&mut vt, &press(spec, *typed)).unwrap_or_default();
                 if got != want {
-                    wrong.push(format!("{name:10} {spec:12} sent {:?}, Ghostty sends {:?}", String::from_utf8_lossy(&got), String::from_utf8_lossy(want)));
+                    wrong.push(format!(
+                        "{name:10} {spec:12} sent {:?}, Ghostty sends {:?}",
+                        String::from_utf8_lossy(&got),
+                        String::from_utf8_lossy(want)
+                    ));
                 }
             }
         }
@@ -6159,7 +8712,11 @@ mod tests {
             ] {
                 let mut vt = Vt::new(20, 3);
                 vt.write(setup);
-                assert_eq!(key_bytes(&mut vt, &press(spec, typed)).as_deref(), Some(expected), "{spec}, typed={typed:?}, setup={setup:?}");
+                assert_eq!(
+                    key_bytes(&mut vt, &press(spec, typed)).as_deref(),
+                    Some(expected),
+                    "{spec}, typed={typed:?}, setup={setup:?}"
+                );
             }
         }
     }
@@ -6168,16 +8725,36 @@ mod tests {
     fn control_aliases_respect_modify_other_keys() {
         for (setup, expected) in [
             (b"".as_slice(), [b"\x1b".as_slice(), b"\t", b"\r"]),
-            (b"\x1b[>4;2m".as_slice(), [b"\x1b[27;5;91~".as_slice(), b"\x1b[27;5;105~", b"\x1b[27;5;109~"]),
-            (b"\x1b[>4;2m\x1b[>4;0m".as_slice(), [b"\x1b".as_slice(), b"\t", b"\r"]),
+            (
+                b"\x1b[>4;2m".as_slice(),
+                [
+                    b"\x1b[27;5;91~".as_slice(),
+                    b"\x1b[27;5;105~",
+                    b"\x1b[27;5;109~",
+                ],
+            ),
+            (
+                b"\x1b[>4;2m\x1b[>4;0m".as_slice(),
+                [b"\x1b".as_slice(), b"\t", b"\r"],
+            ),
             (b"\x1b[>4;1m".as_slice(), [b"\x1b".as_slice(), b"\t", b"\r"]),
-            (b"\x1b[>1u".as_slice(), [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"]),
-            (b"\x1b[>4;2m\x1b[>1u".as_slice(), [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"]),
+            (
+                b"\x1b[>1u".as_slice(),
+                [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"],
+            ),
+            (
+                b"\x1b[>4;2m\x1b[>1u".as_slice(),
+                [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"],
+            ),
         ] {
             let mut vt = Vt::new(20, 3);
             vt.write(setup);
             for (spec, want) in ["ctrl-[", "ctrl-i", "ctrl-m"].into_iter().zip(expected) {
-                assert_eq!(key_bytes(&mut vt, &press(spec, None)).as_deref(), Some(want), "{spec}, setup={setup:?}");
+                assert_eq!(
+                    key_bytes(&mut vt, &press(spec, None)).as_deref(),
+                    Some(want),
+                    "{spec}, setup={setup:?}"
+                );
             }
         }
     }
@@ -6188,12 +8765,20 @@ mod tests {
     #[test]
     fn enter_with_a_modifier_goes_as_a_windows_key_event_when_the_program_asks() {
         let mut vt = Vt::new(20, 3);
-        let send = |vt: &mut Vt, spec| String::from_utf8(key_bytes(vt, &press(spec, None)).unwrap()).unwrap();
+        let send = |vt: &mut Vt, spec| {
+            String::from_utf8(key_bytes(vt, &press(spec, None)).unwrap()).unwrap()
+        };
         assert_eq!(send(&mut vt, "shift-enter"), "\x1b[27;2;13~");
         vt.write(b"\x1b[?90");
         vt.write(b"01h");
-        assert_eq!(send(&mut vt, "shift-enter"), "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
-        assert_eq!(send(&mut vt, "ctrl-enter"), "\x1b[13;28;10;1;8;1_\x1b[13;28;10;0;8;1_");
+        assert_eq!(
+            send(&mut vt, "shift-enter"),
+            "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_"
+        );
+        assert_eq!(
+            send(&mut vt, "ctrl-enter"),
+            "\x1b[13;28;10;1;8;1_\x1b[13;28;10;0;8;1_"
+        );
         assert_eq!(send(&mut vt, "enter"), "\r");
         vt.write(b"\x1b[?9001l");
         assert_eq!(send(&mut vt, "shift-enter"), "\x1b[27;2;13~");
@@ -6204,7 +8789,9 @@ mod tests {
         for flags in [0, 1, 9] {
             for win32 in [false, true] {
                 let mut vt = Vt::new(20, 3);
-                if win32 { vt.write(b"\x1b[?9001h"); }
+                if win32 {
+                    vt.write(b"\x1b[?9001h");
+                }
                 vt.write(format!("\x1b[>{flags}u").as_bytes());
                 let escape: &[u8] = if flags != 0 {
                     b"\x1b[27u".as_slice()
@@ -6214,18 +8801,65 @@ mod tests {
                     b"\x1b"
                 };
                 for (next, text, expected) in [
-                    ("ctrl-c", None, if flags == 0 { b"\x03".as_slice() } else { b"\x1b[99;5u" }),
-                    ("ctrl-c", Some("c"), if flags == 0 { b"\x03".as_slice() } else { b"\x1b[99;5u" }),
-                    ("a", Some("a"), if flags & 8 == 0 { b"a".as_slice() } else { b"\x1b[97u" }),
-                    ("space", Some(" "), if flags & 8 == 0 { b" ".as_slice() } else { b"\x1b[32u" }),
+                    (
+                        "ctrl-c",
+                        None,
+                        if flags == 0 {
+                            b"\x03".as_slice()
+                        } else {
+                            b"\x1b[99;5u"
+                        },
+                    ),
+                    (
+                        "ctrl-c",
+                        Some("c"),
+                        if flags == 0 {
+                            b"\x03".as_slice()
+                        } else {
+                            b"\x1b[99;5u"
+                        },
+                    ),
+                    (
+                        "a",
+                        Some("a"),
+                        if flags & 8 == 0 {
+                            b"a".as_slice()
+                        } else {
+                            b"\x1b[97u"
+                        },
+                    ),
+                    (
+                        "space",
+                        Some(" "),
+                        if flags & 8 == 0 {
+                            b" ".as_slice()
+                        } else {
+                            b"\x1b[32u"
+                        },
+                    ),
                     ("escape", None, escape),
                 ] {
-                    assert_eq!(key_bytes(&mut vt, &press("escape", None)).as_deref(), Some(escape), "flags={flags}, win32={win32}");
-                    assert_eq!(key_bytes(&mut vt, &press(next, text)).as_deref(), Some(expected), "flags={flags}, win32={win32}, {next}");
+                    assert_eq!(
+                        key_bytes(&mut vt, &press("escape", None)).as_deref(),
+                        Some(escape),
+                        "flags={flags}, win32={win32}"
+                    );
+                    assert_eq!(
+                        key_bytes(&mut vt, &press(next, text)).as_deref(),
+                        Some(expected),
+                        "flags={flags}, win32={win32}, {next}"
+                    );
                 }
                 vt.write(b"\x1b[<u");
-                let restored = if win32 { b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".as_slice() } else { b"\x1b" };
-                assert_eq!(key_bytes(&mut vt, &press("escape", None)).as_deref(), Some(restored));
+                let restored = if win32 {
+                    b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".as_slice()
+                } else {
+                    b"\x1b"
+                };
+                assert_eq!(
+                    key_bytes(&mut vt, &press("escape", None)).as_deref(),
+                    Some(restored)
+                );
                 vt.write(b"\x1b[?9001l");
                 assert_eq!(key_bytes(&mut vt, &press("escape", None)).unwrap(), b"\x1b");
             }
@@ -6234,7 +8868,10 @@ mod tests {
         vt.write(b"\x1b[?9001h");
         for (spec, held) in [("shift-escape", 16), ("ctrl-escape", 8), ("alt-escape", 2)] {
             let expected = format!("\x1b[27;1;27;1;{held};1_\x1b[27;1;27;0;{held};1_");
-            assert_eq!(key_bytes(&mut vt, &press(spec, None)).unwrap(), expected.as_bytes());
+            assert_eq!(
+                key_bytes(&mut vt, &press(spec, None)).unwrap(),
+                expected.as_bytes()
+            );
         }
     }
 
@@ -6243,16 +8880,24 @@ mod tests {
         for flags in 1..=31 {
             for win32_first in [false, true] {
                 let mut vt = Vt::new(20, 3);
-                if win32_first { vt.write(b"\x1b[?9001h"); }
+                if win32_first {
+                    vt.write(b"\x1b[?9001h");
+                }
                 vt.write(format!("\x1b[>{flags}u").as_bytes());
-                if !win32_first { vt.write(b"\x1b[?9001h"); }
+                if !win32_first {
+                    vt.write(b"\x1b[?9001h");
+                }
                 for (spec, expected) in [
                     ("escape", b"\x1b[27u".as_slice()),
                     ("shift-enter", b"\x1b[13;2u".as_slice()),
                     ("ctrl-enter", b"\x1b[13;5u"),
                     ("alt-enter", b"\x1b[13;3u"),
                 ] {
-                    assert_eq!(key_bytes(&mut vt, &press(spec, None)).as_deref(), Some(expected), "flags={flags}, win32_first={win32_first}, {spec}");
+                    assert_eq!(
+                        key_bytes(&mut vt, &press(spec, None)).as_deref(),
+                        Some(expected),
+                        "flags={flags}, win32_first={win32_first}, {spec}"
+                    );
                 }
             }
         }
@@ -6275,7 +8920,11 @@ mod tests {
             (b"\x1b[=0;1u", win32),
         ] {
             vt.write(output);
-            assert_eq!(key_bytes(&mut vt, &press("shift-enter", None)).as_deref(), Some(expected), "output={output:?}");
+            assert_eq!(
+                key_bytes(&mut vt, &press("shift-enter", None)).as_deref(),
+                Some(expected),
+                "output={output:?}"
+            );
         }
     }
 
@@ -6284,13 +8933,19 @@ mod tests {
         let cell = gpui::size(gpui::px(8.4), gpui::px(21.5));
         assert_eq!(super::device_cell(cell, 1.0), (8, 22));
         assert_eq!(super::device_cell(cell, 2.0), (17, 43));
-        assert_eq!(super::device_cell(gpui::size(gpui::px(0.0), gpui::px(0.0)), 2.0), (1, 1));
-        assert_eq!(super::display_update(&mut None, &crate::vt::theme(), (17, 43)).unwrap()["cell"], serde_json::json!([17, 43]));
+        assert_eq!(
+            super::device_cell(gpui::size(gpui::px(0.0), gpui::px(0.0)), 2.0),
+            (1, 1)
+        );
+        assert_eq!(
+            super::display_update(&mut None, &crate::vt::theme(), (17, 43)).unwrap()["cell"],
+            serde_json::json!([17, 43])
+        );
     }
 
     #[test]
     fn theme_changes_update_core_facts_without_resizing() {
-        use crate::vt::{theme, Rgb};
+        use crate::vt::{Rgb, theme};
         let mut theme = theme();
         let cell = (9, 18);
         let mut told = None;
@@ -6302,46 +8957,104 @@ mod tests {
             theme.bg = background;
             let update = super::display_update(&mut told, &theme, cell)
                 .expect("a theme-only change must reach the core");
-            assert_eq!(update["bg"], format!("#{:02x}{:02x}{:02x}", background.0, background.1, background.2));
+            assert_eq!(
+                update["bg"],
+                format!(
+                    "#{:02x}{:02x}{:02x}",
+                    background.0, background.1, background.2
+                )
+            );
             assert_eq!(update["cell"], first["cell"]);
             assert!(super::display_update(&mut told, &theme, cell).is_none());
         }
 
         theme.fg = Rgb(1, 2, 3);
-        assert_eq!(super::display_update(&mut told, &theme, cell).unwrap()["fg"], "#010203");
+        assert_eq!(
+            super::display_update(&mut told, &theme, cell).unwrap()["fg"],
+            "#010203"
+        );
         theme.cursor = Rgb(4, 5, 6);
-        assert_eq!(super::display_update(&mut told, &theme, cell).unwrap()["cursor"], "#040506");
-        assert_eq!(super::display_update(&mut told, &theme, (17, 43)).unwrap()["cell"], serde_json::json!([17, 43]));
+        assert_eq!(
+            super::display_update(&mut told, &theme, cell).unwrap()["cursor"],
+            "#040506"
+        );
+        assert_eq!(
+            super::display_update(&mut told, &theme, (17, 43)).unwrap()["cell"],
+            serde_json::json!([17, 43])
+        );
         theme.selection_bg = Rgb(7, 8, 9);
-        assert!(super::display_update(&mut told, &theme, (17, 43)).is_none(), "local selection colors are not core display facts");
+        assert!(
+            super::display_update(&mut told, &theme, (17, 43)).is_none(),
+            "local selection colors are not core display facts"
+        );
     }
 
     #[test]
     fn scroll_takes_exactly_one_of_lines_pages_or_to() {
-        assert_eq!(scroll_target(&json!({ "lines": -5 })), Ok(ScrollTarget::Lines(-5)));
-        assert_eq!(scroll_target(&json!({ "pages": -0.5 })), Ok(ScrollTarget::Pages(-0.5)));
-        assert_eq!(scroll_target(&json!({ "to": "top" })), Ok(ScrollTarget::Top));
-        assert_eq!(scroll_target(&json!({ "to": "bottom", "terminal": "t1" })), Ok(ScrollTarget::Bottom));
-        assert_eq!(scroll_target(&json!({ "lines": null, "to": "top" })), Ok(ScrollTarget::Top), "null is omitted");
+        assert_eq!(
+            scroll_target(&json!({ "lines": -5 })),
+            Ok(ScrollTarget::Lines(-5))
+        );
+        assert_eq!(
+            scroll_target(&json!({ "pages": -0.5 })),
+            Ok(ScrollTarget::Pages(-0.5))
+        );
+        assert_eq!(
+            scroll_target(&json!({ "to": "top" })),
+            Ok(ScrollTarget::Top)
+        );
+        assert_eq!(
+            scroll_target(&json!({ "to": "bottom", "terminal": "t1" })),
+            Ok(ScrollTarget::Bottom)
+        );
+        assert_eq!(
+            scroll_target(&json!({ "lines": null, "to": "top" })),
+            Ok(ScrollTarget::Top),
+            "null is omitted"
+        );
     }
 
     #[test]
     fn scroll_names_missing_and_repeated_targets() {
         let needs_one = "terminal.scroll needs one of lines, pages, to";
         assert_eq!(scroll_target(&json!({})), Err(needs_one.into()));
-        assert_eq!(scroll_target(&json!({ "terminal": "t1", "lines": null })), Err(needs_one.into()));
-        assert_eq!(scroll_target(&json!({ "lines": 1, "to": "top" })), Err("terminal.scroll takes one of lines, pages, to, not lines and to".into()));
-        assert_eq!(scroll_target(&json!({ "lines": 1, "pages": 1, "to": "top" })), Err("terminal.scroll takes one of lines, pages, to, not lines and pages and to".into()));
+        assert_eq!(
+            scroll_target(&json!({ "terminal": "t1", "lines": null })),
+            Err(needs_one.into())
+        );
+        assert_eq!(
+            scroll_target(&json!({ "lines": 1, "to": "top" })),
+            Err("terminal.scroll takes one of lines, pages, to, not lines and to".into())
+        );
+        assert_eq!(
+            scroll_target(&json!({ "lines": 1, "pages": 1, "to": "top" })),
+            Err("terminal.scroll takes one of lines, pages, to, not lines and pages and to".into())
+        );
     }
 
     #[test]
     fn scroll_rejects_values_the_target_does_not_take() {
         let error = |args: Value| scroll_target(&args).unwrap_err();
-        assert_eq!(error(json!({ "lines": 1.5 })), "terminal.scroll lines is not a whole number: 1.5");
-        assert_eq!(error(json!({ "lines": "5" })), "terminal.scroll lines is not a whole number: \"5\"");
-        assert_eq!(error(json!({ "pages": "half" })), "terminal.scroll pages is not a finite number: \"half\"");
-        assert_eq!(error(json!({ "to": "middle" })), "terminal.scroll to is \"top\" or \"bottom\", not \"middle\"");
-        assert_eq!(error(json!({ "to": 5 })), "terminal.scroll to is \"top\" or \"bottom\", not 5");
+        assert_eq!(
+            error(json!({ "lines": 1.5 })),
+            "terminal.scroll lines is not a whole number: 1.5"
+        );
+        assert_eq!(
+            error(json!({ "lines": "5" })),
+            "terminal.scroll lines is not a whole number: \"5\""
+        );
+        assert_eq!(
+            error(json!({ "pages": "half" })),
+            "terminal.scroll pages is not a finite number: \"half\""
+        );
+        assert_eq!(
+            error(json!({ "to": "middle" })),
+            "terminal.scroll to is \"top\" or \"bottom\", not \"middle\""
+        );
+        assert_eq!(
+            error(json!({ "to": 5 })),
+            "terminal.scroll to is \"top\" or \"bottom\", not 5"
+        );
     }
 
     #[test]
@@ -6349,18 +9062,26 @@ mod tests {
         assert_eq!(pages_to_lines(1.0, 24), 24);
         assert_eq!(pages_to_lines(-1.0, 24), -24);
         assert_eq!(pages_to_lines(-0.5, 24), -12);
-        assert_eq!(pages_to_lines(-0.5, 25), -13, "half of an odd row count rounds away from zero");
+        assert_eq!(
+            pages_to_lines(-0.5, 25),
+            -13,
+            "half of an odd row count rounds away from zero"
+        );
         assert_eq!(pages_to_lines(0.02, 24), 0);
     }
 
     #[gpui::test]
-    fn flush_output_clock_notifies_pending_terminals_before_the_33ms_timer(cx: &mut gpui::TestAppContext) {
+    fn flush_output_clock_notifies_pending_terminals_before_the_33ms_timer(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use gpui::*;
         use std::cell::Cell;
         use std::rc::Rc;
         use std::time::Duration;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx));
+        let terminal = cx.new(|cx| {
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)
+        });
         let notifies = Rc::new(Cell::new(0usize));
         let _sub = cx.update(|cx| {
             cx.observe(&terminal, {
@@ -6375,21 +9096,39 @@ mod tests {
 
         terminal.update(cx, |terminal, cx| {
             terminal.mark_shown();
-            assert!(terminal.ingest([core_client::Stream::Data(b"hello output\r\n".to_vec())], cx));
+            assert!(terminal.ingest(
+                [core_client::Stream::Data(b"hello output\r\n".to_vec())],
+                cx
+            ));
         });
-        assert_eq!(notifies.get(), 0, "output clock batches notifications until 33ms elapses");
+        assert_eq!(
+            notifies.get(),
+            0,
+            "output clock batches notifications until 33ms elapses"
+        );
 
         cx.update(super::flush_output_clock);
         cx.run_until_parked();
-        assert_eq!(notifies.get(), 1, "flushing output clock must notify immediately before 33ms");
+        assert_eq!(
+            notifies.get(),
+            1,
+            "flushing output clock must notify immediately before 33ms"
+        );
 
         cx.executor().advance_clock(Duration::from_millis(33));
         cx.run_until_parked();
-        assert_eq!(notifies.get(), 1, "subsequent 33ms tick must not emit a duplicate notification");
+        assert_eq!(
+            notifies.get(),
+            1,
+            "subsequent 33ms tick must not emit a duplicate notification"
+        );
     }
 
     fn bidi_cell(text: &str) -> crate::vt::Cell {
-        crate::vt::Cell { text: text.into(), ..Default::default() }
+        crate::vt::Cell {
+            text: text.into(),
+            ..Default::default()
+        }
     }
 
     fn bidi_texts(cells: &[crate::vt::Cell]) -> Vec<String> {
@@ -6399,35 +9138,60 @@ mod tests {
     #[test]
     fn bidi_row_reverses_pure_hebrew() {
         let row: Vec<_> = "שלום".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("a Hebrew row moves");
+        let super::BidiRow {
+            cells: out, map, ..
+        } = super::bidi_row(&row).expect("a Hebrew row moves");
         assert_eq!(map, vec![3, 2, 1, 0]);
         assert_eq!(bidi_texts(&out), vec!["ם", "ו", "ל", "ש"]);
     }
 
     #[test]
     fn bidi_row_keeps_latin_and_digits_left_to_right_around_hebrew() {
-        let row: Vec<_> = "abc שלום 12".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("mixed row moves its Hebrew run");
+        let row: Vec<_> = "abc שלום 12"
+            .chars()
+            .map(|c| bidi_cell(&c.to_string()))
+            .collect();
+        let super::BidiRow {
+            cells: out, map, ..
+        } = super::bidi_row(&row).expect("mixed row moves its Hebrew run");
         // The space and the digits after Hebrew resolve to the right-to-left run (UAX#9 N1),
         // so "שלום 12" displays as "12 םולש".
         assert_eq!(map, vec![0, 1, 2, 3, 9, 10, 8, 7, 6, 5, 4]);
-        assert_eq!(bidi_texts(&out), vec!["a", "b", "c", " ", "1", "2", " ", "ם", "ו", "ל", "ש"]);
+        assert_eq!(
+            bidi_texts(&out),
+            vec!["a", "b", "c", " ", "1", "2", " ", "ם", "ו", "ל", "ש"]
+        );
     }
 
     #[test]
     fn bidi_row_never_moves_box_drawing_cells() {
-        let row: Vec<_> = "שלום│ab".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("the Hebrew paragraph moves");
-        assert_eq!(map, vec![3, 2, 1, 0, 4, 5, 6], "the box cell keeps its column and the Latin paragraph stays");
+        let row: Vec<_> = "שלום│ab"
+            .chars()
+            .map(|c| bidi_cell(&c.to_string()))
+            .collect();
+        let super::BidiRow {
+            cells: out, map, ..
+        } = super::bidi_row(&row).expect("the Hebrew paragraph moves");
+        assert_eq!(
+            map,
+            vec![3, 2, 1, 0, 4, 5, 6],
+            "the box cell keeps its column and the Latin paragraph stays"
+        );
         assert_eq!(bidi_texts(&out), vec!["ם", "ו", "ל", "ש", "│", "a", "b"]);
     }
 
     #[test]
     fn bidi_row_mirrors_brackets_between_right_to_left_letters() {
         let row: Vec<_> = "א(ב)ג".chars().map(|c| bidi_cell(&c.to_string())).collect();
-        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("a Hebrew row moves");
+        let super::BidiRow {
+            cells: out, map, ..
+        } = super::bidi_row(&row).expect("a Hebrew row moves");
         assert_eq!(map, vec![4, 3, 2, 1, 0]);
-        assert_eq!(bidi_texts(&out), vec!["ג", "(", "ב", ")", "א"], "brackets in a right-to-left run are mirrored");
+        assert_eq!(
+            bidi_texts(&out),
+            vec!["ג", "(", "ב", ")", "א"],
+            "brackets in a right-to-left run are mirrored"
+        );
     }
 
     #[test]
@@ -6435,15 +9199,24 @@ mod tests {
         let mut wide = bidi_cell("（");
         wide.wide = true;
         let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
-        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("the right-to-left run moves");
-        assert_eq!(map, vec![3, 1, 2, 0], "the wide head and its empty tail move together");
+        let super::BidiRow {
+            cells: out, map, ..
+        } = super::bidi_row(&row).expect("the right-to-left run moves");
+        assert_eq!(
+            map,
+            vec![3, 1, 2, 0],
+            "the wide head and its empty tail move together"
+        );
         assert_eq!(bidi_texts(&out), vec!["ב", "（", "", "א"]);
         assert!(out[1].wide, "the head keeps its wide flag");
     }
 
     #[test]
     fn bidi_row_returns_none_for_ascii_rows() {
-        let row: Vec<_> = "abc 123".chars().map(|c| bidi_cell(&c.to_string())).collect();
+        let row: Vec<_> = "abc 123"
+            .chars()
+            .map(|c| bidi_cell(&c.to_string()))
+            .collect();
         assert!(super::bidi_row(&row).is_none());
     }
 
@@ -6491,10 +9264,19 @@ mod tests {
 
     #[test]
     fn bidi_shift_x_leaves_other_pointers_alone() {
-        assert_eq!(super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false), 5.0);
+        assert_eq!(
+            super::bidi_shift_x(&bidi_cells("abcd"), 5.0, 10.0, false),
+            5.0
+        );
         // Past the last cell of a Hebrew row (padding) nothing maps.
-        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0, false), 45.0);
-        assert_eq!(super::bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0, false), -1.0);
+        assert_eq!(
+            super::bidi_shift_x(&bidi_cells("אבגד"), 45.0, 10.0, false),
+            45.0
+        );
+        assert_eq!(
+            super::bidi_shift_x(&bidi_cells("אבגד"), -1.0, 10.0, false),
+            -1.0
+        );
     }
 
     /// Lays out `input` (one cell per char) and returns the visual text, after
@@ -6502,10 +9284,15 @@ mod tests {
     fn bidi_visual(input: &str) -> String {
         let row = bidi_cells(input);
         match super::bidi_row(&row) {
-            Some(super::BidiRow { cells: out, map, .. }) => {
+            Some(super::BidiRow {
+                cells: out, map, ..
+            }) => {
                 let mut sorted = map.clone();
                 sorted.sort_unstable();
-                assert!(sorted.iter().enumerate().all(|(i, &v)| i == v), "{input}: map is a permutation");
+                assert!(
+                    sorted.iter().enumerate().all(|(i, &v)| i == v),
+                    "{input}: map is a permutation"
+                );
                 bidi_texts(&out).concat()
             }
             None => input.to_string(),
@@ -6515,8 +9302,14 @@ mod tests {
     #[test]
     fn bidi_row_numbers_and_mixed_runs_follow_uax9() {
         assert_eq!(bidi_visual("abc אבג 123"), "abc 123 גבא");
-        assert_eq!(bidi_visual("abc שלום 123 עולם xyz"), "abc םלוע 123 םולש xyz");
-        assert_eq!(bidi_visual("קובץ config.toml לא נמצא"), "ץבוק config.toml אצמנ אל");
+        assert_eq!(
+            bidi_visual("abc שלום 123 עולם xyz"),
+            "abc םלוע 123 םולש xyz"
+        );
+        assert_eq!(
+            bidi_visual("קובץ config.toml לא נמצא"),
+            "ץבוק config.toml אצמנ אל"
+        );
         assert_eq!(bidi_visual("אב 12"), "12 בא");
         assert_eq!(bidi_visual("שלום     "), "םולש     ");
         assert_eq!(bidi_visual("א 12 ב"), "ב 12 א");
@@ -6525,10 +9318,16 @@ mod tests {
 
     #[test]
     fn bidi_row_keeps_combining_marks_on_their_base_cell() {
-        let row: Vec<_> = ["a", " ", "שָׁ", "לוֹ", "ם"].iter().map(|t| bidi_cell(t)).collect();
+        let row: Vec<_> = ["a", " ", "שָׁ", "לוֹ", "ם"]
+            .iter()
+            .map(|t| bidi_cell(t))
+            .collect();
         let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("hebrew moves");
         assert_eq!(bidi_texts(&out), vec!["a", " ", "ם", "לוֹ", "שָׁ"]);
-        let row: Vec<_> = ["x", " ", "بِ", "سْ", "م"].iter().map(|t| bidi_cell(t)).collect();
+        let row: Vec<_> = ["x", " ", "بِ", "سْ", "م"]
+            .iter()
+            .map(|t| bidi_cell(t))
+            .collect();
         let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("arabic moves");
         assert_eq!(bidi_texts(&out), vec!["x", " ", "م", "سْ", "بِ"]);
     }
@@ -6538,13 +9337,21 @@ mod tests {
         let mut emoji = bidi_cell("😀");
         emoji.wide = true;
         let row = vec![bidi_cell("א"), emoji, bidi_cell(""), bidi_cell("ב")];
-        let super::BidiRow { cells: out, map, .. } = super::bidi_row(&row).expect("reordered");
+        let super::BidiRow {
+            cells: out, map, ..
+        } = super::bidi_row(&row).expect("reordered");
         assert_eq!(bidi_texts(&out), vec!["ב", "😀", "", "א"]);
         assert_eq!(map, vec![3, 1, 2, 0]);
 
         let mut cjk = bidi_cell("中");
         cjk.wide = true;
-        let row = vec![cjk, bidi_cell(""), bidi_cell(" "), bidi_cell("א"), bidi_cell("ב")];
+        let row = vec![
+            cjk,
+            bidi_cell(""),
+            bidi_cell(" "),
+            bidi_cell("א"),
+            bidi_cell("ב"),
+        ];
         let super::BidiRow { cells: out, .. } = super::bidi_row(&row).expect("reordered");
         assert_eq!(bidi_texts(&out), vec!["中", "", " ", "ב", "א"]);
     }
@@ -6560,7 +9367,8 @@ mod tests {
 
     #[test]
     fn bidi_row_leaves_rows_without_rtl_text_untouched() {
-        for input in ["abc 123 xyz", "中文 テスト", "┌──┐ │ab│ └──┘", "café ñ"] {
+        for input in ["abc 123 xyz", "中文 テスト", "┌──┐ │ab│ └──┘", "café ñ"]
+        {
             assert!(super::bidi_row(&bidi_cells(input)).is_none(), "{input}");
         }
     }
@@ -6568,7 +9376,10 @@ mod tests {
     #[test]
     fn bidi_row_explicit_formatting_characters_follow_uax9() {
         assert_eq!(bidi_visual("x\u{202E}ab\u{202C}y"), "x\u{202E}\u{202C}bay");
-        assert_eq!(bidi_visual("a \u{2067}אב\u{2069} c"), "a \u{2067}בא\u{2069} c");
+        assert_eq!(
+            bidi_visual("a \u{2067}אב\u{2069} c"),
+            "a \u{2067}בא\u{2069} c"
+        );
         assert_eq!(bidi_visual("ab\u{200F}cd"), "ab\u{200F}cd");
     }
 
@@ -6585,8 +9396,16 @@ mod tests {
         wide.wide = true;
         let row = vec![bidi_cell("א"), wide, bidi_cell(""), bidi_cell("ב")];
         // Visual order is ב, wide head, wide tail, א: the tail stays right of its head.
-        assert_eq!(super::bidi_shift_x(&row, 15.0, 10.0, false), 15.0, "the wide head");
-        assert_eq!(super::bidi_shift_x(&row, 25.0, 10.0, false), 25.0, "the wide tail");
+        assert_eq!(
+            super::bidi_shift_x(&row, 15.0, 10.0, false),
+            15.0,
+            "the wide head"
+        );
+        assert_eq!(
+            super::bidi_shift_x(&row, 25.0, 10.0, false),
+            25.0,
+            "the wide tail"
+        );
         assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0);
         assert_eq!(super::bidi_shift_x(&row, 35.0, 10.0, false), 5.0);
     }
@@ -6603,7 +9422,9 @@ mod tests {
     #[test]
     fn bidi_shaping_order_puts_arabic_letters_in_reading_order() {
         let row = bidi_cells("سلام");
-        let super::BidiRow { cells: visual, map, .. } = super::bidi_row(&row).unwrap();
+        let super::BidiRow {
+            cells: visual, map, ..
+        } = super::bidi_row(&row).unwrap();
         // The cells show reversed; the shaper still gets the word as typed, so letters join.
         let order = super::bidi_shaping_order(&visual, 0..4, Some(&map));
         assert_eq!(order, vec![3, 2, 1, 0]);
@@ -6614,7 +9435,9 @@ mod tests {
     #[test]
     fn bidi_shaping_order_stops_at_neutral_and_left_to_right_cells() {
         let row = bidi_cells("سلام (دنیا) ab");
-        let super::BidiRow { cells: visual, map, .. } = super::bidi_row(&row).unwrap();
+        let super::BidiRow {
+            cells: visual, map, ..
+        } = super::bidi_row(&row).unwrap();
         let order = super::bidi_shaping_order(&visual, 0..visual.len(), Some(&map));
         let shaped: String = order.iter().map(|&i| visual[i].text.as_str()).collect();
         // The brackets keep the visual order (and their mirrored form); only letter stretches turn.
@@ -6623,7 +9446,11 @@ mod tests {
         assert_eq!(order.len(), visual.len());
         let mut sorted = order.clone();
         sorted.sort_unstable();
-        assert_eq!(sorted, (0..visual.len()).collect::<Vec<_>>(), "every cell goes to the shaper once");
+        assert_eq!(
+            sorted,
+            (0..visual.len()).collect::<Vec<_>>(),
+            "every cell goes to the shaper once"
+        );
         assert_eq!(super::bidi_shaping_order(&visual, 2..4, None), vec![2, 3]);
     }
 
@@ -6634,8 +9461,16 @@ mod tests {
         let row = vt.viewport_row(1).expect("row 1 exists");
         assert_eq!(row.len(), 10);
         assert_eq!(bidi_texts(&row[..4]), vec!["א", "ב", "ג", "ד"]);
-        assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
-        assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
+        assert_eq!(
+            super::bidi_shift_x(&row, 5.0, 10.0, false),
+            35.0,
+            "column 0 of the bottom row is logical column 3"
+        );
+        assert_eq!(
+            super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false),
+            5.0,
+            "a blank row is unchanged"
+        );
         assert!(vt.viewport_row(2).is_none());
     }
 
@@ -6652,7 +9487,9 @@ mod tests {
              printf '\\033[?2048l\\033[?2048h\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\'; done; wait",
             root.display()
         );
-        let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
+        let result = core
+            .call("terminal.run", json!({"argv": ["sh", "-c", program]}))
+            .unwrap();
         let t = result["address"].as_str().unwrap();
         let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
         let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
@@ -6672,21 +9509,31 @@ mod tests {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                 let mut replies = Vec::new();
                 while !replies.windows(3).any(|w| w == b";OK") {
-                    assert!(std::time::Instant::now() < deadline, "query never reached {name}");
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "query never reached {name}"
+                    );
                     match viewer.stream.try_recv() {
                         Ok(core_client::Stream::Data(bytes)) => {
                             vt.write(&bytes);
                             core.credit(viewer.channel, bytes.len());
                             replies.extend(vt.take_replies());
                         }
-                        Ok(core_client::Stream::SizeControl { cols, rows, .. }) => vt.resize(cols, rows, 10, 20),
+                        Ok(core_client::Stream::SizeControl { cols, rows, .. }) => {
+                            vt.resize(cols, rows, 10, 20)
+                        }
                         Ok(_) => panic!("viewer disconnected"),
                         Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
                     }
                 }
                 core.automatic_input(viewer.channel, &replies);
                 let size = core.call("terminal.get", json!({"terminal": t})).unwrap();
-                eprintln!("round {round} {name}: {}x{}, replies {:?}", size["cols"], size["rows"], String::from_utf8_lossy(&replies));
+                eprintln!(
+                    "round {round} {name}: {}x{}, replies {:?}",
+                    size["cols"],
+                    size["rows"],
+                    String::from_utf8_lossy(&replies)
+                );
                 assert_eq!(size["cols"], expected);
             }
         }
@@ -6695,7 +9542,11 @@ mod tests {
         loop {
             let received = std::fs::read(root.join("received")).unwrap_or_default();
             if received.ends_with(b"done") {
-                assert_eq!(received.windows(3).filter(|w| *w == b";OK").count(), 3, "{received:?}");
+                assert_eq!(
+                    received.windows(3).filter(|w| *w == b";OK").count(),
+                    3,
+                    "{received:?}"
+                );
                 break;
             }
             assert!(std::time::Instant::now() < deadline);

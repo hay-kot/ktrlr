@@ -117,7 +117,10 @@ struct Geometry {
 
 impl Geometry {
     fn drawn(self, zoom: Zoom) -> Size<f32> {
-        gpui::size(self.at_100.width * zoom.scale(), self.at_100.height * zoom.scale())
+        gpui::size(
+            self.at_100.width * zoom.scale(),
+            self.at_100.height * zoom.scale(),
+        )
     }
 
     fn can_pan(self, zoom: Zoom) -> bool {
@@ -202,9 +205,10 @@ impl Sizing {
                 let width = f32::from(column) / ui_zoom;
                 gpui::size(width, diagram.map_or(MIN_HEIGHT, |d| card_height(d, width)))
             }
-            Sizing::Fixed(size) => {
-                gpui::size(f32::from(size.width) / ui_zoom, f32::from(size.height) / ui_zoom)
-            }
+            Sizing::Fixed(size) => gpui::size(
+                f32::from(size.width) / ui_zoom,
+                f32::from(size.height) / ui_zoom,
+            ),
         }
     }
 }
@@ -237,7 +241,17 @@ pub fn render(
     let (diagram, entry) = Diagrams::get(cx, source, state.entity_id());
     let zoom = crate::settings::zoom();
     let draw = |shown: Option<Shown>, opacity: f32, card_size: Size<f32>, cx: &App| {
-        card(&state, key, card_size, sizing.margin(), shown, opacity, &full_screen, cx).into_any_element()
+        card(
+            &state,
+            key,
+            card_size,
+            sizing.margin(),
+            shown,
+            opacity,
+            &full_screen,
+            cx,
+        )
+        .into_any_element()
     };
     match entry {
         Entry::Failed(error) => failed(source, &error).into_any_element(),
@@ -368,7 +382,9 @@ fn card(
             });
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| end_drag(&released, cx))
-        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| end_drag(&released_outside, cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            end_drag(&released_outside, cx)
+        })
         .child(grid)
         .children(drawn)
         .child(controls(state, key, zoom, geometry, full_screen))
@@ -389,7 +405,9 @@ fn controls(
     geometry: Option<Geometry>,
     full_screen: &FullScreen,
 ) -> Div {
-    let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
+    let tip = |tip: &'static str| {
+        move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into()
+    };
     let off = |button: Stateful<Div>| button.cursor_default().opacity(tokens::fade::DISABLED);
     let step = |id: &'static str, icon: Icon, label: &'static str, target: Option<Zoom>| {
         let button = ui::icon_button(element_id(id, key), icon, false)
@@ -451,25 +469,42 @@ fn controls(
         .bg(c("chrome"))
         // A press on a control is not the start of a drag or of a text selection.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(step("mermaid-zoom-out", Icon::Minus, "Zoom out", zoom.out()))
+        .child(step(
+            "mermaid-zoom-out",
+            Icon::Minus,
+            "Zoom out",
+            zoom.out(),
+        ))
         .child(percent)
         .child(step("mermaid-zoom-in", Icon::Plus, "Zoom in", zoom.into()))
         .children(full_screen_button(key, full_screen))
 }
 
 fn full_screen_button(key: usize, full_screen: &FullScreen) -> Option<Stateful<Div>> {
-    let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
+    let tip = |tip: &'static str| {
+        move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into()
+    };
     let id = element_id("mermaid-full-screen", key);
-    let button = |icon: Icon| ui::icon_button(id.clone(), icon, false).debug_selector(|| "mermaid-full-screen".into());
+    let button = |icon: Icon| {
+        ui::icon_button(id.clone(), icon, false).debug_selector(|| "mermaid-full-screen".into())
+    };
     match full_screen {
         FullScreen::Unavailable => None,
         FullScreen::Enter(action) => {
             let action = action.clone();
-            Some(button(Icon::Expand).tooltip(tip("Full screen")).on_click(move |_, window, cx| action(window, cx)))
+            Some(
+                button(Icon::Expand)
+                    .tooltip(tip("Full screen"))
+                    .on_click(move |_, window, cx| action(window, cx)),
+            )
         }
         FullScreen::Exit(action) => {
             let action = action.clone();
-            Some(button(Icon::Collapse).tooltip(tip("Exit full screen")).on_click(move |_, window, cx| action(window, cx)))
+            Some(
+                button(Icon::Collapse)
+                    .tooltip(tip("Exit full screen"))
+                    .on_click(move |_, window, cx| action(window, cx)),
+            )
         }
     }
 }
@@ -565,8 +600,8 @@ mod tests {
     };
 
     use super::{
-        MAX_HEIGHT, MIN_HEIGHT, RenderError, STEPS, Zoom, card_height, clamp_pan, failure_heading, fit,
-        render, zoom_about_center, FullScreen, Sizing,
+        FullScreen, MAX_HEIGHT, MIN_HEIGHT, RenderError, STEPS, Sizing, Zoom, card_height,
+        clamp_pan, failure_heading, fit, render, zoom_about_center,
     };
     use crate::settings::z;
 
@@ -626,7 +661,10 @@ mod tests {
         }
         assert_eq!((greatest.percent(), greatest.into()), (400, None));
         assert_eq!(STEPS.len(), 11);
-        assert_eq!(Zoom::default().out().and_then(Zoom::out).map(Zoom::percent), Some(67));
+        assert_eq!(
+            Zoom::default().out().and_then(Zoom::out).map(Zoom::percent),
+            Some(67)
+        );
     }
 
     #[test]
@@ -637,7 +675,11 @@ mod tests {
         let pan = clamp_pan(point(30.0, 10.0), size(800.0, 600.0), card);
         assert_eq!((pan.x, pan.y), (30.0, 10.0));
         let pan = clamp_pan(point(30.0, 10.0), size(300.0, 100.0), card);
-        assert_eq!((pan.x, pan.y), (0.0, 0.0), "a diagram that fits is centered");
+        assert_eq!(
+            (pan.x, pan.y),
+            (0.0, 0.0),
+            "a diagram that fits is centered"
+        );
         let pan = clamp_pan(point(90.0, 90.0), size(800.0, 100.0), card);
         assert_eq!((pan.x, pan.y), (90.0, 0.0), "each axis on its own");
     }
@@ -649,16 +691,24 @@ mod tests {
         // The diagram point under the card center, in diagram px from the diagram's center.
         let under_center = |pan: gpui::Point<f32>, scale: f32| (-pan.x / scale, -pan.y / scale);
         assert_eq!(under_center(pan, from), under_center(zoomed, to));
-        assert_eq!(zoom_about_center(point(0.0, 0.0), 1.0, 4.0), point(0.0, 0.0));
+        assert_eq!(
+            zoom_about_center(point(0.0, 0.0), 1.0, 4.0),
+            point(0.0, 0.0)
+        );
     }
 
     struct Probe(&'static str, FullScreen);
 
     impl Render for Probe {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(render(self.0, 0, Sizing::Column(px(700.0)), self.1.clone(), window, cx))
+            div().size_full().child(render(
+                self.0,
+                0,
+                Sizing::Column(px(700.0)),
+                self.1.clone(),
+                window,
+                cx,
+            ))
         }
     }
 
@@ -673,7 +723,8 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         let theme = cx.update(|cx| testing::install(cx, |_| testing::tiny()));
-        let (probe, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
+        let (probe, cx) =
+            cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
         cx.run_until_parked();
         draw(cx);
         cx.run_until_parked();
@@ -741,7 +792,8 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         cx.update(|cx| testing::install(cx, |_| testing::tiny()));
-        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
+        let (_, cx) =
+            cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
         for _ in 0..3 {
             draw(cx);
             cx.run_until_parked();
@@ -759,11 +811,23 @@ mod tests {
         cx.run_until_parked();
         draw(cx);
         let image = cx.debug_bounds("mermaid-image").unwrap();
-        assert_eq!((image.size.width, image.size.height), (z(250.0), z(125.0)), "125%");
-        assert_eq!(cx.debug_bounds("mermaid-card").unwrap().size, card.size, "the card keeps its height");
+        assert_eq!(
+            (image.size.width, image.size.height),
+            (z(250.0), z(125.0)),
+            "125%"
+        );
+        assert_eq!(
+            cx.debug_bounds("mermaid-card").unwrap().size,
+            card.size,
+            "the card keeps its height"
+        );
         click(cx, "mermaid-zoom");
         let image = cx.debug_bounds("mermaid-image").unwrap();
-        assert_eq!((image.size.width, image.size.height), (z(200.0), z(100.0)), "back to 100%");
+        assert_eq!(
+            (image.size.width, image.size.height),
+            (z(200.0), z(100.0)),
+            "back to 100%"
+        );
     }
 
     #[gpui::test]
@@ -775,13 +839,25 @@ mod tests {
         let small = cx.debug_bounds("mermaid-image").unwrap();
         assert_eq!(small.size.width, z(50.0), "25%");
         click(cx, "mermaid-zoom-out");
-        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().size.width, z(50.0), "minus does nothing at 25%");
+        assert_eq!(
+            cx.debug_bounds("mermaid-image").unwrap().size.width,
+            z(50.0),
+            "minus does nothing at 25%"
+        );
         for _ in 0..10 {
             click(cx, "mermaid-zoom-in");
         }
-        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().size.width, z(800.0), "400%");
+        assert_eq!(
+            cx.debug_bounds("mermaid-image").unwrap().size.width,
+            z(800.0),
+            "400%"
+        );
         click(cx, "mermaid-zoom-in");
-        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().size.width, z(800.0), "plus does nothing at 400%");
+        assert_eq!(
+            cx.debug_bounds("mermaid-image").unwrap().size.width,
+            z(800.0),
+            "plus does nothing at 400%"
+        );
     }
 
     #[gpui::test]
@@ -798,23 +874,43 @@ mod tests {
         let card = cx.debug_bounds("mermaid-card").unwrap();
         let start = point(card.center().x, card.center().y + px(30.0));
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(point(start.x - px(30.0), start.y - px(10.0)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x - px(30.0), start.y - px(10.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         draw(cx);
         let moved = cx.debug_bounds("mermaid-image").unwrap();
         assert_eq!(moved.origin.x, before.origin.x - px(30.0));
         assert_eq!(moved.origin.y, before.origin.y - px(10.0));
-        cx.simulate_mouse_move(point(start.x - px(900.0), start.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x - px(900.0), start.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
         draw(cx);
         let edge = cx.debug_bounds("mermaid-image").unwrap();
         let reach = z((800.0 - f32::from(px(700.0)) / crate::settings::zoom()) / 2.0);
-        assert_eq!(edge.origin.x, before.origin.x - reach, "the diagram's right edge stops at the card's");
+        assert_eq!(
+            edge.origin.x,
+            before.origin.x - reach,
+            "the diagram's right edge stops at the card's"
+        );
 
         cx.simulate_mouse_move(point(start.x, start.y), None, Modifiers::none());
         draw(cx);
-        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().origin, edge.origin, "no drag after the button is up");
+        assert_eq!(
+            cx.debug_bounds("mermaid-image").unwrap().origin,
+            edge.origin,
+            "no drag after the button is up"
+        );
         click(cx, "mermaid-zoom");
-        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().origin, centered_at_100, "reset centers it");
+        assert_eq!(
+            cx.debug_bounds("mermaid-image").unwrap().origin,
+            centered_at_100,
+            "reset centers it"
+        );
     }
 
     #[gpui::test]
@@ -823,7 +919,11 @@ mod tests {
         let before = cx.debug_bounds("mermaid-image").unwrap();
         let start = cx.debug_bounds("mermaid-card").unwrap().center();
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(point(start.x - px(40.0), start.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x - px(40.0), start.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
         cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
         draw(cx);
         assert_eq!(cx.debug_bounds("mermaid-image").unwrap(), before);
@@ -843,7 +943,9 @@ mod tests {
                 })
             })
         });
-        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A --> [oops\n  B", FullScreen::Unavailable));
+        let (_, cx) = cx.add_window_view(|_, _| {
+            Probe("flowchart LR\n  A --> [oops\n  B", FullScreen::Unavailable)
+        });
         draw(cx);
         cx.run_until_parked();
         draw(cx);
@@ -854,7 +956,10 @@ mod tests {
         );
     }
 
-    fn counted(cx: &mut TestAppContext, full_screen: impl Fn(Rc<Cell<usize>>) -> FullScreen) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+    fn counted(
+        cx: &mut TestAppContext,
+        full_screen: impl Fn(Rc<Cell<usize>>) -> FullScreen,
+    ) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         cx.update(|cx| testing::install(cx, |_| testing::tiny()));
@@ -870,16 +975,23 @@ mod tests {
 
     #[gpui::test]
     fn the_full_screen_button_runs_its_action_and_is_dead_without_one(cx: &mut TestAppContext) {
-        let (calls, cx) = counted(cx, |calls| FullScreen::Enter(Rc::new(move |_, _| calls.set(calls.get() + 1))));
+        let (calls, cx) = counted(cx, |calls| {
+            FullScreen::Enter(Rc::new(move |_, _| calls.set(calls.get() + 1)))
+        });
         click(cx, "mermaid-full-screen");
         assert_eq!(calls.get(), 1);
 
-        let (calls, cx) = counted(cx, |calls| FullScreen::Exit(Rc::new(move |_, _| calls.set(calls.get() + 10))));
+        let (calls, cx) = counted(cx, |calls| {
+            FullScreen::Exit(Rc::new(move |_, _| calls.set(calls.get() + 10)))
+        });
         click(cx, "mermaid-full-screen");
         assert_eq!(calls.get(), 10, "the exit control runs its own action");
 
         let (_, cx) = counted(cx, |_| FullScreen::Unavailable);
-        assert!(cx.debug_bounds("mermaid-full-screen").is_none(), "no dead control where nothing can show it");
+        assert!(
+            cx.debug_bounds("mermaid-full-screen").is_none(),
+            "no dead control where nothing can show it"
+        );
     }
 
     #[test]
@@ -892,6 +1004,9 @@ mod tests {
         let column = Sizing::Column(px(800.0 * ui));
         assert_eq!(column.card(Some(size(400.0, 200.0))), size(800.0, 248.0));
         assert_eq!(column.card(None), size(800.0, MIN_HEIGHT));
-        assert!((fit(size(2000.0, 1000.0), fixed.card(None)) - 0.476).abs() < 1e-3, "100% fits the overlay");
+        assert!(
+            (fit(size(2000.0, 1000.0), fixed.card(None)) - 0.476).abs() < 1e-3,
+            "100% fits the overlay"
+        );
     }
 }

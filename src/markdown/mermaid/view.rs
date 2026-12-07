@@ -84,7 +84,11 @@ impl Render for DiagramView {
                     .gap(z(8.0))
                     .text_size(z(tokens::text::BODY))
                     .child(div().min_w_0().truncate().child(self.document.clone()))
-                    .child(div().text_color(c("dim")).child(format!("Diagram {}", self.index + 1)))
+                    .child(
+                        div()
+                            .text_color(c("dim"))
+                            .child(format!("Diagram {}", self.index + 1)),
+                    )
                     .child(div().flex_1())
                     .child(
                         ui::icon_button("diagram-close", Icon::Close, false)
@@ -139,11 +143,24 @@ mod tests {
         let (_, cx) = open(cx);
         let card = cx.debug_bounds("mermaid-card").expect("the card");
         let window = cx.update(|window, _| window.viewport_size());
-        assert_eq!(card.size.height, window.height - z(super::HEADER_HEIGHT) - z(8.0), "no maximum height");
+        assert_eq!(
+            card.size.height,
+            window.height - z(super::HEADER_HEIGHT) - z(8.0),
+            "no maximum height"
+        );
         assert_eq!(card.size.width, window.width - z(16.0));
         let image = cx.debug_bounds("mermaid-image").expect("the diagram");
-        assert_eq!((image.size.width, image.size.height), (z(200.0), z(100.0)), "100% never enlarges a small diagram");
-        assert_eq!(cx.debug_bounds("mermaid-zoom").map(|b| b.size.width > px(0.0)), Some(true), "the same controls");
+        assert_eq!(
+            (image.size.width, image.size.height),
+            (z(200.0), z(100.0)),
+            "100% never enlarges a small diagram"
+        );
+        assert_eq!(
+            cx.debug_bounds("mermaid-zoom")
+                .map(|b| b.size.width > px(0.0)),
+            Some(true),
+            "the same controls"
+        );
     }
 
     #[gpui::test]
@@ -151,11 +168,19 @@ mod tests {
         let (view, cx) = open(cx);
         let closes = Rc::new(Cell::new(0));
         let seen = closes.clone();
-        cx.update(|_, cx| cx.subscribe(&view, move |_, _: &DiagramViewEvent, _| seen.set(seen.get() + 1)).detach());
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, _: &DiagramViewEvent, _| {
+                seen.set(seen.get() + 1)
+            })
+            .detach()
+        });
         let at = cx.debug_bounds("diagram-close").expect("the X").center();
         cx.simulate_click(at, Modifiers::none());
         assert_eq!(closes.get(), 1);
-        let at = cx.debug_bounds("mermaid-full-screen").expect("the exit control").center();
+        let at = cx
+            .debug_bounds("mermaid-full-screen")
+            .expect("the exit control")
+            .center();
         cx.simulate_click(at, Modifiers::none());
         assert_eq!(closes.get(), 2);
     }

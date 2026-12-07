@@ -16,7 +16,9 @@ fn ktrlr_bundle(exe: &Path) -> bool {
 fn installed_bundle(exe: &Path) -> bool {
     ktrlr_bundle(exe)
         && !exe.starts_with("/Volumes")
-        && !exe.components().any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "target")
+        && !exe
+            .components()
+            .any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "target")
 }
 
 pub(super) fn ensure(home: &Path, exe: &Path) -> io::Result<()> {
@@ -41,7 +43,11 @@ fn link(link: &Path, target: &Path, name: &str) -> io::Result<()> {
             if current == target {
                 return Ok(());
             }
-            let resolved = if current.is_absolute() { current } else { link.parent().unwrap().join(current) };
+            let resolved = if current.is_absolute() {
+                current
+            } else {
+                link.parent().unwrap().join(current)
+            };
             if !in_ktrlr_bundle(&resolved, name) {
                 return Ok(());
             }
@@ -91,7 +97,10 @@ mod tests {
         symlink(&old, &link).unwrap();
         ensure(&home, &exe).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), exe);
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), "previous executable");
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "previous executable"
+        );
 
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, "personal CLI").unwrap();
@@ -125,7 +134,10 @@ mod tests {
         let link = home.join(".local/bin/ktrl");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         ensure(&home, &exe).unwrap();
-        assert!(link.symlink_metadata().is_err(), "no ktrl in the bundle, no link");
+        assert!(
+            link.symlink_metadata().is_err(),
+            "no ktrl in the bundle, no link"
+        );
 
         let ktrl = exe.with_file_name("ktrl");
         std::fs::write(&ktrl, "ktrl").unwrap();
@@ -135,12 +147,20 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
         symlink("/old/Ktrlr.app/Contents/MacOS/ktrl", &link).unwrap();
         ensure(&home, &exe).unwrap();
-        assert_eq!(std::fs::read_link(&link).unwrap(), ktrl, "an older bundle's link moves");
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            ktrl,
+            "an older bundle's link moves"
+        );
 
         std::fs::remove_file(&link).unwrap();
         symlink(home.join("src/target/release/ktrl"), &link).unwrap();
         ensure(&home, &exe).unwrap();
-        assert_eq!(std::fs::read_link(&link).unwrap(), home.join("src/target/release/ktrl"), "a build from source stays");
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            home.join("src/target/release/ktrl"),
+            "a build from source stays"
+        );
         std::fs::remove_dir_all(home).unwrap();
     }
 }

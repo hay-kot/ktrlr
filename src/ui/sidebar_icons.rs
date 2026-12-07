@@ -79,12 +79,30 @@ mod tests {
 
     /// The sidebar's code, Rust and the sheet-side mod's sections, whose icon sizes come from the spec.
     const SIDEBAR_SOURCES: &[(&str, &str)] = &[
-        ("src/window/session_tree.rs", include_str!("../window/session_tree.rs")),
-        ("src/drive_view/mod.rs", include_str!("../drive_view/mod.rs")),
-        ("defaults/mods/sheet-side/main.js", include_str!("../../defaults/mods/sheet-side/main.js")),
-        ("defaults/mods/sheet-side/terminals.js", include_str!("../../defaults/mods/sheet-side/terminals.js")),
-        ("defaults/mods/sheet-side/agents.js", include_str!("../../defaults/mods/sheet-side/agents.js")),
-        ("defaults/mods/sheet-side/spaces.js", include_str!("../../defaults/mods/sheet-side/spaces.js")),
+        (
+            "src/window/session_tree.rs",
+            include_str!("../window/session_tree.rs"),
+        ),
+        (
+            "src/drive_view/mod.rs",
+            include_str!("../drive_view/mod.rs"),
+        ),
+        (
+            "defaults/mods/sheet-side/main.js",
+            include_str!("../../defaults/mods/sheet-side/main.js"),
+        ),
+        (
+            "defaults/mods/sheet-side/terminals.js",
+            include_str!("../../defaults/mods/sheet-side/terminals.js"),
+        ),
+        (
+            "defaults/mods/sheet-side/agents.js",
+            include_str!("../../defaults/mods/sheet-side/agents.js"),
+        ),
+        (
+            "defaults/mods/sheet-side/spaces.js",
+            include_str!("../../defaults/mods/sheet-side/spaces.js"),
+        ),
     ];
 
     /// Where icons.js takes a Rust size from: the `shell().icon` key `tokens::spec` fills.
@@ -102,29 +120,64 @@ mod tests {
             r#"|svg\([^)]*\)\.size\(\s*[0-9]"#,
         ))
         .unwrap();
-        source.lines().filter(|line| calls.is_match(line)).map(|line| line.trim().to_owned()).collect()
+        source
+            .lines()
+            .filter(|line| calls.is_match(line))
+            .map(|line| line.trim().to_owned())
+            .collect()
     }
 
     #[test]
     fn sidebar_icons_follow_one_spec() {
         let spec = crate::ui::tokens::spec();
-        for name in ["HEADER_BUTTON", "HEADER_ICON", "CHEVRON", "ROW_BUTTON", "ROW_ICON"] {
-            let key = js_source(name).unwrap_or_else(|| panic!("icons.js {name} must read shell().icon, not keep its own number"));
-            assert!(spec["icon"][&key].is_number(), "icons.js {name} reads shell().icon.{key}, which tokens::spec does not give");
+        for name in [
+            "HEADER_BUTTON",
+            "HEADER_ICON",
+            "CHEVRON",
+            "ROW_BUTTON",
+            "ROW_ICON",
+        ] {
+            let key = js_source(name).unwrap_or_else(|| {
+                panic!("icons.js {name} must read shell().icon, not keep its own number")
+            });
+            assert!(
+                spec["icon"][&key].is_number(),
+                "icons.js {name} reads shell().icon.{key}, which tokens::spec does not give"
+            );
         }
         let found: Vec<String> = SIDEBAR_SOURCES
             .iter()
-            .flat_map(|(file, source)| literal_icon_sizes(source).into_iter().map(move |line| format!("{file}: {line}")))
+            .flat_map(|(file, source)| {
+                literal_icon_sizes(source)
+                    .into_iter()
+                    .map(move |line| format!("{file}: {line}"))
+            })
             .collect();
-        assert!(found.is_empty(), "sidebar icons take their size from sidebar_icons.rs or sheet-side/icons.js, not a number:\n{}", found.join("\n"));
+        assert!(
+            found.is_empty(),
+            "sidebar icons take their size from sidebar_icons.rs or sheet-side/icons.js, not a number:\n{}",
+            found.join("\n")
+        );
     }
 
     #[test]
     fn a_literal_icon_size_is_found() {
-        assert_eq!(literal_icon_sizes(r#".child(icon(Icon::Plus, 13.0, c("dim")))"#).len(), 1);
-        assert_eq!(literal_icon_sizes(r#".child(svg("icons/ui/close.svg").size(10))"#).len(), 1);
-        assert_eq!(literal_icon_sizes(r#".child(icon("chevron-down", 12))"#).len(), 1);
-        assert_eq!(literal_icon_sizes(r#".child(icons::image(icon, z(14.0)))"#).len(), 1);
+        assert_eq!(
+            literal_icon_sizes(r#".child(icon(Icon::Plus, 13.0, c("dim")))"#).len(),
+            1
+        );
+        assert_eq!(
+            literal_icon_sizes(r#".child(svg("icons/ui/close.svg").size(10))"#).len(),
+            1
+        );
+        assert_eq!(
+            literal_icon_sizes(r#".child(icon("chevron-down", 12))"#).len(),
+            1
+        );
+        assert_eq!(
+            literal_icon_sizes(r#".child(icons::image(icon, z(14.0)))"#).len(),
+            1
+        );
         assert!(literal_icon_sizes(r#".child(icon(Icon::Plus, ROW_ICON, c("dim")))"#).is_empty());
         assert!(literal_icon_sizes(r#".child(svg("x.svg").size(ROW_ICON))"#).is_empty());
     }

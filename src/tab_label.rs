@@ -24,7 +24,10 @@ impl<'a> Lead<'a> {
             terminal: text(pane, "terminal"),
             program_name: text(program, "name"),
             program_key: text(program, "key"),
-            agent: program.get("agent").and_then(Value::as_bool).unwrap_or(false),
+            agent: program
+                .get("agent")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 }
@@ -34,12 +37,19 @@ pub fn lead_of<'a>(panes: &'a [Value], tab: &str) -> Option<&'a Value> {
     let mut in_tab = panes.iter().filter(|p| p["tab"] == tab);
     let first = in_tab.next()?;
     let agent = |p: &&Value| p["program"]["agent"] == true;
-    Some(std::iter::once(first).chain(in_tab).find(agent).unwrap_or(first))
+    Some(
+        std::iter::once(first)
+            .chain(in_tab)
+            .find(agent)
+            .unwrap_or(first),
+    )
 }
 
-static LEADING_GLYPHS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^\p{L}\p{N}\p{Ps}\p{Pi}]+").unwrap());
+static LEADING_GLYPHS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^\p{L}\p{N}\p{Ps}\p{Pi}]+").unwrap());
 static STATUS_BRACKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[ [!.] \] ").unwrap());
-static GLYPHS_BEFORE_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^\p{L}\p{N}~/]+").unwrap());
+static GLYPHS_BEFORE_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[^\p{L}\p{N}~/]+").unwrap());
 static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[~/]|^[A-Za-z]:\\").unwrap());
 
 /// Drops a leading status glyph, keeps a leading bracket or quote.
@@ -56,9 +66,13 @@ pub fn label(named: bool, name: &str, lead: Option<&Lead>) -> String {
     let base = if named {
         name
     } else {
-        lead.and_then(|l| l.display).or(program).unwrap_or("Terminal")
+        lead.and_then(|l| l.display)
+            .or(program)
+            .unwrap_or("Terminal")
     };
-    let Some(lead) = lead.filter(|l| l.agent) else { return base.to_owned() };
+    let Some(lead) = lead.filter(|l| l.agent) else {
+        return base.to_owned();
+    };
     let live = clean(lead.title);
     // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
     let path = PATH.is_match(&GLYPHS_BEFORE_PATH.replace(lead.title, ""));
@@ -68,7 +82,11 @@ pub fn label(named: bool, name: &str, lead: Option<&Lead>) -> String {
         && !path
         && !live.contains('@')
         && Some(live.to_lowercase().as_str()) != lead.program_key;
-    if (Some(name) == program || !named) && telling { live } else { base.to_owned() }
+    if (Some(name) == program || !named) && telling {
+        live
+    } else {
+        base.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -96,8 +114,14 @@ mod tests {
         let pane = claude("my-task");
         assert_eq!(shown(true, "Claude Code", Some(&pane)), "my-task");
         assert_eq!(shown(false, "", Some(&pane)), "my-task");
-        assert_eq!(shown(false, "", Some(&claude("✦ [web] login"))), "[web] login");
-        assert_eq!(shown(true, "Claude Code", Some(&claude("renamed-task"))), "renamed-task");
+        assert_eq!(
+            shown(false, "", Some(&claude("✦ [web] login"))),
+            "[web] login"
+        );
+        assert_eq!(
+            shown(true, "Claude Code", Some(&claude("renamed-task"))),
+            "renamed-task"
+        );
     }
 
     #[test]
@@ -115,13 +139,22 @@ mod tests {
 
     #[test]
     fn a_name_the_person_gave_stays() {
-        assert_eq!(shown(true, "fix login", Some(&claude("my-task"))), "fix login");
+        assert_eq!(
+            shown(true, "fix login", Some(&claude("my-task"))),
+            "fix login"
+        );
     }
 
     #[test]
     fn a_title_that_says_nothing_new_keeps_the_tabs_own_name() {
-        assert_eq!(shown(true, "Claude Code", Some(&claude("Claude Code"))), "Claude Code");
-        assert_eq!(shown(true, "Claude Code", Some(&claude("me@build-box"))), "Claude Code");
+        assert_eq!(
+            shown(true, "Claude Code", Some(&claude("Claude Code"))),
+            "Claude Code"
+        );
+        assert_eq!(
+            shown(true, "Claude Code", Some(&claude("me@build-box"))),
+            "Claude Code"
+        );
         assert_eq!(shown(false, "", Some(&claude(""))), "Claude Code");
         assert_eq!(shown(false, "", Some(&claude("~/src/api"))), "Claude Code");
         assert_eq!(shown(false, "", Some(&claude("✦ /tmp"))), "Claude Code");

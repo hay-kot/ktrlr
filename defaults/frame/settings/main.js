@@ -8,8 +8,9 @@ import { SideWidth } from "ktrlr-ui";
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+const SETTING = shell().setting;
 
-// The Alerts page's control column: as wide as the widest control there (an option picker, 256).
+// The column the Look and Drive steppers share, so a page's steppers start at one x.
 const CONTROL_COLUMN = 260;
 const PAGE_WIDTH = 820;
 const COLUMN = { column: true };
@@ -284,8 +285,9 @@ export default class Settings extends View {
     return v_flex().w_full().children(rows.map((row, i) => i ? row.border_t(1).border_color(t.border) : row));
   }
 
+  // `ui::setting::card` in Rust: one spec, so a workspace's Tools card and these rows match.
   card(t, rows) {
-    return this.rows(t, rows).rounded(11).border_1().border_color(t.border).bg(t.popover);
+    return this.rows(t, rows).overflow_hidden().rounded(SETTING.radius).border_1().border_color(t.border).bg(t.popover);
   }
 
   group(t, title, rows, caption) {
@@ -300,17 +302,17 @@ export default class Settings extends View {
   // group of boxes that would wrap.
   row(t, title, about, control, { column = false, below = false } = {}) {
     if (below) {
-      return v_flex().w_full().px(16).py(12).gap(3)
+      return v_flex().w_full().px(SETTING.padX).py(SETTING.padY).gap(SETTING.textGap)
         .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
-        .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about)))
+        .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height(`${SETTING.aboutLine}px`).text_color(t.muted).child(about)))
         .child(div().pt(8).child(control));
     }
     return h_flex()
       .w_full()
-      .min_h(52)
-      .px(16)
-      .py(12)
-      .gap(12)
+      .min_h(SETTING.rowMin)
+      .px(SETTING.padX)
+      .py(SETTING.padY)
+      .gap(SETTING.gap)
       .items_center()
       .flex_wrap()
       .child(
@@ -318,9 +320,9 @@ export default class Settings extends View {
           .flex_grow(1)
           .flex_basis(130)
           .min_w(0)
-          .gap(3)
+          .gap(SETTING.textGap)
           .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
-          .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about))),
+          .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height(`${SETTING.aboutLine}px`).text_color(t.muted).child(about))),
       )
       .child(div().flex_none().max_w_full().when(column, (el) => el.w(CONTROL_COLUMN)).child(control));
   }

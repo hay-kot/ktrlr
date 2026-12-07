@@ -33,12 +33,22 @@ pub struct Action {
 
 impl Input {
     fn from_row(row: &Value) -> Option<Input> {
-        let text = |key: &str| row[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let text = |key: &str| {
+            row[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
         Some(Input {
             name: text("name")?,
             label: text("label").or_else(|| text("name"))?,
             kind: text("type").unwrap_or_else(|| "text".into()),
-            options: row["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_owned)).collect(),
+            options: row["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o.as_str().map(str::to_owned))
+                .collect(),
             placeholder: text("placeholder"),
             required: row["required"].as_bool().unwrap_or(false),
             default: text("default"),
@@ -48,15 +58,35 @@ impl Input {
 
 impl Action {
     pub fn from_row(row: &Value) -> Option<Action> {
-        let text = |key: &str| row[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let text = |key: &str| {
+            row[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
         Some(Action {
             id: text("id")?,
             label: text("label").or_else(|| text("id"))?,
             kind: text("type").unwrap_or_else(|| "shell".into()),
-            targets: row["targets"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
-            applies_to: row["applies_to"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_lowercase)).collect(),
+            targets: row["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect(),
+            applies_to: row["applies_to"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|k| k.as_str().map(str::to_lowercase))
+                .collect(),
             icon: text("icon"),
-            inputs: row["inputs"].as_array().into_iter().flatten().filter_map(Input::from_row).collect(),
+            inputs: row["inputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Input::from_row)
+                .collect(),
         })
     }
 
@@ -72,7 +102,11 @@ impl Action {
     /// The icon of its menu row, by its type. The file's `icon` is not used: menus draw only the shipped `icons/ui` set, and a name
     /// outside it would draw nothing.
     pub fn menu_icon(&self) -> &'static str {
-        if self.kind == LAUNCH_SESSION { "play" } else { "terminal" }
+        if self.kind == LAUNCH_SESSION {
+            "play"
+        } else {
+            "terminal"
+        }
     }
 }
 
@@ -88,7 +122,9 @@ impl Subject {
     pub fn machine(&self) -> &str {
         match self {
             Subject::Item(_) => crate::daemon::LOCAL_MACHINE,
-            Subject::Session(id) => id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine),
+            Subject::Session(id) => id
+                .split_once('/')
+                .map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine),
         }
     }
 
@@ -113,15 +149,27 @@ pub fn fetch_actions(machine: &str, target: Option<&str>) -> Result<Vec<Action>,
         params["target"] = json!(target);
     }
     let reply = crate::daemon::call("action.list", params).map_err(|e| e.message)?;
-    Ok(reply["actions"].as_array().into_iter().flatten().filter_map(Action::from_row).collect())
+    Ok(reply["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Action::from_row)
+        .collect())
 }
 
 /// The inputs `action.run` takes, from what the person typed by input name: trimmed, empty ones left out.
 /// The daemon checks them again; this names the first missing or wrong one before the dialog closes.
-pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map<String, Value>, String> {
+pub fn check_inputs(
+    inputs: &[Input],
+    values: &[(String, String)],
+) -> Result<Map<String, Value>, String> {
     let mut out = Map::new();
     for input in inputs {
-        let value = values.iter().find(|(name, _)| *name == input.name).map(|(_, v)| v.trim()).unwrap_or_default();
+        let value = values
+            .iter()
+            .find(|(name, _)| *name == input.name)
+            .map(|(_, v)| v.trim())
+            .unwrap_or_default();
         if value.is_empty() {
             if input.required {
                 return Err(format!("{} is required", input.label));
@@ -129,7 +177,11 @@ pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map
             continue;
         }
         if input.kind == "select" && !input.options.iter().any(|o| o == value) {
-            return Err(format!("{} must be one of: {}", input.label, input.options.join(", ")));
+            return Err(format!(
+                "{} must be one of: {}",
+                input.label,
+                input.options.join(", ")
+            ));
         }
         out.insert(input.name.clone(), Value::String(value.to_owned()));
     }
@@ -138,7 +190,12 @@ pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map
 
 /// The `action.run` call: `run_on` only for a session launch on another machine than this one. A session's call needs no
 /// `machine`: the daemon runs it on the session's machine.
-pub fn run_params(action: &str, subject: &Subject, inputs: Map<String, Value>, run_on: Option<&str>) -> Value {
+pub fn run_params(
+    action: &str,
+    subject: &Subject,
+    inputs: Map<String, Value>,
+    run_on: Option<&str>,
+) -> Value {
     let mut params = match subject {
         Subject::Item(item) => json!({ "action": action, "item": item }),
         Subject::Session(session) => json!({ "action": action, "session": session }),
@@ -175,7 +232,10 @@ mod tests {
         assert!(review.asks(), "a launch asks for its machine");
         assert_eq!(review.menu_icon(), "play");
         let open = Action::from_row(&json!({"id": "open", "label": "Open", "type": "shell", "applies_to": [], "inputs": []})).unwrap();
-        assert!(open.applies("issue") && !open.asks(), "no inputs and no session: it runs at once");
+        assert!(
+            open.applies("issue") && !open.asks(),
+            "no inputs and no session: it runs at once"
+        );
         assert_eq!(open.menu_icon(), "terminal");
         assert!(Action::from_row(&json!({"label": "no id"})).is_none());
     }
@@ -183,28 +243,73 @@ mod tests {
     #[test]
     fn the_inputs_check_names_a_missing_required_one_and_a_select_value_outside_its_options() {
         let inputs = action().inputs;
-        let values = |pairs: &[(&str, &str)]| pairs.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect::<Vec<_>>();
-        assert_eq!(check_inputs(&inputs, &values(&[("notes", "  ")])), Err("Depth is required".into()));
-        assert_eq!(check_inputs(&inputs, &values(&[("depth", "huge")])), Err("Depth must be one of: quick, deep".into()));
-        let ok = check_inputs(&inputs, &values(&[("depth", "deep"), ("notes", " look at auth ")])).unwrap();
-        assert_eq!(serde_json::Value::Object(ok), json!({"depth": "deep", "notes": "look at auth"}));
+        let values = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            check_inputs(&inputs, &values(&[("notes", "  ")])),
+            Err("Depth is required".into())
+        );
+        assert_eq!(
+            check_inputs(&inputs, &values(&[("depth", "huge")])),
+            Err("Depth must be one of: quick, deep".into())
+        );
+        let ok = check_inputs(
+            &inputs,
+            &values(&[("depth", "deep"), ("notes", " look at auth ")]),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::Value::Object(ok),
+            json!({"depth": "deep", "notes": "look at auth"})
+        );
     }
 
     #[test]
     fn a_run_names_its_machine_only_when_it_is_not_this_one() {
         let item = |id: &str| Subject::Item(id.into());
-        assert_eq!(run_params("open", &item("box/i-1"), Default::default(), Some("local")), json!({"action": "open", "item": "box/i-1"}));
+        assert_eq!(
+            run_params("open", &item("box/i-1"), Default::default(), Some("local")),
+            json!({"action": "open", "item": "box/i-1"})
+        );
         let inputs = [("notes".to_owned(), json!("x"))].into_iter().collect();
-        assert_eq!(run_params("review", &item("local/i-2"), inputs, Some("box")), json!({"action": "review", "item": "local/i-2", "inputs": {"notes": "x"}, "run_on": "box"}));
-        assert_eq!(run_params("restart", &Subject::Session("box/s-1".into()), Default::default(), None), json!({"action": "restart", "session": "box/s-1"}));
+        assert_eq!(
+            run_params("review", &item("local/i-2"), inputs, Some("box")),
+            json!({"action": "review", "item": "local/i-2", "inputs": {"notes": "x"}, "run_on": "box"})
+        );
+        assert_eq!(
+            run_params(
+                "restart",
+                &Subject::Session("box/s-1".into()),
+                Default::default(),
+                None
+            ),
+            json!({"action": "restart", "session": "box/s-1"})
+        );
     }
 
     #[test]
     fn a_session_names_its_machine_and_takes_session_and_status_bar_actions() {
         let session = Subject::Session("box/s-1".into());
-        assert_eq!((session.machine(), Subject::Session("s-2".into()).machine(), Subject::Item("box/i-1".into()).machine()), ("box", "local", "local"));
-        let with = |targets: serde_json::Value| Action::from_row(&json!({"id": "a", "label": "A", "targets": targets})).unwrap();
-        assert!(session.takes(&with(json!(["statusbar"]))) && session.takes(&with(json!(["session"]))) && !session.takes(&with(json!(["item"]))));
+        assert_eq!(
+            (
+                session.machine(),
+                Subject::Session("s-2".into()).machine(),
+                Subject::Item("box/i-1".into()).machine()
+            ),
+            ("box", "local", "local")
+        );
+        let with = |targets: serde_json::Value| {
+            Action::from_row(&json!({"id": "a", "label": "A", "targets": targets})).unwrap()
+        };
+        assert!(
+            session.takes(&with(json!(["statusbar"])))
+                && session.takes(&with(json!(["session"])))
+                && !session.takes(&with(json!(["item"])))
+        );
         assert!(Subject::Item("i".into()).takes(&with(json!(["item", "session"]))));
     }
 }

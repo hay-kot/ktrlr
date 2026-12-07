@@ -18,9 +18,9 @@
 //! applies).
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, NoAction};
-use std::rc::Rc;
 use ktrlr_shell::action::ShellAction;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// The reserved shortcut that restores the default layout and keys.
 pub const ESCAPE_HATCH: &str = "ctrl-alt-shift-escape";
@@ -100,13 +100,23 @@ pub struct CommandBinding {
 impl CommandBinding {
     pub fn command(&self) -> Result<(String, serde_json::Value), String> {
         use serde_json::{Value, json};
-        if let Some(key) = self.value.keys().find(|k| !matches!(k.as_str(), "command" | "args")) {
-            return Err(format!("unknown key binding field {key:?}; use command and args"));
+        if let Some(key) = self
+            .value
+            .keys()
+            .find(|k| !matches!(k.as_str(), "command" | "args"))
+        {
+            return Err(format!(
+                "unknown key binding field {key:?}; use command and args"
+            ));
         }
-        let name = self.value.get("command").and_then(Value::as_str)
+        let name = self
+            .value
+            .get("command")
+            .and_then(Value::as_str)
             .ok_or("key binding command must be a string")?;
         let name = current(name);
-        let command = crate::commands::find(&name).ok_or_else(|| format!("unknown key binding command {name:?}"))?;
+        let command = crate::commands::find(&name)
+            .ok_or_else(|| format!("unknown key binding command {name:?}"))?;
         let args = self.value.get("args").cloned().unwrap_or_else(|| json!({}));
         if !args.is_object() {
             return Err(format!("{name}: key binding args must be an object"));
@@ -134,7 +144,9 @@ pub fn listing() -> Vec<(String, String, String)> {
                         out.push((s.clone(), k, a));
                     }
                 }
-                Binding::Object(a) => out.push((s.clone(), k, serde_json::Value::Object(a).to_string())),
+                Binding::Object(a) => {
+                    out.push((s.clone(), k, serde_json::Value::Object(a).to_string()))
+                }
             }
         }
     }
@@ -158,33 +170,48 @@ pub fn shortcut_label(binding: &str) -> String {
     } else {
         ["Ctrl", "Alt", "⇧", "Super", "Fn"]
     };
-    binding.split_whitespace().map(|stroke| {
-        let Ok(gpui::Keystroke { modifiers, key, .. }) = gpui::Keystroke::parse_with_os(stroke, os) else {
-            return stroke.to_owned();
-        };
-        let label: String = match key.as_str() {
-            "control" => ctrl.into(),
-            "alt" => alt.into(),
-            "shift" => shift.into(),
-            "platform" => platform.into(),
-            "function" => function.into(),
-            "escape" => "Esc".into(),
-            "pageup" => "Page Up".into(),
-            "pagedown" => "Page Down".into(),
-            _ => {
-                let mut chars = key.chars();
-                chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect()
-            }
-        };
-        [
-            modifiers.control.then_some(ctrl),
-            modifiers.alt.then_some(alt),
-            modifiers.shift.then_some(shift),
-            modifiers.platform.then_some(platform),
-            modifiers.function.then_some(function),
-            Some(label.as_str()),
-        ].into_iter().flatten().collect::<Vec<_>>().join(separator)
-    }).collect::<Vec<_>>().join(", ")
+    binding
+        .split_whitespace()
+        .map(|stroke| {
+            let Ok(gpui::Keystroke { modifiers, key, .. }) =
+                gpui::Keystroke::parse_with_os(stroke, os)
+            else {
+                return stroke.to_owned();
+            };
+            let label: String = match key.as_str() {
+                "control" => ctrl.into(),
+                "alt" => alt.into(),
+                "shift" => shift.into(),
+                "platform" => platform.into(),
+                "function" => function.into(),
+                "escape" => "Esc".into(),
+                "pageup" => "Page Up".into(),
+                "pagedown" => "Page Down".into(),
+                _ => {
+                    let mut chars = key.chars();
+                    chars
+                        .next()
+                        .into_iter()
+                        .flat_map(char::to_uppercase)
+                        .chain(chars)
+                        .collect()
+                }
+            };
+            [
+                modifiers.control.then_some(ctrl),
+                modifiers.alt.then_some(alt),
+                modifiers.shift.then_some(shift),
+                modifiers.platform.then_some(platform),
+                modifiers.function.then_some(function),
+                Some(label.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(separator)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn path() -> std::path::PathBuf {
@@ -200,13 +227,19 @@ fn tab(section: &str) -> Result<KeyBindingContextPredicate, String> {
     match section {
         "global" => Ok(Identifier("Ktrlr".into())),
         "terminal" => Ok(Identifier("Terminal".into())),
-        s => match (s.strip_prefix("mod:"), s.strip_prefix("layout:"), s.strip_prefix("view:")) {
+        s => match (
+            s.strip_prefix("mod:"),
+            s.strip_prefix("layout:"),
+            s.strip_prefix("view:"),
+        ) {
             (Some(p), ..) if !p.is_empty() => Ok(Equal("mod".into(), p.to_owned().into())),
             // While layouts/<name>.json is shown (the window's tab says which).
             (_, Some(l), _) if !l.is_empty() => Ok(Equal("layout".into(), l.to_owned().into())),
             // While a Rust view of that kind has the keyboard (`View view=<kind>`, set by the view).
             (.., Some(v)) if !v.is_empty() => Ok(Equal("view".into(), v.to_owned().into())),
-            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"layout:<name>\", \"mod:<name>\" or \"view:<kind>\"")),
+            _ => Err(format!(
+                "unknown section {s:?}: use \"global\", \"terminal\", \"layout:<name>\", \"mod:<name>\" or \"view:<kind>\""
+            )),
         },
     }
 }
@@ -226,7 +259,8 @@ pub(crate) fn current(action: &str) -> String {
     if let Some((_, new)) = RENAMED.iter().find(|(old, _)| *old == action) {
         return (*new).into();
     }
-    let command = |a: &str| crate::commands::find(a.split_once(':').map_or(a, |(n, _)| n)).is_some();
+    let command =
+        |a: &str| crate::commands::find(a.split_once(':').map_or(a, |(n, _)| n)).is_some();
     for (old, new) in [("project.", "space."), ("context.", "tab.")] {
         if let Some(rest) = action.strip_prefix(old) {
             let renamed = format!("{new}{rest}");
@@ -244,7 +278,9 @@ fn gone_mod(action: &str) -> bool {
     let name = action.split_once(':').map_or(action, |(n, _)| n);
     crate::commands::find(name).is_none()
         && !name.starts_with(crate::launchers::PREFIX)
-        && name.split_once('.').is_some_and(|(m, _)| !m.starts_with("frame-") && !crate::mods::mods_dir().join(m).is_dir())
+        && name.split_once('.').is_some_and(|(m, _)| {
+            !m.starts_with("frame-") && !crate::mods::mods_dir().join(m).is_dir()
+        })
 }
 
 fn valid_action(action: &str) -> bool {
@@ -252,7 +288,9 @@ fn valid_action(action: &str) -> bool {
     crate::commands::find(name).is_some()
         || action == "terminal"
         || action.starts_with("send:")
-        || name.split_once('.').is_some_and(|(m, c)| !m.is_empty() && !c.is_empty())
+        || name
+            .split_once('.')
+            .is_some_and(|(m, c)| !m.is_empty() && !c.is_empty())
 }
 
 /// Reads keys.json, installing or updating untouched defaults, or says what's wrong.
@@ -311,7 +349,9 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
                 continue;
             }
             let action: Box<dyn gpui::Action> = if let Binding::Object(value) = action {
-                Box::new(CommandBinding { value: value.clone() })
+                Box::new(CommandBinding {
+                    value: value.clone(),
+                })
             } else if string.as_deref() == Some("terminal") {
                 // Off where this section applies; globally, simply not bound.
                 if section == "global" {
@@ -326,14 +366,25 @@ pub fn parse(text: &str, cx: &App) -> Result<Vec<KeyBinding>, String> {
                 let native: Option<Box<dyn gpui::Action>> = None;
                 native.unwrap_or_else(|| Box::new(ShellAction::new(action.clone())))
             };
-            let binding = KeyBinding::load_with_dummy_mapper(keys, action, predicate.clone(), false, None, cx.platform_info().os);
+            let binding = KeyBinding::load_with_dummy_mapper(
+                keys,
+                action,
+                predicate.clone(),
+                false,
+                None,
+                cx.platform_info().os,
+            );
             match binding {
                 Ok(b) => out.push(b),
                 Err(e) => problems.push(format!("{section}.{keys}: {e}")),
             }
         }
     }
-    if problems.is_empty() { Ok(out) } else { Err(problems.join("; ")) }
+    if problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// The UI kit's own keys (text editing in inputs, lists): bound at its init,
@@ -376,7 +427,11 @@ mod tests {
             ("ctrl-shift", "Ctrl ⇧", "⌃⇧"),
             ("shift-ctrl", "Ctrl ⇧", "⌃⇧"),
             ("cmd-alt-shift-ctrl-fn", "Ctrl Alt Super Fn ⇧", "⌃⌥⌘Fn⇧"),
-            ("secondary-T f2 ctrl--", "Ctrl ⇧ T, F2, Ctrl -", "⇧⌘T, F2, ⌃-"),
+            (
+                "secondary-T f2 ctrl--",
+                "Ctrl ⇧ T, F2, Ctrl -",
+                "⇧⌘T, F2, ⌃-",
+            ),
             ("ctrl-a", "Ctrl A", "⌃A"),
             ("ctrl a", "Ctrl, A", "⌃, A"),
             ("shift-a", "⇧ A", "⇧A"),
@@ -384,7 +439,15 @@ mod tests {
             ("shift-pageup win-]", "⇧ Page Up, Super ]", "⇧Page Up, ⌘]"),
             ("   ", "", ""),
         ] {
-            assert_eq!(shortcut_label(keys), if cfg!(target_os = "macos") { mac } else { linux }, "{keys}");
+            assert_eq!(
+                shortcut_label(keys),
+                if cfg!(target_os = "macos") {
+                    mac
+                } else {
+                    linux
+                },
+                "{keys}"
+            );
         }
     }
 
@@ -395,24 +458,42 @@ mod tests {
         let path = dir.join("keys.json");
         for (defaults, originals) in [
             (include_str!("../defaults/keys.json"), super::SHIPPED_KEYS),
-            (include_str!("../defaults/keys.macos.json"), super::SHIPPED_MACOS_KEYS),
+            (
+                include_str!("../defaults/keys.macos.json"),
+                super::SHIPPED_MACOS_KEYS,
+            ),
         ] {
             for original in originals {
                 std::fs::write(&path, original).unwrap();
-                assert_eq!(super::load_text(&path, defaults, originals).unwrap(), defaults);
+                assert_eq!(
+                    super::load_text(&path, defaults, originals).unwrap(),
+                    defaults
+                );
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), defaults);
 
                 // Even a whitespace-only edit is personal, not an untouched original.
-                for edited in [format!("{original}\n"), original.replace("tab.new", "pane.zoom")] {
+                for edited in [
+                    format!("{original}\n"),
+                    original.replace("tab.new", "pane.zoom"),
+                ] {
                     std::fs::write(&path, &edited).unwrap();
-                    assert_eq!(super::load_text(&path, defaults, originals).unwrap(), edited);
+                    assert_eq!(
+                        super::load_text(&path, defaults, originals).unwrap(),
+                        edited
+                    );
                     assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
                 }
             }
             std::fs::write(&path, defaults).unwrap();
-            assert_eq!(super::load_text(&path, defaults, originals).unwrap(), defaults);
+            assert_eq!(
+                super::load_text(&path, defaults, originals).unwrap(),
+                defaults
+            );
             std::fs::remove_file(&path).unwrap();
-            assert_eq!(super::load_text(&path, defaults, originals).unwrap(), defaults);
+            assert_eq!(
+                super::load_text(&path, defaults, originals).unwrap(),
+                defaults
+            );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), defaults);
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -432,13 +513,19 @@ mod tests {
     #[gpui::test]
     fn mac_shifted_punctuation_matches_existing_keys_files(cx: &mut gpui::TestAppContext) {
         use gpui::{KeybindingKeystroke, Keystroke, OperatingSystem};
-        let bindings = cx.read(|cx| super::parse(include_str!("../defaults/keys.macos.json"), cx)).unwrap();
+        let bindings = cx
+            .read(|cx| super::parse(include_str!("../defaults/keys.macos.json"), cx))
+            .unwrap();
         for (base, shifted) in [("]", "}"), ("[", "{")] {
             let event = Keystroke {
                 unshifted_key: Some(base.into()),
                 ..Keystroke::parse_with_os(&format!("cmd-{shifted}"), OperatingSystem::Mac).unwrap()
             };
-            assert!(bindings.iter().any(|binding| binding.match_keystrokes(&[event.clone()]) == Some(false)));
+            assert!(
+                bindings
+                    .iter()
+                    .any(|binding| binding.match_keystrokes(&[event.clone()]) == Some(false))
+            );
         }
         // Layout-derived aliases, not a US punctuation lookup table.
         for (base, shifted) in [("=", "+"), ("-", "_"), ("ö", "Ö"), ("č", "Č"), ("7", "/")] {
@@ -447,11 +534,18 @@ mod tests {
                 ..Keystroke::parse_with_os(&format!("cmd-{shifted}"), OperatingSystem::Mac).unwrap()
             };
             for keys in [format!("cmd-shift-{base}"), format!("cmd-{shifted}")] {
-                let target = KeybindingKeystroke::from_keystroke(Keystroke::parse_with_os(&keys, OperatingSystem::Mac).unwrap());
+                let target = KeybindingKeystroke::from_keystroke(
+                    Keystroke::parse_with_os(&keys, OperatingSystem::Mac).unwrap(),
+                );
                 assert!(event.should_match(&target), "{keys}");
             }
         }
-        assert!(Keystroke::parse("cmd-shift-]").unwrap().unshifted_key.is_none());
+        assert!(
+            Keystroke::parse("cmd-shift-]")
+                .unwrap()
+                .unshifted_key
+                .is_none()
+        );
         assert!(Keystroke::default().unshifted_key.is_none());
     }
 
@@ -461,12 +555,21 @@ mod tests {
         // Linux reports Ctrl+Shift+/ as Ctrl+? without the Shift modifier.
         let event = gpui::Keystroke::parse("ctrl-?").unwrap();
         let defaults: serde_json::Value = serde_json::from_str(super::DEFAULTS).unwrap();
-        let help = defaults["global"].as_object().unwrap().iter()
+        let help = defaults["global"]
+            .as_object()
+            .unwrap()
+            .iter()
             .filter(|(_, action)| action.as_str() == Some("app.help"))
             .map(|(keys, action)| (keys.clone(), action.clone()))
             .collect::<serde_json::Map<_, _>>();
-        let bindings = cx.read(|cx| super::parse(&serde_json::json!({ "global": help }).to_string(), cx)).unwrap();
-        assert!(bindings.iter().any(|binding| binding.match_keystrokes(&[event.clone()]) == Some(false)));
+        let bindings = cx
+            .read(|cx| super::parse(&serde_json::json!({ "global": help }).to_string(), cx))
+            .unwrap();
+        assert!(
+            bindings
+                .iter()
+                .any(|binding| binding.match_keystrokes(&[event.clone()]) == Some(false))
+        );
     }
 
     #[gpui::test]
@@ -474,16 +577,36 @@ mod tests {
         use serde_json::json;
         for (name, args) in [
             ("layout.resize", json!({"id":"sidebar", "px":240})),
-            ("tab.new", json!({"mod":"editor", "props":{"enabled":true, "items":[1,null,"a:b"]}})),
+            (
+                "tab.new",
+                json!({"mod":"editor", "props":{"enabled":true, "items":[1,null,"a:b"]}}),
+            ),
             ("app.help", json!({})),
         ] {
-            let bindings = cx.read(|cx| super::parse(&json!({"global":{"f6":{"command":name,"args":args}}}).to_string(), cx)).unwrap();
+            let bindings = cx
+                .read(|cx| {
+                    super::parse(
+                        &json!({"global":{"f6":{"command":name,"args":args}}}).to_string(),
+                        cx,
+                    )
+                })
+                .unwrap();
             assert_eq!(bindings.len(), 1);
-            let action = bindings[0].action().as_any().downcast_ref::<super::CommandBinding>().unwrap();
+            let action = bindings[0]
+                .action()
+                .as_any()
+                .downcast_ref::<super::CommandBinding>()
+                .unwrap();
             assert_eq!(action.command().unwrap(), (name.into(), args));
         }
-        let bindings = cx.read(|cx| super::parse(r#"{"global":{"f6":{"command":"app.help"}}}"#, cx)).unwrap();
-        let action = bindings[0].action().as_any().downcast_ref::<super::CommandBinding>().unwrap();
+        let bindings = cx
+            .read(|cx| super::parse(r#"{"global":{"f6":{"command":"app.help"}}}"#, cx))
+            .unwrap();
+        let action = bindings[0]
+            .action()
+            .as_any()
+            .downcast_ref::<super::CommandBinding>()
+            .unwrap();
         assert_eq!(action.command().unwrap(), ("app.help".into(), json!({})));
     }
 
@@ -491,15 +614,32 @@ mod tests {
     #[gpui::test]
     fn object_bindings_resolve_native_app_actions_after_validation(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        for name in ["app.quit", "app.hide", "app.hide_others", "app.show_all", "app.settings"] {
-            let bindings = cx.read(|cx| super::parse(&json!({"global":{"f6":{"command":name}}}).to_string(), cx)).unwrap();
-            let action = bindings[0].action().as_any().downcast_ref::<super::CommandBinding>().unwrap();
+        for name in [
+            "app.quit",
+            "app.hide",
+            "app.hide_others",
+            "app.show_all",
+            "app.settings",
+        ] {
+            let bindings = cx
+                .read(|cx| super::parse(&json!({"global":{"f6":{"command":name}}}).to_string(), cx))
+                .unwrap();
+            let action = bindings[0]
+                .action()
+                .as_any()
+                .downcast_ref::<super::CommandBinding>()
+                .unwrap();
             let (command, args) = action.command().unwrap();
             assert_eq!(args, json!({}));
             let native = crate::macos::action(&command).unwrap();
             let expected = crate::macos::action(name).unwrap();
             assert!(native.partial_eq(expected.as_ref()));
-            let bad = super::CommandBinding { value: json!({"command":name,"args":{"typo":true}}).as_object().unwrap().clone() };
+            let bad = super::CommandBinding {
+                value: json!({"command":name,"args":{"typo":true}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            };
             assert!(bad.command().is_err());
         }
     }
@@ -508,7 +648,9 @@ mod tests {
     fn bad_object_bindings_stay_bound_for_error_toasts(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         for value in [
-            json!({}), json!({"command":3}), json!({"command":"unknown"}),
+            json!({}),
+            json!({"command":3}),
+            json!({"command":"unknown"}),
             json!({"command":"space.new:{work}"}),
             json!({"command":"app.help","extra":true}),
             json!({"command":"app.help","args":null}),
@@ -517,10 +659,19 @@ mod tests {
             json!({"command":"layout.resize","args":{"typo":240}}),
             json!({"command":"layout.resize","args":{"id":123,"px":240}}),
         ] {
-            let bindings = cx.read(|cx| super::parse(&json!({"terminal":{"f6":value}}).to_string(), cx)).unwrap();
+            let bindings = cx
+                .read(|cx| super::parse(&json!({"terminal":{"f6":value}}).to_string(), cx))
+                .unwrap();
             assert_eq!(bindings.len(), 1, "{value}");
-            assert_eq!(bindings[0].match_keystrokes(&[gpui::Keystroke::parse("f6").unwrap()]), Some(false));
-            let action = bindings[0].action().as_any().downcast_ref::<super::CommandBinding>().unwrap();
+            assert_eq!(
+                bindings[0].match_keystrokes(&[gpui::Keystroke::parse("f6").unwrap()]),
+                Some(false)
+            );
+            let action = bindings[0]
+                .action()
+                .as_any()
+                .downcast_ref::<super::CommandBinding>()
+                .unwrap();
             assert!(action.command().is_err(), "{value}");
         }
     }
@@ -528,25 +679,64 @@ mod tests {
     #[gpui::test]
     fn colon_payloads_stay_literal_including_valid_and_invalid_json(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        for value in ["{work}", "{}", "{", "  {bad}", r#"{"name":"work"}"#,
-            r#"{"name":"work",}"#, r#"{"name":"work"} trailing"#,
-            "hello:world", "", "3", "-1", "true", "null", "[]", "[broken", r#""name""#] {
+        for value in [
+            "{work}",
+            "{}",
+            "{",
+            "  {bad}",
+            r#"{"name":"work"}"#,
+            r#"{"name":"work",}"#,
+            r#"{"name":"work"} trailing"#,
+            "hello:world",
+            "",
+            "3",
+            "-1",
+            "true",
+            "null",
+            "[]",
+            "[broken",
+            r#""name""#,
+        ] {
             let action = format!("space.new:{value}");
-            let bindings = cx.read(|cx| super::parse(&json!({"global":{"f6":action}}).to_string(), cx)).unwrap();
-            let bound = bindings[0].action().as_any().downcast_ref::<ktrlr_shell::action::ShellAction>().unwrap();
+            let bindings = cx
+                .read(|cx| super::parse(&json!({"global":{"f6":action}}).to_string(), cx))
+                .unwrap();
+            let bound = bindings[0]
+                .action()
+                .as_any()
+                .downcast_ref::<ktrlr_shell::action::ShellAction>()
+                .unwrap();
             assert_eq!(bound.id(), action);
             let (name, payload) = bound.id().split_once(':').unwrap();
-            assert_eq!(crate::commands::shorthand(crate::commands::find(name).unwrap(), payload), json!({"name":value}));
+            assert_eq!(
+                crate::commands::shorthand(crate::commands::find(name).unwrap(), payload),
+                json!({"name":value})
+            );
         }
-        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.select").unwrap(), "3"), json!({"index":3}));
-        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "-1"), json!({"by":-1}));
-        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "+1"), json!({"by":1}));
-        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "2"), json!({"index":2}));
+        assert_eq!(
+            crate::commands::shorthand(crate::commands::find("tab.select").unwrap(), "3"),
+            json!({"index":3})
+        );
+        assert_eq!(
+            crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "-1"),
+            json!({"by":-1})
+        );
+        assert_eq!(
+            crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "+1"),
+            json!({"by":1})
+        );
+        assert_eq!(
+            crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "2"),
+            json!({"index":2})
+        );
     }
 
     #[gpui::test]
     fn shipped_keys_load(cx: &mut gpui::TestAppContext) {
-        for keys in [include_str!("../defaults/keys.json"), include_str!("../defaults/keys.macos.json")] {
+        for keys in [
+            include_str!("../defaults/keys.json"),
+            include_str!("../defaults/keys.macos.json"),
+        ] {
             assert_eq!(cx.read(|cx| super::parse(keys, cx)).err(), None);
         }
     }

@@ -43,7 +43,19 @@ pub struct SelectItem {
 
 impl SelectItem {
     pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        SelectItem { value: value.into(), label: label.into(), detail: None, hint: None, tip: None, keywords: Vec::new(), icon: None, program_icon: None, note: None, disabled: false, group: None }
+        SelectItem {
+            value: value.into(),
+            label: label.into(),
+            detail: None,
+            hint: None,
+            tip: None,
+            keywords: Vec::new(),
+            icon: None,
+            program_icon: None,
+            note: None,
+            disabled: false,
+            group: None,
+        }
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
@@ -85,7 +97,9 @@ impl SelectItem {
     fn mark(&self) -> Option<AnyElement> {
         match &self.program_icon {
             Some((path, tint)) => Some(program_mark(path, *tint, ITEM_ICON, c("foreground"))),
-            None => self.icon.map(|kind| icon(kind, ITEM_ICON, c("muted")).into_any_element()),
+            None => self
+                .icon
+                .map(|kind| icon(kind, ITEM_ICON, c("muted")).into_any_element()),
         }
     }
 
@@ -200,10 +214,17 @@ impl Select {
 
     /// Adds a search box to the popover. `filter` turns the query and all items
     /// into the rows to show, best first; the default is `fuzzy_filter`.
-    pub fn searchable(&mut self, placeholder: impl Into<SharedString>, filter: Option<Filter>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn searchable(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        filter: Option<Filter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.searchable = true;
         let placeholder = placeholder.into();
-        self.search.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        self.search
+            .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         if let Some(filter) = filter {
             self.filter = filter;
         }
@@ -224,7 +245,11 @@ impl Select {
     }
 
     fn trigger_height(&self) -> f32 {
-        if self.compact { COMPACT_TRIGGER_HEIGHT } else { TRIGGER_HEIGHT }
+        if self.compact {
+            COMPACT_TRIGGER_HEIGHT
+        } else {
+            TRIGGER_HEIGHT
+        }
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -244,11 +269,19 @@ impl Select {
         self.open = true;
         if self.searchable {
             let query = query.to_owned();
-            self.search.update(cx, |s, cx| s.set_value(query, window, cx));
+            self.search
+                .update(cx, |s, cx| s.set_value(query, window, cx));
             self.search.update(cx, |s, cx| s.focus(window, cx));
         }
         let rows = self.rows(cx);
-        self.at = if query.is_empty() { self.selected.as_ref().and_then(|s| rows.iter().position(|r| r.value == s.value)).unwrap_or(0) } else { 0 };
+        self.at = if query.is_empty() {
+            self.selected
+                .as_ref()
+                .and_then(|s| rows.iter().position(|r| r.value == s.value))
+                .unwrap_or(0)
+        } else {
+            0
+        };
         self.scroll.scroll_to_item(scroll_index(&rows, self.at));
         cx.notify();
     }
@@ -267,7 +300,11 @@ impl Select {
     }
 
     fn rows(&self, cx: &App) -> Vec<SelectItem> {
-        let query = if self.searchable { self.search.read(cx).value() } else { SharedString::default() };
+        let query = if self.searchable {
+            self.search.read(cx).value()
+        } else {
+            SharedString::default()
+        };
         (self.filter)(query.trim(), &self.items)
     }
 
@@ -283,7 +320,15 @@ impl Select {
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let key = if by < 0 { NavKey::Up } else { NavKey::Down };
-        let Nav::Move(to) = list_nav::step(Some(self.at), key, &list_nav::flat(rows.len()), list_nav::PAGE, Edge::Wrap) else { return };
+        let Nav::Move(to) = list_nav::step(
+            Some(self.at),
+            key,
+            &list_nav::flat(rows.len()),
+            list_nav::PAGE,
+            Edge::Wrap,
+        ) else {
+            return;
+        };
         self.at = to;
         self.scroll.scroll_to_item(scroll_index(&rows, self.at));
         cx.notify();
@@ -291,7 +336,12 @@ impl Select {
 
     /// Handles a key press if it is this select's; false means it is not (Esc
     /// on a closed select, Tab, shortcuts), so the owner may act on it.
-    pub fn handle_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn handle_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.disabled.is_some() || !self.has_focus(window, cx) {
             return false;
         }
@@ -321,7 +371,13 @@ impl Select {
         match key {
             "enter" | "space" | "up" | "down" => self.open("", window, cx),
             _ => match keystroke.key_char.as_deref() {
-                Some(text) if self.searchable && text.chars().count() == 1 && !text.chars().all(char::is_control) => self.open(text, window, cx),
+                Some(text)
+                    if self.searchable
+                        && text.chars().count() == 1
+                        && !text.chars().all(char::is_control) =>
+                {
+                    self.open(text, window, cx)
+                }
                 _ => return false,
             },
         }
@@ -331,7 +387,8 @@ impl Select {
 
 impl Render for Select {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.search.update(cx, |s, _| s.set_editor_style(input_style()));
+        self.search
+            .update(cx, |s, _| s.set_editor_style(input_style()));
         let focused = self.open || self.has_focus(window, cx);
         let bounds = self.trigger_bounds.clone();
         let cell = bounds.clone();
@@ -352,7 +409,10 @@ impl Render for Select {
             .bg(c("canvas"))
             .text_size(z(if self.compact { 12.5 } else { 13.0 }))
             .when(self.disabled.is_none(), |d| d.cursor_pointer())
-            .when_some(self.disabled.clone(), |d, why| d.opacity(tokens::fade::DISABLED).tooltip(move |_, cx| cx.new(|_| super::Tip(why.clone())).into()))
+            .when_some(self.disabled.clone(), |d, why| {
+                d.opacity(tokens::fade::DISABLED)
+                    .tooltip(move |_, cx| cx.new(|_| super::Tip(why.clone())).into())
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.open {
                     this.close(window, cx);
@@ -360,27 +420,78 @@ impl Render for Select {
                     this.open("", window, cx);
                 }
             }))
-            .when_some(self.leading, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
+            .when_some(self.leading, |d, kind| {
+                d.child(icon(kind, 15.0, c("muted")))
+            })
             // Once any item carries a program mark the closed control shows the chosen item's mark,
             // so picking Custom does not shift the label.
-            .when_some(self.selected.as_ref().filter(|_| self.items.iter().any(|i| i.program_icon.is_some())).and_then(SelectItem::mark), |d, mark| d.child(mark))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if shown.is_some() { c("foreground") } else { c("dim") }).child(shown.unwrap_or_else(|| self.placeholder.clone())))
+            .when_some(
+                self.selected
+                    .as_ref()
+                    .filter(|_| self.items.iter().any(|i| i.program_icon.is_some()))
+                    .and_then(SelectItem::mark),
+                |d, mark| d.child(mark),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(if shown.is_some() {
+                        c("foreground")
+                    } else {
+                        c("dim")
+                    })
+                    .child(shown.unwrap_or_else(|| self.placeholder.clone())),
+            )
             .child(icon(Icon::ChevronDown, 15.0, c("muted")));
         // Measured on the wrapper, not the trigger: a canvas inside the trigger covers only its padding box, 2 px short of the border.
-        div().relative().w_full().child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full()).child(trigger).when(self.open, |d| d.child(self.popover(bounds, window, cx)))
+        div()
+            .relative()
+            .w_full()
+            .child(
+                canvas(move |b, _, _| cell.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(trigger)
+            .when(self.open, |d| d.child(self.popover(bounds, window, cx)))
     }
 }
 
 impl Select {
-    fn popover(&self, trigger: Rc<Cell<Bounds<Pixels>>>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn popover(
+        &self,
+        trigger: Rc<Cell<Bounds<Pixels>>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let rows = self.rows(cx);
         let button = trigger.get();
-        let search = if self.searchable { z(SEARCH_HEIGHT) } else { px(0.0) };
-        let rows_max = (popover::room(z(ROWS_MAX) + search, window.viewport_size(), Some(button), None) - search).max(z(ROWS_MIN));
+        let search = if self.searchable {
+            z(SEARCH_HEIGHT)
+        } else {
+            px(0.0)
+        };
+        let rows_max = (popover::room(
+            z(ROWS_MAX) + search,
+            window.viewport_size(),
+            Some(button),
+            None,
+        ) - search)
+            .max(z(ROWS_MIN));
         let chosen = self.selected.as_ref().map(|s| s.value.clone());
         let headers = group_headers(&rows);
         let body = if rows.is_empty() {
-            div().px(z(10.0)).py(z(12.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(self.empty.clone()).into_any_element()
+            div()
+                .px(z(10.0))
+                .py(z(12.0))
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("dim"))
+                .child(self.empty.clone())
+                .into_any_element()
         } else {
             div()
                 .id(SharedString::from(format!("{}-rows", self.id)))
@@ -391,45 +502,96 @@ impl Select {
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .p(z(6.0))
-                .children(rows.into_iter().zip(headers).enumerate().flat_map(|(i, (item, header))| {
-                    let selected = chosen.as_ref() == Some(&item.value);
-                    let pick = item.clone();
-                    let header = header.map(|group| group_header(i, group));
-                    let item_row = row(("select-row", i), i == self.at, !item.disabled)
-                        .when(!item.disabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx))))
-                        .when(item.disabled, |d| d.opacity(tokens::fade::DISABLED))
-                        .when_some(item.mark(), |d, mark| d.child(mark))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(z(2.0))
-                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).line_height(z(17.0)).text_color(c("foreground")).child(item.label.clone()))
-                                .when_some(item.detail.clone(), |d, detail| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::CAPTION)).line_height(z(14.0)).text_color(c("dim")).opacity(0.8).child(detail))),
-                        )
-                        .when_some(item.hint.clone(), |d, hint| d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)))
-                        .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
-                        .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(note)))
-                        .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
-                        .into_any_element();
-                    header.into_iter().chain(Some(item_row))
-                }))
+                .children(rows.into_iter().zip(headers).enumerate().flat_map(
+                    |(i, (item, header))| {
+                        let selected = chosen.as_ref() == Some(&item.value);
+                        let pick = item.clone();
+                        let header = header.map(|group| group_header(i, group));
+                        let item_row = row(("select-row", i), i == self.at, !item.disabled)
+                            .when(!item.disabled, |d| {
+                                d.cursor_pointer().on_click(cx.listener(
+                                    move |this, _, window, cx| this.pick(pick.clone(), window, cx),
+                                ))
+                            })
+                            .when(item.disabled, |d| d.opacity(tokens::fade::DISABLED))
+                            .when_some(item.mark(), |d, mark| d.child(mark))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(z(2.0))
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(z(tokens::text::FIELD))
+                                            .line_height(z(17.0))
+                                            .text_color(c("foreground"))
+                                            .child(item.label.clone()),
+                                    )
+                                    .when_some(item.detail.clone(), |d, detail| {
+                                        d.child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(z(tokens::text::CAPTION))
+                                                .line_height(z(14.0))
+                                                .text_color(c("dim"))
+                                                .opacity(0.8)
+                                                .child(detail),
+                                        )
+                                    }),
+                            )
+                            .when_some(item.hint.clone(), |d, hint| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(relative(0.4))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(z(tokens::text::DETAIL))
+                                        .text_color(c("dim"))
+                                        .child(hint),
+                                )
+                            })
+                            .when_some(item.tip.clone(), |d, tip| {
+                                d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into())
+                            })
+                            .when_some(item.note.clone(), |d, note| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(z(tokens::text::CAPTION))
+                                        .text_color(c("dim"))
+                                        .child(note),
+                                )
+                            })
+                            .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
+                            .into_any_element();
+                        header.into_iter().chain(Some(item_row))
+                    },
+                ))
                 .into_any_element()
         };
         deferred(
             popover::place(MenuAt::Below(button)).child(
-            popover_chrome(SharedString::from(format!("{}-popover", self.id)))
-                .debug_selector(|| format!("{}-popover", self.id))
-                .w(button.size.width)
-                .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if !trigger.get().contains(&event.position) {
-                        this.close(window, cx);
-                    }
-                }))
-                .when(self.searchable, |d| d.child(search_row(&self.search)))
-                .child(body),
+                popover_chrome(SharedString::from(format!("{}-popover", self.id)))
+                    .debug_selector(|| format!("{}-popover", self.id))
+                    .w(button.size.width)
+                    .on_mouse_down_out(cx.listener(
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            if !trigger.get().contains(&event.position) {
+                                this.close(window, cx);
+                            }
+                        },
+                    ))
+                    .when(self.searchable, |d| d.child(search_row(&self.search)))
+                    .child(body),
             ),
         )
         .with_priority(POPOVER_PRIORITY)
@@ -482,8 +644,23 @@ pub(crate) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
         .border_color(c("ring"))
         .bg(c("popover"))
         .shadow(vec![
-            BoxShadow { color: c("shadow"), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
-            BoxShadow { color: Hsla { a: c("shadow").a * 0.6, ..c("shadow") }, offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
+            BoxShadow {
+                color: c("shadow"),
+                offset: point(px(0.0), px(12.0)),
+                blur_radius: px(32.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: Hsla {
+                    a: c("shadow").a * 0.6,
+                    ..c("shadow")
+                },
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
         ])
 }
 
@@ -530,7 +707,8 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<f32> {
         let i = at + text.get(at..)?.iter().position(|t| *t == ch)?;
         let start = i == 0 || matches!(text[i - 1], ' ' | '\t' | ':' | '.' | '-' | '_' | '/');
         run = if i == at && hits > 0 { run + 1 } else { 0 };
-        score += 1.0 + if start { 6.0 } else { 0.0 } + run as f32 * 3.0 - (i - at).min(6) as f32 * 0.3;
+        score +=
+            1.0 + if start { 6.0 } else { 0.0 } + run as f32 * 3.0 - (i - at).min(6) as f32 * 0.3;
         hits += 1;
         at = i + 1;
     }
@@ -548,8 +726,19 @@ pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
         .iter()
         .filter_map(|item| {
             let label = fuzzy_score(query, &item.label);
-            let others = item.detail.iter().chain(&item.hint).chain(&item.keywords).filter_map(|text| fuzzy_score(query, text)).map(|s| s - 1000.0).reduce(f32::max);
-            label.into_iter().chain(others).reduce(f32::max).map(|score| (score, item))
+            let others = item
+                .detail
+                .iter()
+                .chain(&item.hint)
+                .chain(&item.keywords)
+                .filter_map(|text| fuzzy_score(query, text))
+                .map(|s| s - 1000.0)
+                .reduce(f32::max);
+            label
+                .into_iter()
+                .chain(others)
+                .reduce(f32::max)
+                .map(|score| (score, item))
         })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -581,14 +770,23 @@ mod tests {
 
     #[test]
     fn label_matches_rank_above_detail_matches() {
-        let items = vec![item("far", "other").detail("/code/app"), item("near", "app")];
+        let items = vec![
+            item("far", "other").detail("/code/app"),
+            item("near", "app"),
+        ];
         let found = fuzzy_filter("app", &items);
-        assert_eq!(found.iter().map(|i| i.value.as_ref()).collect::<Vec<_>>(), ["near", "far"]);
+        assert_eq!(
+            found.iter().map(|i| i.value.as_ref()).collect::<Vec<_>>(),
+            ["near", "far"]
+        );
         assert!(fuzzy_filter("nomatch", &items).is_empty());
     }
 
     fn headers(items: &[SelectItem]) -> Vec<Option<String>> {
-        group_headers(items).into_iter().map(|h| h.map(|h| h.to_string())).collect()
+        group_headers(items)
+            .into_iter()
+            .map(|h| h.map(|h| h.to_string()))
+            .collect()
     }
 
     fn want(headers: &[Option<&str>]) -> Vec<Option<String>> {
@@ -597,21 +795,41 @@ mod tests {
 
     #[test]
     fn a_header_comes_before_the_first_item_of_each_group_and_never_before_an_ungrouped_one() {
-        let items = vec![item("a", "a").group("Repos"), item("b", "b").group("Repos"), item("c", "c").group("Shared"), item("d", "d")];
-        assert_eq!(headers(&items), want(&[Some("Repos"), None, Some("Shared"), None]));
-        assert_eq!(headers(&[item("x", "x"), item("y", "y")]), want(&[None, None]), "items with no group draw as before");
+        let items = vec![
+            item("a", "a").group("Repos"),
+            item("b", "b").group("Repos"),
+            item("c", "c").group("Shared"),
+            item("d", "d"),
+        ];
+        assert_eq!(
+            headers(&items),
+            want(&[Some("Repos"), None, Some("Shared"), None])
+        );
+        assert_eq!(
+            headers(&[item("x", "x"), item("y", "y")]),
+            want(&[None, None]),
+            "items with no group draw as before"
+        );
     }
 
     #[test]
     fn a_search_keeps_a_header_only_above_a_group_with_a_visible_item() {
-        let items = vec![item("a", "alpha").group("Repos"), item("b", "beta").group("Shared"), item("c", "gamma").group("Repos")];
+        let items = vec![
+            item("a", "alpha").group("Repos"),
+            item("b", "beta").group("Shared"),
+            item("c", "gamma").group("Repos"),
+        ];
         let found = fuzzy_filter("beta", &items);
         assert_eq!(headers(&found), want(&[Some("Shared")]));
     }
 
     #[test]
     fn keys_move_by_item_and_the_scroll_index_counts_the_headers() {
-        let items = vec![item("a", "a").group("Repos"), item("b", "b").group("Repos"), item("c", "c").group("Shared")];
+        let items = vec![
+            item("a", "a").group("Repos"),
+            item("b", "b").group("Repos"),
+            item("c", "c").group("Shared"),
+        ];
         assert_eq!(scroll_index(&items, 0), 1);
         assert_eq!(scroll_index(&items, 1), 2);
         assert_eq!(scroll_index(&items, 2), 4);
@@ -626,20 +844,40 @@ mod tests {
     struct Host(gpui::Entity<super::Select>, f32);
 
     impl gpui::Render for Host {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
             use gpui::{ParentElement as _, Styled as _, div};
-            div().size_full().child(div().absolute().top(px(self.1)).left(px(40.0)).w(px(300.0)).child(self.0.clone()))
+            div().size_full().child(
+                div()
+                    .absolute()
+                    .top(px(self.1))
+                    .left(px(40.0))
+                    .w(px(300.0))
+                    .child(self.0.clone()),
+            )
         }
     }
 
     #[gpui::test]
-    fn the_popover_hangs_below_its_trigger_and_flips_above_near_the_window_bottom(cx: &mut gpui::TestAppContext) {
+    fn the_popover_hangs_below_its_trigger_and_flips_above_near_the_window_bottom(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use gpui::AppContext as _;
         cx.update(ktrlr_shell::init);
         for (top, below) in [(40.0, true), (520.0, false)] {
             let window = cx.open_window(gpui::size(px(800.0), px(600.0)), |window, cx| {
                 let select = cx.new(|cx| super::Select::new("pick", window, cx));
-                select.update(cx, |s, cx| s.set_items((0..12).map(|i| item(&format!("v{i}"), &format!("Item {i}"))).collect(), cx));
+                select.update(cx, |s, cx| {
+                    s.set_items(
+                        (0..12)
+                            .map(|i| item(&format!("v{i}"), &format!("Item {i}")))
+                            .collect(),
+                        cx,
+                    )
+                });
                 Host(select, top)
             });
             let host = window.root(cx).unwrap();
@@ -649,13 +887,22 @@ mod tests {
             cx.update(|window, app| select.update(app, |s, cx| s.open("", window, cx)));
             cx.run_until_parked();
             let trigger = cx.debug_bounds("pick").expect("the trigger laid out");
-            let list = cx.debug_bounds("pick-popover").expect("the popover laid out");
-            assert_eq!(list.size.width, trigger.size.width, "as wide as its trigger");
+            let list = cx
+                .debug_bounds("pick-popover")
+                .expect("the popover laid out");
+            assert_eq!(
+                list.size.width, trigger.size.width,
+                "as wide as its trigger"
+            );
             assert_eq!(list.left(), trigger.left());
             if below {
                 assert_eq!(list.top(), trigger.bottom() + px(crate::ui::popover::GAP));
             } else {
-                assert_eq!(list.bottom(), trigger.top() - px(crate::ui::popover::GAP), "no room below: above the trigger");
+                assert_eq!(
+                    list.bottom(),
+                    trigger.top() - px(crate::ui::popover::GAP),
+                    "no room below: above the trigger"
+                );
             }
         }
     }

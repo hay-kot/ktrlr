@@ -172,7 +172,11 @@ pub fn run_wsl_timed(command: Command, timeout: Duration) -> Result<Output, Stri
     run_wsl_input(command, timeout, None)
 }
 
-fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) -> Result<Output, String> {
+fn run_wsl_input(
+    mut command: Command,
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> Result<Output, String> {
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -225,7 +229,9 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
         file.write_all(bytes).map_err(io_error)?;
         file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         Stdio::from(file.try_clone().map_err(io_error)?)
-    } else { Stdio::null() };
+    } else {
+        Stdio::null()
+    };
     command
         .stdin(input)
         .stdout(
@@ -386,8 +392,12 @@ try {
     $lock.Dispose()
 }
 "#;
-    let script = base64::engine::general_purpose::STANDARD
-        .encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+    let script = base64::engine::general_purpose::STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
     if let Err(error) = crate::spawn::command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
         .env("KTRLR_WSL_DISTRO", distro)
@@ -420,7 +430,9 @@ exec "$@"
 pub fn command(program: impl AsRef<OsStr>, cwd: Option<&str>) -> Command {
     let distro = active().unwrap_or_default();
     let env = env();
-    let home = env.as_ref().map_or_else(|| "~".into(), |e| e.home.to_string_lossy());
+    let home = env
+        .as_ref()
+        .map_or_else(|| "~".into(), |e| e.home.to_string_lossy());
     let mut c = host_command();
     if !distro.is_empty() {
         c.args(["-d", distro]);
@@ -461,12 +473,24 @@ pub fn write_text(path: &str, text: &str, expected: Option<&str>) -> Result<(), 
     write_text_with(command("sh", None), path, text, expected)
 }
 
-fn write_text_with(mut cmd: Command, path: &str, text: &str, expected: Option<&str>) -> Result<(), String> {
+fn write_text_with(
+    mut cmd: Command,
+    path: &str,
+    text: &str,
+    expected: Option<&str>,
+) -> Result<(), String> {
     let mut input = expected.unwrap_or_default().as_bytes().to_vec();
     let expected_len = input.len();
     input.extend_from_slice(text.as_bytes());
-    cmd.args(["-c", write_text_script(), "sh", path,
-        if expected.is_some() { "1" } else { "0" }, &expected_len.to_string(), &text.len().to_string()]);
+    cmd.args([
+        "-c",
+        write_text_script(),
+        "sh",
+        path,
+        if expected.is_some() { "1" } else { "0" },
+        &expected_len.to_string(),
+        &text.len().to_string(),
+    ]);
     let out = run_wsl_input(cmd, WSL_TIMEOUT, Some(&input))?;
     require_success(&out, "Cannot save file in WSL")
 }
@@ -498,7 +522,9 @@ pub fn find_core(configured: Option<&str>) -> Result<Option<PathBuf>, String> {
 fn probe_core(candidate: &OsStr, mode: &str) -> Result<Option<String>, String> {
     environment()?;
     let mut cmd = command("sh", None);
-    cmd.args(["-c", find_core_script(), "sh"]).arg(candidate).arg(mode);
+    cmd.args(["-c", find_core_script(), "sh"])
+        .arg(candidate)
+        .arg(mode);
     let out = run_wsl_timed(cmd, WSL_TIMEOUT)?;
     core_probe_result(&out)
 }
@@ -541,7 +567,8 @@ pub fn install_core(releases: &str) -> Result<PathBuf, String> {
             err
         });
     }
-    probe_core(OsStr::new(""), "installed")?.map(PathBuf::from)
+    probe_core(OsStr::new(""), "installed")?
+        .map(PathBuf::from)
         .ok_or_else(|| "installed in WSL, but herdr-core doesn't run".into())
 }
 
@@ -677,9 +704,14 @@ pub fn host_path_if_active(path: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn file_link_paths(path: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let Some(distro) = active() else { return Ok((path.to_path_buf(), path.to_path_buf())) };
+    let Some(distro) = active() else {
+        return Ok((path.to_path_buf(), path.to_path_buf()));
+    };
     let guest = path.to_string_lossy();
-    if !guest.starts_with('/') || guest.starts_with("//") || !guest.split('/').any(|part| part == "..") {
+    if !guest.starts_with('/')
+        || guest.starts_with("//")
+        || !guest.split('/').any(|part| part == "..")
+    {
         return Ok((host_path(path, distro)?, path.to_path_buf()));
     }
     // Resolve in the guest first so that a symlink followed by ".." keeps
@@ -714,9 +746,12 @@ mod tests {
     #[test]
     fn guest_exec_requires_the_working_directory() {
         let run = |dir: &Path| {
-            Command::new("sh").args(["-c", EXEC_IN_DIR, "sh"]).arg(dir)
+            Command::new("sh")
+                .args(["-c", EXEC_IN_DIR, "sh"])
+                .arg(dir)
                 .args(["printf", "%s", "literal $HOME; *"])
-                .output().unwrap()
+                .output()
+                .unwrap()
         };
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let valid = run(root);
@@ -736,17 +771,32 @@ mod tests {
         append_session(&mut cmd, None);
         assert_eq!(cmd.get_args().count(), 0);
         append_session(&mut cmd, Some("session 日本語 $HOME; x".into()));
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["HC_SESSION=session 日本語 $HOME; x"]);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["HC_SESSION=session 日本語 $HOME; x"]
+        );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn guest_saves_preserve_modes_links_and_reject_stale_content() {
         let _guard = CAPTURE_TESTS.lock().unwrap();
-        use std::os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}};
-        let root = std::env::temp_dir().join(format!("ktrlr-guest-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        use std::os::unix::{
+            ffi::OsStrExt,
+            fs::{PermissionsExt, symlink},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "ktrlr-guest-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&root).unwrap();
-        let save = |path: &Path, text: &str, expected| write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected);
+        let save = |path: &Path, text: &str, expected| {
+            write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected)
+        };
         for mode in [0o600, 0o755] {
             let path = root.join(format!("日本語 ' $x back\\slash {mode}. \n"));
             save(&path, "original\n", None).unwrap();
@@ -755,27 +805,51 @@ mod tests {
             let xattr = b"project";
             // SAFETY: the path, name and payload remain valid for the call.
             let set = unsafe {
-                libc::setxattr(c_path.as_ptr(), c"user.ktrlr-test".as_ptr(), xattr.as_ptr().cast(), xattr.len(), 0)
+                libc::setxattr(
+                    c_path.as_ptr(),
+                    c"user.ktrlr-test".as_ptr(),
+                    xattr.as_ptr().cast(),
+                    xattr.len(),
+                    0,
+                )
             };
             assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
             let link = root.join(format!("link-{mode}"));
             symlink(&path, &link).unwrap();
             save(&link, "new\0日本語\n", Some("original\n")).unwrap();
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
             let mut copied = [0u8; 7];
             // SAFETY: the output buffer is writable for the size passed.
             let read = unsafe {
-                libc::getxattr(c_path.as_ptr(), c"user.ktrlr-test".as_ptr(), copied.as_mut_ptr().cast(), copied.len())
+                libc::getxattr(
+                    c_path.as_ptr(),
+                    c"user.ktrlr-test".as_ptr(),
+                    copied.as_mut_ptr().cast(),
+                    copied.len(),
+                )
             };
-            assert_eq!(read, xattr.len() as isize, "{}", std::io::Error::last_os_error());
+            assert_eq!(
+                read,
+                xattr.len() as isize,
+                "{}",
+                std::io::Error::last_os_error()
+            );
             assert_eq!(&copied, xattr);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\0日本語\n");
             assert!(save(&path, "bad", Some("original\n")).is_err());
             assert!(save(&path, "bad", None).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\0日本語\n");
         }
-        assert!(!std::fs::read_dir(&root).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with(".ktrlr-write")));
+        assert!(!std::fs::read_dir(&root).unwrap().any(|p| {
+            p.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".ktrlr-write")
+        }));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -962,8 +1036,11 @@ mod tests {
     #[test]
     fn decodes_wsl_output() {
         let text = "Ubuntu\r\n日本語\r\n";
-        let utf16: Vec<_> = [0xfeff].into_iter().chain(text.encode_utf16())
-            .flat_map(u16::to_le_bytes).collect();
+        let utf16: Vec<_> = [0xfeff]
+            .into_iter()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
         assert_eq!(decode_output(text.as_bytes()), "Ubuntu\n日本語\n");
         assert_eq!(decode_output(&utf16), "Ubuntu\n日本語\n");
     }
@@ -983,9 +1060,9 @@ mod tests {
             return;
         }
         let output = decode_output(&out.stdout);
-        let Some(distro) = output.lines().map(str::trim)
-            .find(|name| !name.is_empty() && !name.to_ascii_lowercase().starts_with("docker-desktop"))
-        else {
+        let Some(distro) = output.lines().map(str::trim).find(|name| {
+            !name.is_empty() && !name.to_ascii_lowercase().starts_with("docker-desktop")
+        }) else {
             eprintln!("skipping: no WSL distribution installed");
             return;
         };
@@ -1073,23 +1150,49 @@ mod tests {
         );
         assert!(!marker.exists());
         // An extensionless symlink must not execute PE bytes, in either probe mode.
-        std::fs::write(&windows, format!("MZ=1\nprintf ran > '{}'\necho 'hc 0.1.0'\n", marker.display())).unwrap();
+        std::fs::write(
+            &windows,
+            format!(
+                "MZ=1\nprintf ran > '{}'\necho 'hc 0.1.0'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
         let alias = root.join("renamed hc");
         std::os::unix::fs::symlink(&windows, &alias).unwrap();
         let out = probe(alias.to_str().unwrap(), Path::new("/bin/false"));
-        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), core.to_str().unwrap());
-        let version = |bin: &Path| Command::new("/bin/sh")
-            .args(["-c", find_core_script(), "sh"]).arg(bin).arg("version").output().unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim_end(),
+            core.to_str().unwrap()
+        );
+        let version = |bin: &Path| {
+            Command::new("/bin/sh")
+                .args(["-c", find_core_script(), "sh"])
+                .arg(bin)
+                .arg("version")
+                .output()
+                .unwrap()
+        };
         assert_eq!(version(&alias).status.code(), Some(3));
         assert!(!marker.exists());
-        assert!(version(&core).status.success(), "guest scripts are valid cores");
+        assert!(
+            version(&core).status.success(),
+            "guest scripts are valid cores"
+        );
         // Install must return the freshly installed binary, not the first hc on PATH.
         let installed = root.join("herdr-core");
         std::os::unix::fs::symlink(&core, &installed).unwrap();
-        let out = Command::new("/bin/sh").args(["-c", find_core_script(), "sh", "", "installed"])
-            .env("HC_INSTALL_DIR", &root).env("PATH", &bin).output().unwrap();
+        let out = Command::new("/bin/sh")
+            .args(["-c", find_core_script(), "sh", "", "installed"])
+            .env("HC_INSTALL_DIR", &root)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
         assert!(out.status.success());
-        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), installed.to_str().unwrap());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim_end(),
+            installed.to_str().unwrap()
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1137,7 +1240,10 @@ mod tests {
         assert_eq!(linux_path(Path::new(literal), "Ubuntu").unwrap(), literal);
         let drive = Path::new(r"C:\Users\Alice Smith\project ");
         assert_eq!(
-            linux_path_with(drive, "Ubuntu", |_| Ok("/drives/c/Users/Alice Smith/project ".into())).unwrap(),
+            linux_path_with(drive, "Ubuntu", |_| Ok(
+                "/drives/c/Users/Alice Smith/project ".into()
+            ))
+            .unwrap(),
             "/drives/c/Users/Alice Smith/project "
         );
         assert!(linux_path_with(drive, "Ubuntu", |_| Err("drive not mounted".into())).is_err());

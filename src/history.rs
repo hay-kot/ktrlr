@@ -56,7 +56,10 @@ mod tests {
     use super::*;
 
     fn task(t: &str) -> Location {
-        Location { space: Some("s".into()), task: Some(t.into()) }
+        Location {
+            space: Some("s".into()),
+            task: Some(t.into()),
+        }
     }
 
     #[test]
@@ -79,10 +82,16 @@ mod tests {
     fn closing_a_detail_is_not_a_stop() {
         let mut h = History::default();
         h.visit(task("a"));
-        h.visit(Location { space: Some("s".into()), task: None });
+        h.visit(Location {
+            space: Some("s".into()),
+            task: None,
+        });
         h.visit(task("b"));
         assert_eq!(h.back(), Some(task("a")));
-        let other = Location { space: Some("t".into()), task: None };
+        let other = Location {
+            space: Some("t".into()),
+            task: None,
+        };
         h.visit(other.clone());
         assert_eq!(h.back(), Some(task("a")), "another space is");
         assert_eq!(h.forward(), Some(other));

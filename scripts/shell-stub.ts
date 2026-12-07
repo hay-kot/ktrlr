@@ -23,6 +23,7 @@ export function shellStub(extra: Record<string, unknown> = {}) {
     row: { tree: 30, indent: 16, sectionHeader: 30, list: 30, listTall: 44, menu: 28 },
     icon: { row: 14, rowButton: 22, header: 14, headerButton: 24, chevron: 12 },
     motion: { micro: 80, short: 160, spin: 900 },
+    setting: { rowMin: 52, padX: 16, padY: 12, gap: 12, textGap: 3, aboutLine: 17, radius: 10 },
     status: {
       agent: family(true), level: family(), pr: family(), ci: family(), file: family(), run: family(), link: family(),
     },
