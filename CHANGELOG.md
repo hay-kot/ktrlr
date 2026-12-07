@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.127] - 2026-12-07
+
 ### Features
 
 - The experimental conversation view works for pi sessions too. It runs `pi --mode rpc` on the session's pi conversation, loads the earlier turns from pi's session file, and moves back to the terminal with `pi --session-id`. pi runs its tools without asking, so there is nothing to allow.
