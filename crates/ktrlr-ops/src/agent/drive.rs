@@ -259,13 +259,13 @@ pub struct DriveCommentIn {
     /// The project's id from drive.projects: `<machine>/drive/<project>`.
     #[arg(index = 1)]
     pub project: String,
-    /// The document's path relative to the project. Markdown only.
+    /// The document's path relative to the project: a Markdown or HTML document, or an image.
     #[arg(index = 2)]
     pub path: String,
     /// The comment.
     #[arg(index = 3)]
     pub text: String,
-    /// The text the comment is on, as it reads in the document's Markdown source. Default: none, a comment on the whole document.
+    /// The text the comment is on, as it reads in the document's Markdown source, or for an HTML document as its page renders it. Default: none, a comment on the whole document.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[arg(long, default_value = "")]
     pub quote: String,
@@ -285,7 +285,27 @@ pub struct DriveCommentIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_parser = parse_region)]
     pub region: Option<Region>,
+    /// For an HTML document: a CSS selector of the element the comment is on, or that holds the quote. With no quote, a comment on that element.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[arg(long, default_value = "")]
+    pub selector: String,
+    /// For an HTML document: the element's tag name, such as `p`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[arg(long, default_value = "")]
+    pub tag: String,
+    /// For an HTML document: up to 32 characters of rendered text just before the quote, to tell apart a quote that occurs more than once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[arg(long, default_value = "")]
+    pub prefix: String,
+    /// For an HTML document: up to 32 characters of rendered text just after the quote.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[arg(long, default_value = "")]
+    pub suffix: String,
 }
+
+/// The most rendered text an HTML comment keeps on each side of its quote. The page's script sends 32; this leaves room for
+/// characters it counts differently.
+const MAX_CONTEXT: usize = 64;
 
 fn parse_region(text: &str) -> Result<Region, String> {
     let numbers: Vec<u32> = text.split(',').map(|n| n.trim().parse::<u32>()).collect::<Result<_, _>>().map_err(|_| format!("{text:?} is not x,y,w,h in whole pixels"))?;
@@ -319,6 +339,16 @@ impl Validate for DriveCommentIn {
                 return Err(RpcError::new(ErrorKind::Invalid, "a comment is on a quote or on a region, not both"));
             }
         }
+        let anchored = [&self.selector, &self.tag, &self.prefix, &self.suffix].iter().any(|f| !f.is_empty());
+        if anchored && self.region.is_some() {
+            return Err(RpcError::new(ErrorKind::Invalid, "selector, tag, prefix and suffix are for an HTML document; a region is for an image"));
+        }
+        if anchored && self.selector.trim().is_empty() && self.quote.is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "tag, prefix and suffix need a selector or a quote"));
+        }
+        if [&self.prefix, &self.suffix].iter().any(|f| f.chars().count() > MAX_CONTEXT) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("prefix and suffix are at most {MAX_CONTEXT} characters")));
+        }
         Ok(())
     }
 }
@@ -332,12 +362,14 @@ impl Op for DriveComment {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Comment on a Drive document",
-        guidance: "Add a comment to the person's draft review of a Markdown document or an image, or change a draft comment's text with id. \
+        guidance: "Add a comment to the person's draft review of a Markdown or HTML document or an image, or change a draft comment's text with id. \
                    quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. \
                    Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. \
                    An image (png, jpg, jpeg, gif, webp) takes region instead of quote: a rectangle in its own pixels, inside the width and height drive.read gives; without region the comment is on the whole image. \
                    The first comment makes the draft; drive.send_comments sends it to a session's agent. \
-                   An HTML document or another file cannot be commented on. \
+                   An HTML document's comment is on its page as it renders: quote is the rendered text, and selector names the element (a CSS selector that matches one element), with tag, prefix and suffix to find the spot again after the file changes. \
+                   It needs a quote or a selector; with a selector alone the comment is on that element. Its lines are those of the quote in the HTML source, and 0 when the source spells it otherwise (tags or entities inside). \
+                   Another file cannot be commented on. \
                    project is the id drive.projects gave, which names the machine; the call runs on that machine. \
                    It sends drive.comments_changed.",
     };

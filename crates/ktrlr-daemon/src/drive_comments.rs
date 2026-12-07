@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use ktrlr_ops::agent::drive::{DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveDiscardComments, DriveSendComments, DriveUncomment};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use reviews::{CommentKind, DocComment, DocRef, DocState, Region, Review, ReviewStatus};
+use reviews::{Anchor, CommentKind, DocComment, DocRef, DocState, Region, Review, ReviewStatus};
 use serde_json::json;
 
 use crate::drive::{error, local_project, project_id, root};
@@ -91,7 +91,7 @@ fn comments(state: &mut State, input: &DriveCommentsIn) -> Result<DriveCommentsO
 fn comment(inner: &Arc<Inner>, input: &DriveCommentIn) -> Result<DocState, RpcError> {
     let doc = doc_ref(&input.project, &input.path)?;
     let read = root(inner).read(&doc.project, &doc.path).map_err(error)?;
-    let whole = DocComment { id: None, parent: None, kind: CommentKind::Review, lines: None, quote: String::new(), version: read.modified.clone(), text: input.text.trim().to_owned(), region: None };
+    let whole = DocComment { id: None, parent: None, kind: CommentKind::Review, lines: None, quote: String::new(), version: read.modified.clone(), text: input.text.trim().to_owned(), region: None, anchor: None };
     let new = match (&input.id, read.kind) {
         (Some(id), _) => DocComment { id: Some(id.clone()), ..whole },
         (None, EntryKind::Markdown) if input.region.is_some() => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is a Markdown document: comment on its text with quote, not a region", doc.path))),
@@ -115,7 +115,10 @@ fn comment(inner: &Arc<Inner>, input: &DriveCommentIn) -> Result<DocState, RpcEr
             }
             None => whole,
         },
-        (None, _) => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a Markdown document or an image; only those take comments", doc.path))),
+        (None, EntryKind::Html) if input.region.is_some() => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is an HTML document: comment on its text with quote, or on an element with selector, not a region", doc.path))),
+        (None, EntryKind::Html) if input.quote.is_empty() && input.selector.trim().is_empty() => whole,
+        (None, EntryKind::Html) => html_comment(&read.body, read.body_offset, input, whole)?,
+        (None, _) => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a Markdown or HTML document or an image; only those take comments", doc.path))),
     };
     let region = new.region;
     let mut state = inner.state();
@@ -220,6 +223,23 @@ fn save(out: &Path, png: &[u8]) -> Result<(), String> {
 }
 
 /// The quote's body lines: the ones given, when the quote is in the document, else those of its first occurrence.
+/// An HTML comment is on the page as it renders. Its lines are those of the quote in the source when the source spells the
+/// quote the same way; a quote with tags or entities inside has none, and the anchor carries the place. A quote with no
+/// selector must be in the source, as a Markdown quote must, since nothing else could find it again.
+fn html_comment(source: &str, offset: u32, input: &DriveCommentIn, whole: DocComment) -> Result<DocComment, RpcError> {
+    let selector = input.selector.trim();
+    let lines = if input.quote.is_empty() {
+        None
+    } else if selector.is_empty() {
+        Some(quote_lines(source, &input.quote, input.start_line, input.end_line)?)
+    } else {
+        quote_lines(source, &input.quote, input.start_line, input.end_line).ok()
+    }
+    .map(|(start, end)| (start + offset, end + offset));
+    let anchor = (!selector.is_empty()).then(|| Anchor { selector: selector.to_owned(), tag: input.tag.trim().to_ascii_lowercase(), prefix: input.prefix.clone(), suffix: input.suffix.clone() });
+    Ok(DocComment { kind: CommentKind::Element, lines, quote: input.quote.clone(), anchor, ..whole })
+}
+
 fn quote_lines(body: &str, quote: &str, start: Option<u32>, end: Option<u32>) -> Result<(u32, u32), RpcError> {
     let Some(at) = body.find(quote) else {
         return Err(RpcError::new(ErrorKind::Invalid, "the quoted text is not in the document: it changed since you selected it").hint("drive.read shows the document as it is now"));

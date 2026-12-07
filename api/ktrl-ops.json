@@ -4980,7 +4980,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add a comment to the person's draft review of a Markdown document or an image, or change a draft comment's text with id. quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. An image (png, jpg, jpeg, gif, webp) takes region instead of quote: a rectangle in its own pixels, inside the width and height drive.read gives; without region the comment is on the whole image. The first comment makes the draft; drive.send_comments sends it to a session's agent. An HTML document or another file cannot be commented on. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
+      "guidance": "Add a comment to the person's draft review of a Markdown or HTML document or an image, or change a draft comment's text with id. quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. An image (png, jpg, jpeg, gif, webp) takes region instead of quote: a rectangle in its own pixels, inside the width and height drive.read gives; without region the comment is on the whole image. The first comment makes the draft; drive.send_comments sends it to a session's agent. An HTML document's comment is on its page as it renders: quote is the rendered text, and selector names the element (a CSS selector that matches one element), with tag, prefix and suffix to find the spot again after the file changes. It needs a quote or a selector; with a selector alone the comment is on that element. Its lines are those of the quote in the HTML source, and 0 when the source spells it otherwise (tags or entities inside). Another file cannot be commented on. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
       "input_schema": {
         "$defs": {
           "Region": {
@@ -5037,7 +5037,11 @@
             ]
           },
           "path": {
-            "description": "The document's path relative to the project. Markdown only.",
+            "description": "The document's path relative to the project: a Markdown or HTML document, or an image.",
+            "type": "string"
+          },
+          "prefix": {
+            "description": "For an HTML document: up to 32 characters of rendered text just before the quote, to tell apart a quote that occurs more than once.",
             "type": "string"
           },
           "project": {
@@ -5045,7 +5049,7 @@
             "type": "string"
           },
           "quote": {
-            "description": "The text the comment is on, as it reads in the document's Markdown source. Default: none, a comment on the whole document.",
+            "description": "The text the comment is on, as it reads in the document's Markdown source, or for an HTML document as its page renders it. Default: none, a comment on the whole document.",
             "type": "string"
           },
           "region": {
@@ -5059,6 +5063,10 @@
             ],
             "description": "For an image: the rectangle the comment is on, in the image's own pixels (drive.read gives its width and height). On the command line `x,y,w,h`. Default: none, a comment on the whole image."
           },
+          "selector": {
+            "description": "For an HTML document: a CSS selector of the element the comment is on, or that holds the quote. With no quote, a comment on that element.",
+            "type": "string"
+          },
           "start_line": {
             "description": "The first line the quote covers, 1-based in the body as drive.read gives it (after any front matter). Default: the line of the quote's first occurrence.",
             "format": "uint32",
@@ -5067,6 +5075,14 @@
               "integer",
               "null"
             ]
+          },
+          "suffix": {
+            "description": "For an HTML document: up to 32 characters of rendered text just after the quote.",
+            "type": "string"
+          },
+          "tag": {
+            "description": "For an HTML document: the element's tag name, such as `p`.",
+            "type": "string"
           },
           "text": {
             "description": "The comment.",
@@ -5085,6 +5101,31 @@
       "name": "drive.comment",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -5130,6 +5171,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -5286,6 +5338,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -5665,6 +5722,31 @@
       "name": "drive.comments",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -5710,6 +5792,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -5866,6 +5959,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -6210,6 +6308,31 @@
       "name": "drive.comments_sent",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -6255,6 +6378,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -6411,6 +6545,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -6823,6 +6962,31 @@
       "name": "drive.discard_comments",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -6868,6 +7032,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -7024,6 +7199,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -8628,6 +8808,31 @@
       "name": "drive.uncomment",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -8673,6 +8878,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -8829,6 +9045,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -18391,6 +18612,31 @@
       "name": "review.comment",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -18436,6 +18682,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -18593,6 +18850,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -18663,6 +18925,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",
@@ -19128,6 +19401,31 @@
       "name": "review.dismiss",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -19173,6 +19471,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -19330,6 +19639,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -19400,6 +19714,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",
@@ -19916,6 +20241,31 @@
       "name": "review.list",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -19961,6 +20311,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -20117,6 +20478,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -20587,6 +20953,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -20665,6 +21036,31 @@
       "name": "review.put",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -20710,6 +21106,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -20866,6 +21273,11 @@
               {
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
                 "type": "string"
               }
             ]
@@ -21174,6 +21586,31 @@
       "name": "review.reply",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -21219,6 +21656,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -21376,6 +21824,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -21446,6 +21899,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",
@@ -21897,6 +22361,31 @@
       "name": "review.seen",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -21942,6 +22431,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -22099,6 +22599,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -22169,6 +22674,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",
@@ -22697,6 +23213,31 @@
       "name": "review.state",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -22742,6 +23283,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -22899,6 +23451,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -22969,6 +23526,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",
@@ -23425,6 +23993,31 @@
       "name": "review.uncomment",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -23470,6 +24063,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -23627,6 +24231,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -23697,6 +24306,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",
@@ -24163,6 +24783,31 @@
       "name": "review.viewed",
       "output_schema": {
         "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
           "AuthorKind": {
             "enum": [
               "human",
@@ -24208,6 +24853,17 @@
           "Comment": {
             "description": "One comment of a review.",
             "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
               "created_at": {
                 "anyOf": [
                   {
@@ -24365,6 +25021,11 @@
                 "const": "region",
                 "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
               }
             ]
           },
@@ -24435,6 +25096,17 @@
               "agent": {
                 "description": "The agent that wrote the review, or empty.",
                 "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
               },
               "author": {
                 "description": "The review's author label: the agent's name, or the person's.",

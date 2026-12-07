@@ -14,6 +14,6 @@ pub use doc::{DocComment, DocState};
 pub use feedback::{FeedbackComment, doc_feedback, feedback};
 pub use outgoing::{Outgoing, outgoing};
 pub use model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, DocRef, ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed, LOCAL_MACHINE,
+    Anchor, AuthorKind, Comment, CommentKind, CommentStatus, DocRef, ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed, LOCAL_MACHINE,
 };
 pub use store::Store;

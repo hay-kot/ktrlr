@@ -112,6 +112,7 @@ pub(crate) fn send_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
             text: c.text.trim().to_owned(),
             region: c.region,
             crop: c.crop.clone(),
+            anchor: c.anchor.clone(),
             ..FeedbackComment::default()
         })
         .collect();

@@ -4035,6 +4035,42 @@ fn a_region_comment_on_an_image_keeps_its_pixels_as_a_crop_and_a_marked_copy() {
 }
 
 #[test]
+fn an_html_comment_keeps_its_anchor_and_the_quote_s_source_lines_when_the_source_has_them() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    let page = "<!doctype html>\n<html><body>\n<section id=\"pricing\">\n<p>Pro plan $20/mo</p>\n<p>Fish &amp; chips</p>\n</section>\n</body></html>\n";
+    std::fs::write(root.join("hay-kot/ktrlr/plans/page.html"), page).unwrap();
+    let comment = |conn: &mut Conn, extra: Value| {
+        let mut params = json!({"project": project, "path": "plans/page.html", "text": "note"});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        conn.call("drive.comment", params)
+    };
+
+    comment(&mut conn, json!({"quote": "Pro plan $20/mo", "selector": "#pricing > p:nth-of-type(1)", "tag": "P", "prefix": "", "suffix": "Fish & chips"})).unwrap();
+    comment(&mut conn, json!({"quote": "Fish & chips", "selector": "#pricing > p:nth-of-type(2)", "tag": "p"})).unwrap();
+    comment(&mut conn, json!({"selector": "#pricing"})).unwrap();
+    let state = comment(&mut conn, json!({"quote": "Pro plan"})).unwrap();
+
+    let comments = state["draft"]["comments"].as_array().unwrap();
+    let place = |c: &Value| (c["kind"].as_str().unwrap().to_owned(), c["start_line"].as_u64().unwrap(), c["anchor"]["selector"].as_str().map(str::to_owned));
+    assert_eq!(place(&comments[0]), ("element".into(), 4, Some("#pricing > p:nth-of-type(1)".into())));
+    assert_eq!(comments[0]["anchor"], json!({"selector": "#pricing > p:nth-of-type(1)", "tag": "p", "suffix": "Fish & chips"}));
+    assert_eq!(place(&comments[1]), ("element".into(), 0, Some("#pricing > p:nth-of-type(2)".into())), "the source spells it with &amp;");
+    assert_eq!(place(&comments[2]), ("element".into(), 0, Some("#pricing".into())));
+    assert_eq!(place(&comments[3]), ("element".into(), 4, None), "a quote alone, found in the source");
+
+    let fails = |conn: &mut Conn, extra: Value, text: &str| {
+        let error = comment(conn, extra.clone()).unwrap_err();
+        assert_eq!(kind(&error), "invalid", "{extra}: {error}");
+        assert!(error["message"].as_str().unwrap_or_default().contains(text), "{extra}: {error}");
+    };
+    fails(&mut conn, json!({"quote": "Fish & chips"}), "not in the document");
+    fails(&mut conn, json!({"region": {"x": 0, "y": 0, "w": 1, "h": 1}}), "not a region");
+    fails(&mut conn, json!({"tag": "p"}), "need a selector or a quote");
+}
+
+#[test]
 fn discarding_a_drive_draft_keeps_it_as_a_dismissed_review() {
     let (h, _root) = drive_write_harness();
     let mut conn = h.conn();

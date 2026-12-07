@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use gitdiff::Side;
 
-use crate::model::{CommentKind, Region};
+use crate::model::{Anchor, CommentKind, Region};
 
 /// A quote longer than this is cut. The agent has the file: the quote only has to identify the lines.
 const MAX_QUOTED_LINES: usize = 30;
@@ -28,6 +28,8 @@ pub struct FeedbackComment {
     pub region: Option<Region>,
     /// A `region` comment's crop, as a path the agent can open. None when the agent runs on another machine.
     pub crop: Option<String>,
+    /// Where an `element` comment is in the rendered HTML page.
+    pub anchor: Option<Anchor>,
 }
 
 /// Formats comments on a session's changes as the text its agent reads, by path and line. Returns "" with no comments.
@@ -118,6 +120,14 @@ pub fn feedback(comments: &[FeedbackComment]) -> String {
 /// ## 2. (region 1: <w>x<h> px at <x>,<y>) Crop: <crop>
 /// > <comment>
 /// ~~~
+///
+/// An HTML document's comments name the element of the rendered page, after its lines in the source when the source has
+/// the quote, so an agent can find a spot whose text the source spells with tags or entities:
+///
+/// ~~~text
+/// ## 3. (lines 41-42, in <p> `section#pricing > p`) Feedback on: "<quote>"
+/// ## 4. (in <img> `#hero > img`)
+/// ~~~
 pub fn doc_feedback(document: &str, marked: Option<&str>, note: &str, comments: &[FeedbackComment]) -> String {
     let note = drop_control(&strip_ansi(note), true);
     let note = note.trim();
@@ -145,7 +155,7 @@ pub fn doc_feedback(document: &str, marked: Option<&str>, note: &str, comments: 
         entry(&mut out, "General feedback");
         write_quoted(&mut out, note);
     }
-    let (overall, mut lines): (Vec<&FeedbackComment>, Vec<&FeedbackComment>) = comments.iter().partition(|c| c.kind != CommentKind::Lines);
+    let (overall, mut lines): (Vec<&FeedbackComment>, Vec<&FeedbackComment>) = comments.iter().partition(|c| !matches!(c.kind, CommentKind::Lines | CommentKind::Element));
     let (regions, overall): (Vec<&FeedbackComment>, Vec<&FeedbackComment>) = overall.into_iter().partition(|c| c.kind == CommentKind::Region && c.region.is_some());
     for comment in overall {
         entry(&mut out, "General feedback");
@@ -160,10 +170,11 @@ pub fn doc_feedback(document: &str, marked: Option<&str>, note: &str, comments: 
         entry(&mut out, &heading);
         write_quoted(&mut out, drop_control(&strip_ansi(&comment.text), true).trim());
     }
-    lines.sort_by_key(|c| c.start_line);
+    // Comments with no line (an HTML quote the source spells otherwise) go last, in the order given.
+    lines.sort_by_key(|c| if c.start_line == 0 { u32::MAX } else { c.start_line });
     for comment in lines {
         let quote = cut_quote(drop_control(&strip_ansi(&comment.quote), true).trim());
-        let label = if comment.start_line == comment.end_line { format!("(line {})", comment.start_line) } else { format!("(lines {}-{})", comment.start_line, comment.end_line) };
+        let label = place_label(comment);
         if quote.is_empty() {
             entry(&mut out, &label);
         } else {
@@ -172,6 +183,20 @@ pub fn doc_feedback(document: &str, marked: Option<&str>, note: &str, comments: 
         write_quoted(&mut out, drop_control(&strip_ansi(&comment.text), true).trim());
     }
     out
+}
+
+/// `(lines 4-5)`, `(lines 4-5, in <p> `main > p`)` or `(in <p> `main > p`)`.
+fn place_label(comment: &FeedbackComment) -> String {
+    let mut parts = Vec::new();
+    if comment.start_line > 0 {
+        parts.push(if comment.start_line == comment.end_line { format!("line {}", comment.start_line) } else { format!("lines {}-{}", comment.start_line, comment.end_line) });
+    }
+    if let Some(anchor) = comment.anchor.as_ref().filter(|a| !a.selector.trim().is_empty()) {
+        let selector = drop_control(&anchor.selector, false);
+        let tag = drop_control(&anchor.tag, false);
+        parts.push(if tag.is_empty() { format!("in `{selector}`") } else { format!("in <{tag}> `{selector}`") });
+    }
+    format!("({})", parts.join(", "))
 }
 
 fn cut_quote(quote: &str) -> String {
@@ -407,6 +432,29 @@ mod tests {
         let got = doc_feedback("plans/test.md", None, "", &[doc_comment(1, 1, "\x1b[1mbold\x1b[0m", "ok"), doc_comment(2, 3, "", "no quote")]);
         assert!(got.contains("## 1. (line 1) Feedback on: \"bold\"\n> ok\n"), "{got}");
         assert!(got.contains("## 2. (lines 2-3)\n> no quote\n"), "{got}");
+    }
+
+    #[test]
+    fn doc_feedback_names_an_html_comment_s_element_after_its_lines_and_puts_those_without_lines_last() {
+        let element = |start, end, selector: &str, tag: &str, quote: &str, text: &str| FeedbackComment {
+            kind: CommentKind::Element,
+            start_line: start,
+            end_line: end,
+            quote: quote.into(),
+            text: text.into(),
+            anchor: Some(Anchor { selector: selector.into(), tag: tag.into(), prefix: "never shown".into(), suffix: "never shown".into() }),
+            ..Default::default()
+        };
+        let got = doc_feedback(
+            "plans/page.html",
+            None,
+            "",
+            &[element(0, 0, "#hero > img", "img", "", "Too dark"), element(41, 42, "section#pricing > p", "p", "Pro plan $20/mo", "per seat"), element(0, 0, "#faq > h2", "h2", "Q&A", "rename")],
+        );
+        assert!(got.contains("## 1. (lines 41-42, in <p> `section#pricing > p`) Feedback on: \"Pro plan $20/mo\"\n> per seat\n"), "{got}");
+        assert!(got.contains("## 2. (in <img> `#hero > img`)\n> Too dark\n"), "{got}");
+        assert!(got.contains("## 3. (in <h2> `#faq > h2`) Feedback on: \"Q&A\"\n> rename\n"), "{got}");
+        assert!(!got.contains("never shown"), "the context only finds the spot again: {got}");
     }
 
     #[test]

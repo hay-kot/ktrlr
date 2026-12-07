@@ -36,8 +36,28 @@ pub enum CommentKind {
     Review,
     /// A rectangle of an image in Drive: `region`, in the image's own pixels.
     Region,
+    /// Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those
+    /// of the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).
+    Element,
 }
-text_enum!(CommentKind { Lines => "lines", File => "file", Review => "review", Region => "region" });
+text_enum!(CommentKind { Lines => "lines", File => "file", Review => "review", Region => "region", Element => "element" });
+
+/// Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Anchor {
+    /// A CSS selector that matched one element when the comment was written: the element the quote is in, or the one
+    /// clicked.
+    pub selector: String,
+    /// That element's tag name, lower case.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
+    /// Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// Up to 32 characters of the page's text just after the quote.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub suffix: String,
+}
 
 /// A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so
 /// the same region covers the same pixels at any zoom.
@@ -136,6 +156,9 @@ pub struct Comment {
     /// The rectangle of a `region` comment on an image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<Region>,
+    /// Where an `element` comment is in the rendered HTML page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
     /// A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute
     /// path for programs of that machine. Not stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]

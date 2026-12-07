@@ -1176,6 +1176,15 @@ The main ones:
   macOS) with an image on the clipboard writes it as
   `screenshot-<UTC time>.png` into the open document's folder (`drive.upload`
   takes any file) and opens it.
+  An HTML document's comments are on its page as it renders, so far from
+  `ktrl drive comment <project> <path> "<text>" --quote "<rendered text>"
+  --selector "<css>"` (the reader cannot comment on HTML yet). `--selector`
+  names the element (one that matches one element); `--tag`, `--prefix` and
+  `--suffix` (up to 32 characters of text on each side) find the spot again
+  after the file changes. A quote alone must be in the HTML source; with a
+  selector, the comment keeps the source lines when the source spells the
+  quote the same way, and 0 when tags or entities sit inside it. Send names
+  each one's lines and element: `(lines 4-5, in <p> `#pricing > p`)`.
   `drive.comment {path?, text?, quote?}` comments on `quote` (text in the
   document's Markdown), else on the reader's selection, else on the whole
   document, and answers `{project, path, comments: [{id, text, quote}]}`; a

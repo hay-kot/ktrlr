@@ -51,12 +51,15 @@ CREATE INDEX reviews_doc ON reviews(machine, project, doc_path, status, created_
 ALTER TABLE review_comments ADD COLUMN created_at INTEGER;
 ", "
 ALTER TABLE review_comments ADD COLUMN region TEXT;
+", "
+ALTER TABLE review_comments ADD COLUMN anchor TEXT;
 "];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
 pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at";
-/// What `row_to_comment` reads: the inserted columns and `region`, which only a Drive image's comment writes.
-pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region";
+/// What `row_to_comment` reads: the inserted columns, `region`, which only a Drive image's comment writes, and `anchor`,
+/// which only a Drive HTML document's comment writes.
+pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
 
@@ -655,6 +658,7 @@ pub(crate) fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Commen
         target: target.as_deref().map(|t| serde_json::from_str(t).map_err(|e| bad(14, format!("unreadable target: {e}")))).transpose()?,
         created_at: row.get::<_, Option<i64>>(15)?.map(Timestamp),
         region: row.get::<_, Option<String>>(16)?.map(|r| serde_json::from_str(&r).map_err(|e| bad(16, format!("unreadable region: {e}")))).transpose()?,
+        anchor: row.get::<_, Option<String>>(17)?.map(|a| serde_json::from_str(&a).map_err(|e| bad(17, format!("unreadable anchor: {e}")))).transpose()?,
         crop: None,
     })
 }

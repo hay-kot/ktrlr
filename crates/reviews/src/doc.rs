@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AuthorKind, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, Region, Review, ReviewError, ReviewStatus};
+use crate::model::{Anchor, AuthorKind, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, Region, Review, ReviewError, ReviewStatus};
 use crate::store::{COMMENT_COLUMNS, COMMENT_PREFIX, PERSON, REVIEW_COLUMNS, REVIEW_PREFIX, Store, drop_empty_drafts, row_to_review};
 
 /// How many sent reviews of a document `doc_state` returns.
@@ -42,6 +42,8 @@ pub struct DocComment {
     pub text: String,
     /// The rectangle, in the image's own pixels. Required for `Region`.
     pub region: Option<Region>,
+    /// Where the comment is in a rendered HTML page. Required for `Element`.
+    pub anchor: Option<Anchor>,
 }
 
 impl Store {
@@ -98,12 +100,17 @@ impl Store {
         let (path, start, end) = match (input.kind, input.lines) {
             (CommentKind::Lines, Some((start, end))) => (Some(doc.path.as_str()), start, end),
             (CommentKind::Region, _) => (Some(doc.path.as_str()), 0, 0),
+            (CommentKind::Element, lines) => {
+                let (start, end) = lines.unwrap_or((0, 0));
+                (Some(doc.path.as_str()), start, end)
+            }
             _ => (None, 0, 0),
         };
         let region = input.region.filter(|_| input.kind == CommentKind::Region).map(|r| serde_json::to_string(&r).expect("a region serializes"));
+        let anchor = input.anchor.as_ref().filter(|_| input.kind == CommentKind::Element).map(|a| serde_json::to_string(a).expect("an anchor serializes"));
         tx.execute(
-            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq, region) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)"),
-            params![comment_id, draft, input.parent, input.kind.as_str(), path, start, end, input.quote, input.version, input.text, CommentStatus::Open.as_str(), now.0, seq, region],
+            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq, region, anchor) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)"),
+            params![comment_id, draft, input.parent, input.kind.as_str(), path, start, end, input.quote, input.version, input.text, CommentStatus::Open.as_str(), now.0, seq, region, anchor],
         )?;
         tx.commit()?;
         Ok(comment_id)
@@ -239,6 +246,14 @@ fn validate(input: &DocComment) -> Result<(), ReviewError> {
             Some(r) if r.w > 0 && r.h > 0 => Ok(()),
             _ => Err(ReviewError::Invalid("a region comment needs a region at least 1 pixel wide and high".to_owned())),
         },
+        CommentKind::Element => {
+            let selector = input.anchor.as_ref().is_some_and(|a| !a.selector.trim().is_empty());
+            match input.lines {
+                _ if !selector && input.quote.trim().is_empty() => Err(ReviewError::Invalid("an element comment needs the quoted text or an anchor with a selector".to_owned())),
+                Some((start, end)) if start < 1 || end < start => Err(ReviewError::Invalid("an element comment's lines are 1 <= start <= end".to_owned())),
+                _ => Ok(()),
+            }
+        }
         CommentKind::Lines => match input.lines {
             Some((start, end)) if start >= 1 && start <= end && !input.quote.trim().is_empty() => Ok(()),
             _ => Err(ReviewError::Invalid("a line comment needs lines 1 <= start <= end and the quoted text".to_owned())),
@@ -273,11 +288,40 @@ mod tests {
     }
 
     fn on_lines(start: u32, end: u32, text: &str) -> DocComment {
-        DocComment { id: None, parent: None, kind: CommentKind::Lines, lines: Some((start, end)), quote: "some text".into(), version: "h1".into(), text: text.into(), region: None }
+        DocComment { id: None, parent: None, kind: CommentKind::Lines, lines: Some((start, end)), quote: "some text".into(), version: "h1".into(), text: text.into(), region: None, anchor: None }
     }
 
     fn on_region(x: u32, y: u32, w: u32, h: u32, text: &str) -> DocComment {
         DocComment { kind: CommentKind::Region, lines: None, quote: String::new(), region: Some(Region { x, y, w, h }), ..on_lines(1, 1, text) }
+    }
+
+    fn on_element(lines: Option<(u32, u32)>, selector: &str, text: &str) -> DocComment {
+        let anchor = Anchor { selector: selector.into(), tag: "p".into(), prefix: "before ".into(), suffix: " after".into() };
+        DocComment { kind: CommentKind::Element, lines, anchor: Some(anchor), ..on_lines(1, 1, text) }
+    }
+
+    #[test]
+    fn an_element_comment_keeps_its_anchor_with_or_without_lines() {
+        let (mut store, _) = store();
+        let page = doc("plans/page.html");
+        store.upsert_doc_comment(&page, on_element(Some((4, 5)), "section#pricing > p", "found in the source")).unwrap();
+        store.upsert_doc_comment(&page, on_element(None, "#hero", "only as it renders")).unwrap();
+        let comments = store.doc_state(&page).unwrap().draft.unwrap().comments;
+        let found = &comments[0];
+        assert_eq!((found.kind, found.start_line, found.end_line, found.path.as_deref()), (CommentKind::Element, 4, 5, Some("plans/page.html")));
+        assert_eq!(found.anchor, Some(Anchor { selector: "section#pricing > p".into(), tag: "p".into(), prefix: "before ".into(), suffix: " after".into() }));
+        assert_eq!((comments[1].start_line, comments[1].anchor.as_ref().map(|a| a.selector.as_str())), (0, Some("#hero")));
+    }
+
+    #[test]
+    fn an_element_comment_needs_a_quote_or_a_selector() {
+        let (mut store, _) = store();
+        let page = doc("plans/page.html");
+        let bare = |quote: &str, anchor: Option<Anchor>| DocComment { quote: quote.into(), anchor, ..on_element(None, "#a", "x") };
+        assert!(store.upsert_doc_comment(&page, bare("", None)).is_err());
+        assert!(store.upsert_doc_comment(&page, bare("", Some(Anchor { selector: "  ".into(), ..Anchor::default() }))).is_err());
+        assert!(store.upsert_doc_comment(&page, bare("a quote alone", None)).is_ok());
+        assert!(store.upsert_doc_comment(&page, on_element(Some((3, 2)), "#a", "x")).is_err());
     }
 
     #[test]

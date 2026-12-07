@@ -95,6 +95,7 @@ mod tests {
             target: None,
             created_at: None,
             region: None,
+            anchor: None,
             crop: None,
         }
     }

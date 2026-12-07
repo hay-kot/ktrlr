@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- [CLI only] Comment on an HTML document in Drive: `ktrl drive comment` takes `--quote` with the text as the page renders it and `--selector` for its element, and the agent's feedback names both, with the source lines when the source has the quote. Try it: `ktrl drive comment <project> plans/page.html "Say per seat" --quote "Pro plan" --selector "#pricing"`
+
 ### Improvements
 
 - Code blocks in conversations, Drive and Markdown bodies have a header with the language, Copy and, when a line runs past the block, Wrap. Long lines scroll sideways instead of wrapping.
