@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.113] - 2026-12-07
+
 ### Features
 
 - Menus in Tasks, Drive, Runs and Diff work from the keyboard: arrow keys move, Enter picks, Esc closes, and a letter jumps to the next item that starts with it.
@@ -9,6 +11,7 @@
 ### Fixes
 
 - The diff's Send with a note dialog shows Cancel at the left and Send across the rest of the footer, like every other form dialog, instead of two small buttons packed at the left.
+- A Drive row with its menu open keeps its hover look instead of showing the keyboard cursor's mark.
 
 ### Improvements
 
