@@ -234,6 +234,25 @@ fn via_argv(command: &str) -> Vec<String> {
     }
 }
 
+/// The process for a transport `argv`. On Windows the line after `cmd /c` goes to cmd as written: Rust quotes an
+/// argument with `\"`, which cmd does not read, so `via_argv`'s quoted remote line would reach the via command split
+/// (std's `CommandExt::raw_arg` documents this for cmd).
+pub(crate) fn transport_command(argv: &[String]) -> Option<std::process::Command> {
+    let (program, args) = argv.split_first()?;
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        let stem = std::path::Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        if let Some(c) = args.iter().position(|a| a.eq_ignore_ascii_case("/c")).filter(|_| stem.eq_ignore_ascii_case("cmd")) {
+            use std::os::windows::process::CommandExt;
+            command.args(&args[..=c]).raw_arg(args[c + 1..].join(" "));
+            return Some(command);
+        }
+    }
+    command.args(args);
+    Some(command)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +298,14 @@ mod tests {
         let mut argv = via_argv("printf '%s\\n'");
         let out = Command::new(argv.remove(0)).args(argv).env("HOME", "/local-home").output().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{} daemon stdio\n", remote_ktrl()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_via_line_reaches_the_command_as_one_argument_through_cmd() {
+        let argv = via_argv("echo");
+        let out = transport_command(&argv).unwrap().output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("\"{} daemon stdio\"", remote_ktrl()));
     }
 
     #[test]

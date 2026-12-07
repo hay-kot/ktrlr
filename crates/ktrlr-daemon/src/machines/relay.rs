@@ -2,7 +2,7 @@
 //! whatever `machines.<name>.argv` names. Lines in and out, with deadlines.
 
 use std::io::{self, BufReader, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,9 +43,9 @@ pub(super) struct Relay {
 impl Relay {
     /// Starts `argv`. Its stdout lines arrive on `sink` as `Input`, then one `Eof`.
     pub(super) fn spawn(argv: &[String], stream: Stream, sink: Sender<Input>) -> io::Result<Relay> {
-        let (program, args) = argv.split_first().ok_or_else(|| io::Error::other("the transport argv is empty"))?;
-        let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let program = argv.first().ok_or_else(|| io::Error::other("the transport argv is empty"))?;
+        let mut command = super::catalog::transport_command(argv).ok_or_else(|| io::Error::other("the transport argv is empty"))?;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = spawn::spawn(&mut command).map_err(|e| io::Error::new(e.kind(), format!("cannot start {program}: {e}")))?;
         let mut stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
