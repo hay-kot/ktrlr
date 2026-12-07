@@ -2112,6 +2112,12 @@ Rules:
   `TagInput.new(id, { tags, placeholder?, shared })` is the app's tag field
   (chips, Enter/comma/Tab to add, Backspace to remove, suggestions from the
   tags in use); it writes the current list to `shared(<shared>)` on every change.
+  An on/off setting is a switch, never a checkbox: put
+  `SwitchFace.new(id, { on })` from `ktrlr` (the app's track and knob,
+  `shell().switch` in size) inside gpui-base's `Switch`, which owns the click,
+  Enter, Space and focus: `Switch.new(id).checked(on).on_change((next, cx) =>
+  ...).rounded_full().border_1().border_color("#00000000").focus(el =>
+  el.border_color(theme().blocked)).child(SwitchFace.new(id + "-face", { on }))`.
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows

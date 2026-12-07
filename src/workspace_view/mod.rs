@@ -10,7 +10,8 @@ mod data;
 pub mod strings;
 
 use crate::ui::tokens;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -26,6 +27,7 @@ pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule
 use crate::new_session::{Failure, LOCAL, machine_items, slugify};
 use crate::settings::{self, color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
+use crate::ui::form_section::{self, Columns, Section};
 use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent, SelectItem};
 
 pub const VIEW: &str = "workspace";
@@ -71,13 +73,15 @@ enum Field {
     Name,
     Preset,
     Command,
+    /// The switch of a checklist row, by its place in the list.
+    Toggle(Pick, usize),
     Context,
 }
 
 /// What a form list has from the daemon; the list itself lives in its select.
 type Load = crate::ui::Load<()>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Pick {
     Mcp,
     Skill,
@@ -170,6 +174,10 @@ pub struct WorkspaceView {
     /// The daemon's change count for this workspace's schedules at the last fetch.
     schedule_changes_seen: u64,
     scroll: ScrollHandle,
+    /// The form's width, which decides whether its sections stack.
+    columns: Columns,
+    /// The checklist switches' focus handles, by list and entry, made as rows first show.
+    toggle_focus: RefCell<HashMap<(Pick, String), FocusHandle>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -247,6 +255,8 @@ impl WorkspaceView {
             schedules_acting: BTreeSet::new(),
             schedule_changes_seen: 0,
             scroll: ScrollHandle::new(),
+            columns: Columns::default(),
+            toggle_focus: RefCell::default(),
             _subscriptions: subscriptions,
         };
         if mode == Mode::Edit {
@@ -541,10 +551,13 @@ impl WorkspaceView {
                             .px(z(8.0))
                             .rounded(z(tokens::radius::LG))
                             .when(editable, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
-                            .when(!editable, |d| d.opacity(tokens::fade::DISABLED).cursor(CursorStyle::OperationNotAllowed))
+                            .when(!editable, |d| d.cursor(CursorStyle::OperationNotAllowed))
                             .on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(key, |e| e.disabled = !e.disabled, cx)))
-                            .child(ui::filter::checkbox(edit.disabled))
-                            .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(strings::SCHEDULE_DISABLED)),
+                            .child(ui::Switch::new(("ws-schedule-disabled-switch", key), edit.disabled).disabled(!editable).label(strings::SCHEDULE_DISABLED).on_change({
+                                let view = cx.entity();
+                                move |_, _, cx| view.update(cx, |this, cx| this.edit_schedule(key, |e| e.disabled = !e.disabled, cx))
+                            }))
+                            .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).when(!editable, |d| d.opacity(tokens::fade::DISABLED)).child(strings::SCHEDULE_DISABLED)),
                     )
                     .child(div().flex_1())
                     .when(!self.read_only(), |d| {
@@ -553,7 +566,7 @@ impl WorkspaceView {
             )
     }
 
-    fn schedule_section(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn schedule_section(&self, window: &Window, cx: &mut Context<Self>) -> Section {
         let quiet = |text: String| div().px(z(4.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text);
         let now = self.schedule_specs(cx);
         let problem = self.detail.as_ref().filter(|d| d.schedules != now).and_then(|_| data::schedule_problem(&now));
@@ -574,7 +587,7 @@ impl WorkspaceView {
             .when(!self.read_only(), |d| {
                 d.child(div().flex().child(Button::new("ws-schedule-add", strings::ADD_SCHEDULE, ButtonKind::Secondary).disabled(!self.editable()).on_click(cx.listener(|this, _, window, cx| this.add_schedule(window, cx)))))
             });
-        form_field(strings::SCHEDULES, false, body)
+        Section::new("ws-section-schedules", strings::SCHEDULES, strings::SCHEDULES_ABOUT, body)
     }
 
     fn apply_detail(&mut self, detail: Detail, window: &mut Window, cx: &mut Context<Self>) {
@@ -817,11 +830,17 @@ impl WorkspaceView {
         if self.mode != Mode::Edit && self.many_machines() {
             fields.push(Field::Machine);
         }
-        match self.mode {
-            Mode::Add => fields.push(Field::Path),
-            Mode::Create => fields.extend([Field::Dir, Field::Name, Field::Preset, Field::Command, Field::Context]),
-            Mode::Edit => fields.extend([Field::Name, Field::Preset, Field::Command, Field::Context]),
+        if self.mode == Mode::Add {
+            fields.push(Field::Path);
+            return fields;
         }
+        if self.mode == Mode::Create {
+            fields.push(Field::Dir);
+        }
+        fields.extend([Field::Name, Field::Preset, Field::Command]);
+        fields.extend((0..self.mcp_rows().len()).map(|i| Field::Toggle(Pick::Mcp, i)));
+        fields.extend((0..self.skill_rows().len()).map(|i| Field::Toggle(Pick::Skill, i)));
+        fields.push(Field::Context);
         fields
     }
 
@@ -834,7 +853,15 @@ impl WorkspaceView {
             Field::Name => self.name.read(cx).focus_handle(cx),
             Field::Command => self.command.read(cx).focus_handle(cx),
             Field::Context => self.context.read(cx).focus_handle(cx),
+            Field::Toggle(pick, at) => {
+                let rows = if pick == Pick::Mcp { self.mcp_rows() } else { self.skill_rows() };
+                rows.get(at).map_or_else(|| cx.focus_handle(), |row| self.toggle_handle(pick, &row.id, cx))
+            }
         }
+    }
+
+    fn toggle_handle(&self, pick: Pick, id: &str, cx: &App) -> FocusHandle {
+        self.toggle_focus.borrow_mut().entry((pick, id.to_owned())).or_insert_with(|| cx.focus_handle()).clone()
     }
 
     fn focused_field(&self, window: &Window, cx: &App) -> Option<Field> {
@@ -889,10 +916,18 @@ impl WorkspaceView {
                 .flex()
                 .flex_col()
                 .gap(z(2.0))
-                .when(!editable, |d| d.opacity(tokens::fade::DISABLED))
                 .children(rows.into_iter().enumerate().map(|(i, row)| {
                     let id = row.id.clone();
                     let key = format!("{group}-{}", row.id);
+                    let switch_id = row.id.clone();
+                    let switch = ui::Switch::new((SharedString::from(format!("{group}-switch-{}", row.id)), i), row.checked)
+                        .disabled(!editable)
+                        .label(row.id.clone())
+                        .track_focus(&self.toggle_handle(pick, &row.id, cx))
+                        .on_change({
+                            let view = cx.entity();
+                            move |_, _, cx| view.update(cx, |this, cx| this.toggle(pick, &switch_id, cx))
+                        });
                     div()
                         .id((group, i))
                         .debug_selector(move || key.clone())
@@ -905,10 +940,20 @@ impl WorkspaceView {
                         .when(editable, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
                         .when(!editable, |d| d.cursor(CursorStyle::OperationNotAllowed))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(pick, &id, cx)))
-                        .child(ui::filter::checkbox(row.checked))
-                        .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(row.id.clone()))
-                        .when(!row.detail.is_empty(), |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(row.detail.clone())))
-                        .when(row.missing, |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(ui::danger()).child(strings::MISSING_NOTE)))
+                        .child(switch)
+                        .child(
+                            // The switch fades itself when disabled; the words fade here, so nothing fades twice.
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(z(10.0))
+                                .when(!editable, |d| d.opacity(tokens::fade::DISABLED))
+                                .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(row.id.clone()))
+                                .when(!row.detail.is_empty(), |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(row.detail.clone())))
+                                .when(row.missing, |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(ui::danger()).child(strings::MISSING_NOTE))),
+                        )
                 }))
                 .into_any_element(),
         };
@@ -1007,34 +1052,43 @@ impl Render for WorkspaceView {
         let ready = self.ready(cx);
         let schedules = (self.mode == Mode::Edit).then(|| self.schedule_section(window, cx));
         let delete_id = self.id.clone().filter(|_| self.mode == Mode::Edit);
+        let machine = (self.mode != Mode::Edit && self.many_machines()).then(|| form_field(strings::MACHINE, false, self.machines.clone()));
+        let mut sections = Vec::new();
+        if !problems.is_empty() {
+            let list = div().flex().flex_col().gap(z(4.0)).children(problems.iter().map(|p| div().text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(p.clone())));
+            sections.push(Section::new("ws-section-problems", strings::PROBLEMS, strings::PROBLEMS_ABOUT, list));
+        }
+        if add {
+            let fields = div().flex().flex_col().gap(z(16.0)).children(machine).child(text_field(strings::PATH, false, &self.path, path_focused));
+            sections.push(Section::new("ws-section-workspace", strings::FOLDER, strings::FOLDER_ABOUT, fields));
+        } else {
+            let fields = div()
+                .flex()
+                .flex_col()
+                .gap(z(16.0))
+                .children(machine)
+                .when(self.mode == Mode::Create, |d| d.child(text_field(strings::DIR, true, &self.dir, dir_focused)))
+                .child(text_field(strings::NAME, false, &self.name, name_focused))
+                .child(form_field(strings::PRESET, false, self.preset.clone()))
+                .child(div().id("ws-command").child(text_area_field(strings::COMMAND, false, &self.command, command_focused, 76.0)));
+            sections.push(Section::new("ws-section-workspace", strings::WORKSPACE_LABEL, strings::WORKSPACE_ABOUT, fields));
+            let tools = div().flex().flex_col().gap(z(16.0)).child(form_field(strings::MCPS, true, mcps)).child(form_field(strings::SKILLS, true, skills));
+            sections.push(Section::new("ws-section-tools", strings::TOOLS, strings::TOOLS_ABOUT, tools));
+            let context = div().id("ws-context").child(text_area_field(strings::CONTEXT, true, &self.context, context_focused, 200.0));
+            sections.push(Section::new("ws-section-instructions", strings::INSTRUCTIONS, strings::INSTRUCTIONS_ABOUT, context));
+        }
+        sections.extend(schedules);
         let form = div()
+            .relative()
             .flex()
             .flex_col()
-            .gap(z(16.0))
             .w_full()
-            .max_w(z(640.0))
+            .max_w(z(form_section::MAX_WIDTH))
             .mx_auto()
-            .p(z(20.0))
-            .when_some(reason.filter(|_| self.read_only()), |d, why| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(why)))
-            .when(self.mode != Mode::Edit && self.many_machines(), |d| d.child(form_field(strings::MACHINE, false, self.machines.clone())))
-            .when(add, |d| d.child(text_field(strings::PATH, false, &self.path, path_focused)))
-            .when(self.mode == Mode::Create, |d| d.child(text_field(strings::DIR, true, &self.dir, dir_focused)))
-            .when(!add, |d| {
-                d.child(text_field(strings::NAME, false, &self.name, name_focused))
-                    .child(form_field(strings::PRESET, false, self.preset.clone()))
-                    .child(div().id("ws-command").child(text_area_field(strings::COMMAND, false, &self.command, command_focused, 76.0)))
-                    .child(form_field(strings::MCPS, true, mcps))
-                    .child(form_field(strings::SKILLS, true, skills))
-                    .child(div().id("ws-context").child(text_area_field(strings::CONTEXT, true, &self.context, context_focused, 200.0)))
-            })
-            .children(schedules)
-            .when(!problems.is_empty(), |d| {
-                d.child(form_field(
-                    strings::PROBLEMS,
-                    false,
-                    div().flex().flex_col().gap(z(4.0)).children(problems.iter().map(|p| div().text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(p.clone()))),
-                ))
-            });
+            .px(z(20.0))
+            .child(self.columns.probe())
+            .when_some(reason.filter(|_| self.read_only()), |d, why| d.child(div().pt(z(20.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child(why)))
+            .child(form_section::sections(self.columns.stacked(), sections));
         div()
             .id("workspace-view")
             .size_full()
@@ -1083,9 +1137,9 @@ fn preset_item(preset: &data::Preset) -> SelectItem {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::data::{McpOption, PackageOption, Preset};
-    use super::{Backend, Check, Detail, Failure, Library, Mode, Schedule, ScheduleSpec, Target, preset_item, WorkspaceView, checks};
+    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, ScheduleSpec, Target, preset_item, WorkspaceView, checks};
     use crate::ui::Icon;
-    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px, size};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
@@ -1565,6 +1619,54 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(*updated.lock().unwrap(), vec![json!({ "workspace": "local/workspace/ops", "name": "Ops" })]);
+    }
+
+    /// The title column and the fields of the Workspace section, after a frame at `width`.
+    fn workspace_section(cx: &mut VisualTestContext, width: f32) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        cx.simulate_resize(size(px(width), px(900.0)));
+        cx.run_until_parked();
+        // The first frame measures the width; the second draws the layout it picks.
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let aside = cx.debug_bounds("ws-section-workspace-aside").expect("the section title is drawn");
+        let body = cx.debug_bounds("ws-section-workspace-body").expect("the section fields are drawn");
+        (aside, body)
+    }
+
+    #[gpui::test]
+    fn a_wide_pane_sets_each_section_title_beside_its_fields_and_a_narrow_one_above(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, Fake::default(), edit("local/workspace/homelab"));
+        let (aside, body) = workspace_section(cx, 1000.0);
+        assert!(body.left() >= aside.right() && body.top() == aside.top(), "two columns: {aside:?} {body:?}");
+        let (aside, body) = workspace_section(cx, 480.0);
+        assert!(body.top() >= aside.bottom() && body.left() == aside.left(), "stacked: {aside:?} {body:?}");
+    }
+
+    #[gpui::test]
+    fn the_new_workspace_form_uses_the_same_sections(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, Fake::default(), Target::Create { machine: None, existing: false });
+        let (aside, body) = workspace_section(cx, 1000.0);
+        assert!(body.left() >= aside.right(), "two columns: {aside:?} {body:?}");
+        assert!(cx.debug_bounds("ws-section-tools-aside").is_some(), "MCP servers and skills sit in Tools");
+    }
+
+    #[gpui::test]
+    fn tab_reaches_each_mcp_and_skill_switch_and_space_flips_it(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake::default(), edit("local/workspace/homelab"));
+        let fields = cx.read(|cx| view.read(cx).fields());
+        let at = |f: Field| fields.iter().position(|x| *x == f).unwrap();
+        assert!(at(Field::Command) < at(Field::Toggle(Pick::Mcp, 0)) && at(Field::Toggle(Pick::Skill, 0)) < at(Field::Context), "the switches sit between the command and the context");
+        view.update_in(cx, |v, window, cx| v.focus_handle_of(Field::Command, cx).focus(window, cx));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| view.read(cx).focus_handle_of(Field::Toggle(Pick::Mcp, 0), cx).is_focused(window)), "Tab moves from the command onto the first switch");
+        assert_eq!(cx.read(|cx| view.read(cx).mcps.clone()), vec!["dns", "gone"]);
+        crate::ui::switch::tests::press(cx, "space");
+        assert_eq!(cx.read(|cx| view.read(cx).mcps.clone()), vec!["gone"], "space turned dns off");
     }
 
     #[test]

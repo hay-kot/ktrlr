@@ -16474,7 +16474,7 @@ export default class TestSettings extends Settings {
             })
         };
         let selection = |cx: &mut gpui::VisualTestContext| {
-            settings_tree(cx).lines().find(|line| line.contains("st-opt-compact")).unwrap().contains(".justify_end")
+            settings_tree(cx).lines().find(|line| line.contains("st-opt-compact-face")).unwrap().contains("true")
         };
         let settings_order = |cx: &mut gpui::VisualTestContext| {
             let tree = settings_tree(cx);

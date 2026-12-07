@@ -74,6 +74,16 @@ pub const NEW_FOLDER: &str = "New folder";
 pub const EXISTING_FOLDER: &str = "Existing folder";
 
 pub const SCHEDULES: &str = "Schedules";
+pub const SCHEDULES_ABOUT: &str = "Prompts it runs on its own, on a cron schedule.";
+
+pub const WORKSPACE_ABOUT: &str = "Its name and the agent a chat in it starts.";
+pub const INSTRUCTIONS: &str = "Instructions";
+pub const INSTRUCTIONS_ABOUT: &str = "Standing instructions for the agent, written to the workspace's AGENTS.md.";
+pub const TOOLS: &str = "Tools";
+pub const TOOLS_ABOUT: &str = "The MCP servers and skill packages its agent gets.";
+pub const FOLDER: &str = "Folder";
+pub const FOLDER_ABOUT: &str = "A folder outside the root that already has an agent-workspace.yaml.";
+pub const PROBLEMS_ABOUT: &str = "Why the manifest does not load as written. Saving rewrites the fields below.";
 pub const NO_SCHEDULES: &str = "No schedules yet.";
 pub const SCHEDULE_ID: &str = "ID";
 pub const SCHEDULE_ID_PLACEHOLDER: &str = "daily-review";

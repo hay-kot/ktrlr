@@ -4,8 +4,8 @@
 // the entry is about and marks its rows read. The rows load when the popup opens
 // and again whenever notifications().changed moves.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, shell } from "ktrlr";
+import { v_flex, h_flex, InputState, Input, Switch } from "gpui-base";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, SwitchFace, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -137,12 +137,12 @@ export default class Notifications extends View {
       }))
       .child(f.label).when(count > 0, el => el.child(div().text_color(on ? t.accent_foreground : t.dim).opacity(on ? 0.75 : 1).child(String(count))));
   }
-  // The settings frame's switch, shrunk so it fits beside the pills in a 360 px popup.
+  // The app's switch (ui::switch), as in Settings.
   toggle(t, id, on, onClick) {
-    return div().id(id).w(28).h(16).rounded(RADIUS.lg).p(2).flex_none().cursor_pointer()
-      .bg(on ? t.accent : t.hover).flex().when(on, el => el.justify_end())
-      .on_click(onClick)
-      .child(div().w(12).h(12).rounded(RADIUS.md).bg(on ? t.accent_foreground : t.muted));
+    return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
+      .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
+      .focus(el => el.border_color(t.blocked))
+      .child(SwitchFace.new(`${id}-face`, { on }));
   }
   icon(t, n, program) {
     if (program?.icon) {

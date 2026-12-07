@@ -46,6 +46,7 @@ pub fn spec() -> serde_json::Value {
         "button": { "size": BUTTON, "radius": BUTTON_RADIUS, "icon": BUTTON_ICON },
         "badge": { "height": BADGE, "text": BADGE_TEXT, "top": BADGE_TOP, "left": BADGE_LEFT },
         "status": crate::status::spec(),
+        "switch": super::switch::spec(),
     });
     if let (Some(spec), serde_json::Value::Object(scales)) = (spec.as_object_mut(), super::tokens::spec()) {
         spec.extend(scales);

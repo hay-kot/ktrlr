@@ -1,8 +1,8 @@
 // App-owned settings mod. Writes changes immediately; no Save step.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, shell } from "ktrlr";
+import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, SwitchFace, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -354,20 +354,12 @@ export default class Settings extends View {
       .child(b("plus", "+", onPlus));
   }
 
+  // The app's switch (ui::switch): Switch owns the click, Enter, Space and the focus ring.
   toggle(t, id, on, onClick) {
-    return div()
-      .id(id)
-      .w(36)
-      .h(20)
-      .rounded(RADIUS.xl)
-      .p(2)
-      .cursor_pointer()
-      // Off: a `ring` track that shows on both a dark and a light card, and a `dim` knob.
-      .bg(on ? t.accent : t.ring)
-      .flex()
-      .when(on, (el) => el.justify_end())
-      .on_click(onClick)
-      .child(div().w(16).h(16).rounded(RADIUS.lg).bg(on ? t.accent_foreground : t.dim));
+    return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
+      .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
+      .focus((el) => el.border_color(t.blocked))
+      .child(SwitchFace.new(`${id}-face`, { on }));
   }
 
   // Look -----------------------------------------------------------------

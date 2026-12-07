@@ -1040,6 +1040,21 @@ fn every_theme_draws_the_section_band_lighter_than_its_well() {
     assert_eq!((light["section_header"].as_str(), light["section_body"].as_str()), ("#f6f8fa", "#eceff4"));
 }
 
+/// t-fycp7ivl: a switch's knob stands apart from its track, on and off, in every theme.
+#[test]
+fn every_theme_draws_a_switch_knob_apart_from_its_track() {
+    use crate::ui::switch::{knob_token, track_token};
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        for on in [true, false] {
+            let (track, knob) = (&t[track_token(on)], &t[knob_token(on)]);
+            assert_ne!(track, knob, "{name}: the knob vanishes into its track (on: {on})");
+        }
+    }
+}
+
 /// Every status (crate::status) is drawn in a token every theme has.
 #[test]
 fn every_theme_has_every_status_token() {

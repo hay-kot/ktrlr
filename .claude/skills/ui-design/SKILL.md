@@ -93,6 +93,23 @@ The form widgets and the dialog are in `src/ui/`, and `src/new_session.rs` is th
 - Text sizes: title 14, labels 12, field text 13, row details 11. Hive's dialog is the reference (`.hive/reference/new-session-side-by-side.png`).
 - Put data loading behind a trait so a `#[gpui::test]` can drive the keys with a fake.
 
+## Long forms are sections: title left, fields right
+
+A form with more than a handful of fields (an editor in a pane, a settings page) is a stack of sections, as in Tailwind's settings forms (Hayden, t-fycp7ivl): each section a row with its title and a one-line description on the left and its fields on the right, a thin `border` rule between sections. When the form's box is narrower than `form_section::BREAKPOINT` (640 unzoomed px), each title and description stacks above its fields. The breakpoint reads the pane's width, not the window's, so a split pane stacks while the window is wide.
+
+- `ui::form_section` (`src/ui/form_section.rs`): keep a `Columns` in the view, put `columns.probe()` in the form's `relative()` box, and draw `sections(columns.stacked(), [Section::new(id, title, description, fields), ...])`. Fields inside a section stay `form_field`, `text_field` and the rest. The workspace editor (`src/workspace_view/mod.rs`) is the worked example: Workspace, Tools, Instructions, Schedules, and Problems first when the manifest has any.
+- Split a section when a tall field would push the next group off the first screen (the editor's 200 px context box became its own Instructions section so the MCP switches show without scrolling).
+- Dialogs stay one column (`Dialog`, 520 px): sections are for panes.
+
+## On/off is a switch, never a checkbox
+
+A setting that is on or off, and takes effect as it flips, is a switch (Hayden, t-fycp7ivl: "I don't like these check boxes"): a pill track with a round knob, `accent` with the `accent_foreground` knob when on, the `ring` track with a `dim` knob when off, in every theme (`every_theme_draws_a_switch_knob_apart_from_its_track`). Tab reaches it, Space and Enter flip it, the keyboard's place shows as the warm ring, and a disabled one fades in place (`fade::DISABLED`).
+
+- Rust: `ui::Switch::new(id, on).disabled(..).label(..).on_change(..)` (`src/ui/switch.rs`, gpui-kit's `Switch` underneath). A row that flips on a click too keeps its own `on_click`: the switch stops its click from reaching the row. Pass `track_focus(handle)` when the view runs its own Tab order (the workspace editor's checklist rows). A row that is itself the focus stop with the form's ring wears `ui::switch::face(on)` alone (the New Session pin).
+- Mods: gpui-base's `Switch` around `SwitchFace.new(id, { on })` from `ktrlr`, sized by `shell().switch` (Settings, Notifications, the welcome window). Fade the words beside a disabled switch, not the switch twice.
+- The label goes beside the switch: before it in a toolbar (Diff's "Hide viewed"), after it in a list of options (MCP servers).
+- Checkboxes stay where ticking builds a set rather than turning something on: a filter's values (`ui::filter`), Settings > Alerts' events and kinds, and Diff's per-file viewed marks (GitHub's review mark).
+
 ## Filters
 
 Any list that narrows by fields uses `ui::filter` (`src/ui/filter.rs`), not a flat menu of every value. The Filter button opens a two-level popover: level one lists the fields (with "n selected"), level two lists one field's values as checkboxes with a count, checked first and then most used. A search box on level one matches fields and values together.

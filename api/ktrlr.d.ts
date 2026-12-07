@@ -702,6 +702,8 @@ export function shell(): {
   /** A bar button's count badge: `top` px down and `left` px in from the button's top-left, so it
    *  covers the icon's top-right corner and a wider count grows to the right. */
   badge: { height: number; text: number; top: number; left: number };
+  /** A switch's track (`width` by `height`) and its round knob, inset `pad`; `SwitchFace` draws it. */
+  switch: { width: number; height: number; knob: number; pad: number };
   /** Text sizes, smallest first: `body` for rows, menus and buttons, `field` for what a person types,
    *  `title` for a dialog's title. Name a step instead of writing a number. */
   text: { caption: number; detail: number; body: number; field: number; title: number; heading: number };
@@ -746,6 +748,13 @@ export function shell(): {
  *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
  *      the theme's working), accent (warm), danger (red) or outline; neutral by default
  *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label)
+ *    SwitchFace.new("dark-face", { on: true })   a switch's track and knob: accent when on, ring when
+ *      off, `shell().switch` in size. Every on/off setting is a switch, never a checkbox. gpui-base's
+ *      Switch around it owns the click, Enter, Space and the focus:
+ *        Switch.new("dark").checked(on).on_change((next, cx) => ...).disabled(!can)
+ *          .rounded_full().border_1().border_color("#00000000").focus(el => el.border_color(theme().blocked))
+ *          .child(SwitchFace.new("dark-face", { on }))
+ *      and fade it with `shell().fade.disabled` while it is disabled.
  *    TagInput.new("tags", { tags: ["bug"], shared: "my-mod.tags" })   tags as chips with a field:
  *      Enter, a comma or Tab adds what is typed, Backspace on an empty field picks and then removes
  *      the last chip, a paste of "a, b c" adds three, and suggestions come from the tags on
@@ -755,6 +764,7 @@ export const BarButton: { new: (id: string, props: { icon: string; label: string
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
 export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
+export const SwitchFace: { new: (id: string, props: { on: boolean }) => import("gpui-kit").NativeElement };
 export const TagInput: { new: (id: string, props: { tags?: string[]; placeholder?: string; shared?: string }) => import("gpui-kit").NativeElement };
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and

@@ -2029,6 +2029,7 @@ fn shared_components(module: HostModule) -> HostModule {
         })
         .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone"))).into_any_element())
         .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
+        .component("SwitchFace", |args, _, _| crate::ui::switch::face(args.props().get("on").and_then(HostValue::as_bool).unwrap_or(false)).into_any_element())
         .component("TagInput", move |args, _, _| {
             let tags = match args.props().get("tags") {
                 Some(HostValue::Array(items)) => items.iter().filter_map(HostValue::as_str).map(str::to_owned).collect(),

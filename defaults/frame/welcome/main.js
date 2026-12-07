@@ -1,8 +1,8 @@
 // First-run welcome over the live app; records finished/skipped in frame.welcomed.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features, shell } from "ktrlr";
+import { v_flex, h_flex, Scrollbar, InputState, Input, Switch } from "gpui-base";
+import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features, SwitchFace, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -964,22 +964,13 @@ export default class Welcome extends View {
       .child(this.toggle(t, `w-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled })));
   }
 
-  // The same switch as Settings > Features.
+  // The app's switch (ui::switch), as in Settings > Features.
   toggle(t, id, on, onClick) {
-    return div()
-      .id(id)
-      .flex_none()
-      .w(36)
-      .h(20)
-      .rounded(RADIUS.xl)
-      .p(2)
-      .cursor_pointer()
-      .bg(on ? t.accent : t.hover)
-      .flex()
-      .when(on, (el) => el.justify_end())
+    return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
+      .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
+      .focus((el) => el.border_color(t.blocked))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(onClick)
-      .child(div().w(16).h(16).rounded(RADIUS.lg).bg(on ? t.accent_foreground : t.muted));
+      .child(SwitchFace.new(`${id}-face`, { on }));
   }
 
 

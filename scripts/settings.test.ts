@@ -63,6 +63,8 @@ function recordElement() {
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
+      // A Switch reports its next value; for the tests a flip is a click.
+      if (method === "on_change") return (action: (next: boolean, cx: unknown) => void) => { node.click = (_event, cx) => action(true, cx); return proxy; };
       return () => proxy;
     },
   });
@@ -97,6 +99,8 @@ const values: Record<string, any> = {
   v_flex: makeElement,
   svg: makeElement,
   Popup: { new: makeElement },
+  Switch: { new: (id: string) => makeElement().id(id) },
+  SwitchFace: { new: makeElement },
   window: () => ({ platform }),
   updates: () => ({ core: { version: "0.1.22" } }),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),

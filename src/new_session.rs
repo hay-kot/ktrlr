@@ -1078,7 +1078,7 @@ impl NewSession {
                 this.pin_focus.focus(window, cx);
                 cx.notify();
             }))
-            .child(ui::filter::checkbox(self.pin))
+            .child(ui::switch::face(self.pin))
             .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child("Keep this chat in the Pinned list"));
         form_field("Pin", false, row)
     }

@@ -5,6 +5,8 @@
 ### Improvements
 
 - The app and the Drive reader are set in Inter, as Hive is, and medium, semibold and bold text now draws at its weight instead of regular. Terminals and code keep their monospace font, and a `ui_font` in settings.json or a layout still wins.
+- The workspace editor is laid out in sections: Workspace, Tools (MCP servers and skill packages), Instructions and Schedules, each with its title and a short description on the left. In a narrow pane the title moves above its fields.
+- On/off settings are switches instead of checkboxes: the workspace editor's MCP servers, skill packages and a schedule's Disabled, Diff's Hide viewed and the New Session pin. Settings, Notifications and the welcome window share the same switch. Tab reaches a switch and Space or Enter flips it.
 
 ## [0.1.107] - 2026-12-07
 

@@ -167,6 +167,7 @@ import {
   BarButton,
   Chip,
   SectionLabel,
+  SwitchFace,
   TagInput,
 } from "ktrlr";
 
@@ -884,6 +885,7 @@ export default class KitchenSink extends View {
         .child(BarButton.new("ks-bar-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: 120, enabled: true, tone: "danger" }))
         .child(Chip.new("ks-chip", { label: "lane" }))
         .child(SectionLabel.new("ks-label", { text: "Pick one" }))
+        .child(SwitchFace.new("ks-switch-face", { on: true }))
         .child(TagInput.new("ks-tags", { tags: ["bug"], placeholder: "Add a tag", shared: "kitchen-sink.tags" })))
       .on_size_change((_size, cx) => {
         if (!this.events.includes("size-change")) {

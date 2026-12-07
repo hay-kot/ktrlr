@@ -2578,8 +2578,11 @@ impl DiffView {
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_hide_viewed(cx)))
                     .child(div().flex_1().child(format!("{viewed} of {} viewed", files.len())))
-                    .child(ui::filter::checkbox(hide))
-                    .child("Hide viewed"),
+                    .child("Hide viewed")
+                    .child(ui::Switch::new("diff-hide-viewed-switch", hide).label("Hide viewed").on_change({
+                        let view = cx.entity();
+                        move |_, _, cx| view.update(cx, |this, cx| this.toggle_hide_viewed(cx))
+                    })),
             )
             .child(
                 sidebar_icons::header_button("diff-tree", if tree { Icon::List } else { Icon::Folder })
