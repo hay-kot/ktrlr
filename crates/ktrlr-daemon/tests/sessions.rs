@@ -8044,3 +8044,46 @@ fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal(
     let error = conn.call("session.send", json!({"session": id, "text": "x", "terminal": "nope"})).unwrap_err();
     assert_eq!(kind(&error), "not_found", "a named terminal other than the agent still goes to the terminals");
 }
+
+/// A workspace chat's agent comes from its manifest's command, not the session record (whose launch agent is empty).
+/// It moves to the conversation view, and the structured process keeps the manifest's own flags (an orchestrator's
+/// `--settings` hooks). It goes back to a terminal that resumes its conversation.
+#[test]
+fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back_to_its_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start_seeded(|paths, _| {
+        let bin = paths.config_home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, STUB_CLAUDE).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = format!("{} --settings claude-hooks.json {{{{ if .Resume }}}}--resume{{{{ else }}}}--session-id{{{{ end }}}} {{{{ .SessionID }}}}", claude.display());
+        let dir = paths.config_home.join("workspaces/home");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(command))).unwrap();
+    });
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Manager", "workspace": "local/workspace/home"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    let conversation = created["agent_session_id"].as_str().unwrap().to_owned();
+    assert_eq!(created["launch"]["agent"], Value::Null, "the record names no agent: the manifest does");
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!((switched["view"].as_str(), switched["agent"].as_str()), (Some("conversation"), Some("claude")), "{switched}");
+    assert!(chat_terminals(&h).is_empty(), "the agent terminal closed");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["terminals"], json!([]));
+
+    conn.call("session.send", json!({"session": id, "text": "hi"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let args = std::fs::read_to_string(h.paths.config_home.join("bin/claude.args")).unwrap();
+    assert!(args.contains("--settings claude-hooks.json") && args.contains("--input-format stream-json"), "{args}");
+    conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+
+    let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    assert_eq!(back["view"], "terminal", "{back}");
+    let agents = chat_terminals(&h);
+    assert_eq!(agents.len(), 1, "the agent terminal is back");
+    assert!(agents[0].argv.last().unwrap().contains("--settings claude-hooks.json"), "{:?}", agents[0].argv);
+    assert_eq!(argv_flag(&agents[0], "--resume"), conversation);
+}

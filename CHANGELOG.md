@@ -12,6 +12,7 @@
 
 - Sending to a chat shown in the Conversation view works again: Drive's Send, the diff review's Send and `ktrl session send` deliver the text as a conversation message instead of failing with "no terminal".
 - Terminal View works again on a session shown in the Conversation view: the app no longer refuses it with "This session's agent has no conversation view". When an agent cannot use the Conversation view, the message names the session and its agent and says which agents work, and the pane menu does not offer it.
+- A workspace chat in the Conversation view goes back to its terminal again: the switch no longer fails with "no workspace local/workspace/local/workspace/...", and the resumed terminal keeps the workspace command's flags.
 
 ## [0.1.130] - 2026-12-07
 

@@ -11040,9 +11040,13 @@ fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<String
 /// Whether the session's agent has a structured mode, as the daemon decides it (`conversation.show` answers an empty agent otherwise):
 /// claude and pi, and codex in a code session.
 /// Why a session's agent cannot move to the conversation view, naming the session and its agent; None when it can.
-/// The agent terminal's name is the agent's program, the same word the daemon picks its adapter by.
+/// The daemon's own answer wins: a conversation it showed names its agent. Before that, the agent terminal's name is the
+/// agent's program, the same word the daemon picks its adapter by; a workspace chat's record names no agent at all.
 fn conversation_refusal(session: &str) -> Option<String> {
     const SUPPORTED: &str = "The conversation view supports Claude Code and Pi, and Codex in code sessions.";
+    if crate::daemon::with_conversation(session, |c| c.is_some_and(|c| c.view["agent"].as_str().is_some_and(|a| !a.is_empty()))) {
+        return None;
+    }
     crate::daemon::with_sessions(|d| {
         let Some(item) = d.items.get(session) else { return Some(format!("Session {session} is not known here yet.")) };
         let name = item["name"].as_str().unwrap_or(session);

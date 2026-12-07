@@ -360,13 +360,13 @@ fn to_conversation(inner: &Arc<Inner>, session: Session, command: &str, agent: A
         Agent::Pi => pi_sessions_dir(inner).and_then(|dir| pi::newest_session(&dir, &session.path, created(&session))),
     });
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
-    let session = update_record(inner, &session.id, None, |s| {
+    update_record(inner, &session.id, None, |s| {
         s.props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
         if id.is_some() {
             s.agent_session_id = id.clone();
         }
-    })?
-    .session;
+    })?;
+    let session = resolve(&inner.state(), &session.id)?;
     for terminal in agent_sessions::live_terminals(inner, &session).iter().filter(|t| t.labels.get(sessions::view::ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())) {
         if let Err(e) = inner.terminals.kill(&terminal.address)
             && e.kind() != ErrorKind::NotFound
@@ -400,7 +400,9 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
         drop(state);
         stop_process(process);
     }
-    let session = update_record(inner, &session.id, None, |s| drop(s.props.remove(VIEW_PROP)))?.session;
+    update_record(inner, &session.id, None, |s| drop(s.props.remove(VIEW_PROP)))?;
+    // The stored record, not the published view: the view qualifies `workspace` with its machine, and a chat's command lookup takes the bare key.
+    let session = resolve(&inner.state(), &session.id)?;
     let line = match (&session.agent_session_id, session.kind) {
         (Some(id), Kind::Code) if has_transcript(inner, &session, agent, id) => match agent {
             Agent::Claude => claude::terminal_line(command, id),
