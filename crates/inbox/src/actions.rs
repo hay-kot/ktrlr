@@ -1,4 +1,4 @@
-//! `actions.yml`: the commands and session launches a person runs on an inbox item (and, later, on a session or from the status bar).
+//! `actions.yml`: the commands and session launches a person runs on an inbox item, on a session (its row menu) or from the status bar.
 //! This module only reads and checks the file, and builds the environment of a shell action. The daemon runs them.
 //!
 //! ```yaml
@@ -37,6 +37,8 @@ pub const ITEM_ENV: &str = "KTRLR_ITEM";
 pub const ITEM_ID_ENV: &str = "KTRLR_ITEM_ID_QUALIFIED";
 pub const ITEM_FIELD_ENV_PREFIX: &str = "KTRLR_ITEM_";
 pub const INPUT_ENV_PREFIX: &str = "KTRLR_INPUT_";
+/// The variables a shell action gets for its session: `KTRLR_SESSION_ID`, `_NAME`, `_PATH`, `_BRANCH`, `_REPO`, `_WEB_URL`, `_MACHINE`.
+pub const SESSION_ENV_PREFIX: &str = "KTRLR_SESSION_";
 /// One environment string is limited to 128 KiB on Linux (`MAX_ARG_STRLEN`), and a process that does not start is worse than a missing variable.
 pub const MAX_VALUE_BYTES: usize = 100_000;
 
@@ -411,11 +413,75 @@ pub fn input_env(inputs: &BTreeMap<String, String>) -> Vec<(String, String)> {
     inputs.iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{INPUT_ENV_PREFIX}{}", name.to_ascii_uppercase()), value.clone())).collect()
 }
 
+/// What a session action knows of its session. Every field is text; a missing one is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SessionFacts {
+    /// Qualified, `<machine>/s-...`.
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    /// `owner/name`.
+    pub repo: String,
+    /// The branch's pull request, else the repository's web page.
+    pub web_url: String,
+    pub machine: String,
+}
+
+/// `KTRLR_SESSION_<FIELD>` for each field, an empty field as an empty variable, so a script can test for it.
+pub fn session_env(session: &SessionFacts) -> Vec<(String, String)> {
+    let fields = [
+        ("ID", &session.id),
+        ("NAME", &session.name),
+        ("PATH", &session.path),
+        ("BRANCH", &session.branch),
+        ("REPO", &session.repo),
+        ("WEB_URL", &session.web_url),
+        ("MACHINE", &session.machine),
+    ];
+    fields.into_iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{SESSION_ENV_PREFIX}{name}"), value.clone())).collect()
+}
+
+/// The web page of a git remote: `git@host:o/r.git`, `ssh://git@host/o/r.git` and `https://host/o/r.git` give `https://host/o/r`.
+/// A local path or anything else gives `None`.
+pub fn remote_web_url(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let (host, path) = if let Some(rest) = remote.strip_prefix("https://").or_else(|| remote.strip_prefix("http://")) {
+        rest.split_once('/')?
+    } else if let Some(rest) = remote.strip_prefix("ssh://") {
+        let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
+        let (host, path) = rest.split_once('/')?;
+        (host.split(':').next()?, path)
+    } else {
+        let (user_host, path) = remote.split_once(':')?;
+        if user_host.contains('/') {
+            return None;
+        }
+        (user_host.rsplit_once('@').map_or(user_host, |(_, host)| host), path)
+    };
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let path = path.trim_end_matches('/').trim_end_matches(".git").trim_matches('/');
+    (!host.is_empty() && path.contains('/')).then(|| format!("https://{host}/{path}"))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_session_gives_every_variable_and_a_remote_gives_its_web_page() {
+        let session = SessionFacts { id: "box/s-1".into(), name: "api".into(), path: "/code/api".into(), branch: "fix".into(), repo: "acme/api".into(), web_url: String::new(), machine: "box".into() };
+        let env = session_env(&session);
+        assert_eq!(env.len(), 7, "{env:?}");
+        assert!(env.contains(&("KTRLR_SESSION_ID".into(), "box/s-1".into())) && env.contains(&("KTRLR_SESSION_WEB_URL".into(), String::new())));
+        for remote in ["git@github.com:acme/api.git", "ssh://git@github.com:22/acme/api.git", "https://github.com/acme/api.git", "https://user@github.com/acme/api/"] {
+            assert_eq!(remote_web_url(remote).as_deref(), Some("https://github.com/acme/api"), "{remote}");
+        }
+        assert_eq!(remote_web_url("/code/api"), None);
+        assert_eq!(remote_web_url("../api"), None);
+    }
 
     const GOOD: &str = r#"
 version: 1

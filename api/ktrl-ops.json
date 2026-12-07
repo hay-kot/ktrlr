@@ -161,7 +161,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Starts a run of kind `action` titled with the action's label and answers it at once: follow it with `run.logs`. A shell action runs `sh -c <shell>` on the machine that takes the call, in its own process group, with the item and the inputs in environment variables and never in the command text: KTRLR_ITEM (the item's message as JSON), KTRLR_ITEM_ID_QUALIFIED, KTRLR_ITEM_<FIELD> for each top-level string, number or boolean of the message (KTRLR_ITEM_URL, KTRLR_ITEM_NUM), and KTRLR_INPUT_<NAME> for each input. The run fails when the command exits with a code that is not 0, and when it does not finish within its timeout, which stops the whole process group. A launch-session action renders its remote, workspace and prompt as `{{item.<field>}}` and `{{inputs.<name>}}` templates, starts a session with session.create on run_on, and keeps the item's id on the session as `source_item`. The call is refused with invalid_params, and starts nothing, when the action does not exist for items, does not apply to the item's kind, lacks a required input, gets a select value outside its options or gets an input it does not declare.",
+      "guidance": "Starts a run of kind `action` titled with the action's label and answers it at once: follow it with `run.logs`. A shell action runs `sh -c <shell>` on the machine that takes the call, in its own process group, with the item and the inputs in environment variables and never in the command text: KTRLR_ITEM (the item's message as JSON), KTRLR_ITEM_ID_QUALIFIED, KTRLR_ITEM_<FIELD> for each top-level string, number or boolean of the message (KTRLR_ITEM_URL, KTRLR_ITEM_NUM), and KTRLR_INPUT_<NAME> for each input. With session (a `session` or `statusbar` action) it runs on the session's machine with that machine's actions.yml, in the session's folder unless the action sets cwd, with KTRLR_SESSION_ID, _NAME, _PATH, _BRANCH, _REPO, _WEB_URL (the branch's pull request, else the repository's page) and _MACHINE instead of the item's variables. The run fails when the command exits with a code that is not 0, and when it does not finish within its timeout, which stops the whole process group. A launch-session action renders its remote, workspace and prompt as `{{item.<field>}}` (or `{{session.<field>}}`) and `{{inputs.<name>}}` templates, starts a session with session.create on run_on, and keeps the item's id on the session as `source_item`. The call is refused with invalid_params, and starts nothing, when the action does not exist for the target (item, or session and statusbar), does not apply to the item's kind, lacks a required input, gets a select value outside its options or gets an input it does not declare.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -193,6 +193,13 @@
           },
           "run_on": {
             "description": "For a launch-session action: the machine that starts the session. Default: `local`. A session made from an item is started on the machine that holds the item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session to act on, as `<machine>/<id>`, for a `session` or `statusbar` action. The action runs on the session's machine with that machine's\n`actions.yml`, so `machine` may be left out. Give item or session, not both.",
             "type": [
               "string",
               "null"
@@ -332,7 +339,7 @@
         "title": "RunOut",
         "type": "object"
       },
-      "summary": "Run an action of actions.yml on an inbox item, as a run",
+      "summary": "Run an action of actions.yml on an inbox item or a session, as a run",
       "toolset": "actions"
     },
     {

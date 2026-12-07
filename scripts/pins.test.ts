@@ -11,23 +11,45 @@ async function source(path: string) {
 }
 
 // The sheet-side session menu, built without a window.
-async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] = []) {
+async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] = [], actions: unknown[] = []) {
   const ran: unknown[] = [];
+  const asked: unknown[] = [];
   const text = (await source("sheet-side/menus.js")).replace(/^export /gm, "");
   const bindings: Record<string, unknown> = {
     div: () => ({}), svg: () => ({}), shell: () => shellStub(), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: {},
-    agents: () => [], closeOverlay() {}, keys: () => [], machines: () => [], props: () => ({}),
+    agents: () => [], closeOverlay() {}, daemonCall: async (...args: unknown[]) => { asked.push(args); return { ok: true, result: { actions } }; }, keys: () => [], machines: () => [], props: () => ({}),
     run: (...args: unknown[]) => ran.push(args), spaces: () => spaces, window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
     formatShortcut: (await loadUi()).formatShortcut,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
   };
   const { SidebarMenu } = new Function(...Object.keys(bindings), `${text}\nreturn { SidebarMenu };`)(...Object.values(bindings));
-  const menu = new SidebarMenu({ menu: "space", ...options }, { focus_handle: () => ({ focus() {} }) });
-  return { items: menu.spaceItems() as Item[], ran };
+  const pending: Promise<unknown>[] = [];
+  const cx = { focus_handle: () => ({ focus() {} }), notify() {}, spawn: (task: (cx: unknown) => Promise<unknown>) => pending.push(task(cx)) };
+  const menu = new SidebarMenu({ menu: "space", ...options }, cx);
+  await Promise.all(pending);
+  return { items: menu.spaceItems() as Item[], ran, asked };
 }
 
 const pinItem = (items: Item[]) => items.find(i => i.label === "Pin" || i.label === "Unpin");
+
+test("a session's menu lists its machine's session actions before Stop, and a chat's lists none", async () => {
+  const actions = [
+    { id: "restart", label: "Restart dev server", type: "shell", inputs: [] },
+    { id: "deploy", label: "Deploy", type: "shell", inputs: [{ name: "env" }] },
+  ];
+  const { items, ran, asked } = await sessionMenu({ space: "box/s-1", state: "active" }, [], actions);
+  expect(asked).toEqual([["action.list", { machine: "box", target: "session" }]]);
+  const labels = items.map(i => i.label);
+  expect(labels.indexOf("Deploy...")).toBe(labels.indexOf("Restart dev server") + 1);
+  expect(labels.indexOf("Stop")).toBe(labels.indexOf("Deploy...") + 1);
+  items.find(i => i.label === "Restart dev server")!.action!();
+  expect(ran).toEqual([["session.action", { session: "box/s-1", action: "restart" }]]);
+
+  const chat = await sessionMenu({ space: "s-2", state: "active", chat: true }, [], actions);
+  expect(chat.asked).toEqual([]);
+  expect(chat.items.map(i => i.label)).not.toContain("Restart dev server");
+});
 
 test("a session or chat row menu pins with pin.add and unpins with pin.remove", async () => {
   const chat = await sessionMenu({ space: "box/s-1", state: "active", chat: true, pinned: false });

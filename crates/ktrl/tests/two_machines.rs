@@ -4742,6 +4742,8 @@ fn actions_file(scratch: &Scratch, who: &str) -> String {
         {"id": "show", "label": format!("Show on {who}"), "type": "shell", "applies_to": ["pr"], "command": script, "env": {"OUT": out.to_str().unwrap()},
          "inputs": [{"name": "who", "label": "Who", "type": "text", "default": who}]},
         {"id": format!("only-{who}"), "label": "Only here", "type": "shell", "command": "true"},
+        {"id": "where", "label": "Where", "type": "shell", "targets": ["session"], "env": {"OUT": out.to_str().unwrap()},
+         "command": format!("printf '%s|%s|%s' \"$KTRLR_SESSION_NAME\" \"$KTRLR_SESSION_ID\" \"$(pwd)\" > \"$OUT/{who}-session.txt\"")},
     ]})
     .to_string()
 }
@@ -4765,12 +4767,12 @@ fn action_ids(listed: &Value) -> Vec<&str> {
 fn two_machines_action_list() {
     let machines = actions_machines();
     let here = machines.local.json(&["action", "list"]);
-    assert_eq!((here["machine"].as_str(), action_ids(&here)), (Some("local"), vec!["show", "only-hub"]), "{here}");
+    assert_eq!((here["machine"].as_str(), action_ids(&here)), (Some("local"), vec!["show", "only-hub", "where"]), "{here}");
     let there = machines.local.json(&["action", "list", "--machine", REMOTE]);
-    assert_eq!((there["machine"].as_str(), action_ids(&there)), (Some(REMOTE), vec!["show", "only-box"]), "{there}");
+    assert_eq!((there["machine"].as_str(), action_ids(&there)), (Some(REMOTE), vec!["show", "only-box", "where"]), "{there}");
     assert_eq!(there["actions"][0]["label"], "Show on box");
     let own = machines.remote.json(&["action", "list"]);
-    assert_eq!((own["machine"].as_str(), action_ids(&own)), (Some("local"), vec!["show", "only-box"]), "the box lists its own file as local: {own}");
+    assert_eq!((own["machine"].as_str(), action_ids(&own)), (Some("local"), vec!["show", "only-box", "where"]), "the box lists its own file as local: {own}");
     let filtered = machines.local.json(&["action", "list", "--machine", REMOTE, "--kind", "issue"]);
     assert_eq!(action_ids(&filtered), ["only-box"], "{filtered}");
     let unknown = machines.local.run(&["action", "list", "--machine", "nowhere"]);
@@ -4804,4 +4806,27 @@ fn two_machines_action_run() {
     assert_eq!(refused.status.code(), Some(2), "an item of the hub has no name on the box: {}", String::from_utf8_lossy(&refused.stderr));
     let unknown_input = machines.local.run(&["action", "run", "only-hub", "--item", "box/i-same0001", "--inputs", r#"{"x": "1"}"#]);
     assert_eq!(unknown_input.status.code(), Some(2), "{}", String::from_utf8_lossy(&unknown_input.stderr));
+}
+
+/// A session action runs on the session's machine, by that machine's actions.yml, in the session's folder.
+#[cfg(unix)]
+#[test]
+fn two_machines_session_action_runs_where_the_session_is() {
+    let machines = actions_machines();
+    let folder = common::folder("ktrl-action-");
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
+    let session = machines.local.json(&["session", "create", "Boxed", "--path", &path, "--no-agent", "--machine", REMOTE]);
+    let id = session["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("box/"), "{session}");
+
+    let started = machines.local.json(&["action", "run", "where", "--session", &id]);
+    assert_eq!(started["run"]["machine"], REMOTE, "no --machine: the session's machine runs it: {started}");
+    let box_file = machines.remote.path("out/box-session.txt");
+    wait_for("the box's session action to write its file", || box_file.exists());
+    let local_id = format!("local/{}", id.trim_start_matches("box/"));
+    assert_eq!(std::fs::read_to_string(&box_file).unwrap(), format!("Boxed|{local_id}|{path}"), "the box names its own session local");
+    assert!(!machines.local.path("out/hub-session.txt").exists(), "the hub ran nothing");
+
+    let refused = machines.local.run(&["action", "run", "where", "--session", &id, "--machine", "local"]);
+    assert_eq!(refused.status.code(), Some(2), "a session action runs on its session's machine: {}", String::from_utf8_lossy(&refused.stderr));
 }

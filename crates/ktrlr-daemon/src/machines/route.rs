@@ -353,7 +353,21 @@ fn exec(inner: &Arc<Inner>, mut params: Value) -> Routed {
 
 /// `action.run` with `machine: box` runs box's action with box's `actions.yml`. The item is read by the machine that runs the action, so it
 /// has to be one that machine can name: an item of box (`box/i-1a2b`). An item of the hub or of a third machine has no name there.
+/// A session action runs on the session's machine, so `session: box/s-1` sends the call to box unless `machine` names another one.
 fn action_run(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    if let Some((owner, rest)) = params["session"].as_str().and_then(|s| s.split_once('/')).map(|(m, r)| (m.to_owned(), r.to_owned())) {
+        match params["machine"].as_str() {
+            None => params["machine"] = json!(owner),
+            Some(machine) if machine == owner => {}
+            Some(machine) => {
+                return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("session {owner}/{rest} is not a session of {machine}"))
+                    .hint("a session action runs on the session's machine: leave machine out")));
+            }
+        }
+        if owner != LOCAL {
+            params["session"] = json!(format!("{LOCAL}/{rest}"));
+        }
+    }
     let machine = match params["machine"].as_str() {
         None | Some(LOCAL) => return Routed::Here(params),
         Some(machine) => machine.to_owned(),

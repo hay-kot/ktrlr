@@ -6272,21 +6272,24 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), session_tree::items_menu(&rows), window, cx);
     }
 
-    /// Runs an item action of this machine's `actions.yml`, or opens its dialog first when it has inputs or starts a session.
-    fn inbox_action(&mut self, item: String, action: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let actions = crate::actions::fetch_item_actions()?;
-        let Some(action) = actions.into_iter().find(|a| a.id == action) else { return Err(format!("no item action {action:?} in actions.yml")) };
+    /// Runs an action of `actions.yml` on an item (this machine's file) or a session (its machine's file), or opens its dialog first
+    /// when it has inputs or starts a session.
+    fn start_action_of(&mut self, subject: crate::actions::Subject, action: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let actions = crate::actions::fetch_actions(subject.machine(), None)?;
+        let Some(action) = actions.into_iter().find(|a| a.id == action && subject.takes(a)) else {
+            return Err(format!("no action {action:?} for this in actions.yml on {}", subject.machine()));
+        };
         if !action.asks() {
-            self.start_action(&action.label, crate::actions::run_params(&action.id, &item, Default::default(), None), window, cx);
+            self.start_action(&action.label, crate::actions::run_params(&action.id, &subject, Default::default(), None), window, cx);
             return Ok(());
         }
         let machines = crate::daemon::with_machines(|m| m.list());
-        let dialog = cx.new(|cx| crate::action_dialog::ActionDialog::new(action, item, &machines, window, cx));
+        let dialog = cx.new(|cx| crate::action_dialog::ActionDialog::new(action, subject, &machines, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &crate::action_dialog::ActionDialogEvent, window, cx| {
-            let (label, id, item) = dialog.read_with(cx, |d, _| (d.action().label.clone(), d.action().id.clone(), d.item().to_owned()));
+            let (label, id, subject) = dialog.read_with(cx, |d, _| (d.action().label.clone(), d.action().id.clone(), d.subject().clone()));
             this.close_action_dialog(window, cx);
             if let crate::action_dialog::ActionDialogEvent::Run { inputs, run_on } = event {
-                this.start_action(&label, crate::actions::run_params(&id, &item, inputs.clone(), run_on.as_deref()), window, cx);
+                this.start_action(&label, crate::actions::run_params(&id, &subject, inputs.clone(), run_on.as_deref()), window, cx);
             }
         });
         self.action_dialog = Some((dialog, subscription));
@@ -6751,7 +6754,12 @@ impl AppWindow {
             }
             "inbox.action" => {
                 let (Some(item), Some(action)) = (Self::owned(a, "item"), Self::owned(a, "action")) else { return self.fail("inbox.action needs item and action") };
-                let r = self.inbox_action(item, &action, window, cx).map(|()| json!({}));
+                let r = self.start_action_of(crate::actions::Subject::Item(item), &action, window, cx).map(|()| json!({}));
+                self.answer(r);
+            }
+            "session.action" => {
+                let (Some(session), Some(action)) = (Self::owned(a, "session"), Self::owned(a, "action")) else { return self.fail("session.action needs session and action") };
+                let r = self.start_action_of(crate::actions::Subject::Session(session), &action, window, cx).map(|()| json!({}));
                 self.answer(r);
             }
             "workflow.edit" => {

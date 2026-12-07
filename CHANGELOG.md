@@ -7,6 +7,7 @@
 ### Features
 
 - An inbox item's ⋮ menu lists the actions of `actions.yml` for its kind (on its row under the pointer and in its header). An action with inputs, or one that starts a session, opens a dialog for them and for the machine first; the others run at once. A start the daemon refuses shows a toast.
+- `actions.yml` actions with `targets: [session]` show in a session row's menu, and `targets: [statusbar]` as buttons on the session status bar. They run on the session's machine, in its folder, with the session in `KTRLR_SESSION_*` variables. `ktrl action run <id> --session <id>` does the same from the shell.
 
 - Drive has a Memories row at the top of a project's tree. It opens a read-only page that lists the memories for that project (its repository, workspace or global) and shows the selected one beside the list. Memories from a machine that is offline show faded, from the last copy kept.
 - [Backend only] Experimental: the daemon can run a session's claude agent as a structured conversation (messages, tool calls and approvals) and switch it back to the terminal on the same conversation. The app view comes next. Try it: `ktrl ops | grep conversation`

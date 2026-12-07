@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell } from "ktrlr";
+import { daemonCall, spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -10,7 +10,8 @@ const RADIUS = shell().radius;
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
 // on another machine, the branch, the +/- line diff, uncommitted and unpushed
 // marks, the pull request with its checks, and the session's tags. A click on
-// the branch and its marks opens the session's diff.
+// the branch and its marks opens the session's diff. At the right, the
+// statusbar actions of actions.yml on the session's machine.
 
 const icon = (name) => `mods/session-status/${name}.svg`;
 // Hive sets the chips in its mono face: here, the terminal's.
@@ -78,8 +79,41 @@ const CHECKS = {
 // Kept to Hive's prlink format, which matches links already pasted elsewhere.
 const markdownLink = (pr, repo) => `[[${repo}] ${pr.title} \`(+${pr.additions}, -${pr.deletions})\`](${pr.url})`;
 
+// Mods get no action.changed event, so the bar reads the list again on this beat; an edit shows within it.
+const ACTIONS_EVERY = 10000;
+const machineOf = (space) => space.machine || "local";
+
 export default class SessionStatus extends View {
-  init() { this.copied = null; }
+  init(_props, cx) {
+    this.copied = null;
+    // By machine: each machine's actions.yml lists its own.
+    this.actions = {};
+    this.loadActions(cx);
+    cx.timer.every(ACTIONS_EVERY, (cx) => this.loadActions(cx));
+  }
+
+  loadActions(cx) {
+    const space = spaces().find((s) => s.active);
+    if (!space?.session) return;
+    const machine = machineOf(space);
+    cx.spawn(async (cx) => {
+      const reply = await daemonCall("action.list", { machine, target: "statusbar" });
+      const actions = reply.ok ? reply.result.actions ?? [] : [];
+      if (JSON.stringify(actions) === JSON.stringify(this.actions[machine] ?? [])) return;
+      this.actions[machine] = actions;
+      cx.notify();
+    });
+  }
+
+  actionButton(t, space, action) {
+    const asks = action.inputs.length > 0 || action.type === "launch-session";
+    return h_flex().id(`status-action-${action.id}`).flex_none().h(24).px(6).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(asks ? `${action.label}: asks first` : action.label)
+      .on_click(() => run("session.action", { session: space.id, action: action.id }))
+      .child(svg(`icons/ui/${action.type === "launch-session" ? "play" : "terminal"}.svg`).size(12).flex_none().text_color(t.dim))
+      .child(div().child(action.label));
+  }
 
   prChip(t, pr) {
     const checks = CHECKS[pr.checks];
@@ -137,6 +171,7 @@ export default class SessionStatus extends View {
     const showDiff = Boolean(git && (git.additions || git.deletions));
     const gitGroup = Boolean(space.branch || showDiff || git?.dirty || git?.ahead);
     const tags = space.tags ?? [];
+    const actions = this.actions[machineOf(space)] ?? [];
     return h_flex().id("session-status").size_full().min_w(0).px(6).pb(2).gap(4).items_center().overflow_hidden()
       .bg(t.background).border_t(1).border_color(t.border).text_size(TEXT.body)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
@@ -155,6 +190,8 @@ export default class SessionStatus extends View {
             .when(Boolean(space.repo), (el) => el.child(this.copyButton(t, pr, space.repo.split("/").pop()))))))
         .when(tags.length > 0, (el) => el.child(h_flex().min_w(0).items_center()
           .child(rule(t))
-          .child(this.tagsChip(t, space)))));
+          .child(this.tagsChip(t, space)))))
+      .when(actions.length > 0, (el) => el.child(h_flex().id("status-actions").flex_none().gap(2).items_center()
+        .children(actions.map((action) => this.actionButton(t, space, action)))));
   }
 }

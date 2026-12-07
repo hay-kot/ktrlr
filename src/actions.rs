@@ -1,4 +1,4 @@
-//! The app's view of `actions.yml`: the actions `action.list` gives for inbox items, and the checks the inputs dialog makes
+//! The app's view of `actions.yml`: the actions `action.list` gives for inbox items and sessions, and the checks the inputs dialog makes
 //! before `action.run`. The daemon owns the file and runs the actions; nothing here reads the file or starts a process.
 
 use serde_json::{Map, Value, json};
@@ -23,6 +23,8 @@ pub struct Action {
     pub label: String,
     /// `shell` or `launch-session`.
     pub kind: String,
+    /// `item`, `session`, `statusbar`.
+    pub targets: Vec<String>,
     /// Lowercase item kinds; empty applies to every item.
     pub applies_to: Vec<String>,
     pub icon: Option<String>,
@@ -51,6 +53,7 @@ impl Action {
             id: text("id")?,
             label: text("label").or_else(|| text("id"))?,
             kind: text("type").unwrap_or_else(|| "shell".into()),
+            targets: row["targets"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
             applies_to: row["applies_to"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_lowercase)).collect(),
             icon: text("icon"),
             inputs: row["inputs"].as_array().into_iter().flatten().filter_map(Input::from_row).collect(),
@@ -66,15 +69,50 @@ impl Action {
         !self.inputs.is_empty() || self.kind == LAUNCH_SESSION
     }
 
-    /// The icon of its menu row: the file's, else one for its type.
-    pub fn menu_icon(&self) -> &str {
-        self.icon.as_deref().unwrap_or(if self.kind == LAUNCH_SESSION { "play" } else { "terminal" })
+    /// The icon of its menu row, by its type. The file's `icon` is not used: menus draw only the shipped `icons/ui` set, and a name
+    /// outside it would draw nothing.
+    pub fn menu_icon(&self) -> &'static str {
+        if self.kind == LAUNCH_SESSION { "play" } else { "terminal" }
+    }
+}
+
+/// What an action acts on: an inbox item, or a session (from its row menu or the status bar).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Subject {
+    Item(String),
+    Session(String),
+}
+
+impl Subject {
+    /// The machine whose `actions.yml` lists the action: an item's action runs where the person clicks, a session's on the session's machine.
+    pub fn machine(&self) -> &str {
+        match self {
+            Subject::Item(_) => crate::daemon::LOCAL_MACHINE,
+            Subject::Session(id) => id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine),
+        }
+    }
+
+    /// Whether `action` can act on this subject.
+    pub fn takes(&self, action: &Action) -> bool {
+        let has = |target: &str| action.targets.iter().any(|t| t == target);
+        match self {
+            Subject::Item(_) => has("item"),
+            Subject::Session(_) => has("session") || has("statusbar"),
+        }
     }
 }
 
 /// The item actions of this machine's `actions.yml`. Item actions run on the machine where the person clicks.
 pub fn fetch_item_actions() -> Result<Vec<Action>, String> {
-    let reply = crate::daemon::call("action.list", json!({ "target": "item" })).map_err(|e| e.message)?;
+    fetch_actions(crate::daemon::LOCAL_MACHINE, Some("item"))
+}
+
+pub fn fetch_actions(machine: &str, target: Option<&str>) -> Result<Vec<Action>, String> {
+    let mut params = json!({ "machine": machine });
+    if let Some(target) = target {
+        params["target"] = json!(target);
+    }
+    let reply = crate::daemon::call("action.list", params).map_err(|e| e.message)?;
     Ok(reply["actions"].as_array().into_iter().flatten().filter_map(Action::from_row).collect())
 }
 
@@ -98,9 +136,13 @@ pub fn check_inputs(inputs: &[Input], values: &[(String, String)]) -> Result<Map
     Ok(out)
 }
 
-/// The `action.run` call: `run_on` only for a session launch on another machine than this one.
-pub fn run_params(action: &str, item: &str, inputs: Map<String, Value>, run_on: Option<&str>) -> Value {
-    let mut params = json!({ "action": action, "item": item });
+/// The `action.run` call: `run_on` only for a session launch on another machine than this one. A session's call needs no
+/// `machine`: the daemon runs it on the session's machine.
+pub fn run_params(action: &str, subject: &Subject, inputs: Map<String, Value>, run_on: Option<&str>) -> Value {
+    let mut params = match subject {
+        Subject::Item(item) => json!({ "action": action, "item": item }),
+        Subject::Session(session) => json!({ "action": action, "session": session }),
+    };
     if !inputs.is_empty() {
         params["inputs"] = Value::Object(inputs);
     }
@@ -112,7 +154,7 @@ pub fn run_params(action: &str, item: &str, inputs: Map<String, Value>, run_on: 
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, check_inputs, run_params};
+    use super::{Action, Subject, check_inputs, run_params};
     use serde_json::json;
 
     fn action() -> Action {
@@ -150,8 +192,19 @@ mod tests {
 
     #[test]
     fn a_run_names_its_machine_only_when_it_is_not_this_one() {
-        assert_eq!(run_params("open", "box/i-1", Default::default(), Some("local")), json!({"action": "open", "item": "box/i-1"}));
+        let item = |id: &str| Subject::Item(id.into());
+        assert_eq!(run_params("open", &item("box/i-1"), Default::default(), Some("local")), json!({"action": "open", "item": "box/i-1"}));
         let inputs = [("notes".to_owned(), json!("x"))].into_iter().collect();
-        assert_eq!(run_params("review", "local/i-2", inputs, Some("box")), json!({"action": "review", "item": "local/i-2", "inputs": {"notes": "x"}, "run_on": "box"}));
+        assert_eq!(run_params("review", &item("local/i-2"), inputs, Some("box")), json!({"action": "review", "item": "local/i-2", "inputs": {"notes": "x"}, "run_on": "box"}));
+        assert_eq!(run_params("restart", &Subject::Session("box/s-1".into()), Default::default(), None), json!({"action": "restart", "session": "box/s-1"}));
+    }
+
+    #[test]
+    fn a_session_names_its_machine_and_takes_session_and_status_bar_actions() {
+        let session = Subject::Session("box/s-1".into());
+        assert_eq!((session.machine(), Subject::Session("s-2".into()).machine(), Subject::Item("box/i-1".into()).machine()), ("box", "local", "local"));
+        let with = |targets: serde_json::Value| Action::from_row(&json!({"id": "a", "label": "A", "targets": targets})).unwrap();
+        assert!(session.takes(&with(json!(["statusbar"]))) && session.takes(&with(json!(["session"]))) && !session.takes(&with(json!(["item"]))));
+        assert!(Subject::Item("i".into()).takes(&with(json!(["item", "session"]))));
     }
 }

@@ -7590,6 +7590,37 @@ fn a_shell_action_gets_the_item_and_inputs_as_environment_and_its_title_is_never
 }
 
 #[test]
+fn a_session_action_runs_in_the_sessions_folder_with_the_session_as_environment() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let session = reviewed_session(&h, &mut conn);
+    let folder = conn.call("session.show", json!({"session": session})).unwrap()["path"].as_str().unwrap().to_owned();
+    let out = h.dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let script = "printf '%s|%s|%s|%s|%s|%s|%s' \"$KTRLR_SESSION_ID\" \"$KTRLR_SESSION_NAME\" \"$KTRLR_SESSION_BRANCH\" \"$KTRLR_SESSION_REPO\" \"$KTRLR_SESSION_WEB_URL\" \"$KTRLR_SESSION_MACHINE\" \"$KTRLR_INPUT_WHY\" > \"$OUT/env.txt\"; pwd > \"$OUT/cwd.txt\"";
+    write_actions_json(
+        &h,
+        json!([
+            {"id": "note", "label": "Note", "type": "shell", "targets": ["session", "statusbar"], "command": script, "env": {"OUT": out.to_str().unwrap()},
+             "inputs": [{"name": "why", "label": "Why", "type": "text"}]},
+            {"id": "item-only", "label": "Item", "type": "shell", "command": "true"},
+        ]),
+    );
+    wait_until("the actions to load", || action_ids(&mut conn, json!({})).len() == 2);
+    let error = conn.call("action.run", json!({"action": "item-only", "session": session})).unwrap_err();
+    assert_eq!(kind(&error), "invalid_params", "an item action has no session form: {error}");
+    let both = conn.call("action.run", json!({"action": "note", "session": session, "item": "local/i-1"})).unwrap_err();
+    assert_eq!(kind(&both), "invalid", "{both}");
+
+    let started = conn.call("action.run", json!({"action": "note", "session": session, "inputs": {"why": "check"}})).unwrap();
+    let ended = wait_for_run(&mut conn, started["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "succeeded", "{ended}");
+    let env = std::fs::read_to_string(out.join("env.txt")).unwrap();
+    assert_eq!(env, format!("local/{}|Reviewed|feature|hay-kot/ktrlr|https://github.com/hay-kot/ktrlr|local|check", session.trim_start_matches("local/")));
+    assert_eq!(std::fs::read_to_string(out.join("cwd.txt")).unwrap().trim(), std::fs::canonicalize(&folder).unwrap().to_str().unwrap(), "the session's folder");
+}
+
+#[test]
 fn a_failing_shell_action_fails_its_run_with_the_exit_code() {
     let h = Harness::start();
     let mut conn = h.conn();

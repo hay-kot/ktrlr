@@ -1,4 +1,4 @@
-//! `action.*`: the actions of `<config home>/actions.yml`, run on inbox items. Each daemon reads its own file and runs its own actions
+//! `action.*`: the actions of `<config home>/actions.yml`, run on inbox items and sessions. Each daemon reads its own file and runs its own actions
 //! (shell commands live where their scripts are); the hub forwards a call to the machine it names (`machines::route`).
 //!
 //! The file is watched like a workflow: a bad edit keeps the last good actions and writes `actions.error` beside the file, a good one
@@ -9,7 +9,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Shell, Target};
+use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, SessionFacts, Shell, Target};
 use ::inbox::notify as template;
 use ktrlr_ops::core::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn};
 use ktrlr_ops::core::machines::LOCAL;
@@ -238,7 +238,8 @@ fn list(inner: &Arc<Inner>, input: &ActionListIn) -> Result<ActionListOut, RpcEr
         .actions
         .iter()
         .filter(|action| input.target.as_deref().is_none_or(|target| action.targets.iter().any(|t| t.as_str() == target)))
-        .filter(|action| input.kind.as_deref().is_none_or(|kind| action.applies_to_kind(kind)))
+        // A kind is an item's: an action with no item target applies to no item.
+        .filter(|action| input.kind.as_deref().is_none_or(|kind| action.has_target(Target::Item) && action.applies_to_kind(kind)))
         .map(row)
         .collect();
     Ok(ActionListOut { machine: LOCAL.to_owned(), actions, error: loaded.error.clone() })
@@ -275,6 +276,39 @@ fn read_item(inner: &Arc<Inner>, item: &str) -> Result<ItemFacts, RpcError> {
     Ok(ItemFacts { qualified_id: qualified(item), title: text("title"), kind: text("kind"), message: shown["payload"].clone() })
 }
 
+/// What the action acts on, read from the machine that holds it.
+enum Subject {
+    Item(ItemFacts),
+    Session(SessionFacts),
+}
+
+impl Subject {
+    fn env(&self) -> Vec<(String, String)> {
+        match self {
+            Subject::Item(item) => file::item_env(&item.message, &item.qualified_id),
+            Subject::Session(session) => file::session_env(session),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Subject::Item(item) => &item.qualified_id,
+            Subject::Session(session) => &session.id,
+        }
+    }
+}
+
+/// The session as a session action sees it. `action.run` with a session runs on the session's machine (`machines::route`), so the session is
+/// one of this daemon's.
+fn read_session(inner: &Arc<Inner>, session: &str) -> Result<SessionFacts, RpcError> {
+    let local = session.strip_prefix(&format!("{LOCAL}/")).unwrap_or(session);
+    let shown = crate::call(inner, None, "session.show", json!({ "session": local }))?;
+    let text = |key: &str| shown[key].as_str().unwrap_or_default().to_owned();
+    let pr = shown["pr"]["url"].as_str().filter(|url| !url.is_empty()).map(str::to_owned);
+    let web_url = pr.or_else(|| file::remote_web_url(&text("remote"))).unwrap_or_default();
+    Ok(SessionFacts { id: qualified(&text("id")), name: text("name"), path: text("path"), branch: text("branch"), repo: text("repo"), web_url, machine: LOCAL.to_owned() })
+}
+
 fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<RunOut, RpcError> {
     let action = {
         let loaded = lock(&inner.actions.loaded);
@@ -289,19 +323,31 @@ fn run(inner: &Arc<Inner>, input: ActionRunIn) -> Result<RunOut, RpcError> {
             }
         }
     };
-    if !action.has_target(Target::Item) {
-        return Err(invalid_params(format!("action {:?} is not an item action: its targets are {}", action.id, action.targets.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", "))));
-    }
+    let targets = || action.targets.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
     let inputs = action.resolve_inputs(&input.inputs.unwrap_or_default()).map_err(invalid_params)?;
-    let item = input.item.ok_or_else(|| invalid_params(format!("action {:?} runs on an item: give item", action.id)))?;
-    let facts = read_item(inner, &item)?;
-    if !action.applies_to_kind(&facts.kind) {
-        return Err(invalid_params(format!("action {:?} applies to {} items, and {} is a {} item", action.id, action.applies_to.join(", "), facts.qualified_id, facts.kind)));
-    }
+    let subject = match (input.item, input.session) {
+        (Some(item), None) => {
+            if !action.has_target(Target::Item) {
+                return Err(invalid_params(format!("action {:?} is not an item action: its targets are {}", action.id, targets())));
+            }
+            let facts = read_item(inner, &item)?;
+            if !action.applies_to_kind(&facts.kind) {
+                return Err(invalid_params(format!("action {:?} applies to {} items, and {} is a {} item", action.id, action.applies_to.join(", "), facts.qualified_id, facts.kind)));
+            }
+            Subject::Item(facts)
+        }
+        (None, Some(session)) => {
+            if !action.has_target(Target::Session) && !action.has_target(Target::Statusbar) {
+                return Err(invalid_params(format!("action {:?} is not a session or statusbar action: its targets are {}", action.id, targets())));
+            }
+            Subject::Session(read_session(inner, &session)?)
+        }
+        _ => return Err(invalid_params("give item or session, one of them")),
+    };
     let spec = RunSpec { kind: RUN_KIND.to_owned(), title: action.label.clone(), links: Links::default() };
     match &action.kind {
-        Kind::Shell(shell) => start_shell(inner, spec, &action, shell, &facts, &inputs),
-        Kind::LaunchSession(launch) => start_launch(inner, spec, launch, &facts, &inputs, input.run_on),
+        Kind::Shell(shell) => start_shell(inner, spec, &action, shell, &subject, &inputs),
+        Kind::LaunchSession(launch) => start_launch(inner, spec, launch, &subject, &inputs, input.run_on),
     }
     .map(|run| RunOut { run })
 }
@@ -317,16 +363,21 @@ fn shell_argv(command: &str) -> Vec<String> {
     vec!["cmd".to_owned(), "/C".to_owned(), command.to_owned()]
 }
 
-fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell, facts: &ItemFacts, inputs: &std::collections::BTreeMap<String, String>) -> Result<runs::Run, RpcError> {
+fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell, subject: &Subject, inputs: &std::collections::BTreeMap<String, String>) -> Result<runs::Run, RpcError> {
     let handle = run_service::start(inner, spec)?;
     let run = handle.run().clone();
     let argv = shell_argv(&shell.command);
-    let cwd = crate::agent_sessions::expand_home(shell.cwd.as_deref().unwrap_or("~"));
+    // A session action runs in the session's folder, as in Hive; the action's own cwd wins.
+    let folder = match subject {
+        Subject::Session(session) if !session.path.is_empty() => session.path.as_str(),
+        _ => "~",
+    };
+    let cwd = crate::agent_sessions::expand_home(shell.cwd.as_deref().unwrap_or(folder));
     let recorded: Vec<(String, String)> = shell.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
     // After the action's own variables, so a `KTRLR_*` name in `env` cannot hide the item.
-    let hidden: Vec<(String, String)> = file::item_env(&facts.message, &facts.qualified_id).into_iter().chain(file::input_env(inputs)).collect();
+    let hidden: Vec<(String, String)> = subject.env().into_iter().chain(file::input_env(inputs)).collect();
     let timeout = shell.timeout;
-    let step_title = format!("{} on {}", action.id, facts.qualified_id);
+    let step_title = format!("{} on {}", action.id, subject.name());
     let spawned = std::thread::Builder::new().name("ktrl-action".into()).spawn(move || {
         let step = handle.step(&step_title);
         let outcome = match step.exec_limited(&argv, Some(cwd.as_path()), &recorded, &hidden, timeout) {
@@ -352,11 +403,14 @@ fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell
     spawned.map(|_| run).map_err(|e| internal("cannot start an action thread", e))
 }
 
-fn start_launch(inner: &Arc<Inner>, spec: RunSpec, launch: &LaunchSession, facts: &ItemFacts, inputs: &std::collections::BTreeMap<String, String>, run_on: Option<String>) -> Result<runs::Run, RpcError> {
-    let root = json!({ "item": facts.message, "inputs": inputs });
+fn start_launch(inner: &Arc<Inner>, spec: RunSpec, launch: &LaunchSession, subject: &Subject, inputs: &std::collections::BTreeMap<String, String>, run_on: Option<String>) -> Result<runs::Run, RpcError> {
+    let (root, title, source_item) = match subject {
+        Subject::Item(facts) => (json!({ "item": facts.message, "inputs": inputs }), facts.title.as_str(), Some(facts.qualified_id.as_str())),
+        Subject::Session(session) => (json!({ "session": session, "inputs": inputs }), session.name.as_str(), None),
+    };
     let render = |text: &String| template::render(text, &root);
     let mut params = Map::new();
-    params.insert("name".into(), json!(session_name(&facts.title, &spec.title)));
+    params.insert("name".into(), json!(session_name(title, &spec.title)));
     if let Some(machine) = run_on {
         params.insert("machine".into(), json!(machine));
     }
@@ -375,7 +429,9 @@ fn start_launch(inner: &Arc<Inner>, spec: RunSpec, launch: &LaunchSession, facts
     if !launch.tags.is_empty() {
         params.insert("tags".into(), json!(launch.tags));
     }
-    params.insert("source_item".into(), json!(facts.qualified_id));
+    if let Some(item) = source_item {
+        params.insert("source_item".into(), json!(item));
+    }
 
     let handle = run_service::start(inner, spec)?;
     let run = handle.run().clone();

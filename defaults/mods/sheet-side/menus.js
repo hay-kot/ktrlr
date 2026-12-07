@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, keys, machines, pages, props, run, spaces, window, shell } from "ktrlr";
+import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, spaces, window, shell } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
@@ -44,6 +44,7 @@ export class SidebarMenu {
     this.notifyOpen = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === "space" && options.state && options.chat !== true) this.loadActions(cx);
     if (["sections", "agent", "items", "space"].includes(options.menu)) return;
     this.scroll = ScrollHandle.new();
     cx.spawn(async cx => {
@@ -98,6 +99,28 @@ export class SidebarMenu {
     return why ? items.map(item => ({ ...item, disabled: why })) : items;
   }
 
+  // The session actions of actions.yml on the session's machine (its file, not this one's): they run there, in its folder.
+  loadActions(cx) {
+    const id = this.options.space;
+    const machine = id.includes("/") ? id.split("/")[0] : "local";
+    cx.spawn(async cx => {
+      const reply = await daemonCall("action.list", { machine, target: "session" });
+      if (!reply.ok) return;
+      this.actions = reply.result.actions ?? [];
+      cx.notify();
+    });
+  }
+
+  actionItems() {
+    const id = this.options.space;
+    return (this.actions ?? []).map((action, i) => ({
+      label: action.inputs.length > 0 || action.type === "launch-session" ? `${action.label}...` : action.label,
+      icon: action.type === "launch-session" ? "play" : "terminal",
+      separated: i === 0,
+      action: () => { closeOverlay(props().overlay); run("session.action", { session: id, action: action.id }); },
+    }));
+  }
+
   spaceItems() {
     const { space: id } = this.options;
     if (["creating", "failed"].includes(this.sessionState())) return this.runItems();
@@ -124,6 +147,7 @@ export class SidebarMenu {
       ...(this.sessionState() ? [(this.options.pinned ?? spaces().find(s => s.id === id)?.pinned === true)
         ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
+      ...this.actionItems(),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
     ];
   }

@@ -6,7 +6,7 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Map, Value};
 
-use crate::actions::{Action, LAUNCH_SESSION, check_inputs};
+use crate::actions::{Action, LAUNCH_SESSION, Subject, check_inputs};
 use crate::daemon::LOCAL_MACHINE;
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem, dialog};
@@ -43,9 +43,10 @@ impl Field {
 
 pub struct ActionDialog {
     action: Action,
-    item: String,
+    subject: Subject,
     fields: Vec<Field>,
-    /// The machine picker of a launch-session action, while other machines are known.
+    /// The machine picker of an item's launch-session action, while other machines are known. A session's action starts its session on
+    /// the session's machine.
     machine: Option<Entity<Select>>,
     error: Option<String>,
     focus: FocusHandle,
@@ -57,7 +58,7 @@ impl EventEmitter<ActionDialogEvent> for ActionDialog {}
 
 impl ActionDialog {
     /// `machines` are the linked machines as `machine.list` has them; `local` is added first.
-    pub fn new(action: Action, item: String, machines: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(action: Action, subject: Subject, machines: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let mut fields = Vec::new();
         for input in &action.inputs {
@@ -113,7 +114,7 @@ impl ActionDialog {
         }
         // As in New Session: with no other machine there is nothing to pick, and the session starts here.
         let items = crate::new_session::machine_items(machines);
-        let machine = (action.kind == LAUNCH_SESSION && items.len() > 1).then(|| {
+        let machine = (action.kind == LAUNCH_SESSION && matches!(subject, Subject::Item(_)) && items.len() > 1).then(|| {
             cx.new(|cx| {
                 let mut select = Select::new("action-machine", window, cx);
                 let local = items.iter().find(|i| i.value.as_ref() == LOCAL_MACHINE).cloned();
@@ -129,11 +130,11 @@ impl ActionDialog {
                 cx.stop_propagation();
             }
         }));
-        ActionDialog { action, item, fields, machine, error: None, focus: cx.focus_handle(), opened: false, _subscriptions: subscriptions }
+        ActionDialog { action, subject, fields, machine, error: None, focus: cx.focus_handle(), opened: false, _subscriptions: subscriptions }
     }
 
-    pub fn item(&self) -> &str {
-        &self.item
+    pub fn subject(&self) -> &Subject {
+        &self.subject
     }
 
     pub fn action(&self) -> &Action {
@@ -280,7 +281,7 @@ mod tests {
         let seen = events.clone();
         let machines = vec![json!({ "name": "box", "link": "connected" })];
         let (host, cx) = cx.add_window_view(|window, cx| {
-            let dialog = cx.new(|cx| ActionDialog::new(action, "box/i-1".into(), &machines, window, cx));
+            let dialog = cx.new(|cx| ActionDialog::new(action, crate::actions::Subject::Item("box/i-1".into()), &machines, window, cx));
             let subscription = cx.subscribe(&dialog, move |_, _, event: &ActionDialogEvent, _| seen.borrow_mut().push(event.clone()));
             Host(dialog, subscription)
         });
