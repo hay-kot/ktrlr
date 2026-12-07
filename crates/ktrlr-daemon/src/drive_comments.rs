@@ -1,4 +1,4 @@
-//! `drive.comments`, `drive.comment`, `drive.uncomment`, `drive.comments_sent`: a person's comments on a Drive document, kept in
+//! `drive.comments`, `drive.comment`, `drive.uncomment`, `drive.comments_sent`, `drive.discard_comments`: a person's comments on a Drive document, kept in
 //! `reviews.db` on the machine that holds the document. `drive.send_comments` is the hub's: the document and the session may be
 //! on different machines (`machines::drive_send_comments`).
 //!
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use ktrlr_drive::EntryKind;
 use ktrlr_drive::picture::{self, Rect};
 use sha2::{Digest, Sha256};
-use ktrlr_ops::agent::drive::{DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveSendComments, DriveUncomment};
+use ktrlr_ops::agent::drive::{DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveDiscardComments, DriveSendComments, DriveUncomment};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use reviews::{CommentKind, DocComment, DocRef, DocState, Region, Review, ReviewStatus};
@@ -47,6 +47,11 @@ pub fn drive_comment_handlers(router: &mut Router) {
     router.bind::<DriveCommentsSent>(|ctx: &mut Ctx, input| {
         let doc = doc_ref(&input.project, &input.path)?;
         ctx.state.reviews.mark_doc_sent(&doc, &input.review).map_err(review_error)?;
+        changed(ctx.state, &input.project, &doc)
+    });
+    router.bind::<DriveDiscardComments>(|ctx: &mut Ctx, input| {
+        let doc = doc_ref(&input.project, &input.path)?;
+        ctx.state.reviews.dismiss_doc_draft(&doc).map_err(review_error)?;
         changed(ctx.state, &input.project, &doc)
     });
     router.bind_free::<DriveSendComments>(|inner, caller, input| crate::machines::drive_send_comments(inner, caller, &input));

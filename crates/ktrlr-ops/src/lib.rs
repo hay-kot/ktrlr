@@ -290,6 +290,7 @@ impl Catalog {
                 info::<agent::drive::DriveUncomment>(),
                 info::<agent::drive::DriveSendComments>(),
                 info::<agent::drive::DriveCommentsSent>(),
+                info::<agent::drive::DriveDiscardComments>(),
             ],
         }
     }

@@ -4008,6 +4008,29 @@ fn a_region_comment_on_an_image_keeps_its_pixels_as_a_crop_and_a_marked_copy() {
 }
 
 #[test]
+fn discarding_a_drive_draft_keeps_it_as_a_dismissed_review() {
+    let (h, _root) = drive_write_harness();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let project = "local/drive/hay-kot/ktrlr";
+    conn.call("drive.comment", json!({"project": project, "path": "plans/x.md", "text": "first"})).unwrap();
+    let state = conn.call("drive.comment", json!({"project": project, "path": "plans/x.md", "text": "second"})).unwrap();
+    let review = state["draft"]["id"].as_str().unwrap().to_owned();
+
+    let after = conn.call("drive.discard_comments", json!({"project": project, "path": "plans/x.md"})).unwrap();
+    assert!(after.get("draft").is_none_or(Value::is_null), "{after}");
+    sub.event_until(|kind, event| kind == "drive.comments_changed" && event["path"] == "plans/x.md");
+
+    let read = conn.call("drive.comments", json!({"project": project, "path": "plans/x.md", "status": ["dismissed"]})).unwrap();
+    assert_eq!(read["reviews"][0]["id"], review.as_str(), "{read}");
+    assert_eq!(read["reviews"][0]["status"], "dismissed");
+    assert_eq!(read["reviews"][0]["comments"].as_array().map(Vec::len), Some(2), "{read}");
+
+    conn.call("drive.discard_comments", json!({"project": project, "path": "plans/x.md"})).unwrap();
+}
+
+#[test]
 fn drive_writes_refuse_with_the_right_error_kind() {
     let (h, root) = drive_write_harness();
     let mut conn = h.conn();

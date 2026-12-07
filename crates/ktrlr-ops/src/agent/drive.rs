@@ -460,3 +460,33 @@ impl Op for DriveCommentsSent {
     type In = DriveCommentsSentIn;
     type Out = DocState;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveDiscardCommentsIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The document's path relative to the project.
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for DriveDiscardCommentsIn {}
+
+pub struct DriveDiscardComments;
+
+impl Op for DriveDiscardComments {
+    const SPEC: Spec = Spec {
+        name: "drive.discard_comments",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Discard a Drive document's draft comments",
+        guidance: "Discard the person's unsent draft review of the document: its comments leave the draft and the reader, and the review is kept as dismissed, so drive.comments with status dismissed still returns it. \
+                   A document with no draft is left as it is. \
+                   project is the id drive.projects gave, which names the machine; the call runs on that machine. \
+                   It sends drive.comments_changed.",
+    };
+    type In = DriveDiscardCommentsIn;
+    type Out = DocState;
+}

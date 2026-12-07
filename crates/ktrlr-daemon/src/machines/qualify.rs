@@ -518,6 +518,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.comment",
     "drive.comments",
     "drive.comments_sent",
+    "drive.discard_comments",
     "drive.projects",
     "drive.resolve",
     "drive.search",
@@ -886,7 +887,7 @@ fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
                 review_view(machine, row);
             }
         }
-        "drive.comment" | "drive.uncomment" | "drive.comments_sent" => doc_state(machine, reply),
+        "drive.comment" | "drive.uncomment" | "drive.comments_sent" | "drive.discard_comments" => doc_state(machine, reply),
         "drive.projects" => {
             if let Some(Value::Array(rows)) = reply.get_mut("projects") {
                 rows.iter_mut().for_each(|row| drive_project(machine, row));

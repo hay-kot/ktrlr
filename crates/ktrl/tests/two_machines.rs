@@ -2260,6 +2260,17 @@ fn two_machines_drive_comments_sent() {
 }
 
 #[test]
+fn two_machines_drive_discard_comments() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    comment_on_box(local, "say more");
+    let after = local.json(&["drive", "discard_comments", BOX_PLAN, "plans/drive.md"]);
+    assert!(after.get("draft").is_none_or(Value::is_null), "{after}");
+    let own = machines.remote.json(&["drive", "comments", "local/drive/hay-kot/ktrlr", "plans/drive.md", "--status", "dismissed"]);
+    assert_eq!(own["reviews"][0]["status"], "dismissed", "{own}");
+}
+
+#[test]
 fn two_machines_drive_send_comments() {
     let folder = common::folder("ktrl-folder-");
     let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
