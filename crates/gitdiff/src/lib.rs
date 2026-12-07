@@ -156,12 +156,12 @@ impl<'a> Repo<'a> {
         let revisions = merge_base.map_or_else(|| "HEAD".to_owned(), |base| format!("{base}..HEAD"));
         let max = format!("--max-count={MAX_COMMITS}");
         // log.showSignature would otherwise write gpg's output between the records.
-        let Ok(out) = self.read(&["log", "--no-show-signature", "--no-color", "-z", "--format=%H%x00%s%x00%an%x00%ct", &max, "--end-of-options", &revisions, "--"]) else {
+        let Ok(out) = self.read(&["log", "--no-show-signature", "--no-color", "-z", "--format=%H%x00%s%x00%b%x00%an%x00%ct", &max, "--end-of-options", &revisions, "--"]) else {
             return Vec::new();
         };
         let fields = nul_fields_keeping_empty(&out);
-        let (records, _) = fields.as_chunks::<4>();
-        records.iter().map(|f| CommitInfo { id: f[0].clone(), subject: f[1].clone(), author: f[2].clone(), time: f[3].parse().unwrap_or(0) }).collect()
+        let (records, _) = fields.as_chunks::<5>();
+        records.iter().map(|f| CommitInfo { id: f[0].clone(), subject: f[1].clone(), body: f[2].trim().to_owned(), author: f[3].clone(), time: f[4].parse().unwrap_or(0) }).collect()
     }
 
     /// The chosen ref and the merge base a branch read compares with, or why there is none. A chosen ref that

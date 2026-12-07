@@ -43,6 +43,9 @@ pub struct CommitInfo {
     pub id: String,
     /// First line of the message.
     pub subject: String,
+    /// The message after the subject, trimmed; empty when the commit has none.
+    #[serde(default)]
+    pub body: String,
     /// Author name.
     pub author: String,
     /// Commit time, Unix seconds.

@@ -960,10 +960,11 @@ The main ones:
   script, and answers `matches` and `match`), `r` `diff.overview`, `w` `diff.walk`, `d` `diff.dismiss`,
   `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
   pane: the rail's Overview row (`r`, `diff.overview`; Escape closes it) opens the Overview page in place
-  of the diff, as in Hive: what is compared with Walk, the files, each open review's summary and Dismiss
-  all, then every comment in order with its file, lines and replies, your own after them, like a pull
-  request's conversation; a click on a comment opens it in the diff (the walk starts on it) and a file row
-  opens that file. Each comment is a card under its rows in the Branch comparison (outdated when the rows
+  of the diff in two columns. The wide one reads like a pull request: the branch, each commit's subject
+  and message body as its description, each open review's summary and Dismiss all, then every comment in
+  order with its file, lines and replies, your own after them. The facts column beside it (resizable from
+  its edge) holds the comparison's counts, the reviewers and Walk. A click on a comment opens it in the diff
+  (the walk starts on it); the rail lists the files. Each comment is a card under its rows in the Branch comparison (outdated when the rows
   changed since it was written; other comparisons only say so on the Overview). A walk steps the comments in
   rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
   reviews seen, which clears the dot on the session's row. Your own comments are the session's draft

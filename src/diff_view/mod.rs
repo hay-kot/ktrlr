@@ -26,7 +26,7 @@ use crate::ui::select::{Select, SelectEvent, SelectItem};
 use crate::ui::side_width::{self, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, file_tree, shell, sidebar_icons};
 use card::CardHead;
-use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side, Target, ViewedMarks};
+use data::{Base, ChangedFile, Changes, Comment, CommitInfo, CommentKind, CommentStatus, CommentWrite, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side, Target, ViewedMarks};
 use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
 
 pub const VIEW: &str = "diff";
@@ -34,6 +34,7 @@ pub const VIEW: &str = "diff";
 /// The changed-files tree on the pane's left: resizes and folds away as Drive's tree does, and
 /// every diff pane keeps the same width.
 const RAIL: Spec = Spec { key: "diff.rail", side: side_width::Side::Left, default: Size::Px(shell::SIDEBAR), min: 180.0, max_share: 0.5 };
+const OVERVIEW_FACTS: Spec = Spec { key: "diff.overview_facts", side: side_width::Side::Right, default: Size::Px(260.0), min: 200.0, max_share: 0.45 };
 const HEADER: f32 = 32.0;
 
 #[derive(Clone, Copy)]
@@ -157,6 +158,8 @@ pub struct DiffView {
     list: ListState,
     tree: bool,
     rail: SideWidth,
+    /// The facts column of the Overview page.
+    overview_facts: SideWidth,
     closed: HashSet<String>,
     folded: HashSet<String>,
     isolate: Option<String>,
@@ -371,6 +374,7 @@ impl DiffView {
             list,
             tree: true,
             rail: SideWidth::load(RAIL),
+            overview_facts: SideWidth::load(OVERVIEW_FACTS),
             closed: HashSet::new(),
             folded: HashSet::new(),
             isolate: None,
@@ -878,6 +882,7 @@ impl DiffView {
         }
         wanted.extend(self.reviews.iter().flat_map(|r| &r.open).flat_map(|r| r.open_comments()).map(|c| (c.id.clone(), c.text.clone())));
         wanted.extend(self.drafts.iter().map(|draft| (draft_key(draft), draft.text.clone())));
+        wanted.extend(self.described_commits().into_iter().filter(|c| !c.body.is_empty()).map(|c| (commit_key(c), c.body.clone())));
         wanted.extend(self.reviews.iter().flat_map(|r| &r.replies).map(|reply| (format!("rp:{}", reply.comment.id), reply.comment.text.clone())));
         self.markdown = wanted.into_iter().collect();
     }
@@ -1828,67 +1833,39 @@ impl DiffView {
         if self.overview { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) }
     }
 
-    /// The Overview page, in place of the diff: what is compared, the files, then every comment in order, each review's
-    /// under its summary and the person's own after them, like a pull request's conversation. A comment opens where it sits.
+    /// The commits the Overview describes: the branch's, newest first, or the one commit on screen.
+    /// A comparison of uncommitted work has none.
+    fn described_commits(&self) -> Vec<&CommitInfo> {
+        let Some(changes) = &self.changes else { return Vec::new() };
+        match changes.resolved.base {
+            Base::Branch => changes.commits.iter().collect(),
+            Base::LastCommit => changes.commits.first().into_iter().collect(),
+            Base::Commit => changes.resolved.commit.as_ref().and_then(|id| changes.commits.iter().find(|c| &c.id == id)).into_iter().collect(),
+            Base::Uncommitted | Base::Staged | Base::Unstaged => Vec::new(),
+        }
+    }
+
+    /// The Overview page, in place of the diff, in two columns (Hayden, t-40xfkfof: no file list, a column structure
+    /// with a description). The wide one reads like a pull request: what is compared, each commit's message, then
+    /// every comment in order, each review's under its summary and the person's own after them. The facts column
+    /// beside it holds the counts, the reviewers and Walk. The rail beside the page already lists the files.
     fn overview_page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let files = self.files();
-        let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
         let changes = self.changes.as_ref();
-        let against = changes.map(|c| c.resolved.against.as_deref().map(short_ref).filter(|a| !a.is_empty()).unwrap_or_else(|| c.default_branch.clone())).unwrap_or_default();
-        let branch = self.shows_branch();
-        let can_walk = branch && !self.cards.is_empty();
+        let base = changes.map_or(Base::Branch, |c| c.resolved.base);
         let reviews: Vec<&data::Review> = self.reviews.as_ref().map(|r| r.open.iter().collect()).unwrap_or_default();
         let mine: Vec<usize> = (0..self.drafts.len()).filter(|&i| self.drafts[i].parent.is_none()).collect();
+        let commits = self.described_commits();
+        let subtitle = if base == Base::Branch { format!("{} into {}", plural(commits.len(), "commit"), self.against()) } else { base.about().to_owned() };
         let heading = div()
             .flex()
-            .items_center()
-            .gap(z(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(z(4.0))
-                    .child(div().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).child("Overview"))
-                    .child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(format!(
-                        "{} into {against} \u{b7} {} \u{b7} +{added} -{removed}",
-                        changes.map_or("", |c| c.branch.as_str()),
-                        if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) }
-                    ))),
-            )
-            .child(
-                div()
-                    .id("diff-walk-start")
-                    .flex_none()
-                    .when(!can_walk, |d| d.opacity(tokens::fade::DISABLED).tooltip(|_, cx| cx.new(|_| ui::Tip("Walk goes through the agents' comments in place, against the branch".into())).into()))
-                    .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
-                        this.overview = false;
-                        this.start_walk(cx).ok();
-                    }))),
-            );
-        let file_rows = div().flex().flex_col().children(files.iter().enumerate().map(|(i, f)| {
-            let comments = reviews.iter().flat_map(|r| r.open_comments()).filter(|c| c.path.as_deref() == Some(f.path.as_str())).count() + mine.iter().filter(|&&d| self.drafts[d].path.as_deref() == Some(f.path.as_str())).count();
-            div()
-                .id(("diff-overview-file", i))
-                .flex()
-                .items_center()
-                .gap(z(8.0))
-                .h(z(28.0))
-                .px(z(8.0))
-                .rounded(z(tokens::radius::MD))
-                .cursor_pointer()
-                .hover(|s| s.bg(c("row_step")))
-                .on_click(cx.listener(move |this, _, _, cx| this.reveal(i, cx)))
-                .child(file_tree::row_icon(file_tree::for_file(f.path.rsplit('/').next().unwrap_or(&f.path))))
-                .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::BODY)).child(f.path.clone()))
-                .when(comments > 0, |d| d.child(div().flex().flex_none().items_center().gap(z(4.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::icon(Icon::Chat, 12.0, c("dim"))).child(comments.to_string())))
-                .child(counts(f, 11.5))
-        }));
+            .flex_col()
+            .gap(z(4.0))
+            .child(div().truncate().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(changes.map_or("Overview".to_owned(), |c| c.branch.clone())))
+            .child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(subtitle));
+        let description = (!commits.is_empty()).then(|| div().flex().flex_col().gap(z(6.0)).child(ui::section_label("Description")).child(div().flex().flex_col().children(commits.iter().enumerate().map(|(i, commit)| self.overview_commit(i, commit)))));
         let empty = reviews.is_empty() && mine.is_empty();
-        div()
-            .id("diff-overview")
-            .debug_selector(|| "diff-overview".to_owned())
+        let main = div()
+            .id("diff-overview-main")
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1898,13 +1875,13 @@ impl DiffView {
                     .flex()
                     .flex_col()
                     .gap(z(20.0))
-                    .max_w(z(820.0))
-                    .px(z(24.0))
+                    .max_w(z(760.0))
+                    .px(z(28.0))
                     .pt(z(20.0))
                     .pb(z(40.0))
                     .child(heading)
-                    .when(!reviews.is_empty() && !branch, |d| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
-                    .child(div().flex().flex_col().gap(z(6.0)).child(ui::section_label("Files")).child(file_rows))
+                    .children(description)
+                    .when(!reviews.is_empty() && !self.shows_branch(), |d| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
                     .children(reviews.iter().enumerate().map(|(i, review)| self.overview_review(i, review, cx)))
                     .when(!mine.is_empty(), |d| {
                         d.child(div().flex().flex_col().gap(z(8.0)).child(ui::section_label("Your comments")).children(mine.iter().map(|&ix| {
@@ -1928,6 +1905,98 @@ impl DiffView {
                                 .child(div().text_color(c("dim")).child("Comment on rows of the diff, or ask your agent to review this session.")),
                         )
                     }),
+            );
+        div()
+            .id("diff-overview")
+            .debug_selector(|| "diff-overview".to_owned())
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(main)
+            .child(self.overview_facts(&reviews, mine.len(), cx))
+    }
+
+    /// What the branch is compared against, by its short name.
+    fn against(&self) -> String {
+        self.changes.as_ref().map(|c| c.resolved.against.as_deref().map(short_ref).filter(|a| !a.is_empty()).unwrap_or_else(|| c.default_branch.clone())).unwrap_or_default()
+    }
+
+    /// One commit in the Overview's description: its subject, who and when, and the rest of its message.
+    fn overview_commit(&self, i: usize, commit: &CommitInfo) -> Stateful<Div> {
+        let selector = format!("diff-overview-commit-{i}");
+        let meta = [short_id(&commit.id), commit.author.clone(), ui::time::ago_ms(commit.time * 1000)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        div()
+            .id(("diff-overview-commit", i))
+            .debug_selector(move || selector.clone())
+            .flex()
+            .flex_col()
+            .gap(z(4.0))
+            .py(z(10.0))
+            .when(i > 0, |d| d.border_t_1().border_color(c("border")))
+            .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(if commit.subject.is_empty() { "(no subject)".to_owned() } else { commit.subject.clone() }))
+            .child(div().truncate().font_family(mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(meta))
+            .when(!commit.body.is_empty(), |d| d.child(div().pt(z(2.0)).text_color(c("muted")).child(self.markdown(&commit_key(commit)))))
+    }
+
+    /// The Overview's facts column: the comparison's counts, who reviewed it, the person's drafts and Walk.
+    fn overview_facts(&self, reviews: &[&data::Review], drafts: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let files = self.files();
+        let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
+        let changes = self.changes.as_ref();
+        let base = changes.map_or(Base::Branch, |c| c.resolved.base);
+        let can_walk = self.shows_branch() && !self.cards.is_empty();
+        let lines = div().flex().gap(z(6.0)).font_family(mono()).child(div().text_color(c("git_added")).child(format!("+{added}"))).child(div().text_color(c("git_removed")).child(format!("-{removed}")));
+        let comparison = div()
+            .flex()
+            .flex_col()
+            .child(fact("Branch", changes.map_or(String::new(), |c| c.branch.clone())))
+            .child(if base == Base::Branch { fact("Into", self.against()) } else { fact("Showing", base.label()) })
+            .when(base == Base::Branch, |d| d.child(fact("Commits", self.described_commits().len().to_string())))
+            .child(fact("Files", files.len().to_string()))
+            .child(fact("Lines", lines));
+        let reviewers = div().flex().flex_col().children(reviews.iter().map(|review| {
+            let by_severity = |severity: Severity| review.open_comments().filter(|c| c.severity.unwrap_or_default() == severity).count();
+            let who = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(z(6.0))
+                .py(z(4.0))
+                .text_size(z(tokens::text::BODY))
+                .child(card::agent_mark(&review.agent))
+                .child(div().min_w_0().truncate().child(who))
+                .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| card::severity_pill(s, s.count_label(by_severity(s)))))
+        }));
+        let section = |label: &'static str, body: AnyElement| div().flex().flex_col().gap(z(4.0)).child(ui::section_label(label)).child(body);
+        let quiet = |text: String| div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text).into_any_element();
+        self.overview_facts
+            .panel("diff-overview-facts-edge", |v: &mut Self| &mut v.overview_facts, cx)
+            .id("diff-overview-facts")
+            .debug_selector(|| "diff-overview-facts".to_owned())
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(z(18.0))
+                    .px(z(16.0))
+                    .pt(z(20.0))
+                    .pb(z(24.0))
+                    .child(section("Comparison", comparison.into_any_element()))
+                    .child(section("Reviews", if reviews.is_empty() { quiet("None yet".into()) } else { reviewers.into_any_element() }))
+                    .child(section("Your comments", quiet(if drafts == 0 { "None yet".into() } else { plural(drafts, "draft") })))
+                    .child(
+                        div()
+                            .id("diff-walk-start")
+                            .flex_none()
+                            .when(!can_walk, |d| d.opacity(tokens::fade::DISABLED).tooltip(|_, cx| cx.new(|_| ui::Tip("Walk goes through the agents' comments in place, against the branch".into())).into()))
+                            .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").grow().disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
+                                this.overview = false;
+                                this.start_walk(cx).ok();
+                            }))),
+                    ),
             )
     }
 
@@ -2844,6 +2913,28 @@ fn span_dim(text: String) -> Div {
     div().text_color(c("dim")).child(text)
 }
 
+/// The Markdown key of a commit's message body.
+fn commit_key(commit: &CommitInfo) -> String {
+    format!("cm:{}", commit.id)
+}
+
+fn plural(n: usize, noun: &str) -> String {
+    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+}
+
+/// A label and its value on one line of the Overview's facts column.
+fn fact(label: &'static str, value: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(z(10.0))
+        .min_h(z(24.0))
+        .text_size(z(tokens::text::BODY))
+        .child(div().flex_none().text_color(c("dim")).child(label))
+        .child(div().min_w_0().truncate().child(value))
+}
+
 fn counts(file: &ChangedFile, size: f32) -> Div {
     div()
         .flex()
@@ -3060,6 +3151,7 @@ impl Render for DiffView {
             .children(file_menu)
             .children(note)
             .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
+            .when(self.overview_facts.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.overview_facts, cx)))
             .child(
                 // The keys live on the rail and stream, not the toolbar: typing in a picker's search must not move the diff.
                 div()
@@ -3998,6 +4090,29 @@ mod tests {
         cx.simulate_click(second.center(), Modifiers::none());
         cx.run_until_parked();
         cx.read(|cx| assert!(!view.read(cx).overview, "a file row opens that file"));
+    }
+
+    #[gpui::test]
+    fn the_overview_describes_the_commits_beside_a_facts_column_and_lists_no_files(cx: &mut TestAppContext) {
+        let mut changes = changed(2);
+        changes.branch = "feat/retry".into();
+        changes.commits = vec![
+            CommitInfo { id: "c2".into(), subject: "fix: keep the backoff short".into(), ..CommitInfo::default() },
+            CommitInfo { id: "c1".into(), subject: "feat: retry once".into(), body: "The first request drops after a cold start.".into(), ..CommitInfo::default() },
+        ];
+        let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
+        act(&view, cx, "diff.overview", json!({}));
+        cx.run_until_parked();
+        let first = cx.debug_bounds("diff-overview-commit-0").expect("the newest commit leads the description");
+        let second = cx.debug_bounds("diff-overview-commit-1").expect("each commit is described");
+        assert!(first.origin.y < second.origin.y);
+        cx.read(|cx| assert!(view.read(cx).markdown.contains_key("cm:c1"), "a commit's body reads as Markdown"));
+        assert!(cx.debug_bounds("diff-overview-commit-2").is_none());
+        let facts = cx.debug_bounds("diff-overview-facts").expect("the facts sit in their own column");
+        assert!(facts.origin.x > first.origin.x + first.size.width, "the facts column is right of the description");
+        assert!(cx.debug_bounds("diff-overview-facts-edge").is_some(), "the facts column resizes from its edge");
+        let source = include_str!("mod.rs");
+        assert!(!source.contains(&["diff-overview", "-file"].concat()), "the page lists no files: the rail does");
     }
 
     #[gpui::test]

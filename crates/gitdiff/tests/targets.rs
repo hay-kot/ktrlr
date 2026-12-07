@@ -105,6 +105,22 @@ fn branch_compares_the_working_tree_with_the_merge_base() {
     assert_eq!(changes.commits[0].subject, "add committed");
     assert_eq!(changes.commits[0].author, "t");
     assert_eq!(changes.commits[0].id, changes.head);
+    assert_eq!(changes.commits[0].body, "");
+}
+
+#[test]
+fn a_commit_body_reads_without_shifting_the_next_commit() {
+    let f = clone_of_origin();
+    on_branch(&f);
+    write(&f.dir, "a.txt", "a\n");
+    git(&f.dir, &["add", "."]);
+    git(&f.dir, &["commit", "-qm", "first", "-m", "Why it changed.\n\nA second paragraph."]);
+    write(&f.dir, "b.txt", "b\n");
+    git(&f.dir, &["add", "."]);
+    git(&f.dir, &["commit", "-qm", "second"]);
+    let changes = read(&f.dir, &target(Base::Branch));
+    let read: Vec<_> = changes.commits.iter().map(|c| (c.subject.as_str(), c.body.as_str(), c.author.as_str())).collect();
+    assert_eq!(read, vec![("second", "", "t"), ("first", "Why it changed.\n\nA second paragraph.", "t")]);
 }
 
 #[test]

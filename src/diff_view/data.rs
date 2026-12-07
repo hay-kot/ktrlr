@@ -89,6 +89,7 @@ impl Target {
 pub struct CommitInfo {
     pub id: String,
     pub subject: String,
+    pub body: String,
     pub author: String,
     pub time: i64,
 }

@@ -19,6 +19,7 @@
 
 ### Improvements
 
+- The diff's Overview reads like a pull request: the branch's commit messages as its description, then the reviews and comments, with the counts, reviewers and Walk in a facts column beside it that resizes from its edge. It no longer repeats the file list the rail shows.
 - The Tasks and Diff search fields keep a short placeholder that a narrow pane no longer cuts off; the Tasks filter syntax shows when you hover the field.
 - Inbox items show a pull request's state in the same words as everywhere else ("Open", "Merged"), not the raw lowercase word.
 - The Hive import is gone: `ktrl hive inventory`, `ktrl hive import` and the welcome's "Bring your Hive setup" step. A setup brought in earlier stays as it is.
