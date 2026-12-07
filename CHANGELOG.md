@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Tool runs in the Conversation view are calmer. A run line has no rule under it and starts where the reply text starts, and its cards and their contents share one indent. While a run works, its line says what it did so far and the status line below names the current step. A failed call tones the line red at the same size, with no badge. File paths read relative to the session's folder, and the full path shows on hover. The feed ends with more room above the status line and composer.
+
 ## [0.1.140] - 2026-12-07
 
 ### Features

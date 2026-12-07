@@ -38,7 +38,7 @@ const LANE_MARGIN: f32 = 20.0;
 /// Every vertical space in the conversation, in design px (Hayden on t-x3z7psac: spacing is consistent across the
 /// whole conversation). The design doc's "Spacing" table lists which gap uses which.
 mod space {
-    /// Above and below each of the person's messages, and from the last row to the composer: what marks a turn.
+    /// Above and below each of the person's messages, and from the feed to the status line and composer: what marks a turn.
     pub const TURN: f32 = 32.0;
     /// Between the blocks of one turn: a reply's paragraphs and the run lines, events and cards between them.
     pub const BLOCK: f32 = 14.0;
@@ -59,6 +59,10 @@ mod space {
 /// The least height of every one-line dim row (run lines, events, card headers, the interrupt divider): about the
 /// text's own line height, so the space around a row is the gap that `gap_before` gives it, not slack inside the row.
 const DIM_ROW: f32 = 22.0;
+
+/// The one inset of a run (Hayden on t-x3z7psac: one inset for the whole run): its cards, their bodies and a
+/// subagent's records start where the run line's words do, past its chevron.
+const RUN_INSET: f32 = sidebar_icons::CHEVRON + space::ROW;
 
 /// The space above the row of `kind`, after a row of `prev` (`None` for the first). `same_run` says both are cards
 /// of one open run.
@@ -329,41 +333,37 @@ fn summarize_run(items: &[Value]) -> RunLine {
         return RunLine { live: true, failed: false, text: format!("Waiting on {}", plural(working, "subagent", "subagents")) };
     }
     let failed = items.iter().any(|i| i["tool"]["status"] == "failed");
-    if let Some(step) = items.iter().rev().find(|i| is_live(i)) {
-        return RunLine { live: true, failed, text: live_step(step) };
+    // The status line under the feed names the live step; the run line says only what the run did so far.
+    if items.iter().any(is_live) {
+        let did = run_overview(items);
+        return RunLine { live: true, failed, text: if did.is_empty() { "Working".to_owned() } else { did } };
     }
     let thinking_only = items.iter().all(|i| i["kind"] == "thinking");
     let took = duration_between(items);
     let text = match (thinking_only, took) {
         (true, Some(took)) => format!("Thought {took}"),
         (true, None) => "Thought".to_owned(),
-        (false, Some(took)) => format!("Worked for {took}"),
-        // Transcripts read back from disk carry no times: say what the run did instead.
-        (false, None) => run_overview(items),
+        (false, took) => {
+            let did = run_overview(items);
+            // Transcripts read back from disk carry no times: then the line says only what the run did.
+            match (took, did.is_empty()) {
+                (Some(took), true) => format!("Worked for {took}"),
+                (Some(took), false) => format!("Worked for {took} \u{b7} {did}"),
+                (None, true) => "Worked".to_owned(),
+                (None, false) => did,
+            }
+        }
     };
     RunLine { live: false, failed, text }
 }
 
-/// What the agent does now, for the live line.
-fn live_step(item: &Value) -> String {
-    if item["kind"] == "thinking" {
-        return "Thinking".to_owned();
+/// `path` as a tool header shows it: relative to the session's checkout when inside it, else its last two parts.
+fn short_path(path: &str, checkout: Option<&str>) -> String {
+    if let Some(rest) = checkout.map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty()).and_then(|c| path.strip_prefix(c)).and_then(|r| r.strip_prefix('/')) {
+        return rest.to_owned();
     }
-    if !questions_of(&item["tool"]).is_empty() {
-        return "Asking you".to_owned();
-    }
-    if item["tool"]["status"] == "asking" {
-        return "Waiting for your approval".to_owned();
-    }
-    let name = item["tool"]["name"].as_str().unwrap_or_default();
-    let input = &item["tool"]["input"];
-    let file = base_name(path_of(input));
-    match tool_kind(name) {
-        ToolKind::Shell if !first_line(input["command"].as_str().unwrap_or_default()).is_empty() => format!("Running {}", first_line(input["command"].as_str().unwrap_or_default())),
-        ToolKind::Write | ToolKind::Edit if !file.is_empty() => format!("Writing {file}"),
-        ToolKind::Read if !file.is_empty() => format!("Reading {file}"),
-        _ => format!("Running {name}"),
-    }
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 3 { path.to_owned() } else { format!("\u{2026}/{}", parts[parts.len() - 2..].join("/")) }
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -661,22 +661,15 @@ impl ConversationView {
             if !(open && self.open.contains(parent)) {
                 return div().into_any_element();
             }
-            return div().pl(z(28.0)).child(self.render_card(item, window, cx)).into_any_element();
+            return div().pl(z(RUN_INSET * 2.0)).child(self.render_card(item, window, cx)).into_any_element();
         }
-        let card = open.then(|| self.render_card(item, window, cx));
+        let card = open.then(|| div().pl(z(RUN_INSET)).child(self.render_card(item, window, cx)));
         let line = first.then(|| self.run_line(run_items, open, cx));
-        let overview = (first && open).then(|| run_overview(run_items)).filter(|o| !o.is_empty());
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(space::TIGHT))
-            .children(line)
-            .when_some(overview, |d, overview| d.child(div().px(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(overview)))
-            .children(card)
-            .into_any_element()
+        div().flex().flex_col().gap(z(space::TIGHT)).children(line).children(card).into_any_element()
     }
 
-    /// The run as one dim line with a chevron and a hairline under it.
+    /// The run as one dim line with a chevron, flush with the reply's text. A failed call tones the line, at its own
+    /// size, rather than adding a badge.
     fn run_line(&self, run_items: &[Value], open: bool, cx: &mut Context<Self>) -> AnyElement {
         let line = summarize_run(run_items);
         let first_id = text(&run_items[0], "id");
@@ -687,9 +680,6 @@ impl ConversationView {
             .items_center()
             .gap(z(space::ROW))
             .min_h(z(DIM_ROW))
-            .px(z(8.0))
-            .border_b_1()
-            .border_color(c("border"))
             .cursor_pointer()
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("dim"))
@@ -698,7 +688,7 @@ impl ConversationView {
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
             .when(line.live, |d| d.child(ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON)))
             .child(div().min_w_0().truncate().child(line.text))
-            .when(line.failed, |d| d.child(ui::chip("Failed", None, ui::Tone::Danger)))
+            .when(line.failed, |d| d.child(div().flex_none().text_color(ui::danger()).child("\u{b7} failed")))
             .into_any_element()
     }
 
@@ -911,17 +901,14 @@ impl ConversationView {
                     .items_center()
                     .gap(z(space::ROW))
                     .min_h(z(DIM_ROW))
-                    .px(z(8.0))
-                    .rounded(z(tokens::radius::MD))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c("row_step")))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
                     .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
                     .child(ui::icon(icon, sidebar_icons::ROW_ICON, tone))
                     .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(tone).child(event["summary"].as_str().unwrap_or_default().to_owned())),
             )
-            .when(open, |d| d.child(div().ml(z(28.0)).child(code_block(&text(item, "text")))))
-            .when(!images.is_empty(), |d| d.child(div().pl(z(28.0)).child(self.thumbnails(id, &images, cx))))
+            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(&text(item, "text")))))
+            .when(!images.is_empty(), |d| d.child(div().pl(z(RUN_INSET)).child(self.thumbnails(id, &images, cx))))
             .into_any_element()
     }
 
@@ -1004,7 +991,7 @@ impl ConversationView {
             return card;
         }
         // The images sit in the card's own row, so they come and go with the run.
-        div().flex().flex_col().gap(z(space::STACK)).child(card).child(div().pl(z(28.0)).child(self.thumbnails(&id, &images, cx))).into_any_element()
+        div().flex().flex_col().gap(z(space::STACK)).child(card).child(self.thumbnails(&id, &images, cx)).into_any_element()
     }
 
     fn render_thought(&self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
@@ -1028,16 +1015,14 @@ impl ConversationView {
                     .items_center()
                     .gap(z(space::ROW))
                     .min_h(z(DIM_ROW))
-                    .px(z(8.0))
-                    .rounded(z(tokens::radius::MD))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c("row_step")))
+                    .text_color(c("dim"))
+                    .hover(|s| s.text_color(c("foreground")))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
-                    .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
                     .child(ui::icon(Icon::Lightbulb, sidebar_icons::ROW_ICON, c("dim")))
-                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(title)),
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).child(title)),
             )
-            .when(open && !thought.trim().is_empty(), |d| d.child(div().ml(z(28.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(thought)))
+            .when(open && !thought.trim().is_empty(), |d| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(thought)))
             .into_any_element()
     }
 
@@ -1183,13 +1168,21 @@ impl ConversationView {
     fn render_tool(&mut self, id: &str, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let status = tool["status"].as_str().unwrap_or_default();
         let open = self.open.contains(id);
+        let failed = matches!(status, "failed" | "denied");
         let mark: AnyElement = match status {
             "running" => ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON),
             "asking" => ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON),
             "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
             _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
         };
-        let (kind, title, hint) = tool_header(tool["name"].as_str().unwrap_or_default(), &tool["input"]);
+        let (kind, mut title, hint) = tool_header(tool["name"].as_str().unwrap_or_default(), &tool["input"]);
+        // A file tool's path reads relative to the session's checkout; the full path shows on hover.
+        let path = path_of(&tool["input"]);
+        let full_path = (matches!(kind, ToolKind::Read | ToolKind::Write | ToolKind::Edit) && !path.is_empty()).then(|| {
+            let checkout = daemon::with_sessions(|d| d.items.get(&self.session).and_then(|s| s["path"].as_str().map(str::to_owned)));
+            title = title.replacen(path, &short_path(path, checkout.as_deref()), 1);
+            path.to_owned()
+        });
         let toggle_id = id.to_owned();
         let header = div()
             .id(SharedString::from(format!("conversation-tool-{id}")))
@@ -1197,14 +1190,13 @@ impl ConversationView {
             .items_center()
             .gap(z(space::ROW))
             .min_h(z(DIM_ROW))
-            .px(z(8.0))
-            .rounded(z(tokens::radius::MD))
             .cursor_pointer()
-            .hover(|s| s.bg(c("row_step")))
+            .text_color(c("muted"))
+            .hover(|s| s.text_color(c("foreground")))
+            .when_some(full_path, |d, path| d.tooltip(ui::tip(path)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
-            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
-            .child(ui::icon(kind.icon(), sidebar_icons::ROW_ICON, c("dim")))
-            .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::MEDIUM).child(title))
+            .child(ui::icon(kind.icon(), sidebar_icons::ROW_ICON, if failed { ui::danger() } else { c("dim") }))
+            .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(z(tokens::text::DETAIL)).when(failed, |d| d.text_color(ui::danger())).child(title))
             .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
             .child(div().flex_none().child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
@@ -1226,7 +1218,6 @@ impl ConversationView {
                         .flex()
                         .items_center()
                         .gap(z(space::ROW))
-                        .pl(z(28.0))
                         .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The agent asks to run this."))
                         .child(Button::new(SharedString::from(format!("conversation-decline-{id}")), "Decline", ButtonKind::Secondary).compact().on_click(move |_, _, cx| {
                             let _ = decline_view.update(cx, |this, cx| this.call("conversation.answer", json!({ "request": decline, "allow": false }), cx));
@@ -1284,7 +1275,7 @@ impl ConversationView {
                 }
             }
         }
-        div().ml(z(28.0)).child(frame).into_any_element()
+        div().pt(z(space::TIGHT)).pb(z(space::STACK)).child(frame).into_any_element()
     }
 
     /// A tool's output: the first lines, with a click for the rest, and its own copy button.
@@ -1359,8 +1350,8 @@ impl ConversationView {
     /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
     /// height when no turn runs, so the transcript never jumps when one starts or ends.
     fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
-        // One turn gap tall, always: the space from the last row to the composer, with or without a turn running.
-        let line = div().id("conversation-live").flex_none().h(z(space::TURN)).px(self.lane_padding() + z(8.0)).flex().items_center().gap(z(space::ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        // Always one row tall, with or without a turn running, so nothing moves when a turn starts or ends.
+        let line = div().id("conversation-live").flex_none().h(z(DIM_ROW)).mb(z(space::ROW)).px(self.lane_padding() + z(8.0)).flex().items_center().gap(z(space::ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         let Some(words) = view["activity"].as_str().map(str::to_owned) else { return line };
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
         line.child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
@@ -1603,6 +1594,8 @@ impl Render for ConversationView {
                 .relative()
                 .flex_1()
                 .min_h_0()
+                // The feed ends a turn gap above the status line and composer, so they read as their own block.
+                .pb(z(space::TURN))
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
                 .children(self.jump_button(cx))
                 .into_any_element()
@@ -1649,6 +1642,14 @@ mod tests {
         assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"})));
+    }
+
+    #[test]
+    fn a_file_path_reads_relative_to_the_checkout() {
+        assert_eq!(super::short_path("/w/api/src/login.ts", Some("/w/api")), "src/login.ts");
+        assert_eq!(super::short_path("/w/api/src/login.ts", Some("/w/api/")), "src/login.ts");
+        assert_eq!(super::short_path("/Users/x/Library/Docs/notes/SKILL.md", Some("/w/api")), "\u{2026}/notes/SKILL.md");
+        assert_eq!(super::short_path("a/b.rs", None), "a/b.rs");
     }
 
     #[test]
@@ -1728,11 +1729,11 @@ mod tests {
     }
 
     #[test]
-    fn the_run_line_says_worked_thought_or_the_live_step() {
+    fn the_run_line_says_worked_thought_or_what_it_did_so_far() {
         let mut done = vec![tool("Bash", json!({}), "ok"), tool("Read", json!({}), "ok")];
         done[0]["started_at"] = json!(1_000);
         done[1]["ended_at"] = json!(21_000);
-        assert_eq!(summarize_run(&done), RunLine { live: false, failed: false, text: "Worked for 20s".into() });
+        assert_eq!(summarize_run(&done), RunLine { live: false, failed: false, text: "Worked for 20s \u{b7} Explored 1 file \u{b7} ran 1 command".into() });
         assert_eq!(summarize_run(&[tool("Bash", json!({}), "ok")]).text, run_overview(&[tool("Bash", json!({}), "ok")]));
         let mut thought = items(&["thinking"]);
         assert_eq!(summarize_run(&thought).text, "Thought");
@@ -1741,13 +1742,11 @@ mod tests {
         assert_eq!(summarize_run(&thought).text, "Thought 4s");
 
         let live = |name: &str, input| summarize_run(&[tool(name, input, "running")]);
-        assert_eq!(live("Bash", json!({"command": "bun test\nmore"})), RunLine { live: true, failed: false, text: "Running bun test".into() });
-        assert_eq!(live("Write", json!({"file_path": "/a/login.ts"})).text, "Writing login.ts");
-        assert_eq!(live("Read", json!({"file_path": "/a/login.ts"})).text, "Reading login.ts");
-        assert_eq!(live("mcp__x__y", json!({})).text, "Running mcp__x__y");
+        assert_eq!(live("Bash", json!({"command": "bun test"})), RunLine { live: true, failed: false, text: "ran 1 command".into() }, "the status line, not the run line, names the step");
+        assert_eq!(live("mcp__x__y", json!({})).text, "Working");
         let mut streaming = items(&["thinking"]);
         streaming[0]["streaming"] = json!(true);
-        assert_eq!(summarize_run(&streaming).text, "Thinking");
+        assert_eq!(summarize_run(&streaming).text, "Working");
         assert!(summarize_run(&[tool("Bash", json!({}), "failed")]).failed);
     }
 
