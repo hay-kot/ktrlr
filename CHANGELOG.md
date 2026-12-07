@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Settings opens larger and grows with the window (up to 1180 by 860), keeps one size as you switch pages, and centers each page so wide windows stay readable. Overlays take `minWidth`, `maxWidth`, `minHeight` and `maxHeight` to hold a share of the window in bounds.
+
 ## [0.1.124] - 2026-12-07
 
 ### Features

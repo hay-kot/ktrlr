@@ -10,6 +10,7 @@ const RADIUS = shell().radius;
 
 // The Alerts page's control column: as wide as the widest control there (an option picker, 256).
 const CONTROL_COLUMN = 260;
+const PAGE_WIDTH = 820;
 const COLUMN = { column: true };
 const BELOW = { below: true };
 
@@ -1490,8 +1491,8 @@ export default class Settings extends View {
         cx.stop_propagation();
         cx.notify();
       }))
-      .w_full()
-      .h(Math.max(1, Math.min(620, viewport.height * 0.85 / zoom - 2)))
+      // The dialog's size is the app's (app.settings): a share of the window, held in bounds.
+      .size_full()
       .min_h(0)
       .items_start()
       .on_key_down((e, cx) => {
@@ -1540,6 +1541,9 @@ export default class Settings extends View {
               // content and a page that fits still shows a bar.
               .child(
                 div()
+                  // Rows past this width read as two far-apart halves, label and control.
+                  .max_w(PAGE_WIDTH)
+                  .mx_auto()
                   .px(compact ? 14 : 28)
                   .pt(compact ? 16 : 22)
                   // Room under the last caption, so the end of a page never sits on the panel's edge.

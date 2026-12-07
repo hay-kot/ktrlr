@@ -2351,7 +2351,10 @@ All of it is in `ktrlr.d.ts`. In short:
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
-  drops Ktrlr's border, corners and shadow so the mod draws its own. A popup
+  drops Ktrlr's border, corners and shadow so the mod draws its own. `width`
+  and `height` up to 1 are a share of the window; `minWidth`, `maxWidth`,
+  `minHeight` and `maxHeight` (px) hold that share in bounds, as Settings
+  does. A popup
   without `at` that a click on a button opens hangs from that button (below,
   left edges aligned, above when there is no room); a right-click menu opens
   at the pointer.

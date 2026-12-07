@@ -860,6 +860,12 @@ export interface OverlaySpec {
   /** px, or up to 1: a share of the window. */
   width?: number;
   height?: number;
+  /** px: the least and the most a share of the window may be. The least still gives way to a
+   *  window smaller than it. A dialog with a `height` keeps it, instead of fitting its content. */
+  minWidth?: number;
+  maxWidth?: number;
+  minHeight?: number;
+  maxHeight?: number;
   /** Window-relative pixels, such as a TextView selection's `position`. */
   at?: "pointer" | { x: number; y: number };
 }

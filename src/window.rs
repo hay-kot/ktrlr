@@ -550,6 +550,9 @@ struct Overlay {
     at: Point<Pixels>,
     /// As designed; drawn at the current zoom. Up to 1: a share of the window.
     size: Size<f32>,
+    /// `minWidth` and the rest, in px at zoom 1 (0: none): a share of the window held in bounds.
+    min: Size<f32>,
+    max: Size<f32>,
     expires: Option<Instant>,
     /// How long an expiring toast stays up once the person can see it: its
     /// clock starts over when the window comes back to the front.
@@ -7967,7 +7970,10 @@ impl AppWindow {
                     self.close_overlay("settings", window, cx);
                 }
                 if !open || section.is_some() {
-                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 880, "props": { "section": section } });
+                    // A share of the window, so a big window gives the pages room, held between a
+                    // size the two columns fit and one past which lines get too long to read. A
+                    // fixed height: the dialog keeps its size from section to section.
+                    let spec = json!({ "mod": "frame-settings", "kind": "dialog", "width": 0.8, "height": 0.85, "minWidth": 760, "maxWidth": 1180, "minHeight": 520, "maxHeight": 860, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
                 return;
@@ -8379,6 +8385,8 @@ impl AppWindow {
             slot,
             at,
             size,
+            min: gpui::size(num("minWidth", 0.0), num("minHeight", 0.0)),
+            max: gpui::size(num("maxWidth", 0.0), num("maxHeight", 0.0)),
             // A sticky toast (a failed create) stays until it is dismissed.
             expires: (kind == OverlayKind::Toast && !sticky).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             lasts: (kind == OverlayKind::Toast && !sticky).then(|| Duration::from_millis(timeout as u64)),
@@ -9983,7 +9991,9 @@ impl AppWindow {
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
-            let (w, mut h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let bound = |v: f32| (v > 0.0).then(|| settings::z(v));
+            let w = held(span(o.size.width, viewport.width), bound(o.min.width), bound(o.max.width), viewport.width - inset * 2.0);
+            let mut h = held(span(o.size.height, viewport.height), bound(o.min.height), bound(o.max.height), viewport.height - inset * 2.0);
             if o.kind == OverlayKind::Popup {
                 h = crate::ui::popover::room(h, viewport, o.anchor, o.top.map(settings::z));
             }
@@ -10326,6 +10336,16 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
 }
 
 /// A popup at `at`, or hanging from its button.
+/// An overlay's side held between its `max` and `min`. A minimum still gives way to
+/// the window (`room`), so a small window never pushes the overlay off its edges.
+fn held(side: Pixels, min: Option<Pixels>, max: Option<Pixels>, room: Pixels) -> Pixels {
+    let side = max.map_or(side, |m| side.min(m));
+    match min {
+        Some(m) => side.max(m).min(room.max(px(1.0))),
+        None => side,
+    }
+}
+
 fn position_popup(at: Point<Pixels>, button: Option<Bounds<Pixels>>, body: Stateful<Div>) -> Anchored {
     crate::ui::popover::place(button.map_or(crate::ui::MenuAt::Pointer(at), crate::ui::MenuAt::Below)).child(body)
 }
@@ -11168,6 +11188,17 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_overlay_share_stays_in_its_bounds_and_the_window() {
+        use gpui::px;
+        let (min, max, room) = (Some(px(760.0)), Some(px(1200.0)), px(2000.0));
+        assert_eq!(super::held(px(1000.0), min, max, room), px(1000.0), "a share between the bounds");
+        assert_eq!(super::held(px(1800.0), min, max, room), px(1200.0), "a wide window stops at the most");
+        assert_eq!(super::held(px(500.0), min, max, room), px(760.0), "a narrow window still gets the least");
+        assert_eq!(super::held(px(500.0), min, max, px(640.0)), px(640.0), "the least gives way to a window smaller than it");
+        assert_eq!(super::held(px(500.0), None, None, px(100.0)), px(500.0), "no bounds: as before");
+    }
+
     #[test]
     fn the_window_opens_on_a_page() {
         let pages = ["code".to_owned(), "tasks".to_owned()];
