@@ -20,12 +20,13 @@ use objc2::{AnyThread as _, DefinedClass, MainThreadMarker, MainThreadOnly, Mess
 use objc2_app_kit::{NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSImage};
 use objc2_foundation::{NSDictionary, NSError, NSHTTPURLResponse, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKSnapshotConfiguration, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKContentWorld, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
 use super::policy::{self, Decision, Nav};
 use super::serve::{self, Tasks};
-use super::{Look, WebEvents, WebSurface};
+use super::{Look, WebEvents, WebSurface, bridge};
 use crate::drive_view::data::Backend;
 use crate::links::{self, Target};
 
@@ -50,9 +51,17 @@ pub fn create(backend: Arc<dyn Backend>, project: &str, path: &str, events: WebE
         configuration.preferences().setJavaScriptCanOpenWindowsAutomatically(false);
         configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str(serve::SCHEME));
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(&scrollbar_script()), WKUserScriptInjectionTime::AtDocumentStart, true);
-        configuration.userContentController().addUserScript(&script);
-        WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)), &configuration)
+        let controller = configuration.userContentController();
+        controller.addUserScript(&script);
+        // The comment script and its handler live in a world of their own: the page's scripts run in the page world
+        // and can neither call the script nor post to the handler.
+        let world = WKContentWorld::worldWithName(&NSString::from_str(bridge::WORLD), mtm);
+        let comments = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(WKUserScript::alloc(mtm), &NSString::from_str(bridge::SCRIPT), WKUserScriptInjectionTime::AtDocumentEnd, true, &world);
+        controller.addUserScript(&comments);
+        controller.addScriptMessageHandler_contentWorld_name(ProtocolObject::from_ref(&*delegate), &world, &NSString::from_str(bridge::HANDLER));
+        (WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)), &configuration), world)
     };
+    let (web_view, world) = web_view;
     // SAFETY: a live NSView that is in no view hierarchy yet.
     let native = unsafe { NativeView::new(NonNull::from(&*web_view).cast::<c_void>(), window, cx) }.ok()?;
     reserve_global_bindings(&native);
@@ -83,7 +92,7 @@ pub fn create(backend: Arc<dyn Backend>, project: &str, path: &str, events: WebE
     })
     .detach();
 
-    Some(Box::new(Surface { web_view, focus: native.focus_handle(cx), native, look: Cell::new(None), _delegate: delegate, _handler: handler }))
+    Some(Box::new(Surface { web_view, world, focus: native.focus_handle(cx), native, look: Cell::new(None), _delegate: delegate, _handler: handler }))
 }
 
 /// A page cannot swallow a key ktrlr binds for the whole window (the palette, closing a tab).
@@ -105,6 +114,8 @@ fn scrollbar_script() -> String {
 
 struct Surface {
     web_view: Retained<WKWebView>,
+    /// The comment script's content world.
+    world: Retained<WKContentWorld>,
     native: NativeView,
     focus: FocusHandle,
     /// The last look pushed to AppKit, so a frame that changed nothing touches nothing.
@@ -131,6 +142,10 @@ impl WebSurface for Surface {
         // With `window_blur` the window's backdrop shows through where the page has not caught up, so
         // an opaque theme color would flash over it.
         self.native.set_background(if look.blurred { gpui::Hsla::transparent_black() } else { look.background }, cx);
+    }
+
+    fn comments_call(&self, call: String) {
+        unsafe { self.web_view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&NSString::from_str(&call), None, &self.world, None) };
     }
 
     fn reload(&self) {
@@ -282,6 +297,23 @@ define_class!(
         fn decide_policy(&self, _web_view: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
             let allowed = self.decide(action) == Decision::Allow;
             handler.call((if allowed { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+        }
+    }
+
+    unsafe impl WKScriptMessageHandler for Delegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive_script_message(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // Only the comment world has the handler; the checks keep it so if a handler is ever added elsewhere.
+            let (main_frame, world) = unsafe { (message.frameInfo().isMainFrame(), message.world().name().map(|n| n.to_string())) };
+            if !main_frame || world.as_deref() != Some(bridge::WORLD) {
+                return;
+            }
+            let body = unsafe { message.body() };
+            if let Some(text) = body.downcast_ref::<NSString>()
+                && let Some(parsed) = bridge::parse(&text.to_string())
+            {
+                (self.ivars().events.page)(parsed);
+            }
         }
     }
 

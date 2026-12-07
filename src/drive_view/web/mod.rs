@@ -12,6 +12,7 @@ use gpui::{AnyElement, App, FocusHandle, Hsla, Window};
 
 use super::data::Backend;
 
+pub mod bridge;
 // Only the macOS surface calls `policy` and `serve` and reads what a page asks for; the rest of
 // the platforms still compile and test them, which keeps the rules in one place.
 #[cfg(target_os = "macos")]
@@ -42,6 +43,9 @@ pub trait WebSurface {
     /// Writes a PNG of the page to `out`, then calls `done`. A web view is a hole in GPUI's frame,
     /// so this is how anything sees what a page shows.
     fn snapshot(&self, out: PathBuf, cx: &mut App, done: Box<dyn FnOnce(Result<(), String>)>);
+    /// Runs a call of the comment script (`bridge::show_call`, `bridge::scroll_call`) in its content world. The page's
+    /// own scripts never see it.
+    fn comments_call(&self, call: String);
 }
 
 /// What the page's frame takes from ktrlr: the person's theme and zoom.
@@ -60,6 +64,8 @@ pub struct Look {
 pub struct WebEvents {
     /// Open another document of the page's project, by its path.
     pub open_document: Box<dyn Fn(String)>,
+    /// What the comment script in the page reports: the selection, where the marks are, a click on one.
+    pub page: Box<dyn Fn(bridge::PageMessage)>,
 }
 
 /// Makes the surface for `path` of `project`, or None where ktrlr cannot embed a web view.
@@ -94,6 +100,10 @@ pub(crate) mod testing {
         pub project: String,
         pub path: String,
         pub open_document: Rc<dyn Fn(String)>,
+        /// Plays a message of the page's comment script into the view.
+        pub page: Rc<dyn Fn(super::bridge::PageMessage)>,
+        /// The comment script calls the view made, in order.
+        pub calls: Rc<RefCell<Vec<String>>>,
         pub focus: FocusHandle,
         pub reloads: Rc<Cell<usize>>,
         pub covered: Rc<Cell<Option<bool>>>,
@@ -115,11 +125,12 @@ pub(crate) mod testing {
         pub focus: FocusHandle,
         pub reloads: Rc<Cell<usize>>,
         pub covered: Rc<Cell<Option<bool>>>,
+        pub calls: Rc<RefCell<Vec<String>>>,
     }
 
     impl Page {
         pub fn new(cx: &mut App) -> Self {
-            Page { focus: cx.focus_handle(), reloads: Rc::default(), covered: Rc::default() }
+            Page { focus: cx.focus_handle(), reloads: Rc::default(), covered: Rc::default(), calls: Rc::default() }
         }
     }
 
@@ -142,6 +153,10 @@ pub(crate) mod testing {
         fn snapshot(&self, _: std::path::PathBuf, _: &mut App, done: Box<dyn FnOnce(Result<(), String>)>) {
             done(Ok(()));
         }
+
+        fn comments_call(&self, call: String) {
+            self.calls.borrow_mut().push(call);
+        }
     }
 
     pub fn factory(_: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, _: &mut Window, cx: &mut App) -> Option<Box<dyn WebSurface>> {
@@ -151,6 +166,8 @@ pub(crate) mod testing {
                 project: project.into(),
                 path: path.into(),
                 open_document: Rc::from(events.open_document),
+                page: Rc::from(events.page),
+                calls: page.calls.clone(),
                 focus: page.focus.clone(),
                 reloads: page.reloads.clone(),
                 covered: page.covered.clone(),

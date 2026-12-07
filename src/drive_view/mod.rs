@@ -160,6 +160,8 @@ pub struct DriveView {
     by_keyboard: ByKeyboard,
     /// The open HTML document's web view, where ktrlr can make one.
     web: Option<WebSlot>,
+    /// Where the web view was last painted, in window coordinates: the page reports its selection from its own corner.
+    web_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     web_factory: web::WebFactory,
     /// The root's `window_blur`: with it the window shows its own backdrop behind the page's frame.
     window_blur: bool,
@@ -249,6 +251,8 @@ struct WebSlot {
     modified: String,
     /// Hands the pages' requests to open another document to the view.
     _opens: Task<()>,
+    /// Hands the comment script's messages to the view.
+    _page: Task<()>,
     _focus: Subscription,
 }
 
@@ -331,6 +335,7 @@ impl DriveView {
             files_folded: false,
             scroll: ScrollHandle::new(),
             web: None,
+            web_bounds: Rc::default(),
             web_factory: web::create,
             window_blur: false,
             _subscriptions: subscriptions,
@@ -1187,9 +1192,13 @@ impl DriveView {
 
     fn make_surface(&mut self, project: &str, path: &str, window: &mut Window, cx: &mut Context<Self>, modified: &str) -> Option<WebSlot> {
         let (opens, requests) = async_channel::unbounded::<String>();
+        let (said, page_messages) = async_channel::unbounded::<web::bridge::PageMessage>();
         let events = web::WebEvents {
             open_document: Box::new(move |path| {
                 opens.try_send(path).ok();
+            }),
+            page: Box::new(move |message| {
+                said.try_send(message).ok();
             }),
         };
         let surface = (self.web_factory)(&self.backend, project, path, events, window, cx)?;
@@ -1201,8 +1210,15 @@ impl DriveView {
                 }
             }
         });
+        let page = cx.spawn(async move |this, cx| {
+            while let Ok(message) = page_messages.recv().await {
+                if this.update(cx, |this, cx| this.page_message(message, cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let focus = cx.on_focus(&surface.focus_handle(), window, |_, _, cx| cx.emit(DriveEvent::Focused));
-        Some(WebSlot { project: project.to_owned(), path: path.to_owned(), surface, modified: modified.to_owned(), _opens: opens, _focus: focus })
+        Some(WebSlot { project: project.to_owned(), path: path.to_owned(), surface, modified: modified.to_owned(), _opens: opens, _page: page, _focus: focus })
     }
 
     /// Writes a PNG of the open HTML document's page to `out`, then calls `done`.
@@ -1303,7 +1319,7 @@ impl DriveView {
     pub(crate) fn show_page_for_test(&mut self, page: Box<dyn web::WebSurface>, window: &mut Window, cx: &mut Context<Self>) {
         let (project, path) = ("local/drive/a/app".to_owned(), "page.html".to_owned());
         let focus = cx.on_focus(&page.focus_handle(), window, |_, _, cx| cx.emit(DriveEvent::Focused));
-        self.web = Some(WebSlot { project: project.clone(), path: path.clone(), surface: page, modified: String::new(), _opens: Task::ready(()), _focus: focus });
+        self.web = Some(WebSlot { project: project.clone(), path: path.clone(), surface: page, modified: String::new(), _opens: Task::ready(()), _page: Task::ready(()), _focus: focus });
         let doc = Document { project, path, kind: Kind::Html, title: None, front_matter: None, body: String::new(), modified: String::new(), pixels: None };
         self.document = Some(Load::Ready(doc));
         cx.notify();
@@ -1698,7 +1714,14 @@ impl DriveView {
                     web.surface.sync_look(&web::Look { dark: crate::settings::get().dark, background: c("background"), zoom: crate::settings::zoom(), blurred: self.window_blur }, cx);
                     // A page under the pointer swallows its mouse moves, which a GPUI drag (a tree row, a mod's
                     // panel) and the tree's own resize need to follow it across the pane.
-                    web.surface.element(cx.has_active_drag() || self.tree.resizing() || self.comments.width.resizing())
+                    self.sync_page_marks();
+                    let bounds = self.web_bounds.clone();
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(web.surface.element(cx.has_active_drag() || self.tree.resizing() || self.comments.width.resizing()))
+                        .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+                        .into_any_element()
                 }
                 None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
             },
@@ -1728,10 +1751,11 @@ impl DriveView {
         };
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
-        let commentable = self.file.is_none() && matches!(doc.kind, Kind::Markdown | Kind::Image);
+        let page = self.shows_page();
+        let commentable = self.file.is_none() && (matches!(doc.kind, Kind::Markdown | Kind::Image) || page);
         let column = (commentable && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
-        let markdown = self.file.is_none() && doc.kind == Kind::Markdown;
-        let pick = markdown.then(|| self.render_pick(cx)).flatten();
+        let selects = self.file.is_none() && (doc.kind == Kind::Markdown || page);
+        let pick = selects.then(|| self.render_pick(cx)).flatten();
         let composer = commentable.then(|| self.render_floating_composer(cx)).flatten();
         let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick).children(composer)).children(column);
         (top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), controls, more), reading.into_any_element())
@@ -2936,7 +2960,8 @@ mod tests {
             if let Some(e) = self.read_error.lock().unwrap().clone() {
                 return Err(e);
             }
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new(), pixels: None })
+            let kind = if path.ends_with(".html") { Kind::Html } else { Kind::Markdown };
+            Ok(Document { project: project.into(), path: path.into(), kind, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new(), pixels: None })
         }
 
         /// `[[b]]` and `b.md` point at plans/b.md; every other link points nowhere.
@@ -3003,7 +3028,7 @@ mod tests {
                 Some(id) => all.draft.iter_mut().filter(|c| c.id == *id).for_each(|c| c.text = comment.text.clone()),
                 None => {
                     let id = format!("local/rc-{}", all.draft.len() + 1);
-                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false, lines: comment.lines, region: comment.region });
+                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false, lines: comment.lines, region: comment.region, anchor: comment.anchor.clone() });
                 }
             }
             Ok(all.clone())
@@ -4106,7 +4131,7 @@ mod tests {
     }
 
     fn remark(id: &str, quote: &str, sent: bool) -> super::data::DocComment {
-        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent, lines: None, region: None }
+        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent, lines: None, region: None, anchor: None }
     }
 
     /// A reader on `plans/a.md` with `body` drawn and its comments read.
@@ -4251,6 +4276,62 @@ mod tests {
             let composer = v.comments.composer.as_ref().expect("still open");
             assert_eq!((composer.error.as_deref(), composer.saving, composer.input.read(cx).value().to_string()), (Some("the text changed since you selected it"), false, "Keep me".to_owned()));
         });
+    }
+
+    /// t-s2kdqdor: an HTML page takes comments through the comment script in it. The view never reads the page: it
+    /// learns the selection and where the marks are from the script's messages, and sends it the marks to draw.
+    #[gpui::test]
+    fn an_html_page_s_selection_takes_a_comment_with_its_anchor_and_the_page_places_the_marks(cx: &mut gpui::TestAppContext) {
+        use super::web::bridge::{PageMessage, PageSelection, Rect};
+        testing::forget();
+        let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/other.md", "plans/page.html"]);
+        *shelf.body.lock().unwrap() = Some("<section id=pricing><p>Pro plan $20</p></section>".into());
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("gone", "text the page lost", false), remark("whole", "", false)], sent: vec![], sent_reviews: 0 };
+        view.update(cx, |v, _| v.web_factory = testing::factory);
+        view.update_in(cx, |v, window, cx| v.read("plans/page.html".into(), window, cx));
+        draw(cx);
+        draw(cx);
+        let (page, calls) = testing::made(|made| (made[0].page.clone(), made[0].calls.clone()));
+        let shows = |calls: &std::cell::RefCell<Vec<String>>| calls.borrow().iter().filter(|c| c.starts_with("ktrlrComments.show(")).count();
+        assert!(calls.borrow().last().is_some_and(|c| c.contains("text the page lost")), "the page is sent the marks: {:?}", calls.borrow());
+        let sent = shows(&calls);
+        draw(cx);
+        assert_eq!(shows(&calls), sent, "a frame that changed nothing sends nothing");
+
+        let selection = PageSelection { quote: "Pro plan".into(), prefix: "".into(), suffix: " $20".into(), selector: "#pricing > p".into(), tag: "p".into(), rect: Rect { x: 20.0, y: 30.0, w: 60.0, h: 16.0 }, up: false };
+        page(PageMessage::Selection(Some(selection)));
+        cx.run_until_parked();
+        draw(cx);
+        let pick = center_of(cx, "drive-comment-pick");
+        cx.simulate_click(pick, gpui::Modifiers::none());
+        type_comment(&view, "Say per seat", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        let saved = shelf.comments.lock().unwrap().draft.last().cloned().expect("saved");
+        assert_eq!((saved.quote.as_str(), saved.lines), ("Pro plan", None));
+        assert_eq!(saved.anchor, Some(super::data::PageAnchor { selector: "#pricing > p".into(), tag: "p".into(), prefix: "".into(), suffix: " $20".into() }));
+        draw(cx);
+        assert!(calls.borrow().last().is_some_and(|c| c.contains("#pricing > p")), "the new comment's mark goes to the page");
+
+        page(PageMessage::Placed { placed: vec![(saved.id.clone(), 40.0)], outdated: vec!["gone".into()] });
+        cx.run_until_parked();
+        draw(cx);
+        let order: Vec<String> = view.read_with(cx, |v, _| {
+            let shown: Vec<&super::data::DocComment> = v.comments.shown().collect();
+            super::comments::arrange_page(&shown, &v.comments.page).into_iter().map(|p| p.comment.id.clone()).collect()
+        });
+        assert_eq!(order, ["whole", saved.id.as_str(), "gone"]);
+        assert!(cx.debug_bounds("drive-comments-outdated").is_some(), "what the page lost is listed as outdated");
+
+        page(PageMessage::Mark(saved.id.clone()));
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.comments.active.clone()), Some(saved.id.clone()));
+        let before = shows(&calls);
+        page(PageMessage::Ready);
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(shows(&calls), before + 1, "a page that reloaded is sent its marks again");
     }
 
     #[gpui::test]

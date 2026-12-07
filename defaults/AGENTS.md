@@ -1165,8 +1165,8 @@ The main ones:
   in document order (its lines and one line of its quote; a click scrolls the
   reader to the text; Edit and Delete on the draft's, a Sent chip on those
   already sent, outdated ones last), and the commented text is marked with the
-  `comment_mark` theme token. HTML and code documents fade the control with
-  the reason.
+  `comment_mark` theme token. Code documents fade the control with the
+  reason.
   An image (png, jpg, jpeg, gif, webp) opens fitted to the reader's width and
   takes comments on regions: drag a box on it and the composer floats under the
   box. Each region shows as a numbered box with the number of its card; a
@@ -1180,9 +1180,13 @@ The main ones:
   macOS) with an image on the clipboard writes it as
   `screenshot-<UTC time>.png` into the open document's folder (`drive.upload`
   takes any file) and opens it.
-  An HTML document's comments are on its page as it renders, so far from
+  An HTML document's comments are on its page as it renders (macOS, where it
+  shows in a web view): select text on the page and click the Comment button
+  beside it; the page marks each commented quote, a click on a mark marks its
+  card, and the column follows the marks' order. A comment whose quote the
+  page no longer has shows as Outdated. From a script:
   `ktrl drive comment <project> <path> "<text>" --quote "<rendered text>"
-  --selector "<css>"` (the reader cannot comment on HTML yet). `--selector`
+  --selector "<css>"`. `--selector`
   names the element (one that matches one element); `--tag`, `--prefix` and
   `--suffix` (up to 32 characters of text on each side) find the spot again
   after the file changes. A quote alone must be in the HTML source; with a

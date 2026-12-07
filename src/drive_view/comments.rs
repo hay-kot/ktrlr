@@ -14,7 +14,8 @@ use gpui_base::input::{InputEvent, TextareaState};
 use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
-use super::data::{DocComment, DocComments, Kind, NewComment, Region, SendCommentsError, SentComments, WriteError};
+use super::data::{DocComment, DocComments, Kind, NewComment, PageAnchor, Region, SendCommentsError, SentComments, WriteError};
+use super::web::bridge::{self, PageMessage, PageSelection};
 use super::dialogs::{DialogEvent, SendToAgentDialog};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
@@ -22,7 +23,7 @@ use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Tone};
 
 const COLUMN: Spec = Spec { key: "drive.comments", side: Side::Right, default: Size::Px(300.0), min: 240.0, max_share: 0.5 };
-const NOT_COMMENTABLE: &str = "Only Markdown documents and images take comments";
+const NOT_COMMENTABLE: &str = "Only Markdown documents, HTML pages and images take comments";
 
 /// What the reader has selected, as a comment's quote and the lines it covers.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +48,13 @@ pub(super) fn quoted(body: &str, source: Range<usize>, prefix: usize) -> Option<
     Some(Quoted { quote: picked.to_owned(), lines: (line(start), line(last)) })
 }
 
+/// A theme colour as CSS, for the page's marks.
+fn css(color: gpui::Hsla) -> String {
+    let rgba: gpui::Rgba = color.into();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("rgba({},{},{},{:.3})", byte(rgba.r), byte(rgba.g), byte(rgba.b), rgba.a)
+}
+
 /// Where a comment sits in the document now.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Place {
@@ -58,6 +66,44 @@ pub(super) enum Place {
     Outdated,
     /// A rectangle of an image.
     Region(Region),
+    /// Its mark's top on an HTML document's page, in page pixels, as the page's script reported it; infinite until it
+    /// reports.
+    Page(f32),
+}
+
+/// What an HTML document's page reported of the shown comments: where each mark is, and the ones it no longer has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PagePlaces {
+    pub placed: std::collections::HashMap<String, f32>,
+    pub outdated: std::collections::HashSet<String>,
+}
+
+/// The comments in the order the column lists them on an HTML document: those on the whole document, then by where
+/// the page drew their marks, then those not reported yet, then the outdated ones.
+pub(super) fn arrange_page<'a>(comments: &[&'a DocComment], page: &PagePlaces) -> Vec<Placed<'a>> {
+    let mut placed: Vec<Placed<'a>> = comments
+        .iter()
+        .map(|comment| {
+            let place = if comment.quote.is_empty() && comment.anchor.is_none() {
+                Place::Whole
+            } else if page.outdated.contains(&comment.id) {
+                Place::Outdated
+            } else {
+                Place::Page(page.placed.get(&comment.id).copied().unwrap_or(f32::INFINITY))
+            };
+            Placed { comment, place }
+        })
+        .collect();
+    let rank = |place: &Place| match place {
+        Place::Whole => (0, 0.0),
+        Place::Page(y) => (1, *y),
+        _ => (2, 0.0),
+    };
+    placed.sort_by(|a, b| {
+        let (a, b) = (rank(&a.place), rank(&b.place));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    placed
 }
 
 #[derive(Debug, PartialEq)]
@@ -91,7 +137,7 @@ pub(super) fn arrange<'a>(comments: &[&'a DocComment], body: &str) -> Vec<Placed
         Place::Region(_) => (0, 0),
         Place::Whole => (0, 1),
         Place::At(range) => (1, range.start),
-        Place::Outdated => (2, 0),
+        Place::Page(_) | Place::Outdated => (2, 0),
     });
     placed
 }
@@ -102,6 +148,8 @@ pub(super) struct Composer {
     lines: Option<(u32, u32)>,
     /// The box drawn on an image that a new comment covers.
     region: Option<Region>,
+    /// Where on an HTML document's page a new comment is.
+    anchor: Option<PageAnchor>,
     /// The draft comment being changed: its card holds the editor in place of its text.
     editing: Option<String>,
     /// Where a new comment's composer floats, as Hive's does: by the selection, moved by its header.
@@ -151,6 +199,12 @@ pub(super) struct Comments {
     pub(super) composer: Option<Composer>,
     /// The selection the floating Comment button comments on.
     pub(super) pick: Option<Pick>,
+    /// On an HTML document: the page's selection, which the Comment button comments on.
+    pub(super) page_pick: Option<PageSelection>,
+    /// On an HTML document: where the page drew the marks.
+    pub(super) page: PagePlaces,
+    /// The last mark call sent to the page, so a frame that changed nothing sends nothing.
+    page_call: std::cell::RefCell<Option<String>>,
     /// The comment whose card was clicked last: its mark in the text is the stronger one.
     pub(super) active: Option<String>,
     /// The `drive.comments_changed` count when the comments were last read.
@@ -177,6 +231,9 @@ impl Comments {
             data: DocComments::default(),
             composer: None,
             pick: None,
+            page_pick: None,
+            page: PagePlaces::default(),
+            page_call: Default::default(),
             active: None,
             seen: 0,
             failed: false,
@@ -197,6 +254,9 @@ impl Comments {
         self.data = DocComments::default();
         self.composer = None;
         self.pick = None;
+        self.page_pick = None;
+        self.page = PagePlaces::default();
+        self.page_call.replace(None);
         self.active = None;
         self.dirty = true;
     }
@@ -233,7 +293,12 @@ enum Call {
 
 impl DriveView {
     pub(super) fn can_comment(&self) -> bool {
-        self.file.is_none() && self.comments.key.is_some() && (self.markdown_body().is_some() || self.shows_image())
+        self.file.is_none() && self.comments.key.is_some() && (self.markdown_body().is_some() || self.shows_image() || self.shows_page())
+    }
+
+    /// An HTML document in a web view: where there is none, its source shows and takes no comments.
+    pub(super) fn shows_page(&self) -> bool {
+        self.web.is_some() && matches!(&self.document, Some(Load::Ready(doc)) if doc.kind == Kind::Html)
     }
 
     fn shows_image(&self) -> bool {
@@ -244,7 +309,7 @@ impl DriveView {
     /// one they are for, and dropped when nothing is shown that takes any.
     pub(super) fn sync_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let want = match (&self.project, &self.path, &self.document) {
-            (Some(project), Some(path), Some(Load::Ready(doc))) if matches!(doc.kind, Kind::Markdown | Kind::Image) && self.file.is_none() && doc.path == *path => Some((project.clone(), path.clone())),
+            (Some(project), Some(path), Some(Load::Ready(doc))) if matches!(doc.kind, Kind::Markdown | Kind::Image | Kind::Html) && self.file.is_none() && doc.path == *path => Some((project.clone(), path.clone())),
             _ => None,
         };
         if want == self.comments.key {
@@ -436,6 +501,15 @@ impl DriveView {
 
     /// The floating Comment button: on the selection it floats at, with the composer beside it.
     fn comment_on_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((at, above)) = self.page_pick_point() {
+            let Some(pick) = self.comments.page_pick.take() else { return };
+            self.open_composer(pick.quote, None, None, window, cx);
+            if let Some(composer) = &mut self.comments.composer {
+                composer.anchor = Some(PageAnchor { selector: pick.selector, tag: pick.tag, prefix: pick.prefix, suffix: pick.suffix });
+            }
+            self.float_composer(Some(at), above);
+            return;
+        }
         let at = self.pick_point(cx);
         if let Some(Pick { quoted, above, .. }) = self.comments.pick.take() {
             self.open_composer(quoted.quote, Some(quoted.lines), None, window, cx);
@@ -449,6 +523,70 @@ impl DriveView {
         }
     }
 
+    /// Where the Comment button goes for the page's selection, in window coordinates, and whether it goes above. The
+    /// script gives page pixels from the web view's corner; the view draws them at ktrlr's zoom.
+    fn page_pick_point(&self) -> Option<(Point<Pixels>, bool)> {
+        let pick = self.comments.page_pick.as_ref()?;
+        let bounds = self.web_bounds.get()?;
+        let zoom = crate::settings::zoom();
+        let r = pick.rect;
+        let (x, y) = if pick.up { (r.x, r.y) } else { (r.x + r.w, r.y + r.h / 2.0) };
+        let at = bounds.origin + point(px(x * zoom), px(y * zoom));
+        bounds.contains(&at).then_some((at, pick.up))
+    }
+
+    /// A message of the HTML page's comment script. It arrives from WebKit's delegate, so the view handles it on the
+    /// next turn.
+    pub(super) fn page_message(&mut self, message: PageMessage, cx: &mut Context<Self>) {
+        match message {
+            PageMessage::Ready => {
+                self.comments.page_call.replace(None);
+                cx.notify();
+            }
+            PageMessage::Selection(selection) => {
+                let selection = selection.filter(|_| self.can_comment());
+                if selection.is_some() || self.comments.page_pick.is_some() {
+                    self.comments.page_pick = selection;
+                    cx.notify();
+                }
+            }
+            PageMessage::Placed { placed, outdated } => {
+                let page = PagePlaces { placed: placed.into_iter().collect(), outdated: outdated.into_iter().collect() };
+                if page != self.comments.page {
+                    self.comments.page = page;
+                    cx.notify();
+                }
+            }
+            PageMessage::Mark(id) => {
+                if self.comments.shown().any(|c| c.id == id) {
+                    self.comments.active = Some(id);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Sends the page the marks of the shown comments when they, the active one or the theme changed.
+    pub(super) fn sync_page_marks(&self) {
+        let Some(web) = self.web.as_ref().filter(|_| self.shows_page()) else { return };
+        let active = self.comments.active.as_deref();
+        let shown: Vec<bridge::Shown> = self
+            .comments
+            .shown()
+            .filter(|c| !c.quote.is_empty() || c.anchor.is_some())
+            .map(|c| {
+                let a = c.anchor.as_ref();
+                let text = |f: fn(&PageAnchor) -> &str| a.map(f).unwrap_or_default();
+                bridge::Shown { id: &c.id, quote: &c.quote, selector: text(|a| &a.selector), prefix: text(|a| &a.prefix), suffix: text(|a| &a.suffix), active: active == Some(c.id.as_str()) }
+            })
+            .collect();
+        let call = bridge::show_call(&shown, &css(c("comment_mark")), &css(c("comment_mark_active")));
+        if self.comments.page_call.borrow().as_deref() != Some(call.as_str()) {
+            self.comments.page_call.replace(Some(call.clone()));
+            web.surface.comments_call(call);
+        }
+    }
+
     /// Where the Comment button is drawn now: its selection's end, moved with the reader's scroll.
     fn pick_point(&self, cx: &App) -> Option<Point<Pixels>> {
         let pick = self.comments.pick.as_ref()?;
@@ -459,6 +597,14 @@ impl DriveView {
 
     /// A card was clicked: the reader scrolls to its text, or the image to its box, and marks it as the active one.
     pub(super) fn go_to_comment(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.shows_page() {
+            self.comments.active = Some(id.to_owned());
+            if let Some(web) = &self.web {
+                web.surface.comments_call(bridge::scroll_call(id));
+            }
+            cx.notify();
+            return;
+        }
         if let Some(Load::Ready(doc)) = &self.document
             && let (Kind::Image, Some(pixels)) = (doc.kind, doc.pixels)
         {
@@ -501,7 +647,8 @@ impl DriveView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         self.comments.pick = None;
-        self.comments.composer = Some(Composer { input, quote, lines, region: None, editing: editing.map(|c| c.id.clone()), float: None, error: None, saving: false, _submit: submit });
+        self.comments.page_pick = None;
+        self.comments.composer = Some(Composer { input, quote, lines, region: None, anchor: None, editing: editing.map(|c| c.id.clone()), float: None, error: None, saving: false, _submit: submit });
         cx.notify();
     }
 
@@ -532,7 +679,7 @@ impl DriveView {
         composer.error = None;
         let comment = match &composer.editing {
             Some(id) => NewComment { text, id: Some(id.clone()), ..NewComment::default() },
-            None => NewComment { text, quote: composer.quote.clone(), lines: composer.lines, id: None, region: composer.region },
+            None => NewComment { text, quote: composer.quote.clone(), lines: composer.lines, id: None, region: composer.region, anchor: composer.anchor.clone() },
         };
         self.run_comment(Call::Add(comment), window, cx, |this, result, window, cx| match result {
             Ok(_) => this.close_composer(window, cx),
@@ -752,7 +899,7 @@ impl DriveView {
     /// Send for the reader's top bar, drawn as the diff view's: an accent pill with the draft's count. It keeps its
     /// place for any document and fades, with the reason as a tooltip, when there is nothing to send.
     pub(super) fn render_comment_controls(&self, doc: &super::Document, cx: &mut Context<Self>) -> AnyElement {
-        let commentable = matches!(doc.kind, Kind::Markdown | Kind::Image);
+        let commentable = matches!(doc.kind, Kind::Markdown | Kind::Image) || self.shows_page();
         let drafts = self.comments.data.draft.len();
         let can_send = commentable && drafts > 0;
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
@@ -830,8 +977,7 @@ impl DriveView {
         if self.comments.composer.is_some() {
             return None;
         }
-        let at = self.pick_point(cx)?;
-        let above = self.comments.pick.as_ref().is_some_and(|pick| pick.above);
+        let (at, above) = self.page_pick_point().or_else(|| Some((self.pick_point(cx)?, self.comments.pick.as_ref().is_some_and(|pick| pick.above))))?;
         let button = div()
             .id("drive-comment-pick")
             .debug_selector(|| "drive-comment-pick".into())
@@ -988,7 +1134,8 @@ impl DriveView {
     /// One group of cards, numbered from 1; `first` keeps their element ids apart from an earlier group's.
     fn push_cards(&self, cards: &mut Vec<AnyElement>, comments: &[&DocComment], first: usize, outdated_id: &'static str, body: &str, cx: &mut Context<Self>) {
         let mut outdated_label = false;
-        for (n, p) in arrange(comments, body).iter().enumerate() {
+        let placed = if self.shows_page() { arrange_page(comments, &self.comments.page) } else { arrange(comments, body) };
+        for (n, p) in placed.iter().enumerate() {
             if p.place == Place::Outdated && !outdated_label {
                 outdated_label = true;
                 cards.push(div().debug_selector(move || outdated_id.into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Outdated")).into_any_element());
@@ -1192,7 +1339,7 @@ mod tests {
     use super::{DocComment, Place, arrange, quoted};
 
     fn comment(id: &str, quote: &str) -> DocComment {
-        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false, lines: None, region: None }
+        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false, lines: None, region: None, anchor: None }
     }
 
     #[test]

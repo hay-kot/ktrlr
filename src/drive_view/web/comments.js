@@ -1,0 +1,340 @@
+// Comments on an HTML document in the Drive reader (t-s2kdqdor). This script runs in a content world of ktrlr's own
+// (`ktrlr-comments`), never in the page's: the page's scripts share the DOM with it but cannot see `ktrlrComments` or the
+// message handler, so a page cannot post to ktrlr. It only reports and draws; ktrlr decides what to call.
+//
+// To ktrlr, as JSON strings on `window.webkit.messageHandlers.ktrlrComments`:
+//   {type: "ready"}                                       the script started: the page (re)loaded and shows no marks
+//   {type: "selection"}                                   nothing is selected
+//   {type: "selection", quote, prefix, suffix, selector, tag, rect: {x, y, w, h}, up}
+//   {type: "placed", placed: [{id, y}], outdated: [id]}   after show(), and when the page changes
+//   {type: "mark", id}                                    a click on a comment's mark
+// From ktrlr: ktrlrComments.show({comments: [{id, quote, anchor, active}], colors: {mark, active}}), scrollTo(id).
+//
+// Text is matched with its white space collapsed, as a selection reads it, and with a space between blocks. The
+// approach is plannotator's (Apache-2.0 OR MIT): a unique selector for the element and the quote, found again by the
+// selector first and the quote in the whole page second; here the quote also keeps 32 characters of text on each side,
+// which tell apart a quote that occurs more than once. A comment that is not found is reported as outdated, never
+// guessed.
+(function (root) {
+  "use strict";
+
+  const CONTEXT = 32;
+
+  // `pieces` are the page's text runs in order, as {text}. Returns the collapsed text and its map back to the pieces.
+  function buildIndex(pieces) {
+    let text = "";
+    const pieceOf = [];
+    const offsetOf = [];
+    const pieceStart = [];
+    let space = true;
+    pieces.forEach((piece, p) => {
+      pieceStart.push(text.length);
+      const s = piece.text;
+      for (let i = 0; i < s.length; i++) {
+        const blank = /\s/.test(s[i]);
+        if (blank && space) continue;
+        text += blank ? " " : s[i];
+        space = blank;
+        pieceOf.push(p);
+        offsetOf.push(i);
+      }
+    });
+    // The position in `text` of `offset` in piece `p`: the first character kept at or after it.
+    function forward(p, offset) {
+      let k = pieceStart[p];
+      while (k < text.length && pieceOf[k] === p && offsetOf[k] < offset) k++;
+      return k;
+    }
+    function back(k) {
+      return k < 0 || k >= text.length ? null : { piece: pieceOf[k], offset: offsetOf[k] };
+    }
+    return { text, forward, back };
+  }
+
+  function collapse(s) {
+    return String(s || "").replace(/\s+/g, " ").trim();
+  }
+
+  function commonTail(a, b) {
+    let n = 0;
+    while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++;
+    return n;
+  }
+
+  function commonHead(a, b) {
+    let n = 0;
+    while (n < a.length && n < b.length && a[n] === b[n]) n++;
+    return n;
+  }
+
+  // Where `quote` is in `text`, as {start, end}, or null. One occurrence is taken as is. With several, the one whose
+  // surroundings match `prefix` and `suffix` best wins; a tie or no match at all is null. With no context at all, the
+  // first one, as the daemon counts a quote's lines. `keep(start)`, when given, drops occurrences first.
+  function locate(text, quote, prefix, suffix, keep) {
+    const q = collapse(quote);
+    if (!q) return null;
+    const at = [];
+    for (let i = text.indexOf(q); i !== -1; i = text.indexOf(q, i + 1)) if (!keep || keep(i)) at.push(i);
+    if (at.length === 0) return null;
+    const hit = (i) => ({ start: i, end: i + q.length });
+    const before = collapse(prefix);
+    const after = collapse(suffix);
+    if (at.length === 1 || (!before && !after)) return hit(at[0]);
+    let best = -1;
+    let score = 0;
+    let tie = false;
+    for (const i of at) {
+      const s = commonTail(text.slice(0, i).trimEnd(), before) + commonHead(text.slice(i + q.length).trimStart(), after);
+      if (s > score) {
+        best = i;
+        score = s;
+        tie = false;
+      } else if (s === score && s > 0) {
+        tie = true;
+      }
+    }
+    return best < 0 || tie ? null : hit(best);
+  }
+
+  function context(text, start, end) {
+    return { prefix: text.slice(Math.max(0, start - CONTEXT), start).trimStart(), suffix: text.slice(end, end + CONTEXT).trimEnd() };
+  }
+
+  const core = { buildIndex, collapse, locate, context, CONTEXT };
+  if (!root.document || !root.webkit || !root.webkit.messageHandlers || !root.webkit.messageHandlers.ktrlrComments) {
+    root.ktrlrCommentsCore = core;
+    return;
+  }
+
+  const doc = root.document;
+  const post = (message) => root.webkit.messageHandlers.ktrlrComments.postMessage(JSON.stringify(message));
+  const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"]);
+  const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DATA", "DFN", "EM", "I", "KBD", "MARK", "Q", "S", "SAMP", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR", "LABEL", "FONT"]);
+  const STABLE = ["data-annotate", "data-testid", "data-test", "data-test-id", "data-cy", "data-qa"];
+  let host = null;
+  let layer = null;
+  let index = null;
+  let shown = { comments: [], colors: {} };
+  let drawn = [];
+
+  function block(node) {
+    let el = node.parentElement;
+    while (el && INLINE.has(el.tagName)) el = el.parentElement;
+    return el;
+  }
+
+  function pageIndex() {
+    if (index) return index;
+    const pieces = [];
+    const nodes = [];
+    const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        for (let el = node.parentElement; el; el = el.parentElement) {
+          if (SKIP.has(el.tagName) || el === host) return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let last = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const b = block(node);
+      if (last && b !== last) {
+        pieces.push({ text: " " });
+        nodes.push(null);
+      }
+      last = b;
+      pieces.push({ text: node.data });
+      nodes.push(node);
+    }
+    const built = buildIndex(pieces);
+    index = { ...built, nodes, pieceOf: (node) => nodes.indexOf(node) };
+    return index;
+  }
+
+  function rangeOf(start, end) {
+    const ix = pageIndex();
+    const a = ix.back(start);
+    const z = ix.back(end - 1);
+    if (!a || !z || !ix.nodes[a.piece] || !ix.nodes[z.piece]) return null;
+    const range = doc.createRange();
+    range.setStart(ix.nodes[a.piece], a.offset);
+    range.setEnd(ix.nodes[z.piece], z.offset + 1);
+    return range;
+  }
+
+  function unique(selector) {
+    try {
+      return doc.querySelectorAll(selector).length === 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // plannotator's rule: an id, a stable test attribute, or a path of tags with nth-of-type, whichever is unique first.
+  function selectorFor(el) {
+    if (el.id && unique(`#${CSS.escape(el.id)}`)) return `#${CSS.escape(el.id)}`;
+    for (const name of STABLE) {
+      const value = el.getAttribute(name);
+      const s = value && `${el.tagName.toLowerCase()}[${name}="${CSS.escape(value)}"]`;
+      if (s && unique(s)) return s;
+    }
+    const parts = [];
+    for (let at = el, depth = 0; at && at.nodeType === 1 && depth < 40; at = at.parentElement, depth++) {
+      if (at.id && unique(`#${CSS.escape(at.id)}`)) {
+        parts.unshift(`#${CSS.escape(at.id)}`);
+        break;
+      }
+      const tag = at.tagName.toLowerCase();
+      if (tag === "html" || tag === "body") {
+        parts.unshift(tag);
+        break;
+      }
+      const same = Array.from(at.parentElement ? at.parentElement.children : []).filter((c) => c.tagName === at.tagName);
+      parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
+      const s = parts.join(" > ");
+      if (unique(s)) return s;
+    }
+    const s = parts.join(" > ");
+    return unique(s) ? s : "";
+  }
+
+  function firstText(range) {
+    if (range.startContainer.nodeType === 3) return { node: range.startContainer, offset: range.startOffset };
+    const walker = doc.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (range.intersectsNode(node)) return { node, offset: 0 };
+    }
+    return null;
+  }
+
+  let settle = 0;
+  function selectionChanged() {
+    clearTimeout(settle);
+    settle = setTimeout(reportSelection, 150);
+  }
+
+  function reportSelection() {
+    const sel = root.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return post({ type: "selection" });
+    const range = sel.getRangeAt(0);
+    const quote = collapse(range.toString());
+    const first = firstText(range);
+    if (!quote || !first) return post({ type: "selection" });
+    const ix = pageIndex();
+    const piece = ix.pieceOf(first.node);
+    const from = piece < 0 ? 0 : Math.max(0, ix.forward(piece, first.offset) - 1);
+    let start = ix.text.indexOf(quote, from);
+    if (start < 0) {
+      const found = locate(ix.text, quote, "", "");
+      if (!found) return post({ type: "selection" });
+      start = found.start;
+    }
+    const around = context(ix.text, start, start + quote.length);
+    let el = range.commonAncestorContainer;
+    if (el.nodeType !== 1) el = el.parentElement;
+    const rects = range.getClientRects();
+    const box = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    const up = sel.anchorNode === range.endContainer && sel.anchorOffset === range.endOffset && !(range.startContainer === range.endContainer && range.startOffset === range.endOffset);
+    const top = up && rects.length ? rects[0] : box;
+    post({ type: "selection", quote, prefix: around.prefix, suffix: around.suffix, selector: selectorFor(el), tag: el.tagName.toLowerCase(), rect: { x: top.left, y: up ? top.top : box.top, w: box.width, h: up ? 0 : box.height }, up });
+  }
+
+  function resolve(comment) {
+    const ix = pageIndex();
+    const anchor = comment.anchor || {};
+    let el = null;
+    if (anchor.selector && unique(anchor.selector)) el = doc.querySelector(anchor.selector);
+    if (!comment.quote) {
+      if (!el) return null;
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      return range;
+    }
+    if (el) {
+      const within = (i) => {
+        const at = ix.back(i);
+        return Boolean(at && ix.nodes[at.piece] && el.contains(ix.nodes[at.piece]));
+      };
+      const inside = locate(ix.text, comment.quote, anchor.prefix, anchor.suffix, within);
+      if (inside) return rangeOf(inside.start, inside.end);
+    }
+    const found = locate(ix.text, comment.quote, anchor.prefix, anchor.suffix);
+    return found ? rangeOf(found.start, found.end) : null;
+  }
+
+  function ensureLayer() {
+    if (host && host.isConnected) return;
+    host = doc.createElement("ktrlr-comments");
+    host.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483647;";
+    layer = host.attachShadow({ mode: "closed" });
+    doc.documentElement.appendChild(host);
+  }
+
+  function draw() {
+    ensureLayer();
+    const sx = root.scrollX;
+    const sy = root.scrollY;
+    const placed = [];
+    const outdated = [];
+    drawn = [];
+    let html = "";
+    for (const comment of shown.comments) {
+      const range = resolve(comment);
+      if (!range) {
+        outdated.push(comment.id);
+        continue;
+      }
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+      if (rects.length === 0) {
+        outdated.push(comment.id);
+        continue;
+      }
+      placed.push({ id: comment.id, y: rects[0].top + sy });
+      // Drawn over the page's text, so it is translucent: the theme's mark colours are opaque.
+      const color = comment.active ? shown.colors.active : shown.colors.mark;
+      const opacity = comment.active ? 0.55 : 0.4;
+      for (const r of rects) {
+        const box = { id: comment.id, x: r.left + sx, y: r.top + sy, w: r.width, h: r.height };
+        drawn.push(box);
+        html += `<div style="position:absolute;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;background:${color};opacity:${opacity};border-radius:2px"></div>`;
+      }
+    }
+    layer.innerHTML = html;
+    post({ type: "placed", placed, outdated });
+  }
+
+  let redraw = 0;
+  function changed() {
+    index = null;
+    clearTimeout(redraw);
+    redraw = setTimeout(draw, 200);
+  }
+
+  root.ktrlrComments = {
+    show(next) {
+      shown = { comments: next.comments || [], colors: next.colors || {} };
+      draw();
+    },
+    scrollTo(id) {
+      const box = drawn.find((b) => b.id === id);
+      if (box) root.scrollTo({ top: Math.max(0, box.y - 80), behavior: "smooth" });
+    },
+  };
+
+  doc.addEventListener("selectionchange", selectionChanged);
+  doc.addEventListener(
+    "click",
+    (e) => {
+      const hit = drawn.find((b) => e.pageX >= b.x && e.pageX <= b.x + b.w && e.pageY >= b.y && e.pageY <= b.y + b.h);
+      if (hit) post({ type: "mark", id: hit.id });
+    },
+    true,
+  );
+  root.addEventListener("resize", changed);
+  // The button floats by the selection: after a scroll it is reported again where it is now.
+  root.addEventListener("scroll", selectionChanged, { passive: true });
+  new MutationObserver((records) => {
+    if (records.some((r) => r.target !== host && !(host && host.contains(r.target)))) changed();
+  }).observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
+  post({ type: "ready" });
+})(window);

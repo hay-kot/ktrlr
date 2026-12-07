@@ -294,6 +294,25 @@ pub struct DocComment {
     pub lines: Option<(u32, u32)>,
     /// The rectangle of an image it is on, in the image's own pixels.
     pub region: Option<Region>,
+    /// Where it is on an HTML document's rendered page.
+    pub anchor: Option<PageAnchor>,
+}
+
+/// Where a comment is on an HTML document's rendered page: an element and the text on each side of the quote, as
+/// `drive.comment` keeps them. The page's comment script finds the spot again from these and the quote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageAnchor {
+    pub selector: String,
+    pub tag: String,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+impl PageAnchor {
+    fn from_json(v: &Value) -> Option<PageAnchor> {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+        Some(PageAnchor { selector: v["selector"].as_str()?.to_owned(), tag: text("tag"), prefix: text("prefix"), suffix: text("suffix") })
+    }
 }
 
 /// A rectangle of an image in the image's own pixels, never the reader's scaled ones.
@@ -321,6 +340,7 @@ impl DocComment {
             sent,
             lines: lines_of(v),
             region: v.get("region").and_then(Region::from_json),
+            anchor: v.get("anchor").and_then(PageAnchor::from_json),
         })
     }
 }
@@ -365,6 +385,8 @@ pub struct NewComment {
     pub id: Option<String>,
     /// The rectangle of an image to comment on, in the image's own pixels.
     pub region: Option<Region>,
+    /// Where on an HTML document's page: the quote is then the text as the page renders it.
+    pub anchor: Option<PageAnchor>,
 }
 
 impl NewComment {
@@ -382,6 +404,13 @@ impl NewComment {
         }
         if let Some(r) = self.region {
             params["region"] = json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h });
+        }
+        if let Some(a) = &self.anchor {
+            for (key, value) in [("selector", &a.selector), ("tag", &a.tag), ("prefix", &a.prefix), ("suffix", &a.suffix)] {
+                if !value.is_empty() {
+                    params[key] = json!(value);
+                }
+            }
         }
         params
     }
