@@ -47,6 +47,7 @@ const READS: &[&str] = &[
     "memory.show",
     "memory.list",
     "memory.search",
+    "memory.recall",
     "memory.revisions",
     "run.show",
     "run.logs",

@@ -4443,3 +4443,28 @@ fn a_forwarded_memory_write_records_the_hubs_caller() {
     let own = machines.remote.json(&["memory", "show", made["id"].as_str().unwrap().strip_prefix("box/").unwrap()]);
     assert_eq!(own["memory"]["author"], *author, "box records the author the hub sent: {own}");
 }
+
+#[test]
+fn two_machines_memory_recall() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let recall = |extra: &[&str]| {
+        let mut args = vec!["memory", "recall", "--repo", "acme/app", "--path", "src/main.rs"];
+        args.extend_from_slice(extra);
+        machines.local.json(&args)
+    };
+    let here = recall(&[]);
+    assert_eq!(memory_ids(&here), [(local_id.as_str(), "local")], "recall defaults to this machine: {here}");
+    assert_eq!((here["memories"][0]["rank"].as_i64(), here["memories"][0]["hits"].clone()), (Some(100), json!(["path"])), "{here}");
+    let there = recall(&["--machine", REMOTE]);
+    assert_eq!(memory_ids(&there), [(remote_id.as_str(), REMOTE)], "{there}");
+
+    machines.remote.json(&["memory", "feedback", remote_id.strip_prefix("box/").unwrap(), "accurate"]);
+    let all = recall(&["--machine", "all"]);
+    assert_eq!(memory_ids(&all), [(remote_id.as_str(), REMOTE), (local_id.as_str(), "local")], "merged by rank: {all}");
+    let states: Vec<(&str, &str)> = all["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{all}");
+    let one = recall(&["--machine", "all", "--limit", "1"]);
+    assert_eq!((memory_ids(&one), one["truncated"].as_bool()), (vec![(remote_id.as_str(), REMOTE)], Some(true)), "{one}");
+    let unknown = machines.local.run(&["memory", "recall", "--repo", "acme/app", "--machine", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}

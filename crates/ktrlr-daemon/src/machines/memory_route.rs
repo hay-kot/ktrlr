@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
-use ktrlr_ops::core::memory::MemoryFilterIn;
+use ktrlr_ops::core::memory::{ALL_MACHINES, MemoryFilterIn, MemoryRecallIn};
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
@@ -30,6 +30,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "memory.list" | "memory.search" => fan_out(inner, caller, method, params),
         "memory.add" => add(inner, caller, params),
+        "memory.recall" => recall(inner, caller, params),
         _ if BY_ID.contains(&method) => by_id(inner, caller, method, params),
         _ => Routed::Here(params),
     }
@@ -258,6 +259,111 @@ fn fan_out(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Va
         }
     }
     Routed::Done(Ok(json!({ "memories": rows, "machines": machines })))
+}
+
+/// `memory.recall`: on the session's machine, or the one `machine` names, else here. With `machine: all` the hub then asks
+/// every other machine for the same repo and files the first answer ranked against, and merges the rows by rank.
+fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<MemoryRecallIn>(params.clone()) else { return Routed::Here(params) };
+    let all = input.machine.as_deref() == Some(ALL_MACHINES);
+    let named = match input.machine.as_deref().filter(|m| *m != ALL_MACHINES) {
+        None => None,
+        Some(LOCAL) => Some(Target::Here),
+        Some(machine) if linked(inner, machine) => Some(Target::There(machine.to_owned())),
+        Some(machine) => return Routed::Done(Err(not_linked(machine))),
+    };
+    let by_session = match input.session.as_deref().filter(|s| !s.is_empty()) {
+        Some(reference) => {
+            let (target, id) = split(inner, reference);
+            params["session"] = json!(id);
+            Some(target)
+        }
+        None => None,
+    };
+    let first = match (by_session, named) {
+        (Some(session), Some(machine)) if session != machine => {
+            return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, "the session is on another machine than machine names").hint("leave machine out, or give machine all")));
+        }
+        (Some(target), _) | (None, Some(target)) => target,
+        (None, None) => Target::Here,
+    };
+    params["machine"] = json!(LOCAL);
+    if !all {
+        return match first {
+            Target::Here => Routed::Here(params),
+            Target::There(machine) => Routed::Done(forward(inner, &machine, "memory.recall", params, Duration::ZERO)),
+        };
+    }
+    inner.machines.await_first_sync(Duration::from_secs(3));
+    let answer = match &first {
+        Target::Here => crate::call_here(inner, caller, "memory.recall", params).map(|mut own| {
+            super::qualify::reply(LOCAL, "memory.recall", &mut own);
+            own
+        }),
+        Target::There(machine) => forward(inner, machine, "memory.recall", params, Duration::ZERO),
+    };
+    let mut answer = match answer {
+        Ok(answer) => answer,
+        Err(e) => return Routed::Done(Err(e)),
+    };
+    let first_name = match &first {
+        Target::Here => LOCAL.to_owned(),
+        Target::There(machine) => machine.clone(),
+    };
+    let again = json!({ "repo": answer["repo"], "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL });
+    let others: Vec<String> = inner.state().links.entries.keys().filter(|name| **name != first_name).cloned().collect();
+    let deadline = crate::lock(&inner.config).link.list();
+    let (own, answers) = std::thread::scope(|scope| {
+        let jobs: Vec<_> = others.iter().map(|name| {
+            let again = again.clone();
+            scope.spawn(move || (name.clone(), ask(inner, name, "memory.recall", again, deadline)))
+        }).collect();
+        let own = (first != Target::Here).then(|| crate::call_here(inner, None, "memory.recall", again.clone()).map(|mut own| {
+            super::qualify::reply(LOCAL, "memory.recall", &mut own);
+            own
+        }));
+        (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
+    });
+    let connected = |name: &str| MachineStatus { name: name.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false };
+    let mut rows = take_rows(&mut answer);
+    let mut truncated = answer["truncated"].as_bool().unwrap_or(false);
+    let mut machines = vec![connected(&first_name)];
+    if let Some(own) = own {
+        match own {
+            Ok(mut own) => {
+                rows.extend(take_rows(&mut own));
+                truncated |= own["truncated"].as_bool().unwrap_or(false);
+                machines.insert(0, connected(LOCAL));
+            }
+            Err(e) => machines.insert(0, MachineStatus { error: Some(e.message), ..connected(LOCAL) }),
+        }
+    }
+    for (name, reply) in answers {
+        match reply {
+            Ok(mut reply) => {
+                rows.extend(take_rows(&mut reply));
+                truncated |= reply["truncated"].as_bool().unwrap_or(false);
+                machines.push(connected(&name));
+            }
+            Err(error) => {
+                let state = inner.state().links.entries.get(&name).map_or(LinkState::Offline, |entry| super::view(&name, entry).link);
+                machines.push(MachineStatus { name, state, as_of: None, error: Some(error), stale: false });
+            }
+        }
+    }
+    rows.sort_by(|a, b| b["rank"].as_i64().cmp(&a["rank"].as_i64()).then_with(|| b["updated_at"].as_str().cmp(&a["updated_at"].as_str())));
+    truncated |= crate::memories::cut(&mut rows, input.limit(), input.budget(), |row| row["title"].as_str().map_or(0, |t| t.chars().count()));
+    answer["memories"] = json!(rows);
+    answer["machines"] = json!(machines);
+    answer["truncated"] = json!(truncated);
+    Routed::Done(Ok(answer))
+}
+
+fn take_rows(answer: &mut Value) -> Vec<Value> {
+    match answer.get_mut("memories").map(Value::take) {
+        Some(Value::Array(rows)) => rows,
+        _ => Vec::new(),
+    }
 }
 
 /// One linked machine's answer to a list or search, its rows named for it, or why it gave none.

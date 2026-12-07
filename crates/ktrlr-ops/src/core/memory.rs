@@ -684,3 +684,119 @@ mod tests {
         assert!(parse_cite("src/a.rs").is_err());
     }
 }
+
+// ---- memory.recall ----
+
+pub const DEFAULT_RECALL_LIMIT: usize = 10;
+pub const MAX_RECALL_LIMIT: usize = 100;
+/// The sum of the titles a recall answers, in characters: recall goes into an agent's context, so it stays small.
+pub const DEFAULT_RECALL_BUDGET: usize = 3000;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryRecallIn {
+    /// The session whose work to recall for: its repo, and the files its branch changed. Default: the calling session, when no repo is given.
+    /// A session of another machine names it (`box/s-1a2b`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// The repository, as owner/repo. Default: the session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// Files you work on, relative to the repository root, besides the session's changed files. Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "path", value_name = "PATH")]
+    pub paths: Vec<String>,
+    /// Words about the work, matched against titles and bodies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub query: Option<String>,
+    /// Tags that matter for the work. Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "tag")]
+    pub tags: Vec<String>,
+    /// Which machine's memories: local, a machine's name, or all. Default: the session's machine, else local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The most memories to answer. Default 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// The most characters of titles to answer. Default 3000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub budget: Option<usize>,
+}
+
+impl Validate for MemoryRecallIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.limit.is_some_and(|limit| limit == 0 || limit > MAX_RECALL_LIMIT) {
+            return Err(invalid(format!("limit is 1 to {MAX_RECALL_LIMIT}")));
+        }
+        if self.budget == Some(0) {
+            return Err(invalid("budget is at least 1"));
+        }
+        if self.paths.iter().any(|path| path.starts_with('/') || path.split('/').any(|part| part == "..")) {
+            return Err(invalid("a path is relative to the repository root and stays inside it"));
+        }
+        Ok(())
+    }
+}
+
+impl MemoryRecallIn {
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(DEFAULT_RECALL_LIMIT)
+    }
+
+    pub fn budget(&self) -> usize {
+        self.budget.unwrap_or(DEFAULT_RECALL_BUDGET)
+    }
+}
+
+/// One recalled memory, most relevant first.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RecallRow {
+    #[serde(flatten)]
+    pub row: MemoryRow,
+    /// Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,
+    /// matching words 10, plus the feedback score, minus 50 when stale.
+    pub rank: i64,
+    /// Why it ranks: path, repo, tag, text.
+    pub hits: Vec<String>,
+    /// Whether a quote the memory cites is gone from its file in the checkout. Null when nothing was checked: no cites, or no checkout.
+    #[serde(default)]
+    pub stale: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryRecallOut {
+    pub memories: Vec<RecallRow>,
+    /// The repository recalled for.
+    pub repo: String,
+    /// The files ranked against: the session's changed files and the paths given.
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineStatus>,
+    /// Whether limit or budget left memories out.
+    pub truncated: bool,
+}
+
+pub struct MemoryRecall;
+
+impl Op for MemoryRecall {
+    const SPEC: Spec = Spec {
+        name: "memory.recall",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Recall the memories that matter for a piece of work",
+        guidance: "Answer the active memories of a repository ranked for the work at hand, titles only: memory.show reads one whole. \
+                   Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. \
+                   session names another session; repo and path rank without one. query and tag add words and tags. \
+                   stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. \
+                   machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out.",
+    };
+    type In = MemoryRecallIn;
+    type Out = MemoryRecallOut;
+}

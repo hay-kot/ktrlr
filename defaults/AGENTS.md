@@ -2467,8 +2467,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl memory revisions <id>` lists them), `ktrl memory retire <id> --reason
   "..." [--replaced-by <id>]`, `ktrl memory restore <id>`,
   `ktrl memory feedback <id> accurate|wrong|outdated [--note "..."]`,
-  `ktrl memory delete <id>`. Each memory lives on one machine and its id names
-  it (`box/mem-1a2b3c4d`); list and search merge every machine unless
+  `ktrl memory delete <id>`. Before work, `ktrl memory recall` from a
+  session's terminal ranks the repo's memories against the files its branch
+  changed (`--repo o/r --path src/x.rs` without a session, `--query` and
+  `--tag` for more, `--machine all` for every machine); `stale: true` means a
+  quote it cites is gone, so check it and give feedback. Each memory lives on
+  one machine and its id names it (`box/mem-1a2b3c4d`); list and search merge every machine unless
   `--machine` names one. A link is `REL:KIND:TARGET` with kind memory, task,
   review, session, drive (`PROJECT@PATH`), pr or url. A write that looks like it
   holds a secret is refused: describe where the secret lives instead.

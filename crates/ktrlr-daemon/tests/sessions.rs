@@ -7380,3 +7380,37 @@ fn a_github_rate_limit_pauses_the_sources_keeps_their_items_and_says_until_when(
     );
     assert_eq!(take_gh_calls(&h), (0, 0));
 }
+
+#[test]
+fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_checkout() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let session = reviewed_session(&h, &mut conn);
+    let add = |conn: &mut Conn, mut memory: Value| {
+        memory["repo"] = json!("hay-kot/ktrlr");
+        conn.call("memory.add", memory).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let kept = add(&mut conn, json!({"title": "keep.txt shouts TWO", "paths": ["keep.txt"], "cites": [{"path": "keep.txt", "quote": "TWO"}]}));
+    let tagged = add(&mut conn, json!({"title": "new.txt is generated", "paths": ["*.txt"], "tags": ["generated"]}));
+    let elsewhere = add(&mut conn, json!({"title": "docs build alone", "paths": ["docs/**"]}));
+    let gone = add(&mut conn, json!({"title": "keep.txt says two", "cites": [{"path": "keep.txt", "quote": "\ntwo\n"}]}));
+    conn.call("memory.add", json!({"title": "another repo", "repo": "acme/app"})).unwrap();
+
+    let recalled = conn.call("memory.recall", json!({"session": session, "tags": ["generated"]})).unwrap();
+    let order: Vec<&str> = recalled["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(order, [tagged.as_str(), kept.as_str(), elsewhere.as_str(), gone.as_str()], "{recalled}");
+    let row = |id: &str| recalled["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+    assert_eq!((row(&tagged)["rank"].as_i64(), row(&tagged)["hits"].clone()), (Some(120), json!(["path", "tag"])), "{recalled}");
+    assert_eq!((row(&kept)["stale"].as_bool(), row(&elsewhere)["stale"].clone(), row(&gone)["stale"].as_bool()), (Some(false), Value::Null, Some(true)), "{recalled}");
+    assert_eq!(row(&gone)["rank"], 1 - 50, "a memory with no globs is a weak hit, and a stale one sinks: {recalled}");
+    let mut paths: Vec<&str> = recalled["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+    paths.sort_unstable();
+    assert_eq!((recalled["repo"].as_str(), paths, recalled["truncated"].as_bool()), (Some("hay-kot/ktrlr"), vec!["blob.bin", "keep.txt", "new.txt"], Some(false)), "{recalled}");
+
+    let short = conn.call("memory.recall", json!({"session": session, "tags": ["generated"], "budget": 25})).unwrap();
+    assert_eq!((short["memories"].as_array().unwrap().len(), short["truncated"].as_bool()), (1, Some(true)), "{short}");
+    let by_repo = conn.call("memory.recall", json!({"repo": "hay-kot/ktrlr", "paths": ["docs/guide.md"], "limit": 1})).unwrap();
+    assert_eq!((by_repo["memories"][0]["id"].as_str(), by_repo["memories"][0]["stale"].clone()), (Some(elsewhere.as_str()), Value::Null), "without a checkout no cite is checked: {by_repo}");
+    let nothing = conn.call("memory.recall", json!({})).unwrap_err();
+    assert!(nothing.to_string().contains("repository"), "{nothing}");
+}

@@ -2,13 +2,20 @@
 //! memory there, made every id this machine's own and put link targets in the stored form (`machines::memory_route`).
 //! No op checks who the caller is: memories are a primitive, and a workflow builds review rules on top.
 
-use ktrlr_ops::core::memory::{AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::core::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ::memories::{Author, AuthorKind, Change, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory};
+use ::memories::{Author, AuthorKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory};
 use serde_json::json;
 
 use crate::agent_sessions::{agent_name, resolve};
-use crate::{Caller, Ctx, EventHub, Router, State};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gitdiff::{Base, Repo, Target};
+use sessions::Kind;
+
+use crate::{Caller, Ctx, EventHub, Inner, Router, State};
 
 const STATUS_ALL: &str = "all";
 const DEFAULT_STATUS: &str = "active";
@@ -218,7 +225,138 @@ pub fn memory_handlers(router: &mut Router) {
         Ok(MemoryDeleteOut { id: input.id })
     });
     router.bind::<MemoryFeedback>(feedback);
+    router.bind_free::<MemoryRecall>(|inner, caller, input| recall(inner, caller, &input));
     router.bind::<MemoryRevisions>(|ctx, input| Ok(MemoryRevisionsOut { revisions: ctx.state.memories.revisions(&input.id).map_err(memory_error)? }));
+}
+
+const PATH_HIT: i64 = 100;
+const NO_GLOBS: i64 = 1;
+const TAG_HIT: i64 = 20;
+const TEXT_HIT: i64 = 10;
+const STALE: i64 = 50;
+
+/// What a recall ranks against, read under the state lock.
+struct Ask {
+    repo: String,
+    checkout: Option<PathBuf>,
+    candidates: Vec<Memory>,
+    text_hits: BTreeSet<String>,
+}
+
+/// The session a recall is for: the one named, else the caller's own when no repo is given. A caller that is no session
+/// here (a hub, a plain shell) recalls by repo alone.
+fn recall_session(state: &State, caller: Option<&Caller>, input: &MemoryRecallIn) -> Result<Option<sessions::Session>, RpcError> {
+    if let Some(reference) = input.session.as_deref().filter(|s| !s.is_empty()) {
+        return resolve(state, reference).map(Some);
+    }
+    if input.repo.is_some() {
+        return Ok(None);
+    }
+    Ok(caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| resolve(state, &c.id).ok()))
+}
+
+fn checkout_of(session: &sessions::Session) -> Option<PathBuf> {
+    let path = Path::new(&session.path);
+    (session.kind != Kind::Chat && !session.path.trim().is_empty() && path.is_dir()).then(|| path.to_owned())
+}
+
+/// The files the session's branch changed, with its uncommitted work. A checkout git cannot read gives none: recall still
+/// ranks by the paths given, tags and words.
+fn changed_files(checkout: &Path) -> Vec<String> {
+    match Repo::new(checkout).changes(&Target { base: Base::Branch, ..Target::default() }) {
+        Ok((changes, _)) => changes.files.into_iter().map(|file| file.path).collect(),
+        Err(e) => {
+            tracing::warn!(error = ?e, dir = %checkout.display(), "recall cannot read the session's changes");
+            Vec::new()
+        }
+    }
+}
+
+/// Whether a quote a memory cites is gone from its file. None when nothing can be checked.
+fn stale(checkout: Option<&Path>, memory: &Memory) -> Option<bool> {
+    let checkout = checkout?;
+    if memory.cites.is_empty() {
+        return None;
+    }
+    Some(memory.cites.iter().any(|cite| std::fs::read_to_string(checkout.join(&cite.path)).map_or(true, |text| !text.contains(&cite.quote))))
+}
+
+fn rank(memory: &Memory, paths: &[String], tags: &[String], text_hit: bool, stale: Option<bool>) -> (i64, Vec<String>) {
+    let mut rank = memory.score;
+    let mut hits = Vec::new();
+    if memory.paths.is_empty() {
+        rank += NO_GLOBS;
+        hits.push("repo".to_owned());
+    } else if paths.iter().any(|path| ::memories::covers(&memory.paths, path)) {
+        rank += PATH_HIT;
+        hits.push("path".to_owned());
+    }
+    if memory.tags.iter().any(|tag| tags.contains(tag)) {
+        rank += TAG_HIT;
+        hits.push("tag".to_owned());
+    }
+    if text_hit {
+        rank += TEXT_HIT;
+        hits.push("text".to_owned());
+    }
+    if stale == Some(true) {
+        rank -= STALE;
+    }
+    (rank, hits)
+}
+
+/// Keeps the first rows within `limit` and a `budget` of title characters, always at least one. Answers whether any were left out.
+pub(crate) fn cut<T>(rows: &mut Vec<T>, limit: usize, budget: usize, title: impl Fn(&T) -> usize) -> bool {
+    let before = rows.len();
+    let mut used = 0;
+    let mut keep = 0;
+    for row in rows.iter().take(limit) {
+        used += title(row);
+        if keep > 0 && used > budget {
+            break;
+        }
+        keep += 1;
+    }
+    rows.truncate(keep);
+    keep < before
+}
+
+fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -> Result<MemoryRecallOut, RpcError> {
+    let ask = {
+        let state = inner.state();
+        let session = recall_session(&state, caller, input)?;
+        let repo = input.repo.clone().or_else(|| session.as_ref().map(|s| s.repo.clone())).unwrap_or_default().trim().to_owned();
+        if repo.is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "recall needs a repository: give repo, or a session that has one").hint("ktrl memory recall --repo owner/repo --path src/main.rs"));
+        }
+        let filter = ListFilter { repo: Some(repo.clone()), status: Some(DEFAULT_STATUS.to_owned()), limit: 0, ..ListFilter::default() };
+        let candidates = state.memories.list(&filter).map_err(memory_error)?;
+        let text_hits = match input.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            Some(query) => state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id).collect(),
+            None => BTreeSet::new(),
+        };
+        Ask { repo, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
+    };
+    let mut paths = ask.checkout.as_deref().map(changed_files).unwrap_or_default();
+    for path in &input.paths {
+        if !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    let mut rows: Vec<(RecallRow, Timestamp)> = ask
+        .candidates
+        .into_iter()
+        .map(|memory| {
+            let stale = stale(ask.checkout.as_deref(), &memory);
+            let (rank, hits) = rank(&memory, &paths, &input.tags, ask.text_hits.contains(&memory.id), stale);
+            let updated = memory.updated_at.clone();
+            (RecallRow { row: MemoryRow::of(memory), rank, hits, stale }, updated)
+        })
+        .collect();
+    rows.sort_by(|(a, a_at), (b, b_at)| b.rank.cmp(&a.rank).then_with(|| b_at.cmp(a_at)));
+    let mut memories: Vec<RecallRow> = rows.into_iter().map(|(row, _)| row).collect();
+    let truncated = cut(&mut memories, input.limit(), input.budget(), |row| row.row.title.chars().count());
+    Ok(MemoryRecallOut { memories, repo: ask.repo, paths, machines: Vec::new(), truncated })
 }
 
 #[cfg(test)]

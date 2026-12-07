@@ -137,6 +137,7 @@ impl Catalog {
                 info::<core::memory::MemoryDelete>(),
                 info::<core::memory::MemoryFeedback>(),
                 info::<core::memory::MemoryRevisions>(),
+                info::<core::memory::MemoryRecall>(),
                 info::<core::runs::RunList>(),
                 info::<core::runs::RunShow>(),
                 info::<core::runs::RunLogs>(),

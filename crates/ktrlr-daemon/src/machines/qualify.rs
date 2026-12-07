@@ -442,6 +442,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "memory.edit",
     "memory.feedback",
     "memory.list",
+    "memory.recall",
     "memory.restore",
     "memory.retire",
     "memory.search",
@@ -637,7 +638,7 @@ fn memory_links(machine: &str, object: &mut Value) {
 
 fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "memory.list" | "memory.search" => {
+        "memory.list" | "memory.search" | "memory.recall" => {
             for row in reply.get_mut("memories").and_then(Value::as_array_mut).into_iter().flatten() {
                 memory_row(machine, row);
             }

@@ -8984,6 +8984,392 @@
       "toolset": "memories"
     },
     {
+      "effect": "read",
+      "guidance": "Answer the active memories of a repository ranked for the work at hand, titles only: memory.show reads one whole. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one. query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "budget": {
+            "description": "The most characters of titles to answer. Default 3000.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "The most memories to answer. Default 10.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Which machine's memories: local, a machine's name, or all. Default: the session's machine, else local.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "Files you work on, relative to the repository root, besides the session's changed files. Repeat for more.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "query": {
+            "description": "Words about the work, matched against titles and bodies.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "The repository, as owner/repo. Default: the session's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session whose work to recall for: its repo, and the files its branch changed. Default: the calling session, when no repo is given.\nA session of another machine names it (`box/s-1a2b`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Tags that matter for the work. Repeat for more.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "MemoryRecallIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "memory.recall",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Link": {
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/LinkKind"
+              },
+              "path": {
+                "description": "The document of a Drive link.",
+                "type": "string"
+              },
+              "rel": {
+                "description": "What the link means, in an open vocabulary: source, evidence_for, replaces, merges, proposes_change_to, contradicts, see_also.",
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "rel",
+              "kind",
+              "target",
+              "created_at"
+            ],
+            "type": "object"
+          },
+          "LinkKind": {
+            "description": "What a link points at.",
+            "oneOf": [
+              {
+                "const": "memory",
+                "description": "Another memory, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "task",
+                "description": "A task or epic, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "A review of a session's diff, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "A session or chat, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "drive",
+                "description": "A Drive document: the project id as target and the document as path.",
+                "type": "string"
+              },
+              {
+                "const": "pr",
+                "description": "A pull request, as owner/repo#123.",
+                "type": "string"
+              },
+              {
+                "const": "url",
+                "description": "Any URL.",
+                "type": "string"
+              }
+            ]
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "RecallRow": {
+            "description": "One recalled memory, most relevant first.",
+            "properties": {
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "hits": {
+                "description": "Why it ranks: path, repo, tag, text.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "links": {
+                "description": "The memory's links, when the list asked for them.",
+                "items": {
+                  "$ref": "#/$defs/Link"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "project": {
+                "type": "string"
+              },
+              "rank": {
+                "description": "Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,\nmatching words 10, plus the feedback score, minus 50 when stale.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "score": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "snippet": {
+                "description": "A piece of the text around the match, for a search.",
+                "type": "string"
+              },
+              "stale": {
+                "default": null,
+                "description": "Whether a quote the memory cites is gone from its file in the checkout. Null when nothing was checked: no cites, or no checkout.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "project",
+              "repo",
+              "title",
+              "kind",
+              "status",
+              "paths",
+              "tags",
+              "author_kind",
+              "score",
+              "updated_at",
+              "rank",
+              "hits"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/$defs/RecallRow"
+            },
+            "type": "array"
+          },
+          "paths": {
+            "description": "The files ranked against: the session's changed files and the paths given.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "description": "The repository recalled for.",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "Whether limit or budget left memories out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "memories",
+          "repo",
+          "paths",
+          "truncated"
+        ],
+        "title": "MemoryRecallOut",
+        "type": "object"
+      },
+      "summary": "Recall the memories that matter for a piece of work",
+      "toolset": "memories"
+    },
+    {
       "effect": "write",
       "guidance": "Set the memory's status to active, clear why it retired, and answer with it.",
       "input_schema": {
