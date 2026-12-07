@@ -853,12 +853,14 @@ pub struct Snapshot {
     pub floats: Value,
     /// { platform, titlebar, buttons, maximized, fullscreen, active, visible, dev }.
     pub window: Value,
+    /// The daemon status last published, so a change to it (the daemon connecting) redraws the mods that read `updates()`.
+    updates: Value,
 }
 
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, updates: Value::Null }
     }
 }
 
@@ -906,6 +908,10 @@ pub fn publish_daemon_machines(v: Value) -> bool {
 }
 pub fn publish_workspaces(v: Value) -> bool {
     publish("workspaces", |s| (std::mem::replace(&mut s.workspaces, v.clone()), v))
+}
+/// `updates()` reads the status live; this takes its `daemon` part and only marks a change, so mods that read it redraw.
+pub fn publish_updates(v: Value) -> bool {
+    publish("updates", |s| (std::mem::replace(&mut s.updates, v.clone()), v))
 }
 pub fn publish_notifications(v: Value) -> bool {
     publish("notifications", |s| (std::mem::replace(&mut s.notifications, v.clone()), v))
@@ -1125,6 +1131,12 @@ fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
         ("total".into(), HostValue::Number(rows.total as f64)),
         ("rows".into(), HostValue::Array(rows_value)),
     ]))
+}
+
+/// `updates()`: read live, and recorded so a `publish_updates` change redraws the mod.
+fn read_updates(reads: &RefCell<LiveReads>) -> HostValue {
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record("updates", r));
+    to_host(&crate::update::status())
 }
 
 fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
@@ -1656,7 +1668,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
-        .function("updates", |_| Ok(to_host(&crate::update::status())))
+        .function("updates", {
+            let reads = reads.clone();
+            move |_| Ok(read_updates(&reads))
+        })
         .function("presentUpdateNotes", |a| {
             crate::update_notes::presented(&strings(a.get(0)));
             Ok(HostValue::Null)
@@ -2713,6 +2728,24 @@ mod tests {
                 {"pane":"p1", "program_background":"#185795"},
                 {"pane":"p2", "program_background":null},
             ])));
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn a_daemon_that_connects_later_redraws_the_mods_that_read_updates() {
+        std::thread::spawn(|| {
+            let starting = serde_json::to_value(crate::daemon::Status { state: "starting", ..Default::default() }).unwrap();
+            let connected = serde_json::to_value(crate::daemon::Status { state: "connected", version: Some("0.1.0".into()), ..Default::default() }).unwrap();
+            publish_updates(starting.clone());
+            let reads = Rc::new(RefCell::new(LiveReads::default()));
+            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
+            read_updates(&reads);
+            assert!(!publish_updates(starting));
+            assert!(!snapshot_changed(1), "the same state redraws nothing");
+            assert!(publish_updates(connected.clone()));
+            assert!(snapshot_changed(1), "a reader of updates() redraws when the daemon connects");
+            assert!(!publish_updates(connected));
+            assert!(!snapshot_changed(1));
         }).join().unwrap();
     }
 

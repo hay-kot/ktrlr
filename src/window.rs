@@ -1138,7 +1138,9 @@ impl AppWindow {
                 if this.update_in(cx, |this, window, cx| {
                     let workspaces = mods::publish_workspaces(startable_workspaces());
                     let notifications = mods::publish_notifications(this.notifications_value());
-                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications {
+                    // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
+                    let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
+                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || updates {
                         this.refresh_snapshot_mods(cx);
                     }
                     this.settle_sessions(cx);
@@ -4287,6 +4289,7 @@ impl AppWindow {
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_workspaces(startable_workspaces());
         changed |= mods::publish_notifications(self.notifications_value());
+        changed |= mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         let named: Vec<usize> = (0..panes.len()).filter(|&i| panes[i].get("display").is_some()).collect();

@@ -9,6 +9,7 @@
 
 ### Fixes
 
+- Welcome's Next no longer stays greyed out after the ktrl daemon connects: the window now redraws when the daemon's state changes. While Next waits on steps 1 to 3, the words beside it say why ("Waiting for the ktrl daemon (starting)...", the error when it did not start, or "Saving...").
 - `ktrl drive path` works in a plain checkout outside any session, as `ktrl drive init` does: the project is the owner/repo of the checkout's origin remote. Before, it failed with "drive.path needs a session".
 
 ## [0.1.109] - 2026-12-07

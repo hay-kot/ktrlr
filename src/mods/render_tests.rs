@@ -2315,6 +2315,31 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_welcome_says_why_next_waits_for_the_daemon(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let with_daemon = |daemon: Value| {
+        let mut update = updates("current", "current");
+        update["daemon"] = daemon;
+        update
+    };
+    let welcome = |cx: &mut TestAppContext, update: Value, page: u32| describe(cx, &staged, "frame/welcome", true, props(), update, Some(&format!("this.page = {page};"))).unwrap();
+
+    for page in 1..=6 {
+        let tree = welcome(cx, updates("current", "current"), page);
+        assert!(!tree.contains("w-next-why"), "connected: Next says nothing on page {page}: {tree}");
+    }
+    for page in 1..=3 {
+        let tree = welcome(cx, with_daemon(json!({"state":"starting", "version":null, "newer":false, "replaced":null, "error":null, "hint":null})), page);
+        assert!(tree.contains("w-next-why") && tree.contains("Waiting for the ktrl daemon (starting)..."), "page {page} saves through the daemon: {tree}");
+    }
+    let tree = welcome(cx, with_daemon(json!({"state":"failed", "version":null, "newer":false, "replaced":null, "error":"version mismatch", "hint":null})), 2);
+    assert!(tree.contains("The ktrl daemon did not start: version mismatch"), "{tree}");
+    let tree = welcome(cx, with_daemon(json!({"state":"starting", "version":null, "newer":false, "replaced":null, "error":null, "hint":null})), 4);
+    assert!(!tree.contains("w-next-why"), "step 4 saves nothing through the daemon: {tree}");
+}
+
+#[gpui::test]
 fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let start = Instant::now();

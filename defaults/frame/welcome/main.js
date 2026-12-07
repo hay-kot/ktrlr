@@ -12,6 +12,8 @@ const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 6;
 const PAGE_HIVE = 5;
+// The last step that saves through the daemon.
+const PAGE_REPOS = 3;
 const LEVEL_LABELS = { ask: "Ask", auto: "Auto-edit", full: "Full access" };
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
 const DISCORD = "https://discord.gg/MbjyQj9fGa";
@@ -146,6 +148,16 @@ export default class Welcome extends View {
     return updates().daemon?.state === "connected";
   }
 
+  // Why Next can't act now, or null. Steps 1-3 save through the daemon, so they wait for it.
+  nextBlocked() {
+    if (this.page > PAGE_REPOS) return null;
+    const daemon = updates().daemon;
+    if (daemon?.state === "failed") return `The ktrl daemon did not start${daemon.error ? `: ${daemon.error}` : "."}`;
+    if (daemon?.state !== "connected") return `Waiting for the ktrl daemon (${daemon?.state || "not started"})...`;
+    if (this.agentState[this.agentMachine]?.applying || this.repoState[this.repoMachine]?.applying) return "Saving...";
+    return null;
+  }
+
   connectedMachines() {
     return daemonMachines().filter((m) => m.link === "connected").map((m) => m.name);
   }
@@ -234,7 +246,7 @@ export default class Welcome extends View {
   next(cx) {
     const apply = { 1: () => this.applyAgents(cx), 2: () => this.applyWiring(cx), 3: () => this.applyRepos(cx) }[this.page];
     if (!apply) return this.go(this.page + 1, cx);
-    if (!this.daemonConnected() || this.agentState[this.agentMachine]?.applying || this.repoState[this.repoMachine]?.applying) return;
+    if (this.nextBlocked()) return;
     const from = this.page;
     cx.spawn(async (cx) => {
       if (await apply()) this.go(from + 1, cx);
@@ -1112,6 +1124,7 @@ export default class Welcome extends View {
 
   render() {
     const t = theme();
+    const blocked = this.nextBlocked();
     const dots = h_flex()
       .gap(5)
       .children([...Array(PAGES)].map((_, i) => i + 1).map((p) => div().w(p === this.page ? 16 : 6).h(6).rounded(3).bg(p === this.page ? t.foreground : t.input)));
@@ -1196,11 +1209,11 @@ export default class Welcome extends View {
           .border_t(1)
           .border_color(t.border)
           .child(div().pl(6).child(dots))
-          .child(div().flex_1())
+          .child(div().flex_1().min_w(0).px(8).truncate().text_right().text_size(TEXT.body).text_color(t.dim).when(Boolean(blocked), (el) => el.id("w-next-why").tooltip(blocked)).child(blocked ?? ""))
           .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => this.go(this.page - 1, cx))))
           .child(
             this.page < PAGES
-              ? this.button(t, "w-next", "Next", true, (_e, cx) => this.next(cx), "arrow-right", !(this.page === 1 && !this.daemonConnected()))
+              ? this.button(t, "w-next", "Next", true, (_e, cx) => this.next(cx), "arrow-right", !blocked)
               : this.button(t, "w-start", this.canStartSession() ? "New session" : spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
           ),
       );
