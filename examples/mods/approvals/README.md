@@ -12,7 +12,7 @@ Link or copy this folder to `~/.config/ktrlr/mods/approvals`:
 ln -s "$PWD/examples/mods/approvals" ~/.config/ktrlr/mods/approvals
 ```
 
-The pill shows on the pages with a page bar: Code, Chats, Inbox, Runs and Tasks.
+The pill shows on the pages with a page bar: Code, Tasks, Runs and Drive.
 
 orc must be on your shell's PATH, or named in `config.json` beside `mod.json`:
 
