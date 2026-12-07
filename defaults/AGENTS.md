@@ -54,7 +54,7 @@ commands. They're rewritten on every start to match this version.
 
 - Edits apply at once. If a file is invalid, the app keeps the last good
   version and writes why to `<name>.error` (`layout.error`, `keys.error`,
-  `settings.error`, `programs.error`). Check after every edit.
+  `settings.error`, `programs.error`, `features.error`). Check after every edit.
 - `ktrlr check <mod folder>` loads a mod once and checks its initial
   description and eager native elements, including virtual lists and motion.
   It does not lay out the mod or run deferred rows, nested renders, or later
@@ -212,7 +212,7 @@ the highlighted line shows where it will land.
 
 ## Layouts: `layouts/<name>.json`
 
-Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
+Each file is one whole window. `layout.switch` (`ctrl-shift-l`, `cmd-shift-l` on macOS) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
 shown one's name. The default is `main` ("Ktrlr"). Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
@@ -319,7 +319,7 @@ A layout is a tree of nodes. Four types:
   `{ "slot": "status" }` is a place mods fill: every mod whose mod.json says
   `"slot": "status"` shows there side by side, by name, each `slot_size` px wide
   (default 40), and the block is as wide as they are together (hidden when none
-  does). Code, Inbox, Runs and Tasks have one at the right end of the page
+  does). Code, Tasks, Runs and Drive have one at the right end of the page
   bar (`topbar` is a row of `page-tabs` and `status`).
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
@@ -328,7 +328,7 @@ A layout is a tree of nodes. Four types:
 Properties any node can have:
 - `id` (unique; commands use it), `size`: `{ "px": 240 }` or `{ "weight": 2 }`
   (shares of what fixed siblings leave), `min` / `max` (px), `hidden`,
-  `collapsed` (folded to its 38 px header row; its size and `min` wait until it unfolds),
+  `collapsed` (folded to its 35 px header row; its size and `min` wait until it unfolds),
   `auto` (a sidebar section only: its height follows its rows, up to 40% of the sections column,
   then it scrolls inside; `size` waits while this is on, and a mod reports its rows with
   `setSectionHeight`),
@@ -380,6 +380,7 @@ Properties any node can have:
   another pane cancels. Zoomed tabs and one-pane tabs don't drag. The grip appears
   on top-edge hover, regardless of the header's position or presence. Only the grip
   starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
+- `closable` (default true): `false` on a pane makes `pane.close` leave it open.
 - `floating`: blocks over this node (below).
 - `window_drag: true`: dragging the node moves the window, a double-click
   maximizes it (on macOS it does what "Double-click a window's title bar"
@@ -721,7 +722,7 @@ A small layout using the retained sidebar and tab mods:
 ```
 
 Sidebar on the right: swap the two children of `root`. No sidebar: set
-`"hidden": true` on `sidebar` (the user can toggle it: `ctrl-shift-b`).
+`"hidden": true` on `sidebar` (the user can toggle it: `ctrl-shift-b`, `cmd-b` on macOS).
 Narrower than 160px, the sidebar mods draw a compact rail; folding resizes
 `sidebar` to 44 (76 on macOS, room for the traffic lights). On macOS,
 the tabs also leave room for the window buttons when the sidebar is narrower.
@@ -751,7 +752,7 @@ folder on GitHub):
 4. A mod's `keys.json`: merge it into the person's. Add its sections and
    keys, and ask before replacing a key they already use.
 5. `ktrlr check` each mod; for a layout, then `layout.switch {name}`.
-   The person's own layout stays as it was; `ctrl-shift-l` switches back,
+   The person's own layout stays as it was; `ctrl-shift-l` (`cmd-shift-l`) switches back,
    and deleting the files removes it.
 
 To share one: put that folder in a public GitHub repo (one folder each if
@@ -973,7 +974,7 @@ The main ones:
   file (binary, deleted and renamed files too), use the comment button on its header, its ⋮ menu (also on a
   right-click on the header) or `shift-c` (`diff.note {path?, text?}`) for the file at the top; the thread shows
   above the file's first hunk. For the changes as a whole, use Send with a note. Cmd+Enter (Ctrl+Enter)
-  saves a box and Escape cancels it; `diff.comment {path, line, end_line?, side?, text?}` does it from a script.
+  saves a box and Escape cancels it; `diff.comment {path, line, end_line?, side?, text?}` does it from a script (`kind: "file"` for the whole file).
   An agent card has Reply (`diff.reply {comment?, text?}`), and your replies sit under it. Each draft comment has Edit and Delete
   (`ktrl review uncomment`). Comments of the comparison on screen sit under their rows; others are listed
   on the Overview, where you edit them. The toolbar's Send pill (the count of your comments and the agent's open
@@ -1591,12 +1592,14 @@ What's about the user, never a look:
   drags to move through it.
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
   sent (on when absent; Settings → Privacy shows each report word for
-  word, and `telemetry()` in mods). Once a day the app sends counts:
+  word, and `telemetry()` in mods). Once a day the app makes a report of counts:
   version, OS, which known agents ran, how many sessions, tabs and
   terminals, which layouts, shipped mods and commands were used. Never
   terminal content, names of files, folders, sessions or the person's own
   mods; nothing from herdr-core. `DO_NOT_TRACK=1` or `KTRLR_TELEMETRY=0`
-  turns it off for one run. A build from source never sends.
+  turns it off for one run, and so does a CI environment. A build sends
+  only when `KTRLR_TELEMETRY_URL` names a server; there is none yet, so
+  releases and builds from source collect and show reports but never send.
 
 ## Features: `features.json`
 
@@ -1610,8 +1613,10 @@ The features: `sessions` (Coding sessions: the Code page, the sessions tree
 in the sidebar, which takes the plain spaces list's place, the Files and
 Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
-`chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default)
-`drive` (off by default; its views are still to come), `inbox` (off by
+`chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default),
+`runs` (the Runs page with every background job the daemon runs, and
+`runs.open`; on by default), `drive` (the Drive page and pane for `.hive`
+documents, and `drive.open`; off by default), `inbox` (off by
 default and experimental: Settings > Features shows an Experimental badge, as
 `experimental: true` in the registry does for any feature; see "The inbox")
 and `conversation` (off by default and experimental; see "The conversation view").
@@ -1761,7 +1766,7 @@ Page tabs act like tabs: the bar shows only the pages someone opened. A new
 window has Code alone; the + at the end of the bar lists every kind there is
 and opens one. Drag a tab to move it (`page.move`), and close any tab with
 its × (shown on the shown tab and on hover) or a middle-click; closing the
-last leaves Code. A single kind (Runs, Inbox) has at most one tab, and
+last leaves Code. A single kind (Runs, Drive) has at most one tab, and
 opening it again shows that tab; the others (Tasks, and layouts of your own)
 open a new tab each time, each with its own state (two Tasks tabs keep their
 own search and list or board, across restarts). The window keeps the open
@@ -1880,10 +1885,11 @@ when the feature is on again; only closing a tab removes it.
   `single`, `active`) and the kinds there are with `pageKinds()`.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
-tabs in `session-tabs`, and the tab's panes) and `tasks` (the tasks view). A
+tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
+`runs` and `drive` while their features are on. A
 layout of your own becomes a kind of page when its root says
 `"page": { "title": "Board", "icon": "board" }` (`"single": true` for one tab at most; icons:
-`code`, `chats`, `tasks`, `board`; others get a plain one); it opens
+`code`, `chats`, `tasks`, `board`, `runs`, `drive`, `diff`, `inbox`, `flow`, `conversation`; others get a plain one); it opens
 from +. Start from a copy, `layout.clone {"name": "code", "as": "my-page"}`,
 then add `page` and change its sidebar and content.
 
@@ -1927,7 +1933,7 @@ from one table, so every mod shows the same, and the app's own toasts
 else the program the terminal runs (an interpreter shows what it runs:
 `node .../vite` is Vite, `npx vitest` is Vitest); shells are `shell`,
 anything unlisted is `program` with a color of its own. The built-in table
-has 124 programs (agents, editors, runtimes, tools, databases, infra);
+has 123 programs (agents, editors, runtimes, tools, databases, infra);
 `programs.json` here adds to it or changes entries field by field:
 
 ```json
@@ -2365,7 +2371,8 @@ All of it is in `ktrlr.d.ts`. In short:
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
-  drops Ktrlr's border, corners and shadow so the mod draws its own. `width`
+  drops Ktrlr's border, corners and shadow so the mod draws its own;
+  `modal: true` makes a dialog that a click beside it does not close. `width`
   and `height` up to 1 are a share of the window; `minWidth`, `maxWidth`,
   `minHeight` and `maxHeight` (px) hold that share in bounds, as Settings
   does. A popup
@@ -2377,10 +2384,11 @@ All of it is in `ktrlr.d.ts`. In short:
   with its own view like a pane in a tab. A dialog or popup layout with no
   terminal closes on Esc like a mod dialog. One with a terminal keeps Esc for
   the terminal (agents use it), so give it a way to close.
-  `notify({ title, body, detail, level, icon, timeout })` posts a notification,
-  drawn by the layout-chosen mod (default: `toast`); `detail` is a quiet line
-  under the body. An agent that finished or needs you posts one named after
-  its session, with its task or what it waits on, and its repo in `detail`.
+  `notify({ title, body, level })` posts a notification (`level: "needs"`
+  when the person has to act), drawn by the layout-chosen mod (default:
+  `toast`). An agent that finished or needs you posts one named after its
+  session, with its task or what it waits on, and its repo in a quiet
+  `detail` line under the body.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
@@ -2447,7 +2455,6 @@ All of it is in `ktrlr.d.ts`. In short:
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
-- `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
@@ -2705,8 +2712,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   on the `notifications` topic; read the list again when it arrives.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
-  fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,
-  `prompt`, `terminal`, `props`, `tags`, `workspace`). Every entry is checked before anything is
+  fields as the flags (`name`, `machine`, `remote` or `path`, `clone`, `agent`,
+  `no_agent`, `prompt`, `terminal`, `props`, `tags`, `workspace`, `source_item`). Every entry is checked before anything is
   made: a bad one fails the call with `invalid` and lists the bad indexes.
   Then they are made in order, and after 3 failures the rest are skipped.
   The answer is `{batch_id, results: [{index, name, status, session,
@@ -2727,7 +2734,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (for an editor), and `ktrl tag list [--machine box]` lists the tags in use on
   every machine with how many sessions, terminals and tasks carry each
   (`{tags: [{machine, tag, sessions, terminals, tasks}]}`, plus `inboxes` and
-  `folders`, `workflows`, `repos` and `memories` when such items carry it). Kind is `session`
+  `folders`, `workflows`, `repos`, `memories`, `workspaces`, `schedules`, `runs` and `drive` when such items carry it). Kind is `session`
   (a chat is a session), `terminal` (a plain terminal by address, `t7`),
   `task` (`t-1a2b`, the same tags `task update --add-tag` edits), `inbox`
   (`in-3k9x0abq`) or `folder` (`fo-3k9x0abq`, an inbox folder) or `workflow` (`wf-3k9x0abq`, a workflow's id,
@@ -2765,8 +2772,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - A write to another machine can fail with `unavailable` and "the change may
   have applied": the call was sent and the reply did not arrive. The error's
   `detail.op_id` is a key. Repeat the same command with `--op-id <key>` (any
-  `session`, `run`, `task`, `kv`, `repo`, `workspace` or `schedule` write and
-  the Drive writes take it, and so does a new UUID you pick
+  `session`, `conversation`, `run`, `task`, `memory`, `kv`, `repo`, `workspace`, `schedule` or `review` write and
+  the Drive writes (`upload`, `mkdir`, `move`, `delete`) take it, and so does a new UUID you pick
   for a first call) and the machine answers with the first result instead of
   doing it twice. "box is offline; nothing changed" was never sent and needs
   no key.
@@ -3149,13 +3156,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   tab that shows the file already comes forward instead, and an open tab reads
   the file again when it changes on its machine.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`;
+  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`, `notifications`, `reviews`, `inbox`, `memories`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are
   `daemon.json` in this folder: `log` (a tracing filter, default `info`),
+  `user` (who writes are recorded as; `ktrl user set` writes it),
   `workspaces` (folders whose direct children are repos, `~` expands) and
   `repos` (`[{ "remote": "git@github.com:acme/app.git", "path": "~/src/app", "clone": "worktree" }]`,
   `path` optional; `clone` is `full` or `worktree`, how its sessions check it out),
