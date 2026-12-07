@@ -130,8 +130,8 @@ impl TasksView {
         let at_cursor = self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(id.as_str());
         (if at_cursor { ui::keyboard_focus(row_box) } else { row_box })
             .relative()
+            // Indent and chevrons only: Hayden (t-u0z3xytq) didn't want guide lines in the Tasks list.
             .pl(z(ui::tree::FILES.indent(row.depth)))
-            .children(ui::tree::FILES.guides(row.depth))
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| {
