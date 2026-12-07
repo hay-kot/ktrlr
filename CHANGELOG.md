@@ -2,9 +2,16 @@
 
 ## [Unreleased]
 
+## [0.1.109] - 2026-12-07
+
 ### Features
 
 - Workflows have a `notify` node: wire a source or script to it and each new item raises a notification, with `title` and `body` templates, a level and a cooldown. Its first poll only records what is there, so adding one to a busy workflow stays quiet, and more than three at once become one summary.
+
+
+### Fixes
+
+- Views that open with the window before the daemon answers load once it does, instead of keeping an error or an empty list until you reopen them: the workspace editor, the Inbox and Workflows panels and their tabs, the Runs list and a run, a diff pane's branch picker, Drive comments and a task's comments.
 
 ## [0.1.108] - 2026-12-07
 
