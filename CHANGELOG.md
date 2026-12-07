@@ -11,6 +11,10 @@
 
 - Chats use one icon everywhere: the Chats page tab, the palette and the sidebar's Chats section now draw the same two-bubble icon as the New chat dialog and the Edit dialog, instead of a single bubble.
 
+### Improvements
+
+- Drive's project picker sits at the top of the file tree, as wide as the tree and lined up with its search box, and the tree's edge runs up through the header. The show/hide files button sits just right of that edge. The picker follows the tree as you resize it and folds away with it.
+
 ## [0.1.114] - 2026-12-07
 
 ### Features
