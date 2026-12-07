@@ -3,15 +3,18 @@
 //! ids; a client reads `notification.list` again.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
-use ktrlr_ops::agent::notifications::{NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn, NotificationReadOut, ReadSelection};
+use ktrlr_ops::agent::notifications::{InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn, NotificationReadOut, ReadSelection};
 use ktrlr_proto::{RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::json;
 use sessions::{NewNotification, Notification, NotificationKind, ReadWhich};
 
 use crate::agent_sessions::session_error;
-use crate::{Ctx, Router, State};
+use crate::{Caller, Ctx, Inner, Router, State};
+use ktrlr_ops::core::machines::LinkState;
 
 fn publish(state: &mut State, machine: &str, op: &str, ids: &[i64]) {
     state.hub.publish(Topic::Notifications, "notification", json!({ "machine": machine, "op": op, "ids": ids }));
@@ -55,7 +58,44 @@ fn read(state: &mut State, input: &NotificationReadIn) -> Result<NotificationRea
     Ok(NotificationReadOut { changed: changed.len() as u64 })
 }
 
+/// The app with the newest input report, or None before any report.
+pub(crate) fn most_recent_app(state: &State) -> Option<String> {
+    state.active_apps.iter().max_by_key(|(_, at)| **at).map(|(app, _)| app.clone())
+}
+
+/// How long the report to a linked machine may take. The person is not waiting on it.
+const REPORT_PASS_ON: Duration = Duration::from_secs(5);
+
+/// Records the report. A report that came from a person's app also goes to every connected linked machine, so a notification raised there
+/// names the app on this side. The pass-on carries `relayed`, so the other side records it and goes no further, and two machines that link
+/// to each other cannot loop.
+fn input_active(inner: &Arc<Inner>, caller: Option<&Caller>, input: InputActiveIn) -> Result<InputActiveOut, RpcError> {
+    let linked: Vec<String> = {
+        let mut state = inner.state();
+        state.active_apps.insert(input.app.clone(), Timestamp::now());
+        let from_another_machine = input.relayed || caller.is_some_and(|c| c.foreign_machine.is_some());
+        if from_another_machine {
+            Vec::new()
+        } else {
+            state.links.entries.iter().filter(|(_, entry)| entry.link == LinkState::Connected).map(|(name, _)| name.clone()).collect()
+        }
+    };
+    if !linked.is_empty() {
+        let inner = Arc::clone(inner);
+        std::thread::spawn(move || {
+            for machine in linked {
+                let params = json!({ "app": input.app, "relayed": true });
+                if let Err(error) = crate::machines::forward(&inner, &machine, "input.active", params, REPORT_PASS_ON) {
+                    tracing::debug!(%machine, %error, "input report not passed on");
+                }
+            }
+        });
+    }
+    Ok(InputActiveOut {})
+}
+
 pub fn notification_handlers(router: &mut Router) {
+    router.bind_free::<InputActive>(|inner, caller, input| input_active(inner, caller, input));
     router.bind::<NotificationRaise>(|ctx: &mut Ctx, input| raise(ctx.state, &input));
     router.bind::<NotificationList>(|ctx: &mut Ctx, input| list(ctx.state, &input));
     router.bind::<NotificationRead>(|ctx: &mut Ctx, input| read(ctx.state, &input));

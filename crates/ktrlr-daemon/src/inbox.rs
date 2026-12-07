@@ -1759,8 +1759,12 @@ fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &N
         NotifyLevel::Needs => NotificationLevel::Needs,
     };
     for raise in rules::compose(notify, &workflow.name, &fired) {
-        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, raise.title, raise.body, Some(workflow.name.clone()), NotificationTarget::default());
+        let deliver_to = crate::notifications::most_recent_app(state);
+        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &raise.title, raise.body.clone(), Some(workflow.name.clone()), NotificationTarget::default()).delivered_to(deliver_to.clone());
         crate::notifications::append(state, &new).map_err(|e| e.message)?;
+        // A hub that links to this machine appends its own row from this event, since only the hub's apps are the person's.
+        let data = json!({ "machine": LOCAL, "title": raise.title, "body": raise.body, "level": level.as_str(), "source": workflow.name, "deliver_to": deliver_to });
+        state.hub.publish(Topic::Inbox, "inbox.notify", data);
     }
     Ok(())
 }

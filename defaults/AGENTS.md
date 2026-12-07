@@ -3251,9 +3251,19 @@ wires:
   its `source`, and it shows like any other raised notification. Records are
   kept in `inbox.db` and forgotten after 30 days unseen. If raising fails, the
   error shows on the node's row in `workflow list` sources.
-- For now a notify node's notification goes into the history of the machine
-  that runs the workflow, so only an app whose own daemon is that machine shows
-  it. Showing it in the app you used last, on any machine, comes later.
+- A notify node's notification shows in one app: the one the person used most
+  recently, on any machine. Each app tells its daemon about keyboard or mouse
+  input (`ktrl input active --app <id>`, at most every 30 seconds; window focus
+  alone is not input), and the daemon passes that to the machines it links to.
+  The daemon that runs the workflow puts the app with the newest report in the
+  row's `deliver_to`, and a hub keeps a row for a linked machine's notify node
+  too. Every app that shows the history lists the row, and an app that is not
+  `deliver_to` plays no sound and shows no toast or desktop notification for it.
+  A row with no `deliver_to`, because no app had reported yet, shows in every
+  app. An inbox notification more than 10 minutes old when an app gets it, for
+  example after a link came back, is not shown. Call `input.active` yourself
+  only to say the person is at an app; the app id is `app-` and 8 lowercase
+  letters or digits.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in the inboxes it delivers to, and an

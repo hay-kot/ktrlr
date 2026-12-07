@@ -196,11 +196,13 @@ pub struct State {
     pub(crate) kv: kv::KvStore,
     /// The inboxes, the workflows with their sources, and the items. In memory until the daemon opens `inbox.db`.
     pub(crate) inbox: inbox::InboxState,
+    /// When each app last reported input, by app id, on this daemon's clock. Not kept across restarts: it is only about where the person sits now.
+    pub(crate) active_apps: std::collections::BTreeMap<String, ktrlr_tasks::Timestamp>,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory() }
+        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
     }
 }
 

@@ -3587,6 +3587,43 @@ fn two_machines_inbox_folder_delete() {
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 
+const NOTIFY_WORKFLOW: &str = "name: Work\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr author:@me\"}\n  - {id: mine, type: deliver, inbox: in-same0001}\n  - {id: ping, type: notify}\nwires:\n  - {from: prs, to: mine}\n  - {from: prs, to: ping}\n";
+
+fn inbox_notifications(machines: &Machines) -> Vec<Value> {
+    machines.local.json(&["notification", "list", "--kind", "inbox"])["notifications"].as_array().unwrap().clone()
+}
+
+/// The hub reports an app, the machine learns it, and a notify node there raises a row on the hub that names the machine and the app.
+#[test]
+fn two_machines_input_active() {
+    let machines = Machines::new();
+    seed_inbox(&machines.local, "Local PR");
+    seed_inbox(&machines.remote, "Box PR");
+    machines.remote.write_file("config/workflows/work.yaml", NOTIFY_WORKFLOW);
+    machines.link(json!({}));
+    wait_for("box to poll once", || machines.remote.gh_calls() >= 1);
+
+    machines.local.json(&["input", "active", "--app", "app-aaaa"]);
+    // The hub passes the report on in the background, so a raise right after it may not carry it yet. Each round adds one more pull request.
+    let mut raised = Vec::new();
+    for number in 8..28u32 {
+        let titles: Vec<String> = (8..=number).map(|n| format!("Box PR {n}")).collect();
+        let mut prs: Vec<(u32, &str)> = vec![(7, "Box PR")];
+        prs.extend((8..=number).zip(titles.iter().map(String::as_str)));
+        machines.remote.set_gh_answer(&pr_answer(&prs));
+        machines.local.json(&["workflow", "refresh", "--workflow", "box/work"]);
+        let wanted = (number - 7) as usize;
+        wait_for("the row to reach the hub", || inbox_notifications(&machines).len() == wanted);
+        raised = inbox_notifications(&machines);
+        if raised[0].get("deliver_to").is_some() {
+            break;
+        }
+    }
+    let row = &raised[0];
+    assert_eq!((row["machine"].as_str(), row["kind"].as_str(), row["deliver_to"].as_str()), (Some(REMOTE), Some("inbox"), Some("app-aaaa")), "{row}");
+    assert!(row["title"].as_str().unwrap().starts_with("Box PR "), "{row}");
+}
+
 #[test]
 fn two_machines_workflow_refresh() {
     let machines = inbox_machines();

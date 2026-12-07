@@ -80,6 +80,8 @@ const READS: &[&str] = &[
     "inbox_item.list",
     "inbox_item.show",
     "inbox_item.pr",
+    // A report is best effort and repeats, so a failed call needs no retry key.
+    "input.active",
 ];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
@@ -209,7 +211,7 @@ pub(super) fn not_linked(name: &str) -> RpcError {
 
 /// Calls `method` on `machine` and qualifies the reply. The caller has already made every id in `params` the remote's own.
 /// A write carries an `op_id`: the caller's, or one made here, so the remote runs a retry only once.
-pub(super) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut params: Value, extra_wait: Duration) -> Result<Value, RpcError> {
+pub(crate) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut params: Value, extra_wait: Duration) -> Result<Value, RpcError> {
     let changes = !READS.contains(&method);
     let op_id = if changes && op_ids::takes_key(method) { Some(keyed(&mut params)?) } else { None };
     let Some(conn) = inner.machines.conn(machine) else { return Err(unreachable(inner, machine, changes)) };

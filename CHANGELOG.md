@@ -12,6 +12,7 @@
 
 - A task's description and comments render Hive's `hive-tree`, `hive-forge` and `hive-calls` fences and `mermaid` diagrams as Drive does, with highlighted code and a copy button on code blocks. A long file tree starts with its folders folded, and PR and issue cards take one row each.
 - An inbox item's detail pane shows where the item came from, and for a GitHub pull request who reviews it and how each review stands, and every check with its state; a check with a link opens it. `p` hides the detail pane so the list takes the whole tab. Try it: select a pull request in an inbox tab, then press `p`.
+- A notify node's notification shows only in the app you used most recently, on any machine, and the history of every connected app still lists it. A notification more than 10 minutes old when an app gets it, for example after a reconnect, no longer plays a sound or opens a toast.
 
 ### Fixes
 

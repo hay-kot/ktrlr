@@ -6096,6 +6096,37 @@
     },
     {
       "effect": "write",
+      "guidance": "An app calls this when its window gets keyboard or mouse input, at most every 30 s. The daemon keeps the newest report of each app and passes it to the machines it links to. A notification a workflow raises names the app with the newest report, so only that app shows it. Answers an empty object.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "app": {
+            "description": "The app the person just used: `app-` and 8 lowercase letters or digits, made once when the app starts.",
+            "type": "string"
+          },
+          "relayed": {
+            "description": "Set by a daemon that passes the report on to a machine it links to. Callers leave it out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "title": "InputActiveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "input.active",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "InputActiveOut",
+        "type": "object"
+      },
+      "summary": "Report the app the person is using",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Remove the value under ns and key and answer the record, now null, with its new version. With version, it applies only when the record is at that version now, else it is a conflict. Deleting a key with no value changes nothing.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7395,6 +7426,13 @@
                   "null"
                 ]
               },
+              "deliver_to": {
+                "description": "The one app that shows it. Absent when every app does.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "event": {
                 "$ref": "#/$defs/NotificationEvent"
               },
@@ -7666,6 +7704,13 @@
             "$ref": "#/$defs/Timestamp"
           },
           "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deliver_to": {
+            "description": "The one app that shows it. Absent when every app does.",
             "type": [
               "string",
               "null"

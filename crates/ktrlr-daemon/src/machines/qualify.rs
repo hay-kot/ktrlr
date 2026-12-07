@@ -339,7 +339,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_field(machine, data, "inbox");
             qualify_id_field(machine, data, "folder");
         }
-        "inbox.deleted" => {
+        "inbox.deleted" | "inbox.notify" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }

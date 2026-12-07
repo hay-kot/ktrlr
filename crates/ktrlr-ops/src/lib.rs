@@ -240,6 +240,7 @@ impl Catalog {
                 info::<agent::notifications::NotificationRaise>(),
                 info::<agent::notifications::NotificationList>(),
                 info::<agent::notifications::NotificationRead>(),
+                info::<agent::notifications::InputActive>(),
                 info::<agent::workspaces::WorkspaceList>(),
                 info::<agent::workspaces::WorkspaceShow>(),
                 info::<agent::workspaces::WorkspaceLibrary>(),

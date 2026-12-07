@@ -157,7 +157,9 @@ INSERT INTO notifications_next (id, machine, at, kind, level, event, title, body
 DROP TABLE notifications;
 ALTER TABLE notifications_next RENAME TO notifications;
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
-"];
+",
+// The app that shows a notification a workflow raised. Older rows have none and show wherever they arrive.
+"ALTER TABLE notifications ADD COLUMN deliver_to TEXT;"];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash";
@@ -1179,7 +1181,7 @@ mod tests {
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 2;
+        let before = MIGRATIONS.len() - 3;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1206,7 +1208,7 @@ mod tests {
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 3;
+        let before = MIGRATIONS.len() - 4;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {

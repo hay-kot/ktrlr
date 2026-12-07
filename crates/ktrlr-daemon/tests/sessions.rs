@@ -6976,6 +6976,37 @@ fn a_notify_node_baselines_its_first_poll_then_raises_one_inbox_notification_per
 }
 
 #[test]
+fn a_notify_node_names_the_app_with_the_newest_input_report_and_a_bad_app_id_is_refused() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}", "repo": "acme/app", "num": {n}}}"#);
+    set_listing(&h, &format!("[{}]", build(1)));
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: ping\n    type: notify\n    body: \"{{repo}} #{{num}}\"\nwires:\n  - { from: builds, to: ping }\n");
+    write_workflow(&h, "ci", &text);
+    wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
+
+    set_listing(&h, &format!("[{}, {}]", build(1), build(2)));
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the first notification", || notify_rows(&mut conn).len() == 1);
+    assert!(notify_rows(&mut conn)[0].get("deliver_to").is_none(), "no app reported yet");
+
+    assert_eq!(conn.call("input.active", json!({"app": "app-aaaa"})).unwrap(), json!({}));
+    std::thread::sleep(Duration::from_millis(5));
+    conn.call("input.active", json!({"app": "app-bbbb"})).unwrap();
+    set_listing(&h, &format!("[{}, {}, {}]", build(1), build(2), build(3)));
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the second notification", || notify_rows(&mut conn).len() == 2);
+    let rows = notify_rows(&mut conn);
+    assert_eq!((rows[0]["title"].as_str(), rows[0]["deliver_to"].as_str()), (Some("Build 3"), Some("app-bbbb")), "{rows:?}");
+
+    for bad in ["", "App-1", "app 1", &"a".repeat(65)] {
+        assert_eq!(kind(&conn.call("input.active", json!({"app": bad})).unwrap_err()), "invalid_params", "{bad:?}");
+    }
+    assert_eq!(kind(&conn.call("input.active", json!({})).unwrap_err()), "invalid_params");
+}
+
+#[test]
 fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_items_on_a_failed_run() {
     let h = Harness::start();
     let mut conn = h.conn();

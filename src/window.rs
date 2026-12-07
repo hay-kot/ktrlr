@@ -204,6 +204,10 @@ fn row_notification(row: &Value, level: &str) -> Value {
     json!({ "title": row["title"], "body": row["body"], "level": level })
 }
 
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 /// Marks history rows read (`notification.read` params) off the UI thread. A failure leaves them unread, which the history shows.
 fn read_notifications(params: Value) {
     #[cfg(test)]
@@ -755,6 +759,7 @@ pub struct AppWindow {
     tab_shown: bool,
     pane_history: Vec<String>,
     window_active: bool,
+    input_reporter: crate::active_app::Reporter,
     /// The system's appearance; a layout with a light and a dark theme follows it.
     system_dark: bool,
     /// The OS tells us when files change (`files.rs`); else the disk is polled.
@@ -1005,6 +1010,7 @@ impl AppWindow {
             tab_shown: true,
             pane_history: Vec::new(),
             window_active: true,
+            input_reporter: Default::default(),
             system_dark: is_dark(window.appearance()),
             file_events,
             polls: 0,
@@ -4718,9 +4724,16 @@ impl AppWindow {
     /// Delivers the rows the daemon appended to its notification history. This is the one path to the
     /// person: the daemon sees every agent whether or not the window is open, so the app only decides
     /// how to show a row (sound, toast, desktop, Dock) from where the person is looking.
+    /// Tells the daemon the person is using this app, so a notification a workflow raises is shown here and not in an app they left.
+    fn note_input(&mut self) {
+        if self.input_reporter.due(Instant::now()) {
+            crate::active_app::report_input();
+        }
+    }
+
     fn deliver_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for row in crate::daemon::take_notifications() {
-            if !row["read_at"].is_null() {
+            if !row["read_at"].is_null() || !crate::active_app::shows_here(&row, crate::active_app::app_id(), unix_now_ms()) {
                 continue;
             }
             let address = row_address(&row);
@@ -10779,6 +10792,7 @@ impl Render for AppWindow {
                 }
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.note_input();
                 if ev.keystroke.key == "escape" {
                     if this.pane_drag.is_some() {
                         this.cancel_pane_drag(window, cx);
@@ -10789,6 +10803,7 @@ impl Render for AppWindow {
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.note_input();
                 this.pointer = ev.position;
                 // The mouse's back and forward buttons, wherever the pointer is (a terminal included).
                 if let MouseButton::Navigate(direction) = ev.button {

@@ -122,6 +122,7 @@ const ADDRESSED: &[(&str, &str)] = &[
 const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("machine.add", "machine-free: it adds a machine to the hub's list, so there is no machine yet to name"),
     ("machine.list", "machine-free: it lists every machine of the hub"),
+    ("input.active", "machine-free: it is about where the person sits, not about a machine's data; the daemon passes it to every machine it links to"),
     ("run.cancel", "hc-aceg60lv: run ids are bare"),
     ("run.logs", "hc-aceg60lv: run ids are bare"),
     ("run.retry", "hc-aceg60lv: run ids are bare"),

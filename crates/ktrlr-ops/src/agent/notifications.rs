@@ -330,6 +330,49 @@ impl Op for NotificationRead {
     type Out = NotificationReadOut;
 }
 
+/// The longest app id `input.active` takes.
+pub const MAX_APP_ID: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InputActiveIn {
+    /// The app the person just used: `app-` and 8 lowercase letters or digits, made once when the app starts.
+    #[arg(long)]
+    pub app: String,
+    /// Set by a daemon that passes the report on to a machine it links to. Callers leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long, hide = true)]
+    pub relayed: bool,
+}
+
+impl Validate for InputActiveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let well_formed = !self.app.is_empty() && self.app.len() <= MAX_APP_ID && self.app.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !well_formed {
+            return Err(RpcError::new(ErrorKind::InvalidParams, format!("app is 1 to {MAX_APP_ID} characters of a-z, 0-9 and -")));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InputActiveOut {}
+
+pub struct InputActive;
+
+impl Op for InputActive {
+    const SPEC: Spec = Spec {
+        name: "input.active",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Report the app the person is using",
+        guidance: "An app calls this when its window gets keyboard or mouse input, at most every 30 s. The daemon keeps the newest report of each app \
+                   and passes it to the machines it links to. A notification a workflow raises names the app with the newest report, so only that app shows it. Answers an empty object.",
+    };
+    type In = InputActiveIn;
+    type Out = InputActiveOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
