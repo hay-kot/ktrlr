@@ -3443,7 +3443,8 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   the item's activity. Its top line, and a list row under the pointer or
   selected with the keys, carry Open in browser, Copy link and Archive.
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
-  `show` is `inbox` or `sessions`; without it the sidebar flips.
+  `show` is `inbox` or `sessions`; without it the sidebar flips. `inbox.go` (`cmd-shift-i`, `ctrl-shift-i` off macOS)
+  goes there from any page: the Code page, its Inbox panel and the selected inbox's tab.
 - `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
   one) with `workflow.create` and opens it. A person's call with neither, on an app that knows other machines, opens a dialog
   with a name and a machine picker first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare

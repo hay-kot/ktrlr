@@ -6621,6 +6621,23 @@ impl AppWindow {
                 .detach();
                 self.answer(Ok(json!({ "archived": archived })));
             }
+            "inbox.go" => {
+                // Hive's `g i`: from any page, to the Code page's Inbox panel and an inbox tab.
+                let has_inbox = self.inbox_panel.as_ref().is_some_and(|(panel, _)| panel.read_with(cx, |p, _| p.default_inbox().is_some()));
+                let mut steps = vec![("page.open", json!({ "kind": "code" })), ("inbox.panel", json!({ "show": "inbox" }))];
+                // With no inbox yet the panel itself is where to go: it offers to make one.
+                if has_inbox {
+                    steps.push(("inbox.open", json!({})));
+                }
+                let mut last = Value::Null;
+                for (name, args) in steps {
+                    last = self.run_as(name, args, false, window, cx);
+                    if let Some(error) = last.get("error").and_then(Value::as_str) {
+                        return self.fail(error.to_owned());
+                    }
+                }
+                self.answer(Ok(last));
+            }
             "inbox.panel" => {
                 let want = match Self::arg(a, "show") {
                     None => None,
@@ -15013,6 +15030,10 @@ mod tests {
             assert!(this.run_as("inbox.open", json!({ "inbox": "in-mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
+            this.run_as("inbox.panel", json!({ "show": "sessions" }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            assert!(this.run_as("inbox.go", json!({}), false, window, cx).get("error").is_none(), "inbox.go goes to the panel even with no inbox to open");
+            assert_eq!(shown(this), ["inbox", "workflows"], "inbox.go shows the inbox side");
 
             let flow = this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
             let flow_tab = flow["tab"].as_str().unwrap_or_else(|| panic!("a tab: {flow}")).to_owned();
