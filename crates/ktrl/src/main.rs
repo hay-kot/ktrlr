@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use clap::{Arg, Command, error::ErrorKind as ClapKind};
-use ktrlr_ops::core::terminals::TerminalHcIn;
+use ktrlr_ops::agent::terminals::TerminalHcIn;
 use ktrlr_ops::{Catalog, Effect, Validate, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};

@@ -32,7 +32,7 @@
         "title": "ActionListIn",
         "type": "object"
       },
-      "layer": "core",
+      "layer": "agent",
       "name": "action.list",
       "output_schema": {
         "$defs": {
@@ -212,7 +212,7 @@
         "title": "ActionRunIn",
         "type": "object"
       },
-      "layer": "core",
+      "layer": "agent",
       "name": "action.run",
       "output_schema": {
         "$defs": {
@@ -11616,7 +11616,7 @@
         "title": "MemoryRecallIn",
         "type": "object"
       },
-      "layer": "core",
+      "layer": "agent",
       "name": "memory.recall",
       "output_schema": {
         "$defs": {
@@ -31561,7 +31561,7 @@
         "title": "TaskListIn",
         "type": "object"
       },
-      "layer": "core",
+      "layer": "agent",
       "name": "task.list",
       "output_schema": {
         "$defs": {
@@ -32648,7 +32648,7 @@
         "title": "TerminalHcIn",
         "type": "object"
       },
-      "layer": "core",
+      "layer": "agent",
       "name": "terminal.hc",
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

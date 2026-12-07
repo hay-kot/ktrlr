@@ -95,7 +95,7 @@ impl Op for ActionList {
     const SPEC: Spec = Spec {
         name: "action.list",
         effect: Effect::Read,
-        layer: Layer::Core,
+        layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List the actions of a machine's actions.yml, filtered by target and item kind",
         guidance: "Each machine reads its own `actions.yml` from its config home and reloads it when it changes. A file the daemon refuses keeps its last good version and shows its error here. \
@@ -159,7 +159,7 @@ impl Op for ActionRun {
     const SPEC: Spec = Spec {
         name: "action.run",
         effect: Effect::Write,
-        layer: Layer::Core,
+        layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Run an action of actions.yml on an inbox item or a session, as a run",
         guidance: "Starts a run of kind `action` titled with the action's label and answers it at once: follow it with `run.logs`. \

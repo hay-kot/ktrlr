@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- `action.list`, `action.run`, `memory.recall`, `terminal.hc` and `task.list` are agent ops now, because they take a session or a repository: `ktrl mcp --tools core` no longer serves them.
+
 ### Features
 
 - Inbox items hand work to agents. Start session (`s`, the item's ⋮ or its detail pane) opens New Session prefilled from the item: its repository, a pull request's head branch, a name from its title and a prompt with its title, link and a summary. The session remembers the item, and the item's detail lists the sessions started from it. Send to session (`shift-s`) types the item into a running session or chat you pick, on any machine.

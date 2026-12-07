@@ -203,7 +203,7 @@ fn terminal_hc(inner: &Arc<Inner>, params: Value) -> Routed {
 }
 
 fn hc_wait(params: &Value) -> Duration {
-    Duration::from_secs_f64(params["timeout"].as_f64().unwrap_or(ktrlr_ops::core::terminals::HC_TIMEOUT_DEFAULT_S).clamp(0.0, ktrlr_ops::core::terminals::HC_TIMEOUT_MAX_S))
+    Duration::from_secs_f64(params["timeout"].as_f64().unwrap_or(ktrlr_ops::agent::terminals::HC_TIMEOUT_DEFAULT_S).clamp(0.0, ktrlr_ops::agent::terminals::HC_TIMEOUT_MAX_S))
 }
 
 fn send_wait(method: &str, params: &Value) -> Duration {

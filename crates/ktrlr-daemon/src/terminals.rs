@@ -10,7 +10,8 @@ use std::time::Duration;
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Terminal};
 use core_client::watch::{Change, Filter, Watch};
 use core_client::{ConnectOptions, Core};
-use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalHc, TerminalHcIn, TerminalHcOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, TERMINAL_COMMANDS, HC_TIMEOUT_DEFAULT_S, split_label};
+use ktrlr_ops::agent::terminals::{HC_TIMEOUT_DEFAULT_S, TERMINAL_COMMANDS, TerminalHc, TerminalHcIn, TerminalHcOut};
+use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, split_label};
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::screen::Screen;
 

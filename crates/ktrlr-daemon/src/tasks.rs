@@ -1,4 +1,5 @@
-use ktrlr_ops::core::tasks::{TaskArchive, TaskRestore, DEFAULT_PRUNE_AGE, PruneStatus, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
+use ktrlr_ops::agent::tasks::{TaskList, TaskListOut};
+use ktrlr_ops::core::tasks::{TaskArchive, TaskRestore, DEFAULT_PRUNE_AGE, PruneStatus, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskNext, TaskShow, TaskShowOut, TaskUpdate};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use std::collections::BTreeMap;
 

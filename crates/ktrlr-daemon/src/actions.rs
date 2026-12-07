@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, SessionFacts, Shell, Target};
 use ::inbox::notify as template;
-use ktrlr_ops::core::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn};
+use ktrlr_ops::agent::actions::{ActionInputRow, ActionList, ActionListIn, ActionListOut, ActionRow, ActionRun, ActionRunIn};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::runs::RunOut;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
