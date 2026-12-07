@@ -2130,6 +2130,21 @@ fn two_machines_drive_mkdir() {
 }
 
 #[test]
+fn two_machines_drive_upload() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let (remote_disk, local_disk) = drive_disks(&machines);
+
+    let uploaded = local.json(&["drive", "upload", "box/drive/hay-kot/ktrlr", "plans/shot.png", "--data", "iVBORw=="]);
+    assert_eq!(uploaded, json!({"project": "box/drive/hay-kot/ktrlr", "path": "plans/shot.png", "kind": "image", "size": 4}));
+    assert_eq!(std::fs::read(remote_disk("plans/shot.png")).unwrap(), [0x89, b'P', b'N', b'G']);
+    assert!(!local_disk("plans/shot.png").exists(), "the file is written on the box only");
+    let exists = local.run(&["drive", "upload", "box/drive/hay-kot/ktrlr", "plans/shot.png", "--data", "eA=="]);
+    assert_eq!(exists.status.code(), Some(2), "{}", stderr(&exists));
+    assert!(stderr(&exists).contains("already exists in hay-kot/ktrlr") && !stderr(&exists).contains("local/drive"), "{}", stderr(&exists));
+}
+
+#[test]
 fn two_machines_drive_move() {
     let machines = drive_machines();
     let local = &machines.local;
