@@ -178,6 +178,9 @@ fn main() {
         mods::install_check_policy();
         if args[1] == "check" && let Some(path) = link_check_path(&args[2..]) {
             let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+            for warning in mods::view_icon_warnings(dir) {
+                eprintln!("ktrlr check: warning: {warning}");
+            }
             match mods::check_link_mod(dir) {
                 Ok(true) if dir.join("link.js").is_file() && !dir.join("main.js").is_file() => {
                     println!("check passed: {}", dir.display());

@@ -64,7 +64,7 @@ export default class SessionTabs extends View {
         .on_click(() => { if (!this.rename.active) run("tab.select", { id: c.id }); })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(c.view), el => el.child(div().flex_none().opacity(shown ? 1 : 0.7)
-          .child(svg(`mods/page-bar/${c.view.icon}.svg`).size(13).text_color(ink))))
+          .child(svg(c.view.svg).size(13).text_color(ink))))
         .when(!c.view && Boolean(program?.icon), el => el.child(div().flex_none().opacity(shown ? 1 : 0.7)
           .child(program.tint ? svg(program.icon).size(13).text_color(ink) : image(program.icon).size(13))))
         .child(div().min_w(0).max_w(180).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : name))

@@ -1710,7 +1710,7 @@ impl AppWindow {
             .collect();
         let views = self.folders.iter()
             .filter(|(_, found)| found.has_view)
-            .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), ..v.clone() }))
+            .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), svg: crate::features::view_icon(Some(&found.dir), &v.icon), ..v.clone() }))
             .collect();
         let page_groups = self.folders.iter()
             .flat_map(|(_, found)| found.hint.pages.iter().filter_map(|p| Some((p.layout.clone(), p.group.clone()?))))
@@ -4464,7 +4464,7 @@ impl AppWindow {
                         && !conversation_agents.contains_key(&pane.id)
                         && let Some(kind) = pane.content().and_then(|c| crate::features::view_kind_of(&view_kinds, c))
                     {
-                        out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
+                        out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon, "svg": kind.svg });
                     }
                 }
                 if !conversation_statuses.is_empty() {
@@ -4472,7 +4472,7 @@ impl AppWindow {
                 }
                 // What the tab bar's + makes here when it is neither a terminal nor the new-tab menu.
                 json["new"] = crate::features::new_in_space(&view_kinds, &p.id)
-                    .map_or(Value::Null, |k| json!({ "kind": k.kind, "title": k.title, "icon": k.icon, "command": k.create }));
+                    .map_or(Value::Null, |k| json!({ "kind": k.kind, "title": k.title, "icon": k.icon, "svg": k.svg, "command": k.create }));
                 json["color"] = match session {
                     Some(s) => s.color.as_ref().map_or(Value::Null, |c| json!(c)),
                     None => space_colors.get(&p.id).filter(|c| c.is_string()).cloned().unwrap_or(Value::Null),
@@ -4509,7 +4509,7 @@ impl AppWindow {
                     if let Some(content @ Content::Mod { name, .. }) = p.content() {
                         let kind = crate::features::view_kind_of(&view_kinds, content);
                         panes.push(json!({
-                            "pane": p.id, "terminal": null, "mod": name, "view": kind.map(|k| k.kind.clone()), "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
+                            "pane": p.id, "terminal": null, "mod": name, "view": kind.map(|k| k.kind.clone()), "icon": kind.map(|k| k.icon.clone()), "svg": kind.map(|k| k.svg.clone()), "tab": ctx.id,
                             "title": kind.map_or(name.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                         }));
                         continue;
@@ -4531,7 +4531,7 @@ impl AppWindow {
                     if let Some(Content::View { view, .. }) = p.content() {
                         let kind = view_kinds.iter().find(|k| &k.kind == view);
                         panes.push(json!({
-                            "pane": p.id, "terminal": null, "view": view, "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
+                            "pane": p.id, "terminal": null, "view": view, "icon": kind.map(|k| k.icon.clone()), "svg": kind.map(|k| k.svg.clone()), "tab": ctx.id,
                             "title": kind.map_or(view.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                             "conversation": (view == crate::conversation_view::VIEW).then_some("conversation"),
                         }));
@@ -14305,6 +14305,10 @@ mod tests {
             let dir = home.join("mods").join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("mod.json"), format!(r#"{{ "place": "none", "views": [{{ "kind": "{name}", "title": "{name}", "icon": "code", "where": ["{place}"] }}] }}"#)).unwrap();
+            // t-dlxqisbb: a file of its own wins over the page bar's icon of the same name.
+            if name == "chatnotes" {
+                std::fs::write(dir.join("code.svg"), "<svg/>").unwrap();
+            }
             std::fs::write(dir.join("main.js"), "export default () => null;").unwrap();
         }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
@@ -14320,7 +14324,10 @@ mod tests {
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
             let kind = crate::features::views().into_iter().find(|k| k.kind == "notes").expect("the mod's kind is listed");
-            assert_eq!((kind.title.as_str(), kind.mod_name.as_deref()), ("Notes", Some("notes")));
+            assert_eq!((kind.title.as_str(), kind.mod_name.as_deref(), kind.svg.as_str()), ("Notes", Some("notes"), "mods/page-bar/code.svg"));
+            let own = crate::features::views().into_iter().find(|k| k.kind == "chatnotes").expect("listed");
+            let mod_name = own.mod_name.clone().unwrap_or_default();
+            assert_eq!((own.icon.as_str(), own.svg.clone()), ("code", format!("mods/{mod_name}/code.svg")), "the mod's own icon file");
             let tab = this.run_as("tab.new", json!({ "space": "s-1", "view": "notes" }), false, window, cx);
             let pane = tab["pane"].as_str().unwrap_or_else(|| panic!("a pane: {tab}")).to_owned();
             let props = match this.model.tab(tab["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()) {
@@ -14347,7 +14354,7 @@ mod tests {
         let panes = view.update(cx, |_, _| crate::mods::panes_for_test());
         let shown = panes.as_array().unwrap().iter().filter(|p| p["mod"] == "notes").collect::<Vec<_>>();
         assert_eq!(shown.len(), 3);
-        assert!(shown.iter().all(|p| p["view"] == "notes" && p["title"] == "Notes" && p["icon"] == "code"), "a header names it as its kind: {shown:?}");
+        assert!(shown.iter().all(|p| p["view"] == "notes" && p["title"] == "Notes" && p["icon"] == "code" && p["svg"] == "mods/page-bar/code.svg"), "a header names it as its kind: {shown:?}");
     }
 
     #[test]

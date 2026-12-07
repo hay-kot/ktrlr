@@ -298,7 +298,7 @@ function newWork() {
   return [
     entry({}, "New session…", "icons/ui/plus.svg", "session.new"),
     entry({ space: here?.id }, "New terminal", "icons/ui/terminal.svg"),
-    ...(here ? viewKinds(here.id) : []).map((v) => entry({ space: here.id, view: v.kind }, `New ${v.title} tab`, `mods/page-bar/${v.icon}.svg`)),
+    ...(here ? viewKinds(here.id) : []).map((v) => entry({ space: here.id, view: v.kind }, `New ${v.title} tab`, v.svg)),
     ...remote.map((m) => entry({ machine: m }, `New terminal on ${m}`, "icons/ui/server.svg", "space.new")),
     ...(featureEnabled("chats") ? chatWorkspaces() : []).map((w) => entry({ workspace: w.id }, w.machine === "local" ? `New chat in ${w.name}` : `New chat in ${w.name} on ${w.machine}`, "mods/page-bar/chats.svg", "chat.new")),
   ].map((e) => ({ ...e, goto: true }));
@@ -495,7 +495,7 @@ export default class Palette extends View {
   tile(t, e, on) {
     const ink = on ? t.foreground : t.muted;
     const program = e.place?.lead?.program;
-    const glyph = e.place?.tab.view ? svg(`mods/page-bar/${e.place.tab.view.icon}.svg`).size(14).text_color(ink)
+    const glyph = e.place?.tab.view ? svg(e.place.tab.view.svg).size(14).text_color(ink)
       : e.place && program?.icon ? (program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))
       : svg(e.place ? "icons/ui/terminal.svg" : iconOf(e)).size(14).text_color(ink);
     return h_flex().size(26).flex_none().rounded(RADIUS.md).bg(t.raised).items_center().justify_center().child(glyph);

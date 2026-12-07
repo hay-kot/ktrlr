@@ -2109,6 +2109,13 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   run there with `exec(cmd, args, { cwd: props().cwd, on: props().machine })`.
   `where` works as for built-in kinds (empty: every space); a kind name the
   app already has stays the app's.
+  `icon` is looked up in the mod's own folder first (`<icon>.svg`, or
+  `icon.svg` when `icon` is left out), then in the page bar's icons, then in
+  `icons/ui/` (`panel-right`, `layers`, ...); a name none of them has shows
+  the plain page icon. Only a plain file name is looked up in the folder
+  (`../x` is not). Mods draw a kind with `svg(kind.svg)` from `viewKinds()`,
+  never by building a path from `icon`. `ktrlr check` warns about a view
+  whose icon resolves nowhere.
 
 - `"slot": "status"` in `mod.json` (with `"slot_size": <px>`, default 40) shows
   the mod in every layout's status slot, the right end of the page bar: a pill

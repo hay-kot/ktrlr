@@ -79,7 +79,7 @@ export default class Pane extends View {
     const name = p.view ? p.name || p.title : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     // A view pane draws its kind's icon, as the session tab bar does.
     const pic = p.view
-      ? (p.icon ? svg(`mods/page-bar/${p.icon}.svg`).size(14).flex_none().text_color(p.focused ? t.foreground : t.dim) : null)
+      ? (p.svg ? svg(p.svg).size(14).flex_none().text_color(p.focused ? t.foreground : t.dim) : null)
       : icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
     const status = shell().status.agent;

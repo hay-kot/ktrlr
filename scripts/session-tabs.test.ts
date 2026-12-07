@@ -169,7 +169,7 @@ test("every tab keeps its X: shown on the active tab and on hover, and it closes
 });
 
 test("a tab that is one view pane goes by the view's title and icon", async () => {
-  const bar = await tabBar({ id: "s1", plain: false, tabs: [{ id: "tv", name: "2", named: false, active: true, view: { kind: "tasks", title: "Tasks", icon: "tasks" } }] });
+  const bar = await tabBar({ id: "s1", plain: false, tabs: [{ id: "tv", name: "2", named: false, active: true, view: { kind: "tasks", title: "Tasks", icon: "tasks", svg: "mods/page-bar/tasks.svg" } }] });
   const text = (el: Element): string[] => [...el.nodes.flatMap(n => typeof n === "string" ? [n] : n?.nodes ? text(n) : [])];
   const tab = bar.render().findById("stab-tv")!;
   expect(text(tab)).toContain("Tasks");

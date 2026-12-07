@@ -527,6 +527,21 @@ pub struct Found {
     pub manifest_error: Option<String>,
 }
 
+/// `ktrlr check`'s warnings about a mod folder's mod.json `views`: each kind whose icon draws the plain page because
+/// neither the folder, the page bar nor `icons/ui/` has it.
+pub fn view_icon_warnings(dir: &Path) -> Vec<String> {
+    let Ok(source) = std::fs::read_to_string(dir.join("mod.json")) else { return Vec::new() };
+    let Ok(hint) = serde_json::from_str::<Hint>(&source) else { return Vec::new() };
+    hint.views
+        .iter()
+        .filter(|v| !crate::features::view_icon_resolves(dir, &v.icon))
+        .map(|v| match v.icon.as_str() {
+            "" => format!("view {:?} names no icon and the folder has no icon.svg: it shows the plain page icon", v.kind),
+            icon => format!("view {:?} icon {icon:?} is not {icon}.svg in the mod's folder, a page-bar icon or an icons/ui icon: it shows the plain page icon", v.kind),
+        })
+        .collect()
+}
+
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let mut found = scan_dir(&mods_dir(), "", previous);
     found.extend(scan_dir(&frame_dir(), "frame-", previous));
@@ -1839,7 +1854,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 let kinds: Vec<Value> = crate::features::views()
                     .iter()
                     .filter(|v| place.is_none_or(|place| v.fits(place)))
-                    .map(|v| json!({ "kind": v.kind, "title": v.title, "icon": v.icon, "where": v.places }))
+                    .map(|v| json!({ "kind": v.kind, "title": v.title, "icon": v.icon, "svg": v.svg, "where": v.places }))
                     .collect();
                 Ok(to_host(&Value::Array(kinds)))
             }

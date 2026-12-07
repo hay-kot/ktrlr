@@ -75,7 +75,7 @@ export default class NewMenu extends View {
     ].map((c, i) => ({ ...c, hint: i < 9 ? String(i + 1) : "" }));
     const views = space ? viewKinds(space.id) : [];
     // A space made for one kind (a workflow's) leads with a new one of it, as its tab bar's + does.
-    const own = !split && space?.new ? [{ id: `new-${space.new.kind}`, icon: svg(`mods/page-bar/${space.new.icon}.svg`).size(14).text_color(t.foreground),
+    const own = !split && space?.new ? [{ id: `new-${space.new.kind}`, icon: svg(space.new.svg).size(14).text_color(t.foreground),
       name: space.new.title, pick: () => run(space.new.command, {}) }] : [];
     const head = [
       ...own,
@@ -84,7 +84,7 @@ export default class NewMenu extends View {
     const choices = [
       ...head,
       ...starters,
-      ...views.map(v => ({ id: `view-${v.kind}`, icon: svg(`mods/page-bar/${v.icon}.svg`).size(14).text_color(t.foreground), name: v.title,
+      ...views.map(v => ({ id: `view-${v.kind}`, icon: svg(v.svg).size(14).text_color(t.foreground), name: v.title,
         pick: () => session && v.kind === "tasks" ? run("session.tasks", { id: session }) : open({ view: v.kind }) })),
     ];
     this.at = Math.min(this.at, choices.length - 1);

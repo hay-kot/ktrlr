@@ -50,7 +50,7 @@ const values = {
   ], layouts: () => ["main", "win98"], shared: () => "main", modEnabled: () => true,
   pages: () => [], pageKinds: () => [],
   image: element, props: () => ({ overlay: "o1" }), setShared() {}, closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },
-  spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, workspaces: () => testWorkspaces, featureEnabled: () => chatsOn, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks" }],
+  spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, workspaces: () => testWorkspaces, featureEnabled: () => chatsOn, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks", svg: "mods/page-bar/tasks.svg" }],
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
   paletteEntries: () => liveRows,

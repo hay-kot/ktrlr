@@ -226,9 +226,9 @@ export interface TabInfo {
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
   working_since: number | null;
-  /** Set when the tab is one view pane (Tasks): its kind, title and icon
-   *  (`mods/page-bar/<icon>.svg`). Open one with `tab.new { view }`. */
-  view?: { kind: string; title: string; icon: string };
+  /** Set when the tab is one view pane (Tasks): its kind, title, icon name and the
+   *  svg to draw (`svg(view.svg)`, see `ViewKind.svg`). Open one with `tab.new { view }`. */
+  view?: { kind: string; title: string; icon: string; svg: string };
 }
 
 export interface SpaceInfo {
@@ -292,7 +292,7 @@ export interface SpaceInfo {
   /** What a tab bar's + makes in a space made for one view kind (a workflow's or an inbox's):
    *  `run(command, {})`, which is that kind's own create flow. Null elsewhere: a terminal in a
    *  plain space, the new-tab menu in a session. */
-  new: { kind: string; title: string; icon: string; command: string } | null;
+  new: { kind: string; title: string; icon: string; svg: string; command: string } | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
@@ -300,7 +300,12 @@ export interface ViewKind {
   /** `run("tab.new", { view: kind })` or `run("pane.split", { direction, view: kind })`. */
   kind: string;
   title: string;
+  /** The page-bar icon name: the kind's own when the page bar ships it, else "page". */
   icon: string;
+  /** The svg to draw it with, `svg(kind.svg)`: from the declaring mod's folder
+   *  (`<icon>.svg`, or `icon.svg` when mod.json names none), else the page bar's
+   *  icons, else `icons/ui/`, else the plain page. Every menu, tab and row uses it. */
+  svg: string;
   /** The spaces it opens in: "code" (a code session), "chats" (a chat), "sessions"
    *  (both), "terminals" (any other space). Empty: all of them. "commands": none;
    *  only its own commands open it. Menus offer it only there, and the app refuses
@@ -396,6 +401,8 @@ export interface PaneInfo {
   view?: string;
   /** A view pane's icon name, as `viewKinds()` gives it. */
   icon?: string | null;
+  /** A view pane's svg, as `viewKinds()` gives it: draw it with `svg(svg)`. */
+  svg?: string | null;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;

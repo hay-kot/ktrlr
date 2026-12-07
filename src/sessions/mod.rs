@@ -392,7 +392,7 @@ pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::featu
                     status: agent.and_then(|a| a.status),
                     focused: active && focused_pane == Some(node.id.as_str()),
                     agent: agent.is_some(),
-                    icon: agent.and_then(PaneAgent::icon).or_else(|| Some((format!("mods/page-bar/{}.svg", kind.icon), true))),
+                    icon: agent.and_then(PaneAgent::icon).or_else(|| Some((kind.svg.clone(), true))),
                 });
             }
         }
@@ -581,7 +581,7 @@ mod tests {
             ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "shell", "address": "t1"}]})),
             ("s-2".to_owned(), serde_json::json!({"id": "s-2", "machine": "local", "name": "other", "state": "active", "path": "/r/b", "terminals": []})),
         ]);
-        let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks" })).unwrap()];
+        let kinds = vec![crate::features::SessionView { svg: crate::features::view_icon(None, "tasks"), ..serde_json::from_value(serde_json::json!({ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks" })).unwrap() }];
         let facts = HashMap::new();
         let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("ps") }.sessions();
         add_view_panes(&mut sessions, &m, &kinds, &HashMap::new(), Some("ps"));
@@ -601,7 +601,7 @@ mod tests {
         m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-c", "", conversation("pu")));
         m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-d", "Conversation", conversation("pv")));
         let items = std::collections::BTreeMap::from([("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": []}))]);
-        let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation" })).unwrap()];
+        let kinds = vec![crate::features::SessionView { svg: crate::features::view_icon(None, "conversation"), ..serde_json::from_value(serde_json::json!({ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation" })).unwrap() }];
         let claude = PaneAgent::of(Some("claude"), Some("working")).unwrap();
         let agents = HashMap::from([("pc".to_owned(), claude.clone()), ("pn".to_owned(), claude.clone()), ("pv".to_owned(), claude)]);
         let facts = HashMap::new();

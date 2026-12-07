@@ -74,6 +74,9 @@ pub struct SessionView {
     /// An icon name the tab bar knows (`mods/page-bar/<icon>.svg`).
     #[serde(default)]
     pub icon: String,
+    /// The svg every place draws the kind with, as `view_icon` resolves it. Never read from mod.json.
+    #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub svg: String,
     /// The `{ "view": ... }` content id the app renders; empty for a mod's kind.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub view: String,
@@ -301,7 +304,43 @@ pub fn page_icon(name: &str) -> &str {
     if shipped(name) { name } else { "page" }
 }
 
-/// The view kinds mods declare in mod.json, from the latest scan.
+/// Where a view kind's icon comes from, as an asset path for `svg(...)`: the mod's own folder
+/// (`<icon>.svg`, or `icon.svg` when the kind names none), then the page bar's icons, then the
+/// shared `icons/ui/`. A name that none of them has draws the plain page, never a blank square.
+/// `mod_dir` is the mod's folder in the app home.
+pub fn view_icon(mod_dir: Option<&std::path::Path>, name: &str) -> String {
+    let own = mod_dir.and_then(|dir| {
+        let file = own_icon(dir, name)?;
+        let home = dir.strip_prefix(crate::mods::app_dir()).ok()?.to_str()?.replace('\\', "/");
+        Some(format!("{home}/{file}"))
+    });
+    own.or_else(|| shipped_icon(name)).unwrap_or_else(|| "mods/page-bar/page.svg".to_owned())
+}
+
+/// Whether a mod's view icon resolves to something other than the plain page fallback: `ktrlr check` warns when not.
+pub fn view_icon_resolves(mod_dir: &std::path::Path, name: &str) -> bool {
+    own_icon(mod_dir, name).is_some() || shipped_icon(name).is_some()
+}
+
+/// The icon file in a mod's folder. Only a plain file name is looked up, so no name reaches outside the folder.
+fn own_icon(dir: &std::path::Path, name: &str) -> Option<String> {
+    let stem = if name.is_empty() { "icon" } else { name };
+    let plain = stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let file = format!("{stem}.svg");
+    (plain && dir.join(&file).is_file()).then_some(file)
+}
+
+fn shipped_icon(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    if page_icon(name) == name {
+        return Some(format!("mods/page-bar/{name}.svg"));
+    }
+    crate::programs::UI_ICONS.iter().any(|(file, _)| file.strip_suffix(".svg") == Some(name)).then(|| format!("icons/ui/{name}.svg"))
+}
+
+/// The view kinds mods declare in mod.json, from the latest scan. Each comes with its `svg` resolved.
 pub fn set_mod_views(mut views: Vec<SessionView>) -> bool {
     for v in &mut views {
         v.icon = page_icon(&v.icon).to_owned();
@@ -439,7 +478,10 @@ pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Va
 /// Every view kind that can open now: the registry's, then the mods' (a
 /// kind already taken keeps its first owner; a mod whose feature is off adds none).
 pub fn views() -> Vec<SessionView> {
-    let mut out: Vec<SessionView> = registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).collect();
+    let mut out: Vec<SessionView> = registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).map(|mut v| {
+        v.svg = view_icon(None, &v.icon);
+        v
+    }).collect();
     for v in STATE.with_borrow(|s| s.mod_views.clone()) {
         if !out.iter().any(|o| o.kind == v.kind) && v.mod_name.as_deref().is_none_or(mod_enabled) {
             out.push(v);
@@ -594,6 +636,47 @@ mod tests {
             };
             assert_eq!(group, expected, "{layout}");
         }
+    }
+
+    #[test]
+    fn a_view_icon_comes_from_its_mod_then_the_page_bar_then_ui_icons_and_never_draws_blank() {
+        let dir = crate::mods::app_dir().join("mods").join(format!("icon-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = dir.strip_prefix(crate::mods::app_dir()).unwrap().to_str().unwrap().replace('\\', "/");
+        std::fs::write(dir.join("feed.svg"), "<svg/>").unwrap();
+        std::fs::write(dir.join("inbox.svg"), "<svg/>").unwrap();
+        assert_eq!(view_icon(Some(&dir), "feed"), format!("{home}/feed.svg"), "the mod's own file");
+        assert_eq!(view_icon(Some(&dir), "inbox"), format!("{home}/inbox.svg"), "the mod's own file wins over a built-in of that name");
+        assert_eq!(view_icon(Some(&dir), "tasks"), "mods/page-bar/tasks.svg");
+        assert_eq!(view_icon(Some(&dir), "panel-right"), "icons/ui/panel-right.svg", "the shared ui icons come last");
+        assert_eq!(view_icon(Some(&dir), "no-such-icon"), "mods/page-bar/page.svg", "never a blank square");
+        assert_eq!(view_icon(Some(&dir), ""), "mods/page-bar/page.svg", "no name and no icon.svg");
+        std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
+        assert_eq!(view_icon(Some(&dir), ""), format!("{home}/icon.svg"), "no name: the folder's icon.svg");
+        assert_eq!(view_icon(None, "feed"), "mods/page-bar/page.svg", "a built-in kind has no folder");
+        std::fs::write(dir.parent().unwrap().join("outside.svg"), "<svg/>").unwrap();
+        assert_eq!(view_icon(Some(&dir), "../outside"), "mods/page-bar/page.svg", "no name reaches outside the mod's folder");
+        assert!(view_icon_resolves(&dir, "feed") && view_icon_resolves(&dir, "panel-right"));
+        assert!(!view_icon_resolves(&dir, "no-such-icon") && !view_icon_resolves(&dir, "../outside"));
+        let _ = std::fs::remove_file(dir.parent().unwrap().join("outside.svg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ktrlr_check_warns_about_a_view_icon_that_resolves_nowhere() {
+        let dir = crate::test_tmp().join(format!("ktrlr-check-icons-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("feed.svg"), "<svg/>").unwrap();
+        let views = r#"{ "place": "none", "views": [
+            { "kind": "feed", "title": "Feed", "icon": "feed" },
+            { "kind": "split", "title": "Split", "icon": "panel-right" },
+            { "kind": "lost", "title": "Lost", "icon": "../feed/icon" },
+            { "kind": "bare", "title": "Bare" } ] }"#;
+        std::fs::write(dir.join("mod.json"), views).unwrap();
+        let warnings = crate::mods::view_icon_warnings(&dir);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("\"lost\"") && warnings[1].contains("\"bare\""), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
