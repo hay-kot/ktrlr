@@ -365,7 +365,7 @@ impl AppWindow {
                     let load = if rows.is_empty() && !crate::daemon::with_sessions(|d| d.loaded) { ui::Load::Loading } else { ui::Load::Ready(rows.len()) };
                     d.children(ui::load_note("sessions-tree-note", &load, |n| *n == 0, empty, ui::Place::List))
                 }), cx))
-            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).when(!rows.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
+            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).pb(z(section_size::rows_end(!rows.is_empty()))).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
 
@@ -476,7 +476,7 @@ impl AppWindow {
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
                 .when(!narrow, |d| d.children(ui::load_note("pinned-note", &load, |n| *n == 0, PINNED_EMPTY, ui::Place::List))), cx))
-            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().when(!pins.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
+            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(section_size::rows_end(!pins.is_empty()))).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
 
@@ -584,7 +584,7 @@ impl AppWindow {
             .flex_col()
             .min_h_0()
             .child(self.tree_heading(block, count, kind, cx))
-            .child(div().id(SharedString::from(format!("{prefix}-rows"))).flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).children(rows).when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))))
+            .child(div().id(SharedString::from(format!("{prefix}-rows"))).flex_1().min_h_0().overflow_y_scroll().pb(z(section_size::rows_end(empty.is_none()))).children(rows).when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))))
             .children(ui::connection_strip::strip(kind.listed_strip(), strip))
             .into_any_element()
     }

@@ -10,12 +10,10 @@ use super::*;
 /// The most an auto section grows to, as a share of the sections column.
 pub(super) const AUTO_CAP: f32 = 0.4;
 
-/// What is left under a section's last row: the scroll area's bottom padding.
-pub(super) const ROWS_PAD: f32 = 8.0;
-/// Above a section's first row, on top of the row's own 4 px gap: together the
-/// same 8 px as under its last row, so every section has one rhythm (t-ax8lu2ht).
-/// Only when there are rows: an empty section's help line keeps its own spacing.
-pub(super) const ROWS_TOP: f32 = 4.0;
+/// The scroll area's bottom padding: a list's end, or the room under an empty section's help line.
+pub(super) fn rows_end(has_rows: bool) -> f32 {
+    if has_rows { tokens::size::SECTION_ROWS_END } else { tokens::size::SECTION_HINT_END }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Height {
@@ -92,8 +90,7 @@ impl AppWindow {
         let reported = self.section_content.borrow();
         reported.get(block).copied().or_else(|| {
             let (head, rows) = (reported.get(&format!("{block}#head"))?, reported.get(&format!("{block}#rows"))?);
-            let pad = ROWS_PAD + if *rows > 0.0 { ROWS_TOP } else { 0.0 };
-            Some(head + rows + f32::from(settings::z(pad)))
+            Some(head + rows + f32::from(settings::z(rows_end(*rows > 0.0))))
         })
     }
 
@@ -132,8 +129,15 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Height, Section, heights};
+    use super::{Height, Section, heights, rows_end};
     use crate::layout::Size as Span;
+
+    /// Hayden (t-cr34cek8): a list keeps only its rows' own 4 px from each rule; only a help line gets more room.
+    #[test]
+    fn a_list_ends_at_its_rows_gap_and_only_a_help_line_keeps_more_room() {
+        assert_eq!(rows_end(true), 4.0, "the 4 px each `tree::SESSIONS` row has above it");
+        assert!(rows_end(false) > rows_end(true));
+    }
 
     fn auto(content: f32) -> Section {
         Section { collapsed: false, auto: true, size: None, min: 90., content: Some(content) }

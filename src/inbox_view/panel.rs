@@ -484,7 +484,7 @@ impl Render for InboxPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
+            .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END })).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
             .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
             .children(ui::connection_strip::strip("inbox-panel-error", lines))
     }

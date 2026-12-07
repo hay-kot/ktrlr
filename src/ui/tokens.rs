@@ -120,6 +120,11 @@ pub mod size {
     pub const LIST_ROW_TALL: f32 = 54.0;
     /// A popover menu's row.
     pub const MENU_ROW: f32 = 28.0;
+    /// Under a sidebar section's last row: the row's own 4 px gap above the first, mirrored, so a
+    /// list sits 4 px from both rules. Hayden (t-cr34cek8): no more room than that around a list.
+    pub const SECTION_ROWS_END: f32 = 4.0;
+    /// Under an empty section's help line (`ui::empty_hint`), the only place that keeps more room.
+    pub const SECTION_HINT_END: f32 = 8.0;
 }
 
 /// Durations. The app moves little: a spinner, a fade. Anything new starts from these.

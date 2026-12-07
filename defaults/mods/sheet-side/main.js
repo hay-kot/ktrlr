@@ -4,7 +4,7 @@ import { checking, keys, layout, openOverlay, props, run, shell, spaces, theme, 
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, formatShortcut, sidebarMode, rememberWidth, toggleSidebar } from "ktrlr-ui";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, icon, scopeLabel, scopeOf } from "./menus.js";
-import { emptyHint, ROW_TOP } from "./rows.js";
+import { emptyHint, HINT_END, ROWS_END } from "./rows.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
@@ -183,13 +183,14 @@ export default class SheetSide extends View {
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.terminals.up(cx))
-        .child(this.rowList("sheet-terminals-rows", 8, this.terminals.rows(t, narrow))));
+        .child(this.rowList("sheet-terminals-rows", this.terminals.rows(t, narrow))));
   }
 
-  // A section's rows: ROW_TOP above the first (with the row's own gap, the 8 px left under the
-  // last), so every section has the Rust sections' rhythm (ROWS_TOP in src/window/section_size.rs).
-  rowList(id, bottom, rows) {
-    return v_flex().id(id).flex_none().when(rows.length > 0, el => el.pt(ROW_TOP)).pb(bottom)
+  // A section's rows, as the Rust sections lay theirs out (`rows_end` in src/window/section_size.rs):
+  // the rows' own gap above the first, ROWS_END under the last, HINT_END under an empty section's
+  // help line. `bottom` overrides it (the folded rail's room for its footer).
+  rowList(id, rows, bottom = rows.length > 0 ? ROWS_END : HINT_END) {
+    return v_flex().id(id).flex_none().pb(bottom)
       .on_size_change(size => this.height.setRows(size)).children(rows);
   }
 
@@ -206,7 +207,7 @@ export default class SheetSide extends View {
           .tooltip("Older versions and agents inside tmux may not report it."))))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
-        .child(this.rowList("sheet-agents-rows", narrow ? 36 : 8, rows)))
+        .child(this.rowList("sheet-agents-rows", rows, narrow ? 36 : undefined)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));
