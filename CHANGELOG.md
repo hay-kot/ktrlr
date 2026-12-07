@@ -2,9 +2,18 @@
 
 ## [Unreleased]
 
+### Features
+
+- The experimental conversation view opens in the same pane: right-click the pane that shows a session's agent and choose Conversation View, and Terminal View switches back. The separate Conversation tab and its Open in terminal button are gone.
+
+### Fixes
+
+- The conversation pane's Terminal View button always works now. When the agent still looks busy, the app asks before it switches back and stops the turn, so a stuck conversation can no longer trap the pane.
+
 ### Improvements
 
 - `ktrl file list <path> [--machine box]` lists a folder of any machine (`file.list`). The Files panel lists folders through it, and falls back to its own shell listing where no daemon runs, such as Windows.
+- The Workflows tab's descriptions panel hides so the graph takes the whole width: use the panel button in the tab's header, B, or "Show or hide workflow descriptions" in the palette (`workflow.panel`). Every workflow tab shares the choice, and it is kept across restarts.
 
 ## [0.1.129] - 2026-12-07
 
@@ -12,12 +21,9 @@
 
 - A saved view picks the icon its page tabs show, so an Inbox or Chats view of the Code page no longer shows the Code icon. Choose it from Icon… in the tab's right-click menu or its view switcher, or with `view.icon {id, icon}`. It is saved with the view in settings.json; Default puts the page's own icon back.
 
-- The Workflows tab's descriptions panel hides so the graph takes the whole width: use the panel button in the tab's header, B, or "Show or hide workflow descriptions" in the palette (`workflow.panel`). Every workflow tab shares the choice, and it is kept across restarts.
-
 ### Improvements
 
 - The Tasks list no longer draws vertical guide lines under an open epic. Rows keep their indent and fold chevrons.
-- The experimental conversation view opens in the same pane: right-click the pane that shows a session's agent and choose Conversation View, and Terminal View switches back. The separate Conversation tab and its Open in terminal button are gone.
 
 ## [0.1.128] - 2026-12-07
 
