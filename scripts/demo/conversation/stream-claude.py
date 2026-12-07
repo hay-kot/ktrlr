@@ -100,11 +100,25 @@ def answered(session_id, tool, response):
     out({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session_id})
 
 
+MODELS = [
+    {"value": "opus", "resolvedModel": "claude-opus-demo", "displayName": "Opus 5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh"]},
+    {"value": "sonnet", "resolvedModel": "claude-sonnet-demo", "displayName": "Sonnet 5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
+    {"value": "haiku", "resolvedModel": "claude-haiku-demo", "displayName": "Haiku 4", "supportsEffort": False},
+]
+
+
+def answer_request(record):
+    request = record.get("request", {})
+    response = {"models": MODELS} if request.get("subtype") == "initialize" else {}
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": record.get("request_id"), "response": response}})
+
+
 def main():
     args = sys.argv[1:]
     session_id = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), str(uuid.uuid4()))
     mode = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--permission-mode"), "default")
-    out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": mode})
+    model = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--model"), "opus")
+    out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": mode, "model": next((m["resolvedModel"] for m in MODELS if model in (m["value"], m["resolvedModel"])), model)})
     asking = None
     for line in sys.stdin:
         try:
@@ -121,7 +135,7 @@ def main():
             answered(session_id, asking, record.get("response", {}).get("response", {}))
             asking = None
         elif record.get("type") == "control_request":
-            out({"type": "control_response", "response": {"subtype": "success", "request_id": record.get("request_id")}})
+            answer_request(record)
             # claude 2.1 names the mode it moved to, as the daemon expects.
             if record.get("request", {}).get("subtype") == "set_permission_mode":
                 out({"type": "system", "subtype": "status", "status": None, "permissionMode": record["request"].get("mode"), "session_id": session_id})

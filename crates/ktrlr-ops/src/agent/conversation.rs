@@ -22,6 +22,27 @@ pub const VIEW_PROP: &str = "ktrlr.view";
 /// the agent in the same mode. Absent means the agent's own default.
 pub const MODE_PROP: &str = "ktrlr.mode";
 
+/// The session props that hold the agent's model and effort (thinking level), as its CLI names them, so a switch
+/// either way relaunches the agent with the same ones. Absent means the agent's own default.
+pub const MODEL_PROP: &str = "ktrlr.model";
+pub const EFFORT_PROP: &str = "ktrlr.effort";
+
+/// A model the agent offers, as `conversation.model` takes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelChoice {
+    /// What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.
+    pub value: String,
+    /// The name to show ("Opus 5.5").
+    pub label: String,
+    /// The id the CLI reports the model by while it runs, when that differs from `value` (claude's alias `opus` runs as
+    /// `claude-opus-4-8`), so a record that names the running model finds its choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    /// The effort levels this model takes, lowest first; empty when it has no such choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+}
+
 /// Where a session's agent runs: its terminal (the default) or the conversation runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -231,6 +252,16 @@ pub struct ConversationView {
     /// The modes `conversation.mode` takes for this agent; empty when the agent has none (pi).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<String>,
+    /// The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The models `conversation.model` takes, as the running agent listed them; empty until it has, and for an
+    /// agent that cannot list them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -410,6 +441,52 @@ impl Op for ConversationMode {
                    An agent with no modes (pi) or an unknown mode fails with kind invalid. Answers the conversation view without items.",
     };
     type In = ConversationModeIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationModelIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The model, one of the view's `models` values.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The effort level, one of the chosen model's `efforts`.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl Validate for ConversationModelIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+        if !given(&self.model) && !given(&self.effort) {
+            return Err(RpcError::new(ErrorKind::Invalid, "give a model, an effort or both"));
+        }
+        if self.model.as_deref().is_some_and(|v| v.trim().is_empty()) || self.effort.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "model and effort cannot be empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationModel;
+
+impl Op for ConversationModel {
+    const SPEC: Spec = Spec {
+        name: "conversation.model",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Set the model and effort of a session's agent (experimental)",
+        guidance: "Set the agent's model, its effort level (thinking level) or both, from the conversation view's `models` and the model's `efforts`. \
+                   The session keeps them, so a switch to the terminal or back relaunches the agent with them. \
+                   claude applies a model at once, and an effort when its process starts again: an idle one stops now and resumes on the next message; a working one fails with kind conflict. \
+                   codex and pi apply both at once. A value the agent does not list fails with kind invalid. Answers the conversation view without items.",
+    };
+    type In = ConversationModelIn;
     type Out = ConversationView;
 }
 

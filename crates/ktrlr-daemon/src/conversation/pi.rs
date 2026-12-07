@@ -6,10 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::{Signal, Transcript};
+use super::{ModelNews, Signal, Transcript};
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
@@ -26,6 +26,57 @@ pub(crate) fn line(agent: &str, id: &str) -> String {
 /// The line that runs `agent` in its terminal on conversation `id`.
 pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
     format!("{agent} --session-id {id}")
+}
+
+/// The model and thinking level a pi command line starts with.
+pub(crate) fn command_choice(command: &str) -> (Option<String>, Option<String>) {
+    (super::flag_value(command, &["--model"]), super::flag_value(command, &["--thinking"]))
+}
+
+/// `command` with `--model` and `--thinking` set to the given values; a missing one leaves the command's own.
+pub(crate) fn with_choice(command: &str, model: Option<&str>, effort: Option<&str>) -> String {
+    super::with_flag_values(command, &[("--model", &["--model"], model), ("--thinking", &["--thinking"], effort)])
+}
+
+/// The model (`provider/id`) and thinking level a session file last set: pi writes an entry for each change.
+pub(crate) fn session_choice(text: &str) -> (Option<String>, Option<String>) {
+    let entries: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let model = entries.iter().rev().find(|e| e["type"] == "model_change").and_then(|e| Some(format!("{}/{}", e["provider"].as_str()?, e["modelId"].as_str()?)));
+    let level = entries.iter().rev().find(|e| e["type"] == "thinking_level_change").and_then(|e| e["thinkingLevel"].as_str().map(str::to_owned));
+    (model, level)
+}
+
+/// The thinking levels pi takes for `model`, from pi's own rule: a model that does not reason has only `off`, and
+/// `xhigh` and `max` need an entry in the model's `thinkingLevelMap`.
+fn levels_of(model: &Value) -> Vec<String> {
+    if model["reasoning"] != true {
+        return Vec::new();
+    }
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .filter(|level| match &model["thinkingLevelMap"][*level] {
+            Value::Null if model["thinkingLevelMap"].get(*level).is_some() => false,
+            Value::Null => !matches!(*level, "xhigh" | "max"),
+            _ => true,
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn model_value(model: &Value) -> Option<String> {
+    Some(format!("{}/{}", model["provider"].as_str()?, model["id"].as_str()?))
+}
+
+fn models_of(data: &Value) -> Vec<ModelChoice> {
+    data["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let value = model_value(m)?;
+            Some(ModelChoice { label: m["name"].as_str().unwrap_or_else(|| m["id"].as_str().unwrap_or_default()).to_owned(), resolved: None, efforts: levels_of(m), value })
+        })
+        .collect()
 }
 
 /// pi's session folder: `PI_CODING_AGENT_SESSION_DIR`, else `sessions` in `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
@@ -218,9 +269,29 @@ pub(crate) struct Fold {
     /// A run is going: a prompt sent now must say how pi queues it.
     running: bool,
     requests: u64,
+    /// What pi said about its models since the runtime last took it.
+    pub(crate) news: ModelNews,
 }
 
 impl Fold {
+    /// The records that ask pi for its model and its models.
+    pub(crate) fn start(&mut self) -> Vec<Value> {
+        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" })]
+    }
+
+    /// The records that switch pi's model and thinking level, which it does at once. `model` is `provider/id`.
+    pub(crate) fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
+        self.requests += 1;
+        let mut out = Vec::new();
+        if let Some((provider, id)) = model.and_then(|m| m.split_once('/')) {
+            out.push(json!({ "id": format!("model-{}", self.requests), "type": "set_model", "provider": provider, "modelId": id }));
+        }
+        if let Some(level) = effort {
+            out.push(json!({ "id": format!("level-{}", self.requests), "type": "set_thinking_level", "level": level }));
+        }
+        out
+    }
+
     /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
     pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let mut replies = Vec::new();
@@ -261,6 +332,15 @@ impl Fold {
             }
             // A prompt that ran no model work (an extension command) never settles, so it ends the turn here.
             "response" if record["command"] == "prompt" && record["data"]["disposition"] == "handled" && !self.running => (Vec::new(), Signal::TurnDone { error: None }),
+            "response" if record["success"] == true && record["command"] == "get_state" => {
+                self.news.model = model_value(&record["data"]["model"]);
+                self.news.effort = record["data"]["thinkingLevel"].as_str().map(str::to_owned);
+                (Vec::new(), Signal::None)
+            }
+            "response" if record["success"] == true && record["command"] == "get_available_models" => {
+                self.news.models = Some(models_of(&record["data"]));
+                (Vec::new(), Signal::None)
+            }
             "extension_ui_request" => {
                 // A dialog blocks pi until it gets an answer, and the conversation view has no place for an
                 // extension's dialogs yet, so it is cancelled at once, as a timeout would.
@@ -373,6 +453,29 @@ mod tests {
     use super::*;
 
     const TOOL: &str = "call_1|fc_1";
+
+    #[test]
+    fn a_model_and_thinking_level_come_from_the_flags_the_file_and_the_replies() {
+        assert_eq!(command_choice("pi --model openai/gpt-6 --thinking high"), (Some("openai/gpt-6".to_owned()), Some("high".to_owned())));
+        assert_eq!(with_choice("pi --model a/b --x", Some("c/d"), Some("low")), "pi --x --model c/d --thinking low");
+        let file = [json!({"type": "model_change", "provider": "a", "modelId": "b"}), json!({"type": "thinking_level_change", "thinkingLevel": "high"}), json!({"type": "model_change", "provider": "c", "modelId": "d"})].map(|r| r.to_string()).join("\n");
+        assert_eq!(session_choice(&file), (Some("c/d".to_owned()), Some("high".to_owned())));
+
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        fold.apply(&mut items, &json!({"type": "response", "command": "get_state", "success": true, "data": {"model": {"provider": "a", "id": "b"}, "thinkingLevel": "low"}}));
+        let models = json!({"models": [
+            {"provider": "a", "id": "b", "name": "B", "reasoning": true, "thinkingLevelMap": {"minimal": null, "xhigh": "x"}},
+            {"provider": "a", "id": "plain", "name": "Plain", "reasoning": false}
+        ]});
+        fold.apply(&mut items, &json!({"type": "response", "command": "get_available_models", "success": true, "data": models}));
+        assert_eq!((fold.news.model.as_deref(), fold.news.effort.as_deref()), (Some("a/b"), Some("low")));
+        let list = fold.news.models.take().unwrap();
+        assert_eq!(list[0].efforts, ["off", "low", "medium", "high", "xhigh"]);
+        assert_eq!((list[1].value.as_str(), list[1].efforts.is_empty()), ("a/plain", true));
+        let sent = fold.choose(Some("a/plain"), Some("off"));
+        assert_eq!((sent[0]["type"].clone(), sent[0]["modelId"].clone(), sent[1]["level"].clone()), (json!("set_model"), json!("plain"), json!("off")));
+    }
 
     fn run(records: &[Value]) -> (Transcript, Vec<Signal>, Vec<Value>) {
         let mut items = Transcript::default();

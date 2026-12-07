@@ -5151,3 +5151,15 @@ fn two_machines_conversation_mode() {
     assert_eq!(c.f.there()["props"]["ktrlr.mode"], "plan", "the box's session keeps the mode");
     assert!(c.f.here()["props"].get("ktrlr.mode").is_none(), "the local session with the same id keeps its own");
 }
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_model() {
+    let c = Conversations::new();
+    c.ask();
+    let set = c.ktrl("model", &[&Fixture::qualified(), "--model", "sonnet"]);
+    assert_eq!((set["session"].as_str(), set["model"].as_str()), (Some("box/s-same0001"), Some("sonnet")), "{set}");
+    wait_for("the remote claude to read the model", || c.remote_stdin().contains(r#""subtype":"set_model""#));
+    assert_eq!(c.f.there()["props"]["ktrlr.model"], "sonnet", "the box's session keeps the model");
+    assert!(c.f.here()["props"].get("ktrlr.model").is_none(), "the local session with the same id keeps its own");
+}

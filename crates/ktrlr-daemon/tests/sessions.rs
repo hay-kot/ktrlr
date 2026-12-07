@@ -8055,6 +8055,93 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     assert_eq!(again["mode"], "bypassPermissions", "{again}");
 }
 
+/// A `claude` that lists two models with `initialize` and takes `set_model`. A message "hold" starts a turn that does
+/// not end. It records its arguments and every line it reads.
+const STUB_CLAUDE_MODELS: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub","model":"claude-opus-4-8"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.stdin"
+  id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{\"models\":[{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-4-8\",\"displayName\":\"Opus 4.8\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"medium\",\"high\"]},{\"value\":\"sonnet\",\"resolvedModel\":\"claude-sonnet-5-5\",\"displayName\":\"Sonnet 5.5\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"high\"]},{\"value\":\"haiku\",\"displayName\":\"Haiku 4\",\"supportsEffort\":false},{\"value\":\"older\",\"displayName\":\"Older\",\"overflow\":true}]}}}" ;;
+    *'"subtype":"set_model"'*)
+      printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{}}}" ;;
+    *hold*) ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("models");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE_MODELS).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = format!("{} --model haiku --effort low", claude.to_string_lossy());
+    let view = create(&mut conn, json!({"name": "models", "path": folder, "agent": agent})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    // In its terminal the person ran /model; claude wrote the model it answered with into its transcript.
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    let conversation = "c0ffee00-0000-4000-8000-000000000002";
+    let transcript = [json!({"type": "user", "message": {"role": "user", "content": "hi"}}), json!({"type": "assistant", "message": {"model": "claude-opus-4-8", "content": []}})].map(|r| r.to_string()).join("\n");
+    std::fs::write(project.join(format!("{conversation}.jsonl")), transcript).unwrap();
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!((switched["model"].as_str(), switched["effort"].as_str()), (Some("claude-opus-4-8"), Some("low")), "the transcript's model, the command's effort: {switched}");
+    assert!(switched.get("models").is_none(), "claude lists its models once it runs: {switched}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    let listed = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["models"].is_array());
+    let values: Vec<&str> = listed["models"].as_array().unwrap().iter().map(|m| m["value"].as_str().unwrap()).collect();
+    assert_eq!(values, ["opus", "sonnet", "haiku"], "the overflow model stays out: {listed}");
+    assert_eq!(listed["models"][1]["efforts"], json!(["low", "high"]));
+    let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+    assert!(args.contains("--model claude-opus-4-8 --effort low"), "the props replace the command's flags: {args}");
+    assert!(!args.contains("--model haiku"), "{args}");
+    assert!(std::fs::read_to_string(bin.join("claude.stdin")).unwrap().contains(r#""subtype":"initialize""#));
+
+    let changed = conn.call("conversation.model", json!({"session": id, "model": "sonnet"})).unwrap();
+    assert_eq!(changed["model"], "sonnet");
+    wait_until("claude to get the model", || std::fs::read_to_string(bin.join("claude.stdin")).unwrap_or_default().contains(r#""subtype":"set_model""#));
+    let stdin = std::fs::read_to_string(bin.join("claude.stdin")).unwrap();
+    assert!(stdin.lines().any(|l| l.contains(r#""subtype":"set_model""#) && l.contains(r#""model":"sonnet""#)), "{stdin}");
+    assert_eq!(std::fs::read_to_string(bin.join("claude.args")).unwrap().lines().count(), 1, "a model change keeps the process");
+    for bad in [json!({"model": "gpt"}), json!({"model": "haiku", "effort": "high"}), json!({"effort": "max"}), json!({})] {
+        let mut params = bad;
+        params["session"] = json!(id);
+        assert_eq!(kind(&conn.call("conversation.model", params).unwrap_err()), "invalid");
+    }
+
+    // claude takes an effort only at launch: the idle process stops and the next message starts one with the flag.
+    let effort = conn.call("conversation.model", json!({"session": id, "effort": "high"})).unwrap();
+    assert_eq!((effort["effort"].as_str(), effort["status"].as_str()), (Some("high"), Some("stopped")), "{effort}");
+    conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let launches = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+    assert!(launches.lines().nth(1).is_some_and(|l| l.contains("--model sonnet --effort high")), "{launches}");
+    assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["models"].as_array().unwrap().len(), 3, "the list survives the restart");
+
+    conn.call("conversation.send", json!({"session": id, "text": "hold"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working");
+    assert_eq!(kind(&conn.call("conversation.model", json!({"session": id, "effort": "low"})).unwrap_err()), "conflict");
+    conn.call("conversation.model", json!({"session": id, "model": "opus"})).unwrap();
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    let terminal = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(terminal.argv.iter().any(|a| a.contains("--model opus --effort high") && a.contains(&format!("--resume {conversation}"))), "{:?}", terminal.argv);
+}
+
 /// A `claude` that streams one answer as a quick burst of deltas, then is quiet for a while before the turn ends.
 const STUB_CLAUDE_BURST: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'

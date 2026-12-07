@@ -71,6 +71,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("conversation.answer", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("conversation.interrupt", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("conversation.mode", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("conversation.model", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("conversation.image", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.open", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.read", "the id carries the machine (`box/s-1a2b`); the hub routes it"),

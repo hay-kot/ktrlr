@@ -10,11 +10,11 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::claude::clip;
-use super::{Signal, Transcript};
+use super::{ModelNews, Signal, Transcript};
 
 /// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
 /// the subcommand, so the command's `-c` overrides (the ktrl MCP wiring) still apply.
@@ -98,6 +98,54 @@ pub(crate) fn with_mode(command: &str, mode: Option<&str>) -> String {
     format!("{rest} --ask-for-approval {approval} --sandbox {sandbox}")
 }
 
+const EFFORT_KEY: &str = "model_reasoning_effort=";
+
+/// The model and effort a codex command line's flags name: `-m`, and `-c model_reasoning_effort=...`.
+pub(crate) fn command_choice(command: &str) -> (Option<String>, Option<String>) {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let effort = words.iter().enumerate().filter(|(_, w)| matches!(**w, "-c" | "--config")).find_map(|(i, _)| {
+        let pair = words.get(i + 1)?.trim_matches(['\'', '"']);
+        pair.strip_prefix(EFFORT_KEY).map(|v| v.trim_matches(['\'', '"']).to_owned())
+    });
+    (super::flag_value(command, &["-m", "--model"]), effort)
+}
+
+/// `command` with `-m` and the reasoning effort override set to the given values.
+pub(crate) fn with_choice(command: &str, model: Option<&str>, effort: Option<&str>) -> String {
+    let mut line = super::with_flag_values(command, &[("--model", &["-m", "--model"], model)]);
+    if let Some(effort) = effort {
+        line = super::without_overrides(&line, &["-c", "--config"], EFFORT_KEY);
+        line.push_str(&format!(" -c {EFFORT_KEY}{effort}"));
+    }
+    line
+}
+
+/// The model and effort thread `id` last ran a turn with.
+pub(crate) fn thread_choice(home: &Path, id: &str) -> (Option<String>, Option<String>) {
+    let suffix = format!("-{id}.jsonl");
+    let Some(text) = rollouts(home).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix))).and_then(|file| std::fs::read_to_string(file).ok()) else { return (None, None) };
+    let turn = text.lines().rev().filter(|l| l.contains("\"turn_context\"")).find_map(|line| serde_json::from_str::<Value>(line).ok());
+    let Some(record) = turn else { return (None, None) };
+    let payload = &record["payload"];
+    let effort = payload["effort"].as_str().or_else(|| payload["collaboration_mode"]["settings"]["reasoning_effort"].as_str());
+    (payload["model"].as_str().map(str::to_owned), effort.map(str::to_owned))
+}
+
+/// The models in codex's `model/list` reply that it shows people, with the effort levels each takes.
+fn models_of(result: &Value) -> Vec<ModelChoice> {
+    result["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["hidden"] != true)
+        .filter_map(|m| {
+            let value = m["model"].as_str()?.to_owned();
+            let efforts = m["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned)).collect();
+            Some(ModelChoice { label: m["displayName"].as_str().unwrap_or(&value).to_owned(), resolved: None, value, efforts })
+        })
+        .collect()
+}
+
 /// The thread settings the session's codex flags ask for: ktrlr's permission presets set `--ask-for-approval` and
 /// `--sandbox`, or `--dangerously-bypass-approvals-and-sandbox`. Without flags codex's own config decides.
 pub(crate) fn thread_settings(command: &str) -> Value {
@@ -140,10 +188,15 @@ pub(crate) fn answer_questions(request: &Value, answers: Option<&std::collection
     json!({ "id": request, "result": { "answers": answers } })
 }
 
+/// The id of the `model/list` request. It sits outside the counter that numbers the rest, so the ids of the thread and
+/// its turns do not depend on it.
+const MODELS_REQUEST: u64 = 0;
+
 /// What a reply of ours answers.
 enum Pending {
     Initialize,
     Thread { resumed: bool },
+    Models,
     Turn,
     Other,
 }
@@ -160,13 +213,29 @@ pub(crate) struct Fold {
     queued: Vec<String>,
     /// `cwd`, `approvalPolicy`, `sandbox` for `thread/start` and `thread/resume`.
     settings: Value,
+    /// The model and effort every new turn asks for; none leaves codex's own choice.
+    model: Option<String>,
+    effort: Option<String>,
+    /// What codex said about its models since the runtime last took it.
+    pub(crate) news: ModelNews,
 }
 
 impl Fold {
     pub(crate) fn new(resume: Option<String>, cwd: &str, command: &str) -> Self {
         let mut settings = thread_settings(command);
         settings["cwd"] = json!(cwd);
-        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), settings }
+        let (model, effort) = command_choice(command);
+        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), settings, model, effort, news: ModelNews::default() }
+    }
+
+    /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
+    pub(crate) fn choose(&mut self, model: Option<&str>, effort: Option<&str>) {
+        if let Some(model) = model {
+            self.model = Some(model.to_owned());
+        }
+        if let Some(effort) = effort {
+            self.effort = Some(effort.to_owned());
+        }
     }
 
     fn request(&mut self, method: &str, params: Value, pending: Pending) -> Value {
@@ -204,7 +273,14 @@ impl Fold {
     }
 
     fn turn_start(&mut self, thread: &str, text: &str) -> Value {
-        self.request("turn/start", json!({ "threadId": thread, "input": [{ "type": "text", "text": text }] }), Pending::Turn)
+        let mut params = json!({ "threadId": thread, "input": [{ "type": "text", "text": text }] });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
+        self.request("turn/start", params, Pending::Turn)
     }
 
     pub(crate) fn interrupt(&mut self) -> Option<Value> {
@@ -235,18 +311,29 @@ impl Fold {
                     self.resume = None;
                     (Vec::new(), Signal::None, vec![self.open_thread()])
                 }
-                Pending::Other => (Vec::new(), Signal::None, Vec::new()),
+                Pending::Other | Pending::Models => (Vec::new(), Signal::None, Vec::new()),
                 _ => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
             };
         }
         let result = &record["result"];
         match pending {
-            Pending::Initialize => (Vec::new(), Signal::None, vec![json!({ "method": "initialized", "params": {} }), self.open_thread()]),
+            Pending::Initialize => {
+                let thread = self.open_thread();
+                self.pending.insert(MODELS_REQUEST, Pending::Models);
+                let models = json!({ "id": MODELS_REQUEST, "method": "model/list", "params": {} });
+                (Vec::new(), Signal::None, vec![json!({ "method": "initialized", "params": {} }), thread, models])
+            }
+            Pending::Models => {
+                self.news.models = Some(models_of(result));
+                (Vec::new(), Signal::None, Vec::new())
+            }
             Pending::Thread { resumed } => {
                 let Some(thread) = result["thread"]["id"].as_str().map(str::to_owned) else {
                     return (Vec::new(), Signal::TurnDone { error: Some("codex answered no thread".into()) }, Vec::new());
                 };
                 self.thread = Some(thread.clone());
+                self.news.model = result["model"].as_str().map(str::to_owned);
+                self.news.effort = result["reasoningEffort"].as_str().map(str::to_owned);
                 // codex's history is the record: it replaces what this daemon held, whose messages carry local ids.
                 if resumed {
                     *items = Transcript::default();
@@ -490,6 +577,47 @@ mod tests {
         assert_eq!(with_mode("codex -a never --sandbox=danger-full-access", Some("auto")), "codex --ask-for-approval on-request --sandbox workspace-write");
         assert_eq!(thread_settings(&with_mode("codex --yolo", Some("auto"))), json!({"approvalPolicy": "on-request", "sandbox": "workspace-write"}));
         assert_eq!(with_mode("codex --yolo", None), "codex --yolo");
+    }
+
+    #[test]
+    fn a_model_and_effort_come_from_the_flags_and_replace_them() {
+        assert_eq!(command_choice("codex -m gpt-6 -c model_reasoning_effort=high"), (Some("gpt-6".to_owned()), Some("high".to_owned())));
+        assert_eq!(command_choice("codex --model=gpt-6 -c 'model_reasoning_effort=\"low\"'"), (Some("gpt-6".to_owned()), Some("low".to_owned())));
+        assert_eq!(command_choice("codex -c x=1"), (None, None));
+        assert_eq!(with_choice("codex -c x=1 -m old -c model_reasoning_effort=low", Some("gpt-6"), Some("high")), "codex -c x=1 --model gpt-6 -c model_reasoning_effort=high");
+        assert_eq!(with_choice("codex -m old", None, None), "codex -m old");
+    }
+
+    #[test]
+    fn a_threads_model_and_effort_are_its_last_turns() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("sessions/2026/12/07");
+        std::fs::create_dir_all(&dir).unwrap();
+        let turn = |model: &str, effort: Option<&str>| json!({"type": "turn_context", "payload": {"model": model, "effort": effort}}).to_string();
+        std::fs::write(dir.join("rollout-2026-12-07T10-00-00-th-1.jsonl"), [turn("gpt-5", None), turn("gpt-6", Some("high"))].join("\n")).unwrap();
+        assert_eq!(thread_choice(home.path(), "th-1"), (Some("gpt-6".to_owned()), Some("high".to_owned())));
+        assert_eq!(thread_choice(home.path(), "th-2"), (None, None));
+    }
+
+    #[test]
+    fn the_model_list_fills_the_choices_and_turns_carry_the_chosen_model() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        fold.start();
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        assert_eq!(out[2]["method"], "model/list");
+        let listed = json!({"data": [
+            {"model": "gpt-6", "displayName": "GPT-6", "hidden": false, "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
+            {"model": "old", "displayName": "Old", "hidden": true, "supportedReasoningEfforts": []}
+        ]});
+        run(&mut fold, &mut items, json!({"id": 0, "result": listed}));
+        let list = fold.news.models.take().unwrap();
+        assert_eq!((list.len(), list[0].value.as_str(), list[0].efforts.clone()), (1, "gpt-6", vec!["low".to_owned(), "high".to_owned()]));
+        run(&mut fold, &mut items, json!({"id": out[1]["id"], "result": {"thread": {"id": "th-1", "turns": []}, "model": "gpt-6", "reasoningEffort": "low"}}));
+        assert_eq!((fold.news.model.as_deref(), fold.news.effort.as_deref()), (Some("gpt-6"), Some("low")));
+        assert!(fold.send("one")[0]["params"].get("model").is_none());
+        fold.choose(Some("gpt-6"), Some("high"));
+        assert_eq!((fold.send("two")[0]["params"]["model"].clone(), fold.send("two")[0]["params"]["effort"].clone()), (json!("gpt-6"), json!("high")));
     }
 
     #[test]

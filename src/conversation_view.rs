@@ -112,8 +112,8 @@ pub struct ConversationView {
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
-    /// The permission mode menu is open, hung from its chip in the composer.
-    mode_menu: bool,
+    /// The menu that is open, hung from its chip in the composer.
+    chip_menu: Option<ChipMenu>,
     menu_list: ui::MenuList,
     anchors: ui::Anchors,
     _watch: Task<()>,
@@ -550,7 +550,7 @@ impl ConversationView {
         let keys = cx.intercept_keystrokes({
             move |event, window, cx| {
                 let Some(this) = this.upgrade() else { return };
-                if this.read(cx).mode_menu && this.update(cx, |this, cx| this.menu_key(&event.keystroke, cx)) {
+                if this.read(cx).chip_menu.is_some() && this.update(cx, |this, cx| this.menu_key(&event.keystroke, cx)) {
                     cx.stop_propagation();
                     return;
                 }
@@ -591,7 +591,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), mode_menu: false, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -1367,20 +1367,72 @@ impl ConversationView {
         self.call("conversation.mode", json!({ "mode": mode }), cx);
     }
 
-    /// A key press while the mode menu is open. Answers whether the menu took it.
+    fn set_model(&mut self, params: Value, cx: &mut Context<Self>) {
+        self.call("conversation.model", params, cx);
+    }
+
+    /// What a pick in `menu` does. A model menu's ids name what they set (`model:opus`, `effort:high`).
+    fn pick_from_menu(&mut self, menu: ChipMenu, id: &str, cx: &mut Context<Self>) {
+        match (menu, id.split_once(':')) {
+            (ChipMenu::Mode, _) => self.set_mode(id, cx),
+            (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
+            (ChipMenu::Model, Some(("effort", level))) => self.set_model(json!({ "effort": level }), cx),
+            (ChipMenu::Model, _) => {}
+        }
+    }
+
+    /// A key press while a chip's menu is open. Answers whether the menu took it.
     fn menu_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let Some(entries) = daemon::with_conversation(&self.session, |c| c.map(|c| mode_entries(&c.view))) else { return false };
+        let Some(menu) = self.chip_menu else { return false };
+        let Some(entries) = daemon::with_conversation(&self.session, |c| c.map(|c| menu_entries(menu, &c.view))) else { return false };
         match self.menu_list.handle_key(keystroke, &entries) {
-            ui::MenuKey::Pick(mode) => {
-                self.mode_menu = false;
-                self.set_mode(&mode, cx);
+            ui::MenuKey::Pick(id) => {
+                self.chip_menu = None;
+                self.pick_from_menu(menu, &id, cx);
             }
-            ui::MenuKey::Dismiss => self.mode_menu = false,
+            ui::MenuKey::Dismiss => self.chip_menu = None,
             ui::MenuKey::Handled => {}
             ui::MenuKey::Ignored => return false,
         }
         cx.notify();
         true
+    }
+
+    /// A composer chip: its label and a chevron, which open `menu`. A chip that is not `interactive` is a faded label.
+    /// `warn` puts it in the warning tone.
+    fn chip(&self, menu: ChipMenu, label: impl IntoElement, tip: String, warn: bool, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = menu.anchor();
+        let ink = if warn { c("warning") } else { c("dim") };
+        let chip = div()
+            .id(name)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(space::HAIR))
+            .h(z(20.0))
+            .px(z(6.0))
+            .rounded(z(tokens::radius::CONTROL_SM))
+            .text_size(z(tokens::text::CAPTION))
+            .text_color(ink)
+            .when(self.chip_menu == Some(menu), |d| d.bg(c("hover")))
+            .tooltip(ui::tip(tip))
+            .when(warn, |d| d.child(ui::icon(Icon::Alert, 12.0, ink)))
+            .child(label)
+            .child(ui::icon(Icon::ChevronDown, 12.0, ink))
+            .child(self.anchors.track(name));
+        if interactive {
+            chip.cursor_pointer()
+                .hover(|s| s.bg(c("hover")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.chip_menu = if this.chip_menu == Some(menu) { None } else { Some(menu) };
+                    this.menu_list = ui::MenuList::default();
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            chip.opacity(tokens::fade::DISABLED).cursor_default().into_any_element()
+        }
     }
 
     /// The composer's mode chip: the agent's permission mode, which opens the menu of its modes. An agent with no
@@ -1392,61 +1444,45 @@ impl ConversationView {
         let agent = view["agent"].as_str().unwrap_or_default();
         let info = view["mode"].as_str().map(|m| mode_info(agent, m));
         let risky = info.as_ref().is_some_and(|i| i.risky);
-        let ink = if risky { c("warning") } else { c("dim") };
         let tip = match (can_write, &info) {
             (false, _) => "Permission mode: switch to the conversation view to change it".to_owned(),
             (true, Some(info)) => format!("Permission mode: {} (Shift+Tab cycles)", info.hint),
             (true, None) => "Permission mode: the agent's own setting (Shift+Tab cycles)".to_owned(),
         };
-        let chip = div()
-            .id("conversation-mode")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(space::HAIR))
-            .h(z(20.0))
-            .px(z(6.0))
-            .rounded(z(tokens::radius::CONTROL_SM))
-            .text_size(z(tokens::text::CAPTION))
-            .text_color(ink)
-            .when(self.mode_menu, |d| d.bg(c("hover")))
-            .tooltip(ui::tip(tip))
-            .when(risky, |d| d.child(ui::icon(Icon::Alert, 12.0, ink)))
-            .child(info.map_or(SharedString::from("Default mode"), |i| i.label))
-            .child(ui::icon(Icon::ChevronDown, 12.0, ink))
-            .child(self.anchors.track("conversation-mode"));
-        Some(if can_write {
-            chip.cursor_pointer()
-                .hover(|s| s.bg(c("hover")))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.mode_menu = !this.mode_menu;
-                    this.menu_list = ui::MenuList::default();
-                    cx.notify();
-                }))
-                .into_any_element()
-        } else {
-            chip.opacity(tokens::fade::DISABLED).cursor_default().into_any_element()
-        })
+        let label = info.map_or(SharedString::from("Default mode"), |i| i.label);
+        Some(self.chip(ChipMenu::Mode, label, tip, risky, can_write, cx))
     }
 
-    fn mode_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.mode_menu.then(|| {
-            let this = cx.entity().downgrade();
-            ui::menu(
-                "conversation-mode-menu",
-                self.anchors.below("conversation-mode", Point::default()),
-                &self.menu_list,
-                mode_entries(view),
-                cx.listener(|this, mode: &SharedString, _, cx| this.set_mode(mode, cx)),
-                move |_, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.mode_menu = false;
-                        cx.notify();
-                    });
-                },
-            )
-        })
+    /// The composer's model chip: the agent's model and effort, which opens the menu of its models and the effort
+    /// levels of the current one. It has no chip while the model is unknown and no list came. Until the agent has
+    /// listed its models (claude and pi do when their process starts) the chip only shows.
+    fn model_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = model_label(view)?;
+        let listed = !model_choices(view).is_empty();
+        let tip = match (can_write, listed) {
+            (false, _) => "Model: switch to the conversation view to change it",
+            (true, false) => "Model: the agent lists its models once it has started, so send a message first",
+            (true, true) => "Model and effort",
+        };
+        Some(self.chip(ChipMenu::Model, label, tip.to_owned(), false, can_write && listed, cx))
+    }
+
+    fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let menu = self.chip_menu?;
+        let this = cx.entity().downgrade();
+        Some(ui::menu(
+            menu.menu_id(),
+            self.anchors.below(menu.anchor(), Point::default()),
+            &self.menu_list,
+            menu_entries(menu, view),
+            cx.listener(move |this, id: &SharedString, _, cx| this.pick_from_menu(menu, id, cx)),
+            move |_, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.chip_menu = None;
+                    cx.notify();
+                });
+            },
+        ))
     }
 
     /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
@@ -1681,6 +1717,85 @@ fn modes_of(view: &Value) -> Vec<&str> {
     view["modes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
+/// The composer menus that hang from a chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChipMenu {
+    Mode,
+    Model,
+}
+
+impl ChipMenu {
+    fn anchor(self) -> &'static str {
+        match self {
+            ChipMenu::Mode => "conversation-mode",
+            ChipMenu::Model => "conversation-model",
+        }
+    }
+
+    fn menu_id(self) -> &'static str {
+        match self {
+            ChipMenu::Mode => "conversation-mode-menu",
+            ChipMenu::Model => "conversation-model-menu",
+        }
+    }
+}
+
+fn menu_entries(menu: ChipMenu, view: &Value) -> Vec<ui::MenuEntry> {
+    match menu {
+        ChipMenu::Mode => mode_entries(view),
+        ChipMenu::Model => model_entries(view),
+    }
+}
+
+/// The models the agent listed.
+fn model_choices(view: &Value) -> &[Value] {
+    view["models"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The listed model that `name` (as the view's `model` gives it) is: by its value, or by the id it runs as.
+fn current_choice(view: &Value) -> Option<&Value> {
+    let name = view["model"].as_str()?;
+    model_choices(view).iter().find(|m| m["value"] == name || m["resolved"] == name)
+}
+
+/// "High", "Extra high": an effort level as the chip and menu say it.
+fn effort_label(level: &str) -> String {
+    let words = if level == "xhigh" { "extra high" } else { level };
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// The chip's words: "Opus 4.8 \u{b7} High". The model's name is the listed one, or the agent's own word for it when it
+/// is not listed; the effort is left out when none is known.
+fn model_label(view: &Value) -> Option<SharedString> {
+    let name = match (current_choice(view), view["model"].as_str()) {
+        (Some(choice), _) => choice["label"].as_str()?.to_owned(),
+        (None, Some(model)) => model.to_owned(),
+        (None, None) if !model_choices(view).is_empty() => "Model".to_owned(),
+        (None, None) => return None,
+    };
+    Some(match view["effort"].as_str() {
+        Some(effort) => format!("{name} \u{b7} {}", effort_label(effort)).into(),
+        None => name.into(),
+    })
+}
+
+/// The model menu: every model the agent listed, then the effort levels of the current one, each with the current one checked.
+fn model_entries(view: &Value) -> Vec<ui::MenuEntry> {
+    let current = current_choice(view);
+    let mut entries: Vec<ui::MenuEntry> = model_choices(view)
+        .iter()
+        .filter_map(|m| Some(ui::MenuEntry::item(format!("model:{}", m["value"].as_str()?), m["label"].as_str()?.to_owned(), None, current.is_some_and(|c| c["value"] == m["value"]))))
+        .collect();
+    let efforts: Vec<&str> = current.and_then(|c| c["efforts"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
+    if !efforts.is_empty() {
+        entries.push(ui::MenuEntry::Separator);
+        entries.push(ui::MenuEntry::Label("Effort".into()));
+        entries.extend(efforts.into_iter().map(|e| ui::MenuEntry::item(format!("effort:{e}"), effort_label(e), None, view["effort"] == e)));
+    }
+    entries
+}
+
 /// The mode menu: every mode the agent offers, the current one checked.
 fn mode_entries(view: &Value) -> Vec<ui::MenuEntry> {
     let (agent, current) = (view["agent"].as_str().unwrap_or_default(), view["mode"].as_str());
@@ -1782,9 +1897,9 @@ impl Render for ConversationView {
                     .flex_none()
                     .px(padding)
                     .pb(z(space::TOP))
-                    .child(ui::text_area_bar(&self.composer, div().flex().items_center().gap(z(space::HAIR)).children(self.mode_chip(&view, can_write, cx)), "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL)).when(!can_write, |d| d.opacity(tokens::fade::DISABLED))),
+                    .child(ui::text_area_bar(&self.composer, div().flex().items_center().gap(z(space::HAIR)).children(self.mode_chip(&view, can_write, cx)).children(self.model_chip(&view, can_write, cx)), "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL)).when(!can_write, |d| d.opacity(tokens::fade::DISABLED))),
             )
-            .children(self.mode_menu(&view, cx))
+            .children(self.chip_menu(&view, cx))
             .into_any_element()
     }
 }
@@ -1792,9 +1907,42 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Question, QuestionOption, gap_before, is_shift_tab, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{ChipMenu, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
+
+    fn claude_models() -> serde_json::Value {
+        json!({"view": "conversation", "agent": "claude", "model": "claude-opus-4-8", "effort": "high", "models": [
+            {"value": "opus", "label": "Opus 4.8", "resolved": "claude-opus-4-8", "efforts": ["low", "high", "xhigh"]},
+            {"value": "haiku", "label": "Haiku 4"}
+        ]})
+    }
+
+    #[test]
+    fn the_model_chip_names_the_listed_model_and_the_effort() {
+        assert_eq!(model_label(&claude_models()).as_deref(), Some("Opus 4.8 \u{b7} High"), "a model the agent runs as its resolved id is found by it");
+        assert_eq!(model_label(&json!({"model": "gpt-6"})).as_deref(), Some("gpt-6"), "an unlisted model shows as its word");
+        assert_eq!(model_label(&json!({"model": "haiku", "effort": "xhigh", "models": [{"value": "haiku", "label": "Haiku 4"}]})).as_deref(), Some("Haiku 4 \u{b7} Extra high"));
+        assert_eq!(model_label(&json!({"models": [{"value": "haiku", "label": "Haiku 4"}]})).as_deref(), Some("Model"), "a list with no current model still opens");
+        assert_eq!(model_label(&json!({"view": "conversation"})), None, "nothing is known: no chip");
+    }
+
+    #[test]
+    fn the_model_menu_lists_the_models_then_the_current_ones_efforts_with_the_current_ones_checked() {
+        let view = claude_models();
+        let rows: Vec<String> = model_entries(&view)
+            .iter()
+            .map(|e| match e {
+                crate::ui::MenuEntry::Item { id, checked, .. } => format!("{id}{}", if *checked { "*" } else { "" }),
+                crate::ui::MenuEntry::Label(l) => l.to_string(),
+                _ => "-".to_owned(),
+            })
+            .collect();
+        assert_eq!(rows, ["model:opus*", "model:haiku", "-", "Effort", "effort:low", "effort:high*", "effort:xhigh"]);
+        let no_efforts = json!({"model": "haiku", "models": claude_models()["models"].clone()});
+        assert!(model_entries(&no_efforts).iter().all(|e| !matches!(e, crate::ui::MenuEntry::Label(_))), "a model with no effort levels offers none");
+        assert!(menu_entries(ChipMenu::Model, &json!({"view": "conversation"})).is_empty());
+    }
 
     #[test]
     fn the_mode_menu_lists_the_agents_modes_and_checks_the_current_one() {

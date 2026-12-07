@@ -1708,6 +1708,21 @@ a time.
   message and a working one refuses. pi has no modes and no chip.
   `conversation.show` answers `mode` and `modes`; `conversation.mode
   {session, mode}` sets it from a script.
+- The session keeps the agent's model and effort (thinking level) the same way
+  (session props `ktrlr.model` and `ktrlr.effort`, in the CLI's own words):
+  read from the agent's record when you switch to the conversation (claude's
+  last answer, codex's last turn, pi's session file), else the prop, else the
+  command's flags (`--model` and `--effort`, codex `-m` and `-c
+  model_reasoning_effort=...`, pi `--model` and `--thinking`). Both launch
+  lines pass them. The composer's model chip (for example "Opus 5 · High")
+  opens the agent's models with the current one checked, then the current
+  model's effort levels. The agent lists its models once its process runs, so
+  before the first message the chip only shows the model. claude applies a
+  model at once; its effort needs a new process, so an idle one restarts on
+  the next message and a working one refuses. codex and pi apply both at once.
+  `conversation.show` answers `model`, `effort` and `models` (`value`, `label`,
+  `efforts`); `conversation.model {session, model?, effort?}` sets them from a
+  script.
 - The composer sends with Enter; Shift+Enter is a new line, and Enter while an
   input method composes only commits the composition. The header's stop
   button, or Esc in the composer, interrupts a working turn. End or Cmd+Down
@@ -2943,8 +2958,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl conversation
   interrupt <session>` stops the current turn. `ktrl conversation mode
   <session> <mode>` sets the agent's permission mode (one of the view's
-  `modes`), which the session keeps across switches. `send`, `answer`,
-  `interrupt` and `mode` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
+  `modes`), which the session keeps across switches. `ktrl conversation model
+  <session> [--model <model>] [--effort <level>]` sets the agent's model, its
+  effort or both, from the view's `models`. `send`, `answer`,
+  `interrupt`, `mode` and `model` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
 - The new-session dialog (`session.new`) is the person's way to make one. It is

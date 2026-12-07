@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::{Signal, Transcript};
+use super::{ModelNews, Signal, Transcript};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -66,6 +66,53 @@ pub(crate) fn with_mode(command: &str, mode: Option<&str>, structured: bool) -> 
 
 pub(crate) fn set_mode(request_id: &str, mode: &str) -> Value {
     json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "set_permission_mode", "mode": mode } })
+}
+
+/// The request id prefix of the `initialize` request, whose reply lists the models.
+pub(crate) const INITIALIZE_REQUEST: &str = "init-";
+
+pub(crate) fn initialize(request_id: &str) -> Value {
+    json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "initialize" } })
+}
+
+pub(crate) fn set_model(request_id: &str, model: &str) -> Value {
+    json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "set_model", "model": model } })
+}
+
+/// The model and effort a claude command line starts with.
+pub(crate) fn command_choice(command: &str) -> (Option<String>, Option<String>) {
+    (super::flag_value(command, &["--model"]), super::flag_value(command, &["--effort"]))
+}
+
+/// `command` with `--model` and `--effort` set to the given values; a missing one leaves the command's own.
+pub(crate) fn with_choice(command: &str, model: Option<&str>, effort: Option<&str>) -> String {
+    super::with_flag_values(command, &[("--model", &["--model"], model), ("--effort", &["--effort"], effort)])
+}
+
+/// The model the conversation last ran on: the resolved id on its newest assistant record. claude writes
+/// `<synthetic>` on the records it makes itself.
+pub(crate) fn transcript_model(text: &str) -> Option<String> {
+    text.lines().rev().filter(|l| l.contains("\"model\"")).find_map(|line| {
+        let record = serde_json::from_str::<Value>(line).ok()?;
+        let model = record["message"]["model"].as_str()?;
+        (record["type"] == "assistant" && !model.starts_with('<')).then(|| model.to_owned())
+    })
+}
+
+/// The models in the reply to `initialize`: the current ones, then the older ones claude marks `overflow` stay out
+/// because a short menu is the point of the chip.
+fn models_of(response: &Value) -> Vec<ModelChoice> {
+    response["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["overflow"] != true)
+        .filter_map(|m| {
+            let value = m["value"].as_str()?.to_owned();
+            let efforts = if m["supportsEffort"] == true { m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_owned)).collect() } else { Vec::new() };
+            Some(ModelChoice { label: m["displayName"].as_str().unwrap_or(&value).to_owned(), resolved: m["resolvedModel"].as_str().map(str::to_owned), value, efforts })
+        })
+        .collect()
 }
 
 pub(crate) fn user_message(text: &str) -> Value {
@@ -137,6 +184,8 @@ pub(crate) struct Fold {
     /// tool's input as partial JSON, which parses only once the block stops.
     tool_blocks: std::collections::HashMap<String, String>,
     partial_input: std::collections::HashMap<String, String>,
+    /// What the agent said about its models since the runtime last took it.
+    pub(crate) news: ModelNews,
 }
 
 impl Fold {
@@ -155,7 +204,14 @@ impl Fold {
 
     fn apply_record(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal) {
         match record["type"].as_str().unwrap_or_default() {
-            "system" if record["subtype"] == "init" => (Vec::new(), record["session_id"].as_str().map_or(Signal::None, |id| Signal::SessionId(id.to_owned()))),
+            "system" if record["subtype"] == "init" => {
+                self.news.model = record["model"].as_str().map(str::to_owned);
+                (Vec::new(), record["session_id"].as_str().map_or(Signal::None, |id| Signal::SessionId(id.to_owned())))
+            }
+            "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INITIALIZE_REQUEST)) && record["response"]["subtype"] == "success" => {
+                self.news.models = Some(models_of(&record["response"]["response"]));
+                (Vec::new(), Signal::None)
+            }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
             "assistant" => (self.assistant(items, record), Signal::None),
             "user" => (user(items, record), Signal::None),
@@ -758,6 +814,48 @@ mod tests {
         assert_eq!(with_mode("claude", Some("plan"), true), "claude --permission-mode plan --allow-dangerously-skip-permissions");
         assert_eq!(with_mode("claude --dangerously-skip-permissions", None, true), "claude --dangerously-skip-permissions --allow-dangerously-skip-permissions");
         assert_eq!(with_mode("claude", None, false), "claude");
+    }
+
+    #[test]
+    fn a_model_and_effort_come_from_the_flags_or_the_newest_assistant_record() {
+        assert_eq!(command_choice("claude --model opus --effort=high"), (Some("opus".to_owned()), Some("high".to_owned())));
+        assert_eq!(command_choice("claude"), (None, None));
+        let text = [
+            json!({"type": "assistant", "message": {"model": "claude-opus-4-8", "content": []}}),
+            json!({"type": "user", "message": {"content": "next"}}),
+            json!({"type": "assistant", "message": {"model": "claude-sonnet-5-5", "content": []}}),
+            json!({"type": "assistant", "message": {"model": "<synthetic>", "content": []}}),
+        ]
+        .map(|r| r.to_string())
+        .join("\n");
+        assert_eq!(transcript_model(&text).as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(transcript_model("{\"type\":\"user\"}"), None);
+    }
+
+    #[test]
+    fn a_model_and_effort_replace_the_commands_and_keep_the_rest() {
+        let command = "claude --settings '{\"a\":  1}' --model opus --effort low";
+        assert_eq!(with_choice(command, Some("sonnet"), Some("high")), "claude --settings '{\"a\":  1}' --model sonnet --effort high");
+        assert_eq!(with_choice(command, None, Some("max")), "claude --settings '{\"a\":  1}' --model opus --effort max");
+        assert_eq!(with_choice("claude", Some("claude-opus-4-8[1m]"), None), "claude --model 'claude-opus-4-8[1m]'");
+        assert_eq!(with_choice("claude", None, None), "claude");
+    }
+
+    #[test]
+    fn the_initialize_reply_lists_the_current_models_and_the_init_record_names_the_model() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let reply = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init-1", "response": {"models": [
+            {"value": "default", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]},
+            {"value": "haiku", "resolvedModel": "claude-haiku-4", "displayName": "Haiku 4", "supportsEffort": false},
+            {"value": "old", "displayName": "Old", "overflow": true}
+        ]}}});
+        fold.apply(&mut items, &reply);
+        fold.apply(&mut items, &json!({"type": "system", "subtype": "init", "session_id": "s", "model": "claude-opus-4-8"}));
+        let models = fold.news.models.take().unwrap();
+        assert_eq!(models.iter().map(|m| (m.value.as_str(), m.label.as_str(), m.efforts.len())).collect::<Vec<_>>(), [("default", "Opus 4.8", 2), ("haiku", "Haiku 4", 0)]);
+        assert_eq!(models[0].resolved.as_deref(), Some("claude-opus-4-8"));
+        assert_eq!(fold.news.model.as_deref(), Some("claude-opus-4-8"));
     }
 
     #[test]
