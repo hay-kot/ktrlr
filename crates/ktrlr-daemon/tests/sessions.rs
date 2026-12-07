@@ -3109,6 +3109,58 @@ fn a_branch_template_that_cannot_make_a_branch_refuses_the_create() {
 }
 
 #[test]
+fn a_create_with_branch_starts_on_the_remotes_existing_branch_in_a_clone_or_a_worktree() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    let seed = Path::new(&h.folder("seed")).to_path_buf();
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&seed, &["checkout", "-q", "-b", "pr-head"]);
+    std::fs::write(seed.join("pr.txt"), "from the pull request\n").unwrap();
+    git(&seed, &["add", "pr.txt"]);
+    git(&seed, &["commit", "-q", "-m", "pr"]);
+    git(&seed, &["checkout", "-q", "main"]);
+    let origin = h.dir.path().join("origin.git");
+    assert!(Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&origin).status().unwrap().success());
+    let remote = origin.to_string_lossy().into_owned();
+    set_config(&h, &mut sub, json!({"rules": [{"pattern": "", "branch_template": "me/{slug}"}]}));
+
+    let full = create(&mut conn, json!({"name": "review", "remote": remote, "branch": "pr-head", "no_agent": true})).unwrap();
+    let full_run = wait_for_run(&mut conn, full["run_id"].as_str().unwrap());
+    assert_eq!(step_titles(&full_run), ["Apply rules", "Clone", "Check out branch pr-head", "Start terminals"], "the named branch wins over the rules' template");
+    let full_path = PathBuf::from(full["path"].as_str().unwrap());
+    assert_eq!(full["branch"], "pr-head");
+    assert!(full_path.join("pr.txt").is_file(), "the checkout has the branch's commits");
+    assert_eq!(git_out(&full_path, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/pr-head", "the branch tracks the remote's");
+
+    let tree = create(&mut conn, json!({"name": "review tree", "remote": remote, "branch": "pr-head", "clone": "worktree", "no_agent": true})).unwrap();
+    wait_for_run(&mut conn, tree["run_id"].as_str().unwrap());
+    assert_eq!(tree["branch"], "pr-head");
+    assert!(PathBuf::from(tree["path"].as_str().unwrap()).join("pr.txt").is_file(), "a worktree starts from origin/<branch>");
+    let shown = conn.call("session.show", json!({"session": tree["id"]})).unwrap();
+    assert_eq!(shown["launch"]["branch"], "pr-head", "the record keeps the branch for a retry: {shown}");
+}
+
+#[test]
+fn branch_is_refused_without_a_remote_and_when_it_is_no_branch_name() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let folder = h.folder("adopt");
+    for (input, says) in [
+        (json!({"name": "x", "path": folder, "branch": "main"}), "branch applies to a remote"),
+        (json!({"name": "x", "remote": remote, "branch": "--upload-pack=x"}), "not a branch name"),
+        (json!({"name": "x", "remote": remote, "branch": "a b"}), "not a branch name"),
+        (json!({"name": "x", "remote": remote, "branch": "a..b"}), "not a branch name"),
+    ] {
+        let error = create(&mut conn, input.clone()).unwrap_err();
+        assert_eq!(kind(&error), "invalid", "{input}");
+        assert!(error["message"].as_str().unwrap().contains(says), "{input}: {error}");
+    }
+    assert_eq!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"], json!([]), "nothing was made");
+}
+
+#[test]
 fn a_restarted_session_keeps_the_rule_terminals_it_was_created_with() {
     let h = Harness::start();
     let mut conn = h.conn();

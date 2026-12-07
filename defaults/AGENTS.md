@@ -2638,7 +2638,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `--clone worktree` instead adds a git worktree on a new branch
   `ktrlr/<name>-<id>` off one shared clone of the repo, so several sessions
   on one repo start fast (default: the repo's `clone` in `daemon.json`, else
-  `full`); `--path <folder>` uses a folder as it is; `--agent "codex"`,
+  `full`); `--branch <name>` starts the clone or worktree on that existing
+  branch of the remote instead (a pull request's head), tracking
+  `origin/<name>`; `--path <folder>` uses a folder as it is; `--agent "codex"`,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<machine_id>/<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it. A terminal that only
@@ -2684,7 +2686,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   starts the workspace's command on that machine (ids come from
   `ktrl workspace list`; `workspace` names the machine, so leave `--machine`
   out). `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
-  `--agent`, `--no-agent` or `--terminal`. The agent is the whole chat: when it
+  `--branch`, `--agent`, `--no-agent` or `--terminal`. The agent is the whole chat: when it
   exits the chat is `stopped`, and `ktrl session start` runs it again with
   `--resume` when the agent has the conversation, else as a new one (the
   session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
@@ -2719,7 +2721,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   on the `notifications` topic; read the list again when it arrives.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
-  fields as the flags (`name`, `machine`, `remote` or `path`, `clone`, `agent`,
+  fields as the flags (`name`, `machine`, `remote` or `path`, `clone`, `branch`, `agent`,
   `no_agent`, `prompt`, `terminal`, `props`, `tags`, `workspace`, `source_item`). Every entry is checked before anything is
   made: a bad one fails the call with `invalid` and lists the bad indexes.
   Then they are made in order, and after 3 failures the rest are skipped.

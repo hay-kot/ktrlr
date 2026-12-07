@@ -458,6 +458,7 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
         remote: None,
         path: None,
         clone: None,
+        branch: None,
         workspace: Some(WorkspaceId::new(LOCAL, &source.key).to_string()),
         agent: None,
         no_agent: false,

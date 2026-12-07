@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- `ktrl session create --branch <name>` starts a session on an existing branch of the remote, such as a pull request's head, in a full clone or a worktree. The checkout tracks `origin/<name>`, the branch wins over a rule's `branch_template`, and a retried create keeps it.
+
 ### Fixes
 
 - Sending to a chat shown in the Conversation view works again: Drive's Send, the diff review's Send and `ktrl session send` deliver the text as a conversation message instead of failing with "no terminal".

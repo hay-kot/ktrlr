@@ -82,8 +82,9 @@ enum Checkout {
     Adopt,
     /// A full clone at the record's path. `reuse` is the recycled session whose clone this record took over, to refresh first.
     Clone { reuse: Option<Session> },
-    /// A worktree at the record's path on `branch`, off the shared clone at `base`.
-    Worktree { base: PathBuf, branch: String },
+    /// A worktree at the record's path on `branch`, off the shared clone at `base`. `existing`: `branch` is the
+    /// remote's own branch (`session.create`'s `branch`), so it starts from `origin/<branch>`, not the default branch.
+    Worktree { base: PathBuf, branch: String, existing: bool },
 }
 
 fn checkout_of(inner: &Inner, session: &Session) -> Checkout {
@@ -91,7 +92,10 @@ fn checkout_of(inner: &Inner, session: &Session) -> Checkout {
         return Checkout::Adopt;
     }
     match added_worktree(inner, session) {
-        Some((base, branch)) => Checkout::Worktree { base, branch },
+        Some((base, branch)) => match &session.launch.branch {
+            Some(existing) => Checkout::Worktree { base, branch: existing.clone(), existing: true },
+            None => Checkout::Worktree { base, branch, existing: false },
+        },
         None => Checkout::Clone { reuse: None },
     }
 }
@@ -195,8 +199,11 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
         (None, Some(remote)) if strategy == CloneStrategy::Worktree => {
             let id = sessions::random_chars(6);
             let dest = inner.repos_dir.join(format!("{}-wt-{id}", remote::repo_name(remote)));
-            let branch = rules.branch.clone().unwrap_or_else(|| worktree_branch(&slug, &id));
-            (Checkout::Worktree { base: worktree::base_dir(&inner.repos_dir, remote), branch }, remote.clone(), dest)
+            let (branch, existing) = match &spec.branch {
+                Some(branch) => (branch.clone(), true),
+                None => (rules.branch.clone().unwrap_or_else(|| worktree_branch(&slug, &id)), false),
+            };
+            (Checkout::Worktree { base: worktree::base_dir(&inner.repos_dir, remote), branch, existing }, remote.clone(), dest)
         }
         (None, Some(remote)) => (Checkout::Clone { reuse: None }, remote.clone(), inner.repos_dir.join(format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)))),
         (None, None) => unreachable!("validate requires remote or path"),
@@ -237,7 +244,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
         session.source_item = stored_source_item(spec.source_item.as_deref());
         session.state = SessionState::Creating;
-        session.launch = Launch { agent: agent.clone(), terminals: shells, commands };
+        session.launch = Launch { agent: agent.clone(), terminals: shells, commands, branch: spec.branch.clone() };
         match &recyclable {
             Some(old) => state.sessions.replace(&old.id, &session),
             None => state.sessions.save(&session),
@@ -508,7 +515,7 @@ impl Create {
         match &self.checkout {
             Checkout::Adopt => {}
             Checkout::Clone { reuse } => self.check_out_clone(run, &session, reuse.as_ref())?,
-            Checkout::Worktree { base, branch } => self.check_out_worktree(run, &session, base, branch)?,
+            Checkout::Worktree { base, branch, existing } => self.check_out_worktree(run, &session, base, branch, *existing)?,
         }
         check_cancel(run)?;
         let session = self.load()?;
@@ -535,6 +542,7 @@ impl Create {
             self.rules.notes.iter().for_each(|note| step.log(note));
             match &self.checkout {
                 Checkout::Adopt if self.rules.branch.is_some() => step.log("the branch is not applied: an adopted folder keeps its branch"),
+                _ if self.rules.branch.is_some() && self.existing_branch().is_some() => step.log("the branch template is not applied: the create named an existing branch"),
                 Checkout::Adopt if !self.rules.copy.is_empty() => step.log("copy is not applied: an adopted folder is used as it is"),
                 _ => {}
             }
@@ -542,9 +550,27 @@ impl Create {
         })
     }
 
-    /// A full clone moves to the rules' branch. A worktree already started on its own.
+    /// The remote's branch this create checks out, when `session.create` named one.
+    fn existing_branch(&self) -> Option<String> {
+        self.load().ok()?.launch.branch
+    }
+
+    /// A full clone moves to the branch the create named, else to the rules' branch. A worktree already started on its own.
     fn create_branch(&self, run: &RunHandle, session: &Session) -> Result<(), RpcError> {
-        let (Checkout::Clone { .. }, Some(branch)) = (&self.checkout, &self.rules.branch) else { return Ok(()) };
+        if !matches!(self.checkout, Checkout::Clone { .. }) {
+            return Ok(());
+        }
+        if let Some(branch) = &session.launch.branch {
+            check_cancel(run)?;
+            return in_step(run, &format!("Check out branch {branch}"), |step| {
+                let git = StepGit(step);
+                let dir = Some(Path::new(&session.path));
+                // A recycled clone was refreshed with a pull, and a fresh one fetched every branch, but a branch made since needs its own fetch.
+                git.run(dir, &["fetch", "origin", &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}")]).map_err(session_error)?;
+                git.run(dir, &["checkout", "-B", branch, "--track", &format!("origin/{branch}")]).map(drop).map_err(session_error)
+            });
+        }
+        let Some(branch) = &self.rules.branch else { return Ok(()) };
         check_cancel(run)?;
         in_step(run, &format!("Create branch {branch}"), |step| {
             // -B so a retry over a clone that already moved to the branch is not an error.
@@ -652,7 +678,7 @@ impl Create {
         std::fs::remove_dir_all(dest).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", dest.display())))
     }
 
-    fn check_out_worktree(&self, run: &RunHandle, session: &Session, base: &Path, branch: &str) -> Result<(), RpcError> {
+    fn check_out_worktree(&self, run: &RunHandle, session: &Session, base: &Path, branch: &str, existing: bool) -> Result<(), RpcError> {
         let dest = Path::new(&session.path);
         if self.retrying && worktree::is_worktree(dest) && git::has_commits(dest) {
             return in_step(run, "Reuse checkout", |step| {
@@ -670,7 +696,7 @@ impl Create {
                 // Removes the folder and the branch of the failed attempt, whichever of them exist.
                 worktree::remove(&git, base, dest, Some(branch)).map_err(session_error)?;
             }
-            worktree::add(&git, base, dest, branch, &default).map_err(session_error)
+            if existing { worktree::add_existing(&git, base, dest, branch) } else { worktree::add(&git, base, dest, branch, &default) }.map_err(session_error)
         })
     }
 

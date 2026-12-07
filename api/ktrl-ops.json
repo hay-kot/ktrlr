@@ -24134,7 +24134,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command, and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, agent, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
+      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command, and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, branch, agent, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
       "input_schema": {
         "$defs": {
           "CloneStrategy": {
@@ -24158,6 +24158,13 @@
             "properties": {
               "agent": {
                 "description": "The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "An existing branch of remote to start on, such as a pull request's head. The checkout tracks `origin/<branch>`. Default: a new branch from the rules' branch_template, else the default branch (a worktree gets a branch of its own).",
                 "type": [
                   "string",
                   "null"
@@ -24240,7 +24247,7 @@
                 "type": "array"
               },
               "workspace": {
-                "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.",
+                "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.",
                 "type": [
                   "string",
                   "null"
@@ -24257,6 +24264,13 @@
         "properties": {
           "agent": {
             "description": "The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "description": "An existing branch of remote to start on, such as a pull request's head. The checkout tracks `origin/<branch>`. Default: a new branch from the rules' branch_template, else the default branch (a worktree gets a branch of its own).",
             "type": [
               "string",
               "null"
@@ -24356,7 +24370,7 @@
             "type": "boolean"
           },
           "workspace": {
-            "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.",
+            "description": "An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.",
             "type": [
               "string",
               "null"
@@ -24524,6 +24538,13 @@
             "properties": {
               "agent": {
                 "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
                   "string",
                   "null"
@@ -25284,6 +25305,13 @@
                   "null"
                 ]
               },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "commands": {
                 "additionalProperties": {
                   "type": "string"
@@ -26002,6 +26030,13 @@
             "properties": {
               "agent": {
                 "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
                   "string",
                   "null"
@@ -26771,6 +26806,13 @@
                   "null"
                 ]
               },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "commands": {
                 "additionalProperties": {
                   "type": "string"
@@ -27486,6 +27528,13 @@
                   "null"
                 ]
               },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "commands": {
                 "additionalProperties": {
                   "type": "string"
@@ -28029,6 +28078,13 @@
                   "null"
                 ]
               },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "commands": {
                 "additionalProperties": {
                   "type": "string"
@@ -28567,6 +28623,13 @@
             "properties": {
               "agent": {
                 "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
                   "string",
                   "null"
@@ -29151,6 +29214,13 @@
                   "null"
                 ]
               },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "commands": {
                 "additionalProperties": {
                   "type": "string"
@@ -29707,6 +29777,13 @@
             "properties": {
               "agent": {
                 "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.",
                 "type": [
                   "string",
                   "null"

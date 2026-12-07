@@ -36,6 +36,15 @@ pub fn check_item_id(item: &str) -> Result<(), RpcError> {
     }
 }
 
+/// A branch name git takes as one argument: never an option (`-x`), no spaces or control characters, no `..`.
+fn check_branch_name(branch: &str) -> Result<(), RpcError> {
+    let bad = branch.is_empty() || branch.starts_with(['-', '/']) || branch.ends_with(['/', '.']) || branch.contains("..") || branch.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c));
+    if bad {
+        return Err(invalid(format!("branch {branch:?} is not a branch name")));
+    }
+    Ok(())
+}
+
 /// One session to create: every field of a single create. Entries of `sessions` are this.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -54,7 +63,10 @@ pub struct SessionSpec {
     /// How to check out remote: `full` or `worktree`. Default: the `clone` of the repository's entry in daemon.json, else full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone: Option<CloneStrategy>,
-    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.
+    /// An existing branch of remote to start on, such as a pull request's head. The checkout tracks `origin/<branch>`. Default: a new branch from the rules' branch_template, else the default branch (a worktree gets a branch of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.
@@ -98,6 +110,12 @@ impl SessionSpec {
         if self.clone.is_some() && self.remote.is_none() {
             return Err(invalid("clone applies to a remote; a folder at path is used as it is"));
         }
+        if let Some(branch) = &self.branch {
+            if self.remote.is_none() {
+                return Err(invalid("branch applies to a remote; a folder at path keeps its branch"));
+            }
+            check_branch_name(branch)?;
+        }
         if self.no_agent && (self.agent.is_some() || self.prompt.is_some()) {
             return Err(invalid("no_agent cannot be combined with agent or prompt"));
         }
@@ -118,7 +136,7 @@ impl SessionSpec {
     /// A chat's command, folder and machine come from its workspace, so every field that would set one of them is an error, not a silent drop.
     fn validate_chat(&self, workspace: &str) -> Result<(), RpcError> {
         let id = WorkspaceId::parse(workspace)?;
-        let clashes: Vec<&str> = [("remote", self.remote.is_some()), ("path", self.path.is_some()), ("clone", self.clone.is_some()), ("agent", self.agent.is_some()), ("no_agent", self.no_agent), ("terminal", !self.terminals.is_empty())]
+        let clashes: Vec<&str> = [("remote", self.remote.is_some()), ("path", self.path.is_some()), ("clone", self.clone.is_some()), ("branch", self.branch.is_some()), ("agent", self.agent.is_some()), ("no_agent", self.no_agent), ("terminal", !self.terminals.is_empty())]
             .into_iter()
             .filter_map(|(field, given)| given.then_some(field))
             .collect();
@@ -163,7 +181,11 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub clone: Option<CloneStrategy>,
-    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.
+    /// An existing branch of remote to start on, such as a pull request's head. The checkout tracks `origin/<branch>`. Default: a new branch from the rules' branch_template, else the default branch (a worktree gets a branch of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub branch: Option<String>,
+    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, branch, agent, no_agent or terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub workspace: Option<String>,
@@ -214,7 +236,7 @@ impl SessionCreateIn {
             Some(list) => Ok((list.clone(), true)),
             None => {
                 let name = self.name.clone().ok_or_else(|| invalid("give the session's name, or sessions to create several"))?;
-                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, workspace: self.workspace.clone(), agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone(), source_item: self.source_item.clone() };
+                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, branch: self.branch.clone(), workspace: self.workspace.clone(), agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone(), source_item: self.source_item.clone() };
                 Ok((vec![single], false))
             }
         }
@@ -227,6 +249,7 @@ impl SessionCreateIn {
             ("remote", self.remote.is_some()),
             ("path", self.path.is_some()),
             ("clone", self.clone.is_some()),
+            ("branch", self.branch.is_some()),
             ("workspace", self.workspace.is_some()),
             ("agent", self.agent.is_some()),
             ("no_agent", self.no_agent),
@@ -339,14 +362,15 @@ impl Op for SessionCreate {
         toolset: TOOLSET,
         summary: "Start one coding session, or many in one call: each a checkout with an agent and shells",
         guidance: "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. \
-                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. \
+                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, branch, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. \
                    From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. \
                    Flags still work for one session. \
                    With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command, and the call answers with the active session (kind chat). \
                    The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. \
-                   workspace cannot be combined with remote, path, clone, agent, no_agent or terminal. \
+                   workspace cannot be combined with remote, path, clone, branch, agent, no_agent or terminal. \
                    Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
+                   branch starts the checkout on an existing branch of remote instead (a pull request's head), tracking origin/<branch>; it wins over the rules' branch_template, and the retry of a failed create keeps it. \
                    Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. \
                    The input is checked and the name taken before anything else: those errors answer at once. \
                    For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. \

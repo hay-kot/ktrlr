@@ -285,12 +285,15 @@ pub struct Launch {
     /// The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
+    /// The existing branch of the remote the checkout started on (`session.create`'s `branch`), so a retried create checks out the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl Default for Launch {
     /// What sessions started with before the record kept it.
     fn default() -> Self {
-        Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: BTreeMap::new() }
+        Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: BTreeMap::new(), branch: None }
     }
 }
 

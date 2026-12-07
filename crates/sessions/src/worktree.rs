@@ -70,6 +70,13 @@ pub fn add(runner: &dyn GitRunner, base: &Path, path: &Path, branch: &str, start
     git(runner, Some(base), &["worktree", "add", "-b", branch, &path.to_string_lossy(), &format!("origin/{start}")]).map(drop)
 }
 
+/// Adds a worktree at `path` on the remote's own `branch`, tracking `origin/<branch>`. -B because the bare
+/// shared clone copied the remote's branches as its own heads, so a local `branch` usually exists already.
+pub fn add_existing(runner: &dyn GitRunner, base: &Path, path: &Path, branch: &str) -> Result<(), SessionError> {
+    git(runner, Some(base), &["worktree", "prune"])?;
+    git(runner, Some(base), &["worktree", "add", "--track", "-B", branch, &path.to_string_lossy(), &format!("origin/{branch}")]).map(drop)
+}
+
 /// Removes the worktree at `path` and deletes `branch`, unpushed commits
 /// included. A folder already gone still has its branch deleted.
 pub fn remove(runner: &dyn GitRunner, base: &Path, path: &Path, branch: Option<&str>) -> Result<(), SessionError> {
