@@ -2185,11 +2185,6 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
     }
 
-    /// The sections of the inbox side of the sidebar that this page has: the Inbox and the Workflows sections, in layout order.
-    fn inbox_sections(&self) -> Vec<String> {
-        inbox_side(&self.sidebar_sections())
-    }
-
     /// Swaps the Code sidebar between the sessions' sections and the Inbox and Workflows sections alone. `inbox`: None flips.
     fn swap_inbox_panel(&mut self, inbox: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let sections = self.sidebar_sections();
@@ -13124,6 +13119,32 @@ mod tests {
         });
         cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" });
         view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "Cmd+F (Ctrl+F off the Mac) gives it the keyboard too"));
+    }
+
+    #[test]
+    fn the_scope_bar_has_the_one_sidebar_sections_button() {
+        in_own_process("scope_bar_sections");
+    }
+
+    /// t-vup1auor: the sidebar has one Sections button, in the scope bar at the top; the inbox swap that wore the
+    /// same icon there is gone (inbox.panel and the Sections menu still show the inbox).
+    #[gpui::test]
+    fn scope_bar_sections(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("scope_bar_sections") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("sidebar-sections").expect("the scope bar has the Sections button");
+        let before = view.update(cx, |this, _| this.overlays.len());
+        cx.simulate_click(button.center(), Default::default());
+        cx.run_until_parked();
+        let opened = view.update(cx, |this, _| (this.overlays.len(), this.overlays.last().is_some_and(|o| o.kind == super::OverlayKind::Popup)));
+        assert_eq!(opened, (before + 1, true), "it opens the sections menu");
+        assert!(cx.debug_bounds("inbox-swap").is_none(), "no second layers button");
     }
 
     #[test]

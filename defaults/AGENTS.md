@@ -1879,8 +1879,8 @@ when the feature is on again; only closing a tab removes it.
   keeps its own size, side and hidden state, as clicks, not file edits. On a
   page without a sidebar the button stays where it was, faded and disabled.
 - The sidebar's sections (the titled children of `sidebar-lists`: Pinned, Sessions,
-  Terminals, Agents, ...) show and hide from the Sections menu (the footer's
-  layers button, or right-click a section header). Drag a header to put the
+  Terminals, Agents, ...) show and hide from the Sections menu (the layers
+  button at the top of the sidebar, or right-click a section header). Drag a header to put the
   section somewhere else, or use Move up and Move down in its header menu
   (`layout.move {"id": "terminals", "to": 0}`). Click a header to fold the
   section to that row (`layout.collapse {"id": "terminals"}`). Auto height in the

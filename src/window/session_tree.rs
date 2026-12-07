@@ -726,15 +726,14 @@ impl AppWindow {
             .when(edited, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
     }
 
-    /// Swaps the sidebar between the sessions' sections and the Inbox section. It stays while the feature is on, lit while the inbox shows.
-    fn inbox_swap_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let showing = self.sidebar_sections().iter().filter(|(_, on)| *on).map(|(id, _)| id.clone()).eq(self.inbox_sections());
-        let tip = if showing { "Show sessions" } else { "Show inbox" };
-        sidebar_icons::header_button("inbox-swap", Icon::Layers)
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
-            .when(showing, |d| d.bg(c("raised")))
+    /// The sidebar's one Sections button: which sections show, as a section header's right-click offers.
+    /// Hayden (t-vup1auor): one button, at the top, not a second one in the footer.
+    fn sections_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        sidebar_icons::header_button("sidebar-sections", Icon::Layers)
+            .debug_selector(|| "sidebar-sections".into())
+            .tooltip(|_, cx| cx.new(|_| Tip("Sidebar sections".into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.run("inbox.panel", json!({}), window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_sections_menu(None, window, cx)))
     }
 
     /// The Code tab's scope bar, at the top of the sidebar: the filter that every section answers to and
@@ -760,7 +759,7 @@ impl AppWindow {
             .when(!narrow, |d| {
                 d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone()))
                     .when_some(page, |d, page| d.child(self.views_button(page, cx)))
-                    .when(crate::features::enabled("inbox"), |d| d.child(self.inbox_swap_button(cx)))
+                    .child(self.sections_button(cx))
             })
             .into_any_element()
     }

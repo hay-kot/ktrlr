@@ -73,10 +73,12 @@ export default class SheetSide extends View {
       return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(toggle);
     }
 
+    // The sidebar's one Sections button sits at the top, as the Code sidebar's scope bar has it (Hayden, t-vup1auor).
+    const sections = this.button(t, "sheet-sections", "layers", "Sidebar sections", () => openSectionsMenu());
     // The window buttons take this row's left side, so the search field sits under them.
     // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
-    if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
+    if (hasLights) return h_flex().size_full().pt(11).pr(8).gap(3).items_center().justify_end().child(sections).child(toggle);
+    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(sections).child(toggle);
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by session, no
@@ -126,9 +128,7 @@ export default class SheetSide extends View {
         .text_size(TEXT.body).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(scopeIcon, CHROME_ICON))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", CHEVRON)))
-      .child(h_flex().gap(2).items_center()
-        .child(this.button(t, "sheet-sections", "layers", "Sidebar sections", () => openSectionsMenu()))
-        .child(settings));
+      .child(settings);
   }
 
   revealSpace() {
