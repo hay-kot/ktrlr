@@ -2086,7 +2086,7 @@ pub fn apply_theme(cx: &mut App) {
     }
 }
 
-/// The style every TextView starts from. The Drive reader builds on it (`drive_view::typography`).
+/// The style every TextView starts from. The Drive reader builds on it (`markdown::typography`).
 pub fn text_view_style(theme: &gpui_base::Theme) -> gpui_base::TextViewStyle {
     // Markdown code blocks otherwise sit on gpui-base's `accent`, which
     // is ktrlr's faint `hover`: code read washed out on every surface.

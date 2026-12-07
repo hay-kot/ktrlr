@@ -692,7 +692,7 @@ impl DiffView {
         for file in &todo {
             self.spans.insert(file.path.clone(), (file.version.clone(), None));
         }
-        let styles = ktrlr_shell::SyntaxStyles(crate::drive_view::reader::syntax_colors());
+        let styles = ktrlr_shell::SyntaxStyles(crate::markdown::highlight::syntax_colors());
         let task = cx.background_executor().spawn(async move { todo.into_iter().map(|f| { let spans = stream::highlight(&f, &styles); (f.path, f.version, spans) }).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let done = task.await;
@@ -857,7 +857,7 @@ impl DiffView {
         wanted.extend(self.reviews.iter().flat_map(|r| &r.replies).map(|reply| (format!("rp:{}", reply.comment.id), reply.comment.text.clone())));
         self.markdown.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
         for (key, text) in wanted {
-            self.markdown.entry(key).or_insert_with(|| crate::drive_view::reader::state(&text, cx));
+            self.markdown.entry(key).or_insert_with(|| crate::markdown::reader::state(&text, cx));
         }
     }
 
@@ -982,7 +982,7 @@ impl DiffView {
         }
         let last = gap == diff.hunks.len();
         let (read, source, session, target) = (self.read, self.source.clone(), self.session.clone(), self.target.clone());
-        let styles = ktrlr_shell::SyntaxStyles(crate::drive_view::reader::syntax_colors());
+        let styles = ktrlr_shell::SyntaxStyles(crate::markdown::highlight::syntax_colors());
         let task = cx.background_executor().spawn(async move {
             source.context(&session, &target, &path, from, to).map(|rows| {
                 let spans = stream::highlight_rows(&path, &rows, &styles);

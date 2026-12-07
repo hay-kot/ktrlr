@@ -115,7 +115,7 @@ mod tests {
     use serde_json::json;
 
     use super::{DiagramView, DiagramViewEvent};
-    use crate::drive_view::mermaid::testing;
+    use crate::markdown::mermaid::testing;
     use crate::settings::z;
 
     fn draw(cx: &mut VisualTestContext) {

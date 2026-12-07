@@ -12,15 +12,12 @@ pub mod data;
 mod dialogs;
 mod export;
 pub mod images;
-pub mod fences;
-pub mod mermaid;
-pub mod reader;
-mod doc_links;
-pub mod typography;
+mod code;
 mod search;
 pub mod web;
 mod words;
 
+use crate::markdown::{doc_links, fences, mermaid, reader, typography};
 use crate::ui::Load;
 use crate::ui::tokens;
 use std::cell::Cell;
@@ -1003,7 +1000,7 @@ impl DriveView {
                 self.web = None;
                 match &self.code {
                     Some((path, state)) if *path == doc.path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
-                    _ => self.code = Some((doc.path.clone(), reader::code_state(&doc.body, &doc.path, window, cx))),
+                    _ => self.code = Some((doc.path.clone(), code::code_state(&doc.body, &doc.path, window, cx))),
                 }
             }
             _ => {
@@ -1116,7 +1113,7 @@ impl DriveView {
         }
         match &self.code {
             Some((path, state)) if *path == doc.path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
-            _ => self.code = Some((doc.path.clone(), reader::code_state(&doc.body, &doc.path, window, cx))),
+            _ => self.code = Some((doc.path.clone(), code::code_state(&doc.body, &doc.path, window, cx))),
         }
     }
 
@@ -1554,7 +1551,7 @@ impl DriveView {
                 None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
             },
             (Kind::Other, _) => match &self.code {
-                Some((_, state)) => reader::code_view(state).into_any_element(),
+                Some((_, state)) => code::code_view(state).into_any_element(),
                 None => div().into_any_element(),
             },
             (Kind::Markdown, Some(state)) => {
@@ -1567,7 +1564,7 @@ impl DriveView {
                 let on_select: reader::OnSelect = Rc::new(move |selection, _, cx| {
                     this.update(cx, |this, cx| this.reader_selected(selection, cx)).ok();
                 });
-                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images), Some(on_select), Some(self.link_wiring(cx)), cx).into_any_element()
+                reader::column(state, self.pane_width.clone(), reader::Options { column: self.column_width.clone(), full_screen: Some(full_screen), images: Some(images), on_select: Some(on_select), links: Some(self.link_wiring(cx)) }, cx).into_any_element()
             }
             _ => div().into_any_element(),
         };
@@ -1668,7 +1665,7 @@ fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorStat
         .child(div().flex_1().min_w_0().truncate().child("This ktrlr shows HTML as source. The browser runs it without the sandbox."))
         .child(open);
     let source = match code {
-        Some(state) => reader::code_view(state).into_any_element(),
+        Some(state) => code::code_view(state).into_any_element(),
         None => div().into_any_element(),
     };
     div().flex().flex_col().size_full().child(note).child(div().flex_1().min_h_0().child(source)).into_any_element()
@@ -1911,7 +1908,7 @@ mod tests {
 
     #[test]
     fn a_code_file_asks_for_its_extension_and_a_bare_name_for_itself() {
-        use super::reader::language_of;
+        use crate::markdown::highlight::language_of;
         assert_eq!(language_of("src/main.rs"), "rs");
         assert_eq!(language_of("ops/Makefile"), "Makefile");
         assert_eq!(language_of(".env"), ".env", "a dot file has no extension");

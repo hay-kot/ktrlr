@@ -5,12 +5,12 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use gpui::{App, Asset, Image, ImageCacheError, ImageFormat, ImageSource, SharedString, SharedUri, Window};
+use gpui::{App, Asset, Image, ImageCacheError, ImageFormat, ImageSource, SharedString, Window};
 
 use super::data::{Backend, file_folder, parse_file_folder};
 
 /// What the text view calls for each image of the document.
-pub type Resolver = Arc<dyn Fn(&SharedUri) -> ImageSource + Send + Sync>;
+pub use crate::markdown::ImageResolver as Resolver;
 
 /// The images of the document at `doc_path` in `project`. `version` (the document's modified time)
 /// is part of each image's cache key, so a document that changed reads its images again.

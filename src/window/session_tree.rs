@@ -196,7 +196,7 @@ impl AppWindow {
                 Some((editor, _)) => editor.clone().into_any_element(),
                 None => div().into_any_element(),
             },
-            crate::drive_view::mermaid::view::VIEW => match self.diagram_views.get(block) {
+            crate::markdown::mermaid::view::VIEW => match self.diagram_views.get(block) {
                 Some((diagram, _)) => diagram.clone().into_any_element(),
                 None => div().into_any_element(),
             },

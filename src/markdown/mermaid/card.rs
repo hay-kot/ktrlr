@@ -12,7 +12,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::{Diagrams, Entry, Key, RenderError, mix};
-use crate::drive_view::fences::{frame, mono};
+use crate::markdown::fences::{frame, mono};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon};
 

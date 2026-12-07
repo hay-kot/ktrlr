@@ -783,7 +783,7 @@ pub struct AppWindow {
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
     workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
     /// The diagram view of each `diagram` block (the full-screen overlay's), by block id, with the subscription that carries its Close.
-    diagram_views: HashMap<String, (Entity<crate::drive_view::mermaid::view::DiagramView>, Subscription)>,
+    diagram_views: HashMap<String, (Entity<crate::markdown::mermaid::view::DiagramView>, Subscription)>,
     /// Drive panes in tabs, by pane id.
     drive_views: HashMap<String, (Entity<crate::drive_view::DriveView>, Subscription)>,
     /// The Drive page's view: made the first time a page shows it, and kept, so switching pages keeps its place.
@@ -1595,7 +1595,7 @@ impl AppWindow {
                     self.option_projection_dirty = true;
                     crate::launchers::publish(&p.launchers);
                     crate::views::publish(&p.views);
-                    crate::drive_view::reader::publish(p.drive.reader);
+                    crate::markdown::reader::publish(p.drive.reader);
                     self.person = p;
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
@@ -2173,7 +2173,7 @@ impl AppWindow {
     }
 
     fn sync_diagram_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::drive_view::mermaid::view::{DiagramView, DiagramViewEvent, VIEW};
+        use crate::markdown::mermaid::view::{DiagramView, DiagramViewEvent, VIEW};
         let blocks = self.view_blocks(VIEW);
         self.diagram_views.retain(|id, _| blocks.iter().any(|(b, _)| b == id));
         for (block, props) in blocks {
@@ -2444,7 +2444,7 @@ impl AppWindow {
     fn open_diagram_overlay(&mut self, pane: &str, props: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
         let id = format!("diagram:{pane}:{}", props["index"].as_u64().unwrap_or(0));
         self.remove_overlay(&id, window, cx);
-        let spec = json!({ "kind": "dialog", "width": 0.94, "height": 0.94, "layout": { "type": "block", "content": { "view": crate::drive_view::mermaid::view::VIEW, "props": props } } });
+        let spec = json!({ "kind": "dialog", "width": 0.94, "height": 0.94, "layout": { "type": "block", "content": { "view": crate::markdown::mermaid::view::VIEW, "props": props } } });
         self.open_overlay(id.clone(), spec, window, cx);
         id
     }
@@ -13163,7 +13163,7 @@ mod tests {
             return;
         }
         cx.update(ktrlr_shell::init);
-        cx.update(|cx| crate::drive_view::mermaid::testing::install(cx, |_| crate::drive_view::mermaid::testing::tiny()));
+        cx.update(|cx| crate::markdown::mermaid::testing::install(cx, |_| crate::markdown::mermaid::testing::tiny()));
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let draw = |cx: &mut gpui::VisualTestContext| {
@@ -14150,13 +14150,13 @@ mod tests {
         let apply = |text: &str, view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
             std::fs::write(crate::settings::path(), text).unwrap();
             view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
-            crate::drive_view::reader::settings()
+            crate::markdown::reader::settings()
         };
         assert_eq!(apply("{}", &view, cx), Reader::default());
         let edited = apply(r#"{"drive":{"reader":{"text_size":18,"line_spacing":1.8,"paragraph_spacing":1.2,"width":900}}}"#, &view, cx);
         assert_eq!(edited, Reader { text_size: 18.0, line_spacing: 1.8, paragraph_spacing: 1.2, width: 900.0 });
-        let style = crate::drive_view::typography::style(gpui_base::TextViewStyle::default(), &edited);
-        assert_eq!(style.paragraph_gap(), crate::drive_view::typography::paragraph_gap(&edited));
+        let style = crate::markdown::typography::style(gpui_base::TextViewStyle::default(), &edited);
+        assert_eq!(style.paragraph_gap(), crate::markdown::typography::paragraph_gap(&edited));
         assert_eq!(apply(r#"{"drive":{"reader":{"text_size":99}}}"#, &view, cx), edited, "an out-of-range value keeps the last good settings");
     }
 

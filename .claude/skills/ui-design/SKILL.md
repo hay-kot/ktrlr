@@ -157,7 +157,9 @@ A machine or remote that can't be reached shows in one shared strip at the botto
 
 ## Documents read like Hive's
 
-Rendered documents (Drive's reader, and any view that reads Markdown at length) take their type from one place: `src/drive_view/typography.rs`, which follows Hive's Drive reader (t-28fjophh), checked against Tailwind's prose, GitHub and Butterick (t-vf5y9tm0, `.hive/research/2026-12-06-drive-reader-typography.md`). Change a value there, never on a view.
+Rendered documents (Drive's reader, and any view that reads Markdown at length) take their type from one place: `src/markdown/typography.rs`, which follows Hive's Drive reader (t-28fjophh), checked against Tailwind's prose, GitHub and Butterick (t-vf5y9tm0, `.hive/research/2026-12-06-drive-reader-typography.md`). Change a value there, never on a view.
+
+Markdown renders through `src/markdown/` (t-b90rbfo3): the reader is `markdown::reader` with `reader::Options`, and Hive's fences, mermaid cards, highlighting, copy buttons and document links come from there. Don't build a view with a bare `TextView::markdown`; the other callers move onto it one by one.
 
 - People tune the four numbers that matter, in settings.json `drive.reader` and Settings > Drive, live: `text_size` 15, `line_spacing` 1.6, `paragraph_spacing` 0.75 of the text size, `width` 680 (about 85-90 characters a line). Everything else is relative to `text_size`, so a larger reader keeps its rhythm. Don't add a setting a reference reader doesn't offer.
 - Body text and headings in `foreground`, quotes and list markers `dim`. Hive's `muted` body ink read too dim to Hayden (t-vf5y9tm0): keep body text at full ink.

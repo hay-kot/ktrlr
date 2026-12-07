@@ -349,7 +349,7 @@ pub fn highlight(diff: &FileDiff, styles: &ktrlr_shell::SyntaxStyles) -> Option<
     if rows == 0 || rows > HIGHLIGHT_ROWS {
         return None;
     }
-    let language = crate::drive_view::reader::language_of(&diff.path);
+    let language = crate::markdown::highlight::language_of(&diff.path);
     let side = |keep: RowKind| -> (Vec<String>, Vec<(Range<usize>, HighlightStyle)>) {
         let lines: Vec<String> = diff.hunks.iter().flat_map(|h| h.rows.iter()).filter(|r| r.kind != keep).map(|r| shown_text(&r.text)).collect();
         let spans = ktrlr_shell::highlight_code(&language, &lines.join("\n"), styles);
@@ -386,7 +386,7 @@ pub fn highlight(diff: &FileDiff, styles: &ktrlr_shell::SyntaxStyles) -> Option<
 /// Syntax colors for opened lines, highlighted as one text.
 pub fn highlight_rows(path: &str, rows: &[Row], styles: &ktrlr_shell::SyntaxStyles) -> Vec<Vec<(Range<usize>, HighlightStyle)>> {
     let lines: Vec<String> = rows.iter().map(|r| shown_text(&r.text)).collect();
-    let spans = ktrlr_shell::highlight_code(&crate::drive_view::reader::language_of(path), &lines.join("\n"), styles);
+    let spans = ktrlr_shell::highlight_code(&crate::markdown::highlight::language_of(path), &lines.join("\n"), styles);
     per_line(&lines, &spans)
 }
 

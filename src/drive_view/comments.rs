@@ -749,9 +749,9 @@ impl DriveView {
             .gap(z(8.0))
             .min_w_0()
             .cursor(if float.held.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
-            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)))
+            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)))
             .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(format!("\u{201c}{}\u{201d}", first_line(&composer.quote))))
-            .child(div().flex_none().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Esc"))
+            .child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Esc"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -863,7 +863,7 @@ impl DriveView {
             .flex()
             .items_center()
             .gap(z(4.0))
-            .child(div().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(keys))
+            .child(div().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(keys))
             .child(div().flex_1())
             .child(link("drive-comment-cancel", "Cancel").text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))).on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))))
             .child(
@@ -899,7 +899,7 @@ impl DriveView {
             .size(z(18.0))
             .rounded_full()
             .bg(accent)
-            .font_family(super::fences::mono())
+            .font_family(crate::ui::mono())
             .text_size(z(tokens::text::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ui::button::ink_on(accent))
@@ -918,7 +918,7 @@ impl DriveView {
             .child(div().text_size(z(tokens::text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("You"))
             .when(comment.sent, |d| d.child(ui::chip("Sent", None, Tone::Neutral)))
             .child(div().flex_1())
-            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(super::fences::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
+            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
         let link = |id: (&'static str, usize), label: &'static str| {
             div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).cursor_pointer().child(label)
         };

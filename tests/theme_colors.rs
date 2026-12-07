@@ -236,10 +236,10 @@ fn a_planted_status_colour_fails_the_guard() {
 /// same thing draws the same size everywhere. `(file, text on the line, why)`.
 const SCALE_LINES: &[(&str, &str, &str)] = &[
     ("src/setup.rs", "px(22.0)", "the setup window's welcome title is display type, outside the app's chrome"),
-    ("src/drive_view/typography.rs", ".rounded(px(7.0))", "inline code in a document; documents keep their own type (drive typography)"),
+    ("src/markdown/typography.rs", ".rounded(px(7.0))", "inline code in a document; documents keep their own type (drive typography)"),
     ("src/window/session_tree.rs", ".rounded(z(2.0))", "a session's 8 px colour swatch stays nearly square"),
     ("src/window/session_tree.rs", ".rounded(z(3.0))", "the age chip's tight corner"),
-    ("src/drive_view/mermaid/card.rs", "danger.opacity(", "a colour's alpha, not an element's fade"),
+    ("src/markdown/mermaid/card.rs", "danger.opacity(", "a colour's alpha, not an element's fade"),
     ("src/flow_view/mod.rs", "c(\"foreground\").opacity(", "a colour's alpha, not an element's fade"),
     ("src/run_view.rs", "danger().opacity(", "a colour's alpha, not an element's fade"),
     ("src/terminal.rs", ".opacity(", "terminal painting: colours' alpha, not element fades"),
