@@ -447,7 +447,7 @@ pub fn folder_menu(folder: &FolderEntry) -> Vec<MenuRow> {
 }
 
 /// The tag glyph's slot, as a session row has it: it keeps its width while the item has no tags, so a row does not shift when the first one is added.
-fn tag_slot(tags: &[String]) -> impl IntoElement {
+pub(crate) fn tag_slot(tags: &[String]) -> impl IntoElement {
     let mark = crate::session_tags::tag_mark(tags);
     div()
         .id("inbox-panel-tags")

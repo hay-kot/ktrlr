@@ -645,6 +645,7 @@ struct Shared {
     pins: Pins,
     terminal_tags: TerminalTags,
     inbox_tags: Vec<String>,
+    workflow_tags: Vec<String>,
     /// How many `schedule.changed` events each workspace (by its id on the machine that owns it) has had: a view refetches its schedules when its count moves.
     schedule_changes: HashMap<String, u64>,
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
@@ -679,7 +680,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -750,8 +751,8 @@ impl Shared {
             }
         } else if kind == "tag.changed" {
             self.terminal_tags.apply(&machine, seq, &data);
-            // The Inbox panel shows an inbox's tags and its folder's, so it reads its list again.
-            if matches!(data["kind"].as_str(), Some("inbox" | "folder")) {
+            // The Inbox and Workflows panels show their items' tags (an inbox's and its folder's), so they read their lists again.
+            if matches!(data["kind"].as_str(), Some("inbox" | "folder" | "workflow")) {
                 self.inbox_changes += 1;
             }
         } else if kind == "drive.changed" {
@@ -1118,6 +1119,16 @@ pub fn with_inbox_tags<T>(f: impl FnOnce(&[String]) -> T) -> T {
 /// Stores them without waking watchers: the panel that lists them is the one that sets them.
 pub fn set_inbox_tags(tags: Vec<String>) {
     shared().inbox_tags = tags;
+}
+
+/// The tags on the workflows the Workflows panel last listed, for tag suggestions.
+pub fn with_workflow_tags<T>(f: impl FnOnce(&[String]) -> T) -> T {
+    f(&shared().workflow_tags)
+}
+
+/// Stores them without waking watchers: the panel that lists them is the one that sets them.
+pub fn set_workflow_tags(tags: Vec<String>) {
+    shared().workflow_tags = tags;
 }
 
 /// Reads the terminal tags under the lock.
@@ -1850,6 +1861,8 @@ mod tests {
         s.apply_event(event(7, "tag.changed", json!({"kind": "inbox", "id": "local/in-mine", "tags": ["work"]})));
         s.apply_event(event(8, "tag.changed", json!({"kind": "folder", "id": "local/fo-prs", "tags": []})));
         assert_eq!(s.inbox_changes, 4, "an inbox's or a folder's tags change what the panel shows");
+        s.apply_event(event(9, "tag.changed", json!({"kind": "workflow", "id": "local/wf-a", "tags": ["x"]})));
+        assert_eq!(s.inbox_changes, 5, "a workflow's tags change what the Workflows panel shows");
     }
 
     #[test]

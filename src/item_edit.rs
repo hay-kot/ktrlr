@@ -25,15 +25,11 @@ pub enum EditKind {
     /// An inbox or a folder of the Inbox panel.
     Inbox,
     Folder,
-    /// A workflow of the Workflows panel. It has no tags yet, so the dialog edits only its title.
+    /// A workflow of the Workflows panel.
     Workflow,
 }
 
 impl EditKind {
-    fn has_tags(self) -> bool {
-        self != EditKind::Workflow
-    }
-
     fn word(self) -> &'static str {
         match self {
             EditKind::Session => "session",
@@ -163,8 +159,8 @@ impl ItemEdit {
     }
 
     #[cfg(test)]
-    pub fn shows_tags(&self) -> bool {
-        self.kind.has_tags()
+    pub fn tag_values(&self, cx: &App) -> Vec<String> {
+        self.tags.read(cx).tags().to_vec()
     }
 
     #[cfg(test)]
@@ -183,12 +179,10 @@ impl ItemEdit {
         }
         // A tag still being typed counts, as if Enter had committed it.
         let mut tags = tag_input::Tags::new(self.tags.read(cx).tags().to_vec());
-        if self.kind.has_tags() {
-            let pending = self.tags.read(cx).pending().to_owned();
-            if let Err(e) = tags.commit(&pending) {
-                self.error = Some(e);
-                return cx.notify();
-            }
+        let pending = self.tags.read(cx).pending().to_owned();
+        if let Err(e) = tags.commit(&pending) {
+            self.error = Some(e);
+            return cx.notify();
         }
         let remote = match &self.remote {
             Some((was, field)) => {
@@ -202,7 +196,7 @@ impl ItemEdit {
             None => None,
         };
         let name = (name != self.name_was).then_some(name);
-        let tags = if self.kind.has_tags() { diff(&self.tags_were, &tags.list) } else { TagChange::default() };
+        let tags = diff(&self.tags_were, &tags.list);
         cx.emit(ItemEditEvent::Save(Saved { name, tags, remote }));
     }
 }
@@ -227,7 +221,7 @@ impl Render for ItemEdit {
             Dialog::new("session-edit-panel", format!("Edit {}", self.kind.word()), self.kind.icon())
                 .child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused))
                 .when_some(remote, |d, remote| d.child(remote))
-                .when(self.kind.has_tags(), |d| d.child(form_field("Tags", false, self.tags.clone())))
+                .child(form_field("Tags", false, self.tags.clone()))
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("session-edit-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ItemEditEvent::Cancel))),
@@ -258,7 +252,7 @@ pub fn patch(saved: &Saved) -> Option<serde_json::Value> {
 }
 
 /// The daemon writes a save of an inbox, a folder or a workflow makes, in order. The name goes to the op of the kind and
-/// the tags to `tag.edit`; a workflow has no tags yet, so none go out for it.
+/// the tags to `tag.edit`.
 pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static str, serde_json::Value)> {
     let mut writes = Vec::new();
     if let Some(name) = &saved.name {
@@ -271,6 +265,7 @@ pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static s
     let wire_kind = match kind {
         EditKind::Inbox => Some("inbox"),
         EditKind::Folder => Some("folder"),
+        EditKind::Workflow => Some("workflow"),
         _ => None,
     };
     if let (Some(wire_kind), false) = (wire_kind, saved.tags.is_empty()) {
@@ -304,7 +299,7 @@ mod tests {
         let tag_edit = |kind: &str, id: &str| ("tag.edit", json!({ "kind": kind, "id": id, "add": ["ui"], "remove": ["bug"] }));
         assert_eq!(record_writes(EditKind::Inbox, "box/in-1", &saved), [("inbox.update", json!({ "inbox": "box/in-1", "title": "Docs" })), tag_edit("inbox", "box/in-1")]);
         assert_eq!(record_writes(EditKind::Folder, "local/fo-1", &saved), [("inbox_folder.update", json!({ "folder": "local/fo-1", "name": "Docs" })), tag_edit("folder", "local/fo-1")]);
-        assert_eq!(record_writes(EditKind::Workflow, "local/wf-1", &saved), [("workflow.rename", json!({ "workflow": "local/wf-1", "title": "Docs" }))], "a workflow never sends tags");
+        assert_eq!(record_writes(EditKind::Workflow, "local/wf-1", &saved), [("workflow.rename", json!({ "workflow": "local/wf-1", "title": "Docs" })), tag_edit("workflow", "local/wf-1")]);
         assert_eq!(record_writes(EditKind::Inbox, "local/in-1", &Saved { tags, ..Saved::default() }), [tag_edit("inbox", "local/in-1")], "a tag-only save sends no rename");
         assert!(record_writes(EditKind::Folder, "local/fo-1", &Saved::default()).is_empty(), "nothing changed, nothing sent");
     }

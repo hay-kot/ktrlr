@@ -1728,9 +1728,10 @@ when the feature is on again; only closing a tab removes it.
   (`machine:local` is this computer, `-` negates, other words match an
   item's name, "" shows everything). The filter lists sessions, chats
   (`kind:chat`), plain terminals and Pinned alike, and the inboxes of the
-  Inbox section (`kind:inbox`), and a qualifier narrows
-  only the kinds that have its field: `repo:` passes chats, terminals and
-  inboxes, `status:` passes terminals and inboxes, `tag:` narrows every kind
+  Inbox section (`kind:inbox`) and the workflows of the Workflows section
+  (`kind:workflow`), and a qualifier narrows
+  only the kinds that have its field: `repo:` passes chats, terminals,
+  inboxes and workflows, `status:` passes terminals, inboxes and workflows, `tag:` narrows every kind
   (an inbox has its own tags and its folder's). A project page is a
   Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
@@ -3345,8 +3346,9 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
   one) with `workflow.create` and opens it. A person's call with neither, on an app that knows other machines, opens a dialog
   with a name and a machine picker first. `workflow.edit {workflow}` opens Edit for a workflow (`<machine>/<id>` or a bare
-  `<id>`): its title, saved with the daemon's `workflow.rename` (the file's `name:`; its comments and the id stay). Workflows
-  have no tags yet, so the dialog has no tags field. An agent renames one with `ktrl workflow rename`.
+  `<id>`): its title and its tags, in one dialog. A changed title goes to the daemon's `workflow.rename` (the file's `name:`; its comments and
+  the id stay) and the tags to `tag.edit` with kind `workflow`. Workflow rows show the tag mark that session rows show. An agent
+  renames one with `ktrl workflow rename`.
   `workflow.delete {workflow, confirmed?}` deletes a workflow (`<machine>/<id>`, or a bare
   `<id>` for this machine) with `workflow.delete` of the daemon and closes its tabs; a person is asked first unless
   `confirmed` is true, and an agent's call deletes at once. The items it delivered stay in their inboxes.
@@ -3405,11 +3407,12 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   rows show, with the tags as its tooltip, and the tag suggestions of every Edit dialog include them. An agent renames an
   inbox with `ktrl inbox update` and a folder with `ktrl inbox folder update`.
 
-The section follows the Code tab's filter, the one that lists sessions
-(`page.filter`): it shows only the inboxes the filter matches (`tag:` takes an
+The Inbox and Workflows sections follow the Code tab's filter, the one that lists sessions
+(`page.filter`): the Inbox section shows only the inboxes the filter matches (`tag:` takes an
 inbox's own tags or its folder's, `machine:` its machine, other words its
-title, `kind:inbox` keeps them and `kind:session` hides them), and a machine,
-workflow or folder heading with none left goes too. A machine or workflow that
+title, `kind:inbox` keeps them and `kind:session` or `kind:workflow` hides them), and the Workflows section
+only the workflows it matches (`tag:` its tags, `kind:workflow` keeps them and `kind:inbox` hides them). A machine
+or folder heading with none left goes too. A machine or workflow that
 reports a problem stays while the filter lets inboxes through, so the reason
 is not hidden. There is no saved view of its own for inboxes: a Code view
 whose query is `kind:inbox tag:work` and whose `sections` is `["inbox"]` opens

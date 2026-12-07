@@ -6073,15 +6073,17 @@ impl AppWindow {
         Ok(())
     }
 
-    /// Edit for a workflow: its title. Workflows have no tags yet.
+    /// Edit for a workflow: its title and its tags.
     fn open_workflow_edit(&mut self, workflow: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.item_edit.is_some() {
             self.close_item_edit(window, cx);
             return Ok(());
         }
         let id = crate::flow_view::normalize_workflow(workflow)?;
-        let Some(title) = self.workflows_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&id)) else { return Err(format!("no workflow {id:?}")) };
-        self.show_item_edit(id, crate::item_edit::EditKind::Workflow, title, None, Vec::new(), None, window, cx, |this, id, saved, window, cx| this.write_record_edit(crate::item_edit::EditKind::Workflow, id, saved, window, cx));
+        let Some((panel, _)) = &self.workflows_panel else { return Err(format!("no workflow {id:?}")) };
+        let Some(title) = panel.read(cx).title_of(&id) else { return Err(format!("no workflow {id:?}")) };
+        let tags = panel.read(cx).tags_of(&id);
+        self.show_item_edit(id, crate::item_edit::EditKind::Workflow, title, None, tags, None, window, cx, |this, id, saved, window, cx| this.write_record_edit(crate::item_edit::EditKind::Workflow, id, saved, window, cx));
         Ok(())
     }
 
@@ -15211,6 +15213,55 @@ mod tests {
     }
 
     #[test]
+    fn a_project_page_lists_only_its_tagged_inboxes_and_workflows() {
+        in_own_process("project_page");
+    }
+
+    /// A project page is a saved Code view whose filter is `tag:project/<name>`: the Inbox and Workflows sections follow it.
+    #[gpui::test]
+    fn project_page(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("project_page") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows"] }] } }"#).unwrap();
+        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", _ => "sessions" } } });
+        let code = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true)] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        let inboxes = r#"{"machines": [{"name": "local", "state": "connected"}], "inboxes": [
+            {"id": "local/in-own", "machine": "local", "title": "Own", "folder": null, "position": 0, "unread": 0, "tags": ["project/demo"], "folder_tags": []},
+            {"id": "local/in-inside", "machine": "local", "title": "Inside", "folder": "local/fo-demo", "position": 1, "unread": 0, "tags": [], "folder_tags": ["project/demo"]},
+            {"id": "local/in-other", "machine": "local", "title": "Other", "folder": null, "position": 2, "unread": 0, "tags": ["project/else"], "folder_tags": []}],
+            "folders": [{"id": "local/fo-demo", "machine": "local", "name": "Demo", "position": 0, "tags": ["project/demo"]}]}"#;
+        let workflows = r#"{"machines": [{"name": "local", "state": "connected"}], "workflows": [
+            {"id": "local/wf-tagged", "machine": "local", "title": "Tagged", "error": null, "tags": ["project/demo"]},
+            {"id": "local/wf-plain", "machine": "local", "title": "Plain", "error": null, "tags": []}], "sources": []}"#;
+        view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            this.sync(window, cx);
+            let reply: serde_json::Value = serde_json::from_str(inboxes).unwrap();
+            this.inbox_panel.as_ref().expect("the feature is on").0.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&reply)), cx));
+            let reply: serde_json::Value = serde_json::from_str(workflows).unwrap();
+            this.workflows_panel.as_ref().expect("the feature is on").0.update(cx, |p, cx| p.apply(Ok(crate::flow_view::panel::Listing::from_reply(&reply)), cx));
+            let opened = this.run_as("view.open", json!({ "kind": "code", "id": "demo" }), false, window, cx);
+            assert!(opened["id"].is_string(), "a Code view opens a Code tab: {opened}");
+            assert_eq!(this.code_filter.read(cx).text(cx), "tag:project/demo");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("inbox-panel-row-local/in-own").is_some(), "an inbox with the tag");
+        assert!(cx.debug_bounds("inbox-panel-row-local/in-inside").is_some(), "an inbox in a tagged folder");
+        assert!(cx.debug_bounds("inbox-panel-row-local/in-other").is_none(), "an inbox with another project's tag is filtered out");
+        assert!(cx.debug_bounds("workflows-panel-row-local/wf-tagged").is_some(), "a workflow with the tag");
+        assert!(cx.debug_bounds("workflows-panel-row-local/wf-plain").is_none(), "an untagged workflow is filtered out");
+    }
+
+    #[test]
     fn the_workflows_section_lists_each_machines_workflows_and_a_click_opens_one() {
         in_own_process("workflows_section");
     }
@@ -15302,21 +15353,21 @@ mod tests {
             assert!(this.create_dialog.is_none());
             assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))));
 
-            // Edit is one dialog for the name and the tags; a workflow has no tags field.
-            let wf: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null}], "sources": []}"#).unwrap();
+            // Edit is one dialog for the name and the tags, a workflow's too.
+            let wf: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": ["project/demo"]}], "sources": []}"#).unwrap();
             let workflows = this.workflows_panel.as_ref().expect("the inbox feature makes the panel").0.clone();
             workflows.update(cx, |p, cx| p.apply(Ok(crate::flow_view::panel::Listing::from_reply(&wf)), cx));
-            for (command, args, id, name, tags_field) in [
-                ("inbox.edit", json!({ "id": "in-a" }), "local/in-a", "Alpha", true),
-                ("inbox.edit", json!({ "id": "local/fo-1", "kind": "folder" }), "local/fo-1", "Work", true),
-                ("workflow.edit", json!({ "workflow": "wf-1" }), "local/wf-1", "Triage", false),
+            for (command, args, id, name, tags) in [
+                ("inbox.edit", json!({ "id": "in-a" }), "local/in-a", "Alpha", vec![]),
+                ("inbox.edit", json!({ "id": "local/fo-1", "kind": "folder" }), "local/fo-1", "Work", vec![]),
+                ("workflow.edit", json!({ "workflow": "wf-1" }), "local/wf-1", "Triage", vec!["project/demo".to_owned()]),
             ] {
                 let reply = this.run_as(command, args, false, window, cx);
                 assert!(reply.get("error").is_none(), "{command}: {reply}");
                 let dialog = this.item_edit.as_ref().map(|(d, _)| d.clone()).expect("Edit opens");
                 assert_eq!(dialog.read(cx).id(), id);
                 assert_eq!(dialog.read(cx).name_value(cx), name, "{command} fills the current name");
-                assert_eq!(dialog.read(cx).shows_tags(), tags_field, "{command}");
+                assert_eq!(dialog.read(cx).tag_values(cx), tags, "{command} fills the current tags");
                 this.close_item_edit(window, cx);
             }
             assert!(this.run_as("inbox.edit", json!({ "id": "in-nope" }), false, window, cx)["error"].is_string(), "an unknown inbox has no Edit");

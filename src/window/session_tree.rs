@@ -256,7 +256,8 @@ impl AppWindow {
         let terminals = self.plain_terminal_tags();
         let terminals: Vec<&[String]> = terminals.iter().map(Vec::as_slice).collect();
         let inboxes = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
-        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &inboxes, &self.code_filter.read(cx).text(cx));
+        let workflows = self.workflows_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
+        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &inboxes, &workflows, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
     }
 
@@ -450,6 +451,9 @@ impl AppWindow {
     /// The Workflows section: the heading every section has, then the panel's rows.
     fn render_workflows_panel(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some((panel, _)) = &self.workflows_panel else { return div().into_any_element() };
+        self.sync_code_filter_fields(cx);
+        let filter = self.code_filter();
+        panel.update(cx, |p, cx| p.set_filter(filter, cx));
         let count = panel.read(cx).count();
         div()
             .size_full()

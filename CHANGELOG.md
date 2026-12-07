@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Features
+
+- Workflows take tags. Edit... on a workflow row has a Tags field like the other rows, a tagged row shows the tag mark, and the tags join the suggestions in every Edit dialog.
+
 ### Improvements
 
+- The Inbox and Workflows sections follow a Code page's filter (`tag:`, `machine:`, title words, and `kind:workflow` next to `kind:inbox`), so a page on `tag:project/<name>` lists that project's workflows and inboxes with its sessions.
 - An error in Tasks, the Inbox list or Diff shows in a strip under the list, with the whole error on hover, instead of a line that pushes the list down. Drive and Diff say "Couldn't load" the same way as Runs, and an empty Tasks list or Diff shows the same centred note as other empty panes.
 
 ## [0.1.105] - 2026-12-07
