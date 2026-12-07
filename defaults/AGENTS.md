@@ -990,6 +990,10 @@ The main ones:
   pane, each file header's Edit button opens its file, and Cmd-click (Ctrl-click
   off macOS) on a line number opens it at that line; a removed line opens at the
   nearest new line below it. A deleted file's Edit fades.
+  `file.edit {workflow, line?, pane?}` opens a workflow's YAML file (`<machine>/<id>`, or a bare `<id>` for this
+  machine) the same way: the terminal editor runs on the workflow's machine in a pane beside the workflow's tab (opened
+  first when it is not open), and `zed` or `code` open it in their ssh remote mode for another machine. The workflow's
+  daemon says where the file is (`path` of `ktrl workflow get`).
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status
@@ -3112,23 +3116,33 @@ keeps its own items. Nothing is copied between machines, and the hub only
 merges the lists and routes a call to the machine it names. Inboxes and folders
 live in the daemon's `inbox.db`, so `ktrl inbox create`, `ktrl inbox update`
 and `ktrl inbox folder create` are how you make and change them. A workflow is
-one file, `workflows/<id>.yaml` in this folder. `ktrl workflow create <title>`
+one file, `workflows/<id>.yaml` in this folder, and the file is how you change
+it: edit it with your file tools (or `ktrl workflow put --text` for a machine
+whose disk you can't reach), and the daemon applies each save at once. The
+app shows a workflow read-only and opens its file in the person's editor.
+`ktrl workflow create <title>`
 makes an empty one and answers its generated id (`wf-3k9x0abq`); the file's
-`name:` is the title people see, and a rename changes only the title. A file you
+`name:` is the title people see, and a rename changes only the title.
+`description:` says, in Markdown, what the workflow is for, and each node takes
+its own `description:` for the intent behind it: write both when you make or
+change a workflow, because that is what people read in the app. A file you
 add by hand with another name still loads, and its file name is its id. A
 `github` node polls a search through `gh`, so it uses the login `gh` has on that
 machine; wires send its items to `deliver` nodes, which name an inbox by id:
 
 ```yaml
 name: Work
+description: |       # optional Markdown, shown beside the graph
+  My open pull requests, so **nothing waits on me** without my knowing.
 nodes:
   - id: my-prs
     type: github
+    description: Every open PR I wrote, in any repo.   # optional Markdown, on any node
     query: "is:open is:pr author:@me archived:false"
     limit: 50          # 1 to 100, default 50
     interval: 1m       # 60s or more, default 1m
     account: ghe.example.com   # optional: the gh host, default github.com
-    pos: [80, 120]     # optional, for the graph editor
+    pos: [80, 120]     # optional: where the graph draws the node; without it, a column by depth
   - id: to-mine
     type: deliver
     inbox: in-3k9x0abq   # an inbox on this machine; `<machine>/<id>` names one elsewhere
@@ -3372,19 +3386,17 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   `ktrl workflow create <title>` makes an empty workflow with a generated id,
   and `ktrl workflow delete <workflow>` removes the file and keeps the items.
 - `ktrl workflow get [<machine>/]<workflow>` prints the file as written
-  (`text`) with its `error`, and the same workflow as a `graph`
-  (`{name, nodes: [{id, type, pos, fields}], wires: [{from, out, to}]}`), the
-  `ports` of each node, the `node_errors` of the running version and the `types`
-  of node a workflow can hold with their fields. `graph` is null when the text
-  does not parse. `ktrl workflow put [<machine>/]<workflow> --text <yaml>` (or
-  `--graph <json>`, never both) checks the workflow in full (YAML, wires and the
-  code of every script) and, only if it is good, writes the file in one step and
-  applies it at once. A graph is written by the daemon in the standard layout,
-  so a graph editor never writes YAML; it drops the comments of a file that had
-  any (`comments_dropped: true`). A bad workflow is `invalid` with the first
-  problem and writes nothing. It makes the workflow when none has that id.
-- `ktrl workflow preview [<machine>/]<workflow> [--text <yaml> | --graph <json>]
-  [--input <json>]` runs the workflow, or the unsaved `--text` or `--graph`, and
+  (`text`), its `path` on the machine that holds it, its `error`, and the same
+  workflow as a `graph` for viewing (`{name, description, nodes: [{id, type,
+  description, pos, fields}], wires: [{from, out, to}]}`), the `ports` of each
+  node and the `node_errors` of the running version. `graph` is null when the
+  text does not parse. `ktrl workflow put [<machine>/]<workflow> --text <yaml>`
+  checks the workflow in full (YAML, wires and the code of every script) and,
+  only if it is good, writes the file in one step and applies it at once, as an
+  edit of the file does. A bad workflow is `invalid` with the first problem and
+  writes nothing. It makes the workflow when none has that id.
+- `ktrl workflow preview [<machine>/]<workflow> [--text <yaml>]
+  [--input <json>]` runs the workflow, or the unsaved `--text`, and
   commits nothing: no items, no memberships and no `kv` writes (those stay in
   memory for the run, and `state` starts empty). Each source node's input is its
   last poll, or the shared GitHub client's answer (or one command run) when it
@@ -3515,36 +3527,22 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   and output ports on its right. A node with no saved place goes in a column
   by its longest path from a source. The canvas pans by dragging it and zooms
   with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
-  the whole graph. A workflow the daemon refused shows its error in a band under
-  the top bar, over the last good graph. It reads again when the workflow changes
-  (`workflow.get`). The tab is named after the workflow's `name` once it is
-  read. The view has one header row (name, machine, "Unsaved changes",
-  Preview, Revert, Save) and no pane header above it. It edits the layout,
-  the wiring and the nodes' fields (not their ids, and it adds or removes no
-  node): drag a node card to move it (its wires follow), drag from an output
-  port to an input port to add a wire (the `drag` color shows the wire and the
-  port it would land on; a wire into the node's own node or a copy of one is
-  refused, and a drop elsewhere cancels), click a wire to select it and press
-  Delete or Backspace to remove it. Edits stay in the view until Save (Cmd+S,
-  Ctrl+S off macOS) writes the whole graph with `workflow.put`, with every
-  node's place, so the file shows what the canvas showed. Revert drops the
-  edits. While there are edits, the top bar says "Unsaved changes"; a change on
-  disk meanwhile is not drawn over them (a note says so, and Save overwrites
-  it). A failed save shows the daemon's message and keeps the edits.
-  A click on a node selects it and opens a drawer on the right (drag its left
-  edge to resize it; Esc or a click on the empty canvas closes it) with the
-  node's fields from the daemon's type catalog: text, number and, for a
-  script's `code`, a monospace text area. A deliver node's `inbox` is a searchable list of the
-  inboxes on the workflow's machine (the folder under each title), with New inbox... as its last row, which asks for a
-  title, makes the inbox on that machine and picks it; an id that names no listed inbox stays shown as it is. "(optional)" marks the optional ones
-  and the default is the placeholder. An edit is unsaved until Save, which
-  sends it in `graph.nodes[].fields`. Preview runs `workflow.preview` on what the
-  canvas shows: the saved workflow, or with unsaved edits the draft as `graph`,
-  which saves nothing: each card gets a count line (`3 in · 2/1 out · 0
-  dropped` for a script, items for an inbox), and the drawer of the selected
-  node shows its logs, error and the messages it sent on. The results show while
-  the canvas holds the draft they ran: an edit hides them, undoing it shows them
-  again, and a new read of the workflow clears them.
+  the whole graph. The view is read-only: people and agents change a workflow
+  by editing its file. Its one header row has the name, the machine, Open in
+  editor (`file.edit {workflow}`, also in a workflow row's menu) and Preview,
+  with no pane header above it. It reads again when the workflow changes
+  (`workflow.get`), so each save in the editor shows. A file the daemon refused
+  shows its error in a band under the top bar, over the last good graph; a file
+  that no longer parses keeps the last graph it drew. The tab is named after the
+  workflow's `name` once it is read. A panel on the right (drag its left edge to
+  resize it) shows the workflow's `description` (Markdown) and file path, or,
+  after a click on a node, that node's `description`, its problem (a missing
+  inbox), its settings as the file has them and its last preview; Esc or a click
+  on the empty canvas goes back to the workflow. Preview runs `workflow.preview`
+  on the saved workflow, which saves nothing: each card gets a count line (`3 in
+  · 2/1 out · 0 dropped` for a script, items for an inbox), and the panel of the
+  selected node shows its logs, error and the messages it sent on. A new read of
+  a changed workflow clears the results.
 - `inbox.edit {id, kind?}` opens Edit for an inbox (`kind` `inbox`, the default, `id` like `local/in-3k9x0abq`) or a folder
   (`kind` `folder`, `id` like `local/fo-3k9x0abq`): its name and its tags in one dialog, the same Edit that terminals and tasks
   use. A changed name goes to `inbox.update` or `inbox_folder.update` and the tags to `tag.edit`, on the daemon of the

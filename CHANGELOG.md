@@ -5,6 +5,12 @@
 ### Features
 
 - Clicking a workflow notification's toast opens the item's link (its `url`). A summary of several items opens nothing.
+- A workflow and each of its nodes take a Markdown `description:` for what they are for. The workflow tab shows it beside the graph, with the selected node's settings and problems.
+- Open in editor on a workflow tab, or in a workflow's row menu, opens its YAML file in your editor (settings.json `editor`), on the machine that holds it. The tab follows each save, and a file that stops parsing keeps the last graph under its error.
+
+### Improvements
+
+- The workflow tab no longer edits nodes, wires or fields: you and your agents change a workflow by editing its file, so every node type works without its own form.
 
 ## [0.1.115] - 2026-12-07
 

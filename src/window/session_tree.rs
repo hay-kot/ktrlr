@@ -968,6 +968,7 @@ impl AppWindow {
         }
         let spec = items_menu(&[
             ("Edit...".to_owned(), "square-pen", "workflow.edit", json!({ "workflow": workflow }), false),
+            ("Open in editor".to_owned(), "file-text", "file.edit", json!({ "workflow": workflow }), false),
             ("Refresh".to_owned(), "rotate-ccw", "inbox.refresh", json!({ "workflow": workflow }), false),
             ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
         ]);

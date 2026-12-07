@@ -207,35 +207,6 @@ impl AppWindow {
         }
     }
 
-    /// "New inbox..." in a deliver node's picker: asks for a title, makes the inbox on the workflow's machine (the node
-    /// can only name an inbox there) and hands its id back to the editor, which selects it.
-    pub(super) fn new_inbox_for_node(&mut self, view: Entity<crate::flow_view::FlowView>, machine: String, node: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = CreateSpec { title: "New inbox".to_owned(), icon: Icon::Inbox, label: "inbox", value: String::new(), placeholder: "Inbox name".to_owned(), machines: Vec::new() };
-        self.ask_title(
-            spec,
-            move |this, title, _, window, cx| {
-                let (view, params) = (view.clone(), json!({ "title": title, "machine": machine }));
-                this.record_op("inbox.create", &params);
-                if cfg!(test) {
-                    return;
-                }
-                cx.spawn_in(window, async move |this, cx| {
-                    let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox.create", params) }).await;
-                    let _ = this.update_in(cx, |this, window, cx| match result {
-                        Ok(reply) => {
-                            let id = reply["id"].as_str().and_then(|id| id.rsplit('/').next()).unwrap_or_default().to_owned();
-                            view.update(cx, |view, cx| view.inbox_made(node, &id, cx));
-                        }
-                        Err(e) => this.error_notice("Couldn't make the inbox", &e.message, window, cx),
-                    });
-                })
-                .detach();
-            },
-            window,
-            cx,
-        );
-    }
-
     // ---- folders
 
     pub(super) fn folder_new(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {

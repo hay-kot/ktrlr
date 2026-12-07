@@ -1939,9 +1939,9 @@ impl AppWindow {
             if !self.flow_views.contains_key(&pane) {
                 let view = cx.new(|cx| crate::flow_view::FlowView::from_props(&props, cx));
                 let titled = pane.clone();
-                cx.subscribe_in(&view, window, move |this, view, event: &crate::flow_view::FlowViewEvent, window, cx| match event {
+                cx.subscribe_in(&view, window, move |this, _, event: &crate::flow_view::FlowViewEvent, window, cx| match event {
                     crate::flow_view::FlowViewEvent::Titled(name) => this.pane_titled(&titled, name, window, cx),
-                    crate::flow_view::FlowViewEvent::NewInbox { machine, node } => this.new_inbox_for_node(view.clone(), machine.clone(), *node, window, cx),
+                    crate::flow_view::FlowViewEvent::Edit(workflow) => this.run("file.edit", json!({ "workflow": workflow, "pane": titled }), window, cx),
                 })
                 .detach();
                 self.flow_views.insert(pane, view);
@@ -2699,11 +2699,16 @@ impl AppWindow {
         Ok(opened)
     }
 
-    /// `file.edit`: a file of a session's checkout, at a line, in the person's editor (settings.json `editor`).
-    /// The session's own daemon finds the file, so a remote session's file opens on its machine.
+    /// `file.edit`: a file of a session's checkout, or a workflow's file, at a line, in the person's editor (settings.json
+    /// `editor`). The daemon of the machine that holds it finds the file, so a remote session's or workflow's file opens there.
     fn file_edit(&mut self, args: &Value, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(session), Some(path)) = (Self::owned(args, "session"), Self::owned(args, "path")) else {
-            return done(Err("file.edit needs session and path".into()));
+        let target = match (Self::owned(args, "session"), Self::owned(args, "path"), Self::owned(args, "workflow")) {
+            (Some(session), Some(path), None) => EditTarget::Session { session, path },
+            (None, None, Some(workflow)) => match crate::flow_view::normalize_workflow(&workflow) {
+                Ok(workflow) => EditTarget::Workflow(workflow),
+                Err(e) => return done(Err(e)),
+            },
+            _ => return done(Err("file.edit needs session and path, or workflow".into())),
         };
         let line = match args.get("line") {
             None | Some(Value::Null) => None,
@@ -2716,7 +2721,7 @@ impl AppWindow {
         let editor = self.person.editor;
         let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let found = cx.background_executor().spawn(async move { locate_for_editor(calls.as_ref(), &session, &path, editor) }).await;
+            let found = cx.background_executor().spawn(async move { locate_for_editor(calls.as_ref(), &target, editor) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let r = found.and_then(|found| this.open_in_editor(editor, found, line, pane, window, cx));
                 if toast && let Err(e) = &r {
@@ -2733,13 +2738,35 @@ impl AppWindow {
             cx.open_url(&url);
             return Ok(json!({ "url": url }));
         }
-        let target = pane.or_else(|| self.editor_beside(&found.session)).ok_or_else(|| format!("open session {} first: the editor opens in a pane of its tab", found.session))?;
+        let beside = match &found.owner {
+            EditTarget::Session { session, .. } => self.editor_beside(session).ok_or_else(|| format!("open session {session} first: the editor opens in a pane of its tab")),
+            // The editor opens beside the workflow's tab, so the graph follows each save. From a row menu, the tab opens first.
+            EditTarget::Workflow(workflow) => match self.workflow_pane(workflow) {
+                Some(pane) => Ok(pane),
+                None => self.open_workflow(workflow, window, cx)?["pane"].as_str().map(str::to_owned).ok_or_else(|| format!("cannot open workflow {workflow}")),
+            },
+        };
+        let target = match pane {
+            Some(pane) => pane,
+            None => beside?,
+        };
         let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(self.person.editor_line, line, &found.path));
         // Unlike an agent's argv, no shell of ours waits after the editor: it ends as an editor's tab would.
         let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell" };
-        let opened = self.split_program(target, Axis::Row, program, Some(found.folder), window)?;
+        let opened = match &found.owner {
+            EditTarget::Session { .. } => self.split_program(target, Axis::Row, program, Some(found.folder), window)?,
+            // A workflow's space belongs to no machine: the editor runs where the file is.
+            EditTarget::Workflow(_) => self.split_program_on(target, Axis::Row, program, Some(found.folder), found.machine, window)?,
+        };
         self.sync_pane_views(window, cx);
         Ok(opened)
+    }
+
+    /// The pane that shows a workflow (`<machine>/<id>`), which its file's editor splits.
+    fn workflow_pane(&self, workflow: &str) -> Option<String> {
+        self.model.tabs().find_map(|t| {
+            t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::flow_view::VIEW && props["workflow"] == workflow)).map(|n| n.id.clone())
+        })
     }
 
     /// The pane an editor for a session's file splits: the session's diff pane, else the focused pane when it is in the
@@ -5321,10 +5348,15 @@ impl AppWindow {
     }
 
     fn split_program(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, window: &Window) -> Result<Value, String> {
+        let on = self.split_machine(&target)?;
+        self.split_program_on(target, axis, program, folder, on, window)
+    }
+
+    /// `split_program` on the machine `on` (None: this one), whatever machine the target's space has.
+    fn split_program_on(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, on: Option<String>, window: &Window) -> Result<Value, String> {
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
-        let on = self.split_machine(&target)?;
         let follow = folder.is_none();
         let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
         let new = self.model.fresh_id_on("p", on.as_deref());
@@ -10240,28 +10272,49 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
 /// What a new terminal runs, with the name and role a session gives it.
 /// Where `diff.locate` found a file for `file.edit`.
+/// What `file.edit` opens: a file of a session's checkout, or a workflow's file (`<machine>/<id>`).
+enum EditTarget {
+    Session { session: String, path: String },
+    Workflow(String),
+}
+
 struct Located {
-    session: String,
-    /// As asked: relative to `folder`.
+    owner: EditTarget,
+    /// Relative to `folder`.
     path: String,
     folder: String,
     file: String,
+    /// The machine that holds the file, None for this one.
+    machine: Option<String>,
     /// The machine's ssh target, for a GUI editor's remote mode.
     ssh: Option<String>,
 }
 
-fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, session: &str, path: &str, editor: crate::editor::Editor) -> Result<Located, String> {
-    let found = calls.lifecycle("diff.locate", json!({ "session": session, "path": path })).map_err(|e| e.message)?;
-    let text = |k: &str| found[k].as_str().unwrap_or_default().to_owned();
-    let machine = text("machine");
-    let ssh = if editor.is_terminal() || machine.is_empty() || machine == crate::daemon::LOCAL_MACHINE {
-        None
-    } else {
-        let machines = calls.lifecycle("machine.list", json!({})).map_err(|e| e.message)?;
-        let target = machines["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine.as_str()).and_then(|m| m["target"].as_str());
-        Some(target.map(str::to_owned).ok_or_else(|| format!("{machine} has no ssh target for a GUI editor to reach; the terminal editor (settings.json \"editor\": \"terminal\") opens it there"))?)
+fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, target: &EditTarget, editor: crate::editor::Editor) -> Result<Located, String> {
+    let (owner, machine, path, folder, file) = match target {
+        EditTarget::Session { session, path } => {
+            let found = calls.lifecycle("diff.locate", json!({ "session": session, "path": path })).map_err(|e| e.message)?;
+            let text = |k: &str| found[k].as_str().unwrap_or_default().to_owned();
+            (EditTarget::Session { session: session.clone(), path: path.clone() }, text("machine"), path.clone(), text("folder"), text("file"))
+        }
+        EditTarget::Workflow(workflow) => {
+            let found = calls.lifecycle("workflow.get", json!({ "workflow": workflow })).map_err(|e| e.message)?;
+            let file = found["path"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| format!("the daemon did not say where workflow {workflow} is"))?.to_owned();
+            let (folder, name) = file.rsplit_once(['/', '\\']).unwrap_or(("", &file));
+            let machine = found["machine"].as_str().map(str::to_owned).unwrap_or_else(|| workflow.split_once('/').map(|(m, _)| m.to_owned()).unwrap_or_default());
+            (EditTarget::Workflow(workflow.clone()), machine, name.to_owned(), folder.to_owned(), file)
+        }
     };
-    Ok(Located { session: session.to_owned(), path: path.to_owned(), folder: text("folder"), file: text("file"), ssh })
+    let remote = (!machine.is_empty() && machine != crate::daemon::LOCAL_MACHINE).then_some(machine);
+    let ssh = match &remote {
+        Some(machine) if !editor.is_terminal() => {
+            let machines = calls.lifecycle("machine.list", json!({})).map_err(|e| e.message)?;
+            let target = machines["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine.as_str()).and_then(|m| m["target"].as_str());
+            Some(target.map(str::to_owned).ok_or_else(|| format!("{machine} has no ssh target for a GUI editor to reach; the terminal editor (settings.json \"editor\": \"terminal\") opens it there"))?)
+        }
+        _ => None,
+    };
+    Ok(Located { owner, path, folder, file, machine: remote, ssh })
 }
 
 struct Program {
@@ -12324,6 +12377,74 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/w/app/src/a%20b.rs:3"));
+    }
+
+    #[test]
+    fn file_edit_opens_a_workflows_file_where_the_workflow_is() {
+        in_own_process("file_edit_workflow");
+    }
+
+    /// A workflow's file opens beside its tab in the terminal editor, on the workflow's machine (the tab opens first from a
+    /// row menu), and on another machine through a GUI editor's ssh remote mode.
+    #[gpui::test]
+    fn file_edit_workflow(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        if !running_alone("file_edit_workflow") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let runs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let seen = runs.clone();
+        let core = core_client::Core::scripted(move |method, params| {
+            if method != "terminal.run" { return Err(json!({"message": format!("{method}: not in this test")})) }
+            let mut runs = seen.lock().unwrap();
+            runs.push(params.clone());
+            let n = runs.len();
+            Ok(json!({ "address": params["on"].as_str().map_or(format!("t{n}"), |m| format!("{m}/t{n}")) }))
+        });
+        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        let reply: std::rc::Rc<std::cell::RefCell<Option<Result<serde_json::Value, String>>>> = Default::default();
+        let fake = FakeCalls::new();
+        let edit = |workflow: &'static str, view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                let slot = reply.clone();
+                this.file_edit(&json!({ "workflow": workflow, "line": 4 }), false, Box::new(move |r| *slot.borrow_mut() = Some(r)), window, cx);
+            });
+            cx.run_until_parked();
+            reply.borrow_mut().take().expect("file.edit answers")
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.session_calls = fake.clone();
+            for machine in ["", "box"] {
+                this.documents.entry(machine.into()).or_default().available = true;
+            }
+            this.sync(window, cx);
+        });
+
+        fake.answer("workflow.get", json!({ "id": "wf-2", "machine": "local", "path": "/h/.config/ktrlr/workflows/wf-2.yaml" }));
+        let answered = edit("wf-2", &view, cx);
+        assert!(answered.is_ok(), "{answered:?}");
+        assert_eq!(fake.calls.lock().unwrap()[0], ("workflow.get".to_owned(), json!({ "workflow": "local/wf-2" })), "a bare id is this machine's");
+        let run = runs.lock().unwrap().last().cloned().expect("a terminal");
+        assert_eq!((run["on"].clone(), run["cwd"].as_str()), (serde_json::Value::Null, Some("/h/.config/ktrlr/workflows")), "{run}");
+        let line = run["argv"].as_array().and_then(|a| a.last()).and_then(|l| l.as_str()).unwrap_or_default().to_owned();
+        assert!(line.contains("'auto' '4' './wf-2.yaml'") && line.contains("EDITOR"), "the editor gets the line and the file: {line}");
+        view.update(cx, |this, _| {
+            let space = this.model.space(&crate::model::workflow_space("local/wf-2")).expect("the workflow's tab opened first");
+            assert_eq!(space.tabs[0].root.panes().len(), 2, "the editor splits the workflow's tab");
+        });
+
+        fake.answer("workflow.get", json!({ "id": "wf-3", "machine": "box", "path": "/home/me/.config/ktrlr/workflows/wf-3.yaml" }));
+        assert!(edit("box/wf-3", &view, cx).is_ok());
+        let run = runs.lock().unwrap().last().cloned().expect("a terminal");
+        assert_eq!((run["on"].as_str(), run["cwd"].as_str()), (Some("box"), Some("/home/me/.config/ktrlr/workflows")), "a remote workflow's editor runs there: {run}");
+
+        fake.answer("workflow.get", json!({ "id": "wf-1", "machine": "box", "path": "/home/me/.config/ktrlr/workflows/wf-1.yaml" }));
+        fake.answer("machine.list", json!({ "machines": [{ "name": "box", "target": "me@box" }] }));
+        view.update(cx, |this, _| this.person.editor = crate::editor::Editor::Code);
+        assert!(edit("box/wf-1", &view, cx).is_ok());
+        assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/home/me/.config/ktrlr/workflows/wf-1.yaml:4"));
     }
 
     #[test]
@@ -15070,116 +15191,6 @@ mod tests {
             assert_eq!(named(this, "box/wf-work").as_deref(), Some("Triage"), "the workflow tab shows its title, not its id");
             assert_eq!(named(this, "local/wf-work").as_deref(), Some("wf-work"), "a workflow that was not read keeps its id");
         });
-    }
-
-    #[test]
-    fn esc_in_a_flow_drawer_field_closes_the_drawer() {
-        in_own_process("flow_drawer_escape");
-    }
-
-    /// A field passes Esc on when it has nothing of its own to close, and the canvas takes the keyboard back.
-    #[gpui::test]
-    fn flow_drawer_escape(cx: &mut gpui::TestAppContext) {
-        use serde_json::json;
-        if !running_alone("flow_drawer_escape") { return; }
-        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
-        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let flow = view.update_in(cx, |this, window, cx| {
-            let opened = this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
-            let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
-            this.flow_views[&pane].clone()
-        });
-        let workflow = json!({
-            "id": "work", "machine": "box", "text": "", "error": null,
-            "graph": { "name": "Work", "nodes": [{ "id": "split", "type": "script", "pos": [0, 0], "fields": { "outputs": 2 } }], "wires": [] },
-            "ports": { "split": { "inputs": 1, "outputs": 2 } },
-            "types": [{ "type": "script", "kind": "script", "inputs": 1, "outputs": 1, "fields": [{ "name": "code", "kind": "code", "required": true, "default": null }, { "name": "outputs", "kind": "number", "required": false, "default": 1 }] }]
-        });
-        cx.update(|window, cx| flow.update(cx, |flow, cx| {
-            flow.seed(&workflow, cx);
-            flow.select_node(0, window, cx);
-        }));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let field = flow.read_with(cx, |flow, cx| flow.first_field_focus(cx)).expect("the drawer has the code field");
-        cx.update(|window, cx| window.focus(&field, cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.update(|window, _| field.is_focused(window)), "the field has the keyboard");
-        assert!(cx.debug_bounds("flow-canvas").is_some(), "the flow view is drawn");
-        cx.simulate_keystrokes("escape");
-        assert!(!flow.read_with(cx, |flow, _| flow.drawer_open()), "Esc in the field closes the drawer");
-        assert!(cx.update(|window, cx| flow.read(cx).canvas_focused(window)), "the canvas has the keyboard again");
-    }
-
-    #[test]
-    fn a_deliver_node_picks_its_inbox_from_the_machines_list() {
-        in_own_process("deliver_picker");
-    }
-
-    /// The deliver node's `inbox` is a picker of the workflow machine's inboxes, with "New inbox..." last.
-    #[gpui::test]
-    fn deliver_picker(cx: &mut gpui::TestAppContext) {
-        use serde_json::json;
-        if !running_alone("deliver_picker") { return; }
-        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
-        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let flow = view.update_in(cx, |this, window, cx| {
-            let opened = this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
-            let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
-            this.flow_views[&pane].clone()
-        });
-        let workflow = json!({
-            "id": "wf-work", "machine": "box", "text": "", "error": null,
-            "graph": { "name": "Work", "nodes": [{ "id": "out", "type": "deliver", "pos": [0, 0], "fields": { "inbox": "in-gone" } }, { "id": "mail", "type": "deliver", "pos": [300, 0], "fields": {} }], "wires": [] },
-            "ports": { "out": { "inputs": 1, "outputs": 0 }, "mail": { "inputs": 1, "outputs": 0 } },
-            "types": [{ "type": "deliver", "kind": "deliver", "fields": [{ "name": "inbox", "kind": "string", "required": true, "default": null }] }]
-        });
-        let inboxes: serde_json::Value = serde_json::from_str(r#"{"inboxes": [
-            {"id": "box/in-b", "machine": "box", "title": "Review me", "folder": "box/fo-1"},
-            {"id": "box/in-a", "machine": "box", "title": "alpha", "folder": null},
-            {"id": "local/in-l", "machine": "local", "title": "Local only", "folder": null}],
-            "folders": [{"id": "box/fo-1", "machine": "box", "name": "Pull requests"}]}"#).unwrap();
-        cx.update(|window, cx| flow.update(cx, |flow, cx| {
-            flow.seed(&workflow, cx);
-            flow.seed_inboxes(&inboxes, cx);
-            flow.select_node(0, window, cx);
-        }));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let picker = flow.read_with(cx, |flow, cx| flow.picker(cx)).expect("a deliver node's inbox is a picker");
-        assert_eq!(picker.0, ["in-a", "in-b", "\u{1}new-inbox"], "the workflow's machine's inboxes by title, then New inbox...");
-        assert_eq!(picker.1.as_deref(), Some("in-gone"), "an id that names no listed inbox stays shown");
-
-        cx.update(|_, cx| flow.update(cx, |flow, cx| flow.pick("in-b", cx)));
-        assert_eq!(flow.read_with(cx, |flow, _| (flow.field_value(0, "inbox"), flow.unsaved())), ("in-b".to_owned(), true), "the node names the bare id, unsaved until Save");
-
-        cx.update(|_, cx| flow.update(cx, |flow, cx| flow.pick("\u{1}new-inbox", cx)));
-        assert_eq!(flow.read_with(cx, |flow, _| flow.field_value(0, "inbox")), "in-b", "New inbox... leaves the field until the inbox exists");
-        view.update_in(cx, |this, _, cx| {
-            let dialog = this.create_dialog.as_ref().expect("New inbox... asks for a title").0.clone();
-            assert!(!dialog.read(cx).has_picker(), "the inbox goes on the workflow's machine: no machine to pick");
-        });
-        view.update_in(cx, |this, window, cx| {
-            let dialog = this.create_dialog.as_ref().unwrap().0.clone();
-            dialog.update(cx, |d, cx| {
-                d.type_name("Fresh", window, cx);
-                d.submit_now(cx);
-            });
-        });
-        view.update_in(cx, |this, _, _| {
-            assert_eq!(this.sent_ops.last().cloned(), Some(("inbox.create".to_owned(), json!({ "title": "Fresh", "machine": "box" }))));
-        });
-        cx.update(|_, cx| flow.update(cx, |flow, cx| flow.inbox_made(0, "in-new", cx)));
-        assert_eq!(flow.read_with(cx, |flow, _| flow.field_value(0, "inbox")), "in-new", "the made inbox is picked");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let shown = flow.read_with(cx, |flow, cx| flow.picker(cx)).unwrap().1;
-        assert_eq!(shown.as_deref(), Some("in-new"), "the rebuilt picker shows it, as its id until the list reloads");
-
-        cx.update(|window, cx| flow.update(cx, |flow, cx| flow.select_node(1, window, cx)));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(flow.read_with(cx, |flow, cx| flow.picker(cx)).unwrap().1, None, "a node with no inbox shows the placeholder");
     }
 
     #[test]
