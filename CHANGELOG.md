@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.147] - 2026-12-07
+
 ### Features
 
 - [CLI only] Comment on an HTML document in Drive: `ktrl drive comment` takes `--quote` with the text as the page renders it and `--selector` for its element, and the agent's feedback names both, with the source lines when the source has the quote. Try it: `ktrl drive comment <project> plans/page.html "Say per seat" --quote "Pro plan" --selector "#pricing"`
@@ -10,7 +12,7 @@
 
 - Code blocks in conversations, Drive and Markdown bodies have a header with the language, Copy and, when a line runs past the block, Wrap. Long lines scroll sideways instead of wrapping.
 - Code in conversations, Drive and diffs tells more apart: storage words, tags, attributes, escapes, operators and punctuation get their own colours, and a theme can set each one (`syntax_*` in `colors`).
-- `ktrl mcp --tools core` now serves the pin, notification and tag tools, so a client without coding agents can pin, notify and tag.
+- [CLI only] `ktrl mcp --tools core` now serves the pin, notification and tag tools, so a client without coding agents can pin, notify and tag. Try it: `ktrl mcp --tools core`
 
 ## [0.1.146] - 2026-12-07
 
