@@ -74,7 +74,7 @@ The first call on every connection. Any other call before it fails with `invalid
 // params, all optional
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
 // result
-{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "memories", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
+{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "events.subscribe", "hello", "task.comment", "task.create", "..."] }
 ```
 
@@ -325,7 +325,7 @@ Core ops, toolset `kv`. Small JSON records a machine's daemon keeps in `kv.db`, 
 | `kv.delete` | Make the value null and answer the record. `version` works as for `kv.set`. Deleting a key with no value changes nothing |
 | `kv.list` | `{ entries, more }`: the records of `ns` that hold a value, by key, with their values. `prefix` keeps keys that start with it (no wildcards). `limit` (default 500, at most 5000) caps the list; `more` says there were more |
 
-`kv.set` and `kv.delete` take `op_id` like the other forwarded writes. There are no `kv` events yet.
+`kv.set` and `kv.delete` take `op_id` like the other forwarded writes. The `kv` topic carries `kv.changed {machine, ns, key, value}` after each `kv.set` and after a `kv.delete` that removed a value (`value` is null then). A hub relays a linked machine's `kv.changed` with `machine` set to that machine, from a ktrl whose `hello` lists the `kv` feature.
 
 ### Machines
 
@@ -374,7 +374,7 @@ The hub routes the `session.*`, `task.*`, `run.*`, `repo.list` and `rules.resolv
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins, workspaces, drive, tags, notifications, reviews, inbox, memories
+// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins, workspaces, drive, tags, notifications, reviews, inbox, memories, kv
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "machine": "local", "tasks": [ /* every item, all statuses, oldest first */ ] } }
@@ -444,7 +444,7 @@ Four methods are protocol, not ops: `hello`, `events.subscribe`, `daemon.status`
 
 ## MCP
 
-`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator calls `session_wait` to sleep until sessions change, and `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`, `notifications`, `reviews`, `inbox`, `memories`).
+`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator calls `session_wait` to sleep until sessions change, and `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`, `notifications`, `reviews`, `inbox`, `memories`, `kv`).
 
 - **Tools.** Each tool is an op with `.` replaced by `_` (`task_create`). It has the op's input schema, and `annotations.readOnlyHint` for read ops. For protocol `2025-06-18` it also has `title`, `outputSchema` and `structuredContent`. Older versions (`2025-03-26`, `2024-11-05`) get the text result only.
 - **Errors.** A daemon error comes back as a tool result with `isError: true` and the text `<kind>: <message>`, so the model can read it and correct its call.

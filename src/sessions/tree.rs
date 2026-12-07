@@ -244,13 +244,41 @@ fn older_row(id: NodeId, chats: &[&Session], depth: usize, open: bool) -> Row {
     row
 }
 
-/// The swatch a repo or workspace group wears until someone picks one: its name hashed onto the palette,
-/// so every group has a colour without a click and keeps it across restarts and machines. FNV-1a, not
-/// std's hasher, whose output may change between Rust releases.
-pub fn group_color(name: &str) -> &'static str {
-    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    let swatches = crate::settings::SWATCHES;
-    swatches[hash as usize % swatches.len()].0
+/// A workspace id (`box/workspace/homelab`) as the machine it lives on (None for this one) and its key on that machine.
+pub fn workspace_place(id: &str) -> Option<(Option<&str>, &str)> {
+    let (machine, key) = id.split_once("/workspace/")?;
+    Some(((machine != "local" && !machine.is_empty()).then_some(machine), key))
+}
+
+/// The `kv` key a group's colour is stored under on its machine, for a repo (`repo:acme/api`) or workspace (`workspace:homelab`) row.
+pub fn group_color_key(id: &NodeId) -> Option<(Option<String>, String)> {
+    match id {
+        NodeId::Repo { machine, repo: Some(repo) } => Some((machine.clone(), format!("repo:{repo}"))),
+        NodeId::Workspace(id) => workspace_place(id).map(|(machine, key)| (machine.map(str::to_owned), format!("workspace:{key}"))),
+        _ => None,
+    }
+}
+
+/// Where a `group.color` call writes: the group's machine (None for this one) and its `kv` key, with the colour (None clears it).
+pub fn group_color_target(kind: &str, id: &str, machine: Option<&str>, color: &str) -> Result<(Option<String>, String, Option<String>), String> {
+    let node = match kind {
+        "repo" if !id.is_empty() => NodeId::Repo { machine: machine.filter(|m| !m.is_empty() && *m != "local").map(str::to_owned), repo: Some(id.to_owned()) },
+        "workspace" => NodeId::Workspace(id.to_owned()),
+        _ => return Err("group.color needs kind (repo or workspace) and the group's id".into()),
+    };
+    let (machine, key) = group_color_key(&node).ok_or_else(|| format!("{id:?} is not a workspace id like local/workspace/homelab"))?;
+    Ok((machine, key, Some(color.to_owned()).filter(|c| !c.is_empty())))
+}
+
+/// Puts the colour picked for a repo or workspace group on its row; a group without one stays uncoloured.
+pub fn apply_stored_colors(rows: &mut [Row], stored: &dyn Fn(Option<&str>, &str) -> Option<String>) {
+    for row in rows {
+        if let Some((machine, key)) = group_color_key(&row.id)
+            && let Some(color) = stored(machine.as_deref(), &key)
+        {
+            row.color = Some(color);
+        }
+    }
 }
 
 /// A machine or workspace heading over `members`.
@@ -406,9 +434,7 @@ impl TreeState {
                 let id = NodeId::Workspace(id);
                 let open = self.is_expanded(&id);
                 let offline = group.offline.clone().or_else(|| all_offline(&group.chats));
-                let mut row = heading_row(id, group.label.clone(), depth, &group.chats, open, offline);
-                row.color = Some(group_color(&group.label).to_owned());
-                rows.push(row);
+                rows.push(heading_row(id, group.label.clone(), depth, &group.chats, open, offline));
                 if !open {
                     continue;
                 }
@@ -514,7 +540,6 @@ impl TreeState {
                 list.sort_by(|a, b| natural(&a.name, &b.name));
                 let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
                 let open = self.is_expanded(&id);
-                let color = repo.as_ref().map(|(_, name)| group_color(name).to_owned());
                 rows.push(Row {
                     label: repo.map_or_else(|| "Other folders".into(), |(_, name)| name),
                     status: rollup(list.iter().map(|s| s.status())),
@@ -524,7 +549,7 @@ impl TreeState {
                     last: false,
                     agent: false,
                     icon: None,
-                    color,
+                    color: None,
                     tags: Vec::new(),
                     stopped: false,
                     note: None,
@@ -918,24 +943,55 @@ mod tests {
         assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
     }
 
-    /// t-f8twf973: a repo or workspace group wears its name's swatch until someone picks one.
+    /// t-f8twf973: a repo or workspace group has no colour until someone picks one (Hayden: "default
+    /// the color for those sections to be a neutral color"); its mark is drawn neutral then.
     #[test]
-    fn a_group_wears_its_names_swatch_and_other_folders_none() {
-        assert_eq!(group_color("acme/api"), group_color("acme/api"), "the same name, the same colour, every time");
-        assert!(crate::settings::SWATCHES.iter().any(|(token, ..)| *token == group_color("acme/api")));
-        let spread: std::collections::HashSet<_> = ["acme/api", "acme/docs", "globex/billing", "homelab", "orchestrator", "ops", "growth"].map(group_color).into();
-        assert!(spread.len() >= 4, "names spread over the palette: {spread:?}");
+    fn a_group_has_no_colour_until_one_is_picked() {
         let rows = TreeState::default().rows(&sample());
+        assert!(rows.iter().filter(|r| matches!(r.id, NodeId::Repo { .. })).all(|r| r.color.is_none()));
+        let workspaces = [workspace("local/workspace/homelab", "homelab", None)];
+        let rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &workspaces, NOW);
+        assert_eq!(rows[0].color, None);
+    }
+
+    #[test]
+    fn a_picked_colour_marks_its_group_and_only_that_one() {
+        let mut rows = TreeState::default().rows(&sample());
+        let (machine, repo) = rows.iter().find_map(|r| match &r.id {
+            NodeId::Repo { machine, repo: Some(repo) } => Some((machine.clone(), repo.clone())),
+            _ => None,
+        }).expect("a repo row");
+        let wanted = format!("repo:{repo}");
+        apply_stored_colors(&mut rows, &|m, key| (m == machine.as_deref() && key == wanted).then(|| "#112233".to_owned()));
         for row in &rows {
             match &row.id {
-                NodeId::Repo { repo: Some(_), .. } => assert_eq!(row.color.as_deref(), Some(group_color(&row.label)), "{}", row.label),
-                NodeId::Repo { repo: None, .. } => assert_eq!(row.color, None, "Other folders has no colour of its own"),
+                NodeId::Repo { repo: Some(r), .. } if *r == repo => assert_eq!(row.color.as_deref(), Some("#112233")),
+                NodeId::Repo { repo: Some(_), .. } => assert_eq!(row.color, None, "no colour picked"),
+                NodeId::Repo { repo: None, .. } => assert_eq!(row.color, None),
                 _ => {}
             }
         }
-        let workspaces = [workspace("local/workspace/homelab", "homelab", None)];
-        let rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &workspaces, NOW);
-        assert_eq!(rows[0].color.as_deref(), Some(group_color("homelab")));
+        let mut rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW);
+        apply_stored_colors(&mut rows, &|m, key| (m.is_none() && key == "workspace:homelab").then(|| "swatch_red".to_owned()));
+        assert_eq!(rows[0].color.as_deref(), Some("swatch_red"));
+        apply_stored_colors(&mut rows, &|_, _| None);
+        assert_eq!(rows[0].color.as_deref(), Some("swatch_red"), "no stored colour leaves the row as it is");
+    }
+
+    #[test]
+    fn group_color_writes_go_to_the_groups_machine_and_key() {
+        assert_eq!(group_color_target("repo", "acme/api", None, "swatch_red"), Ok((None, "repo:acme/api".into(), Some("swatch_red".into()))));
+        assert_eq!(group_color_target("repo", "acme/api", Some("box"), ""), Ok((Some("box".into()), "repo:acme/api".into(), None)));
+        assert_eq!(group_color_target("workspace", "box/workspace/homelab", None, "#112233"), Ok((Some("box".into()), "workspace:homelab".into(), Some("#112233".into()))));
+        assert!(group_color_target("workspace", "homelab", None, "").is_err());
+        assert!(group_color_target("folder", "x", None, "").is_err());
+    }
+
+    #[test]
+    fn a_workspace_id_names_its_machine_and_key() {
+        assert_eq!(workspace_place("local/workspace/homelab"), Some((None, "homelab")));
+        assert_eq!(workspace_place("box/workspace/homelab"), Some((Some("box"), "homelab")));
+        assert_eq!(workspace_place("homelab"), None);
     }
 
     #[test]

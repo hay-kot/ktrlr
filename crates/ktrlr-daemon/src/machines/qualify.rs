@@ -286,6 +286,11 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
         k if k.starts_with("memory.") => memory_row(machine, data),
         "session.deleted" => qualify_field(machine, data, "id"),
+        "kv.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+        }
         "conversation.changed" | "conversation.item" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);

@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use ktrlr_ops::core::kv::{DEFAULT_LIST_LIMIT, KvDelete, KvEntry, KvGet, KvList, KvListOut, KvSet};
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Router;
 
@@ -109,10 +109,26 @@ impl KvStore {
     }
 }
 
+/// `value` is null after a delete. Views that mirror a namespace (group colours) read it from here instead of polling `kv.list`.
+fn publish_changed(state: &mut crate::State, entry: &KvEntry) {
+    state.hub.publish(Topic::Kv, "kv.changed", json!({ "machine": LOCAL, "ns": entry.ns, "key": entry.key, "value": entry.value }));
+}
+
 pub fn kv_handlers(router: &mut Router) {
     router.bind::<KvGet>(|ctx, input| ctx.state.kv.get(&input.ns, &input.key));
-    router.bind::<KvSet>(|ctx, input| ctx.state.kv.put(&input.ns, &input.key, Some(&input.value), input.version));
-    router.bind::<KvDelete>(|ctx, input| ctx.state.kv.put(&input.ns, &input.key, None, input.version));
+    router.bind::<KvSet>(|ctx, input| {
+        let written = ctx.state.kv.put(&input.ns, &input.key, Some(&input.value), input.version)?;
+        publish_changed(&mut ctx.state, &written);
+        Ok(written)
+    });
+    router.bind::<KvDelete>(|ctx, input| {
+        let before = ctx.state.kv.get(&input.ns, &input.key)?.version;
+        let written = ctx.state.kv.put(&input.ns, &input.key, None, input.version)?;
+        if written.version != before {
+            publish_changed(&mut ctx.state, &written);
+        }
+        Ok(written)
+    });
     router.bind::<KvList>(|ctx, input| ctx.state.kv.list(&input.ns, input.prefix.as_deref(), input.limit.unwrap_or(DEFAULT_LIST_LIMIT)));
 }
 

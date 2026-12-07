@@ -294,6 +294,51 @@ impl Machines {
     }
 }
 
+/// The `kv` namespace that holds the colour a person gave a repo or workspace group in the sidebar.
+pub const GROUP_COLOR_NS: &str = "ktrlr.group_color";
+
+/// Group colours by machine and key (`repo:acme/api`, `workspace:homelab`), mirrored from each machine's `kv` records.
+/// The value is a theme token or `#rrggbb`.
+#[derive(Default)]
+pub struct GroupColors {
+    entries: HashMap<(String, String), String>,
+}
+
+impl GroupColors {
+    /// `machine` is `None` for this machine.
+    pub fn get(&self, machine: Option<&str>, key: &str) -> Option<&str> {
+        self.entries.get(&(machine.unwrap_or(LOCAL_MACHINE).to_owned(), key.to_owned())).map(String::as_str)
+    }
+
+    fn replace_machine(&mut self, machine: &str, entries: impl IntoIterator<Item = (String, String)>) {
+        self.entries.retain(|(name, _), _| name != machine);
+        self.entries.extend(entries.into_iter().map(|(key, color)| ((machine.to_owned(), key), color)));
+    }
+
+    fn apply(&mut self, machine: &str, data: &Value) {
+        if data["ns"] != GROUP_COLOR_NS {
+            return;
+        }
+        let Some(key) = data["key"].as_str() else { return };
+        let slot = (machine.to_owned(), key.to_owned());
+        match data["value"].as_str() {
+            Some(color) => self.entries.insert(slot, color.to_owned()),
+            None => self.entries.remove(&slot),
+        };
+    }
+}
+
+/// Reads the group colours under the lock.
+pub fn with_group_colors<T>(f: impl FnOnce(&GroupColors) -> T) -> T {
+    f(&shared().group_colors)
+}
+
+/// Sets one colour in the cache without waiting for the daemon's `kv.changed`, so the row changes at once.
+pub fn note_group_color(machine: Option<&str>, key: &str, color: Option<&str>) {
+    let data = json!({ "ns": GROUP_COLOR_NS, "key": key, "value": color });
+    change(|s| s.group_colors.apply(machine.unwrap_or(LOCAL_MACHINE), &data));
+}
+
 /// What a pin points at, as the daemon names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinKind {
@@ -700,6 +745,7 @@ struct Shared {
     workspaces: Workspaces,
     machines: Machines,
     pins: Pins,
+    group_colors: GroupColors,
     terminal_tags: TerminalTags,
     drive_tags: DriveTags,
     inbox_tags: Vec<String>,
@@ -804,7 +850,7 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), group_colors: GroupColors::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -910,6 +956,8 @@ impl Shared {
             self.inbox_changes += 1;
         } else if kind.starts_with("memory.") {
             self.memory_changes += 1;
+        } else if kind == "kv.changed" {
+            self.group_colors.apply(&machine, &data);
         } else if kind == "diff.changed" {
             if let Some(session) = data["session"].as_str() {
                 *self.diff_changes.entry(session.to_owned()).or_default() += 1;
@@ -930,6 +978,7 @@ impl Shared {
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
+            request_group_colors();
             let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
             if let Some(name) = removed {
@@ -1514,6 +1563,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-stale".into()).spawn(refresh_stale_loop) {
         tracing::warn!("cannot start the offline sessions thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-group-colors".into()).spawn(group_colors_loop) {
+        tracing::warn!("cannot start the group colours thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-notifications".into()).spawn(notification_loop) {
         tracing::warn!("cannot start the notifications thread: {e}");
     }
@@ -1556,7 +1608,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories, Topic::Kv])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
@@ -1568,6 +1620,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         s.apply_snapshot(reply.seq, reply.snapshot);
     });
     request_stale_refresh();
+    request_group_colors();
     // Rows appended while the stream was down count as news; the first connect only learns where the history ends.
     request_notification_fetch();
     loop {
@@ -1693,6 +1746,32 @@ fn refresh_stale_loop() {
         match client.call("workspace.list", json!({})) {
             Ok(reply) => change(|s| s.apply_listed_workspaces(&reply)),
             Err(e) => tracing::info!("workspace.list for offline machines: {}", e.message),
+        }
+    }
+}
+
+/// Wakes the thread that reads every connected machine's group colours.
+static GROUP_COLORS_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_group_colors() {
+    let _ = GROUP_COLORS_REFRESH.0.try_send(());
+}
+
+/// The snapshot does not carry `kv` records, so each connected machine's group colours are listed when the stream starts and when a link changes.
+/// Its own connection keeps a slow machine from holding up `call`. A machine that cannot be read keeps the colours the app already has.
+fn group_colors_loop() {
+    while GROUP_COLORS_REFRESH.1.recv_blocking().is_ok() {
+        let Ok(mut client) = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()) else { continue };
+        let mut names = vec![LOCAL_MACHINE.to_owned()];
+        names.extend(with_machines(|m| m.items.iter().filter(|(_, row)| row["link"] == "connected").map(|(name, _)| name.clone()).collect::<Vec<_>>()));
+        for name in names {
+            match client.call("kv.list", json!({ "ns": GROUP_COLOR_NS, "machine": name })) {
+                Ok(reply) => {
+                    let entries: Vec<(String, String)> = reply["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["key"].as_str()?.to_owned(), e["value"].as_str()?.to_owned()))).collect();
+                    change(|s| s.group_colors.replace_machine(&name, entries));
+                }
+                Err(e) => tracing::info!("kv.list of group colours on {name}: {}", e.message),
+            }
         }
     }
 }

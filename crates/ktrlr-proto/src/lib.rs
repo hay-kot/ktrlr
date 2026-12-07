@@ -256,10 +256,12 @@ pub enum Topic {
     Inbox,
     /// Repository memories: `memory.created`, `memory.updated` and `memory.deleted` with `{machine, id, project, repo, kind, status, author_kind}` after a write.
     Memories,
+    /// Key/value records: `kv.changed {machine, ns, key, value}` after `kv.set` or after a `kv.delete` that removed a value (`value` is null then).
+    Kv,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories, Topic::Kv];
 
     /// The topic's name on the wire, as serde writes it.
     pub fn as_str(self) -> &'static str {
@@ -277,6 +279,7 @@ impl Topic {
             Topic::Reviews => "reviews",
             Topic::Inbox => "inbox",
             Topic::Memories => "memories",
+            Topic::Kv => "kv",
         }
     }
 }

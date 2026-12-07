@@ -144,7 +144,7 @@ fn hello_lists_every_method_and_the_features() {
     let mut conn = h.connect();
     let hello = conn.call("hello", json!({})).unwrap();
     assert_eq!(hello["generation"], GENERATION);
-    assert_eq!(hello["features"], json!(["events", "inbox", "memories", "reviews", "runs", "sessions", "tags", "tasks", "terminals"]));
+    assert_eq!(hello["features"], json!(["events", "inbox", "kv", "memories", "reviews", "runs", "sessions", "tags", "tasks", "terminals"]));
     let methods: Vec<&str> = hello["methods"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
     let mut sorted = methods.clone();
     sorted.sort_unstable();
@@ -247,6 +247,27 @@ fn subscribe_sends_a_snapshot_then_events_from_other_connections_with_consecutiv
     }
     let updated_to_done = seen.iter().filter(|(k, d)| k == "task.updated" && d["status"] == "done").count();
     assert_eq!(updated_to_done, 3);
+
+    writer.call("daemon.stop", json!({})).unwrap();
+    h.join();
+}
+
+#[test]
+fn kv_writes_publish_kv_changed_and_a_no_op_delete_does_not() {
+    let mut h = Harness::start();
+    let mut writer = h.greeted(None);
+    let mut subscriber = h.greeted(None);
+    subscriber.call("events.subscribe", json!({"topics": ["kv"]})).unwrap();
+
+    writer.call("kv.set", json!({"ns": "ktrlr.group_color", "key": "repo:acme/api", "value": "swatch_red"})).unwrap();
+    let (_, kind, data) = subscriber.event();
+    assert_eq!(kind, "kv.changed");
+    assert_eq!((data["machine"].as_str(), data["ns"].as_str(), data["key"].as_str(), data["value"].as_str()), (Some("local"), Some("ktrlr.group_color"), Some("repo:acme/api"), Some("swatch_red")), "{data}");
+
+    writer.call("kv.delete", json!({"ns": "ktrlr.group_color", "key": "repo:none"})).unwrap();
+    writer.call("kv.delete", json!({"ns": "ktrlr.group_color", "key": "repo:acme/api"})).unwrap();
+    let (_, kind, data) = subscriber.event();
+    assert_eq!((kind.as_str(), data["key"].as_str(), data["value"].clone()), ("kv.changed", Some("repo:acme/api"), Value::Null), "the delete of nothing published nothing: {data}");
 
     writer.call("daemon.stop", json!({})).unwrap();
     h.join();

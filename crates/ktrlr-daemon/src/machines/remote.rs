@@ -27,14 +27,15 @@ const TAGS: &str = "tags";
 const REVIEWS: &str = "reviews";
 const INBOX: &str = "inbox";
 const MEMORIES: &str = "memories";
+const KV: &str = "kv";
 
 /// The topics the hub asks every machine for.
 const TOPICS: [&str; 5] = ["sessions", "runs", "tasks", "workspaces", "drive"];
 
-/// The topics to ask a machine for: `tags`, `reviews`, `inbox` and `memories` only from a ktrl that says it has them, since an older one refuses a topic it does not know.
+/// The topics to ask a machine for: `tags`, `reviews`, `inbox`, `memories` and `kv` only from a ktrl that says it has them, since an older one refuses a topic it does not know.
 pub(super) fn topics(features: &[String]) -> Vec<&'static str> {
     let mut topics = TOPICS.to_vec();
-    for topic in [TAGS, REVIEWS, INBOX, MEMORIES] {
+    for topic in [TAGS, REVIEWS, INBOX, MEMORIES, KV] {
         if features.iter().any(|f| f == topic) {
             topics.push(topic);
         }
@@ -271,7 +272,7 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
         upsert_runs(&mut state, machine, details.iter().map(|detail| detail["run"].clone()).collect(), true);
     }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
-    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags, Topic::Reviews, Topic::Inbox, Topic::Memories], line);
+    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags, Topic::Reviews, Topic::Inbox, Topic::Memories, Topic::Kv], line);
 }
 
 /// One line of a machine's events stream.
@@ -314,6 +315,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Inbox
     } else if event.kind.starts_with("memory.") {
         Topic::Memories
+    } else if event.kind.starts_with("kv.") {
+        Topic::Kv
     } else {
         return;
     };

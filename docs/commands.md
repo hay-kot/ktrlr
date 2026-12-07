@@ -61,11 +61,22 @@ Close a space and end its terminals (asks first unless confirmed).
 
 ## `session.color`
 
-Mark a session (default: the shown one) with a color: a theme token such as ansi6, or #rrggbb; empty clears it. A daemon session keeps it with the session.
+Mark a session (default: the shown one) with a color: a swatch token (swatch_red ... swatch_slate, the Color row), another theme token such as ansi6, or #rrggbb; empty clears it. A daemon session keeps it with the session.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
+| `color` | no |
+
+## `group.color`
+
+Mark a repo or workspace group in the sidebar with a color: a swatch token (swatch_red ... swatch_slate, the Color row), another theme token such as ansi6, or #rrggbb; empty goes back to the swatch its name picks. kind is repo (id is the repo, like acme/api, and machine its machine, default this computer) or workspace (id is the workspace id, like local/workspace/homelab, which names its machine). The machine keeps it, so every client of that machine shows it.
+
+| Argument | Required |
+|---|---|
+| `kind` | yes |
+| `id` | yes |
+| `machine` | no |
 | `color` | no |
 
 ## `sound.set`
