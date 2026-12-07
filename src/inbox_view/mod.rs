@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::TextView;
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -921,7 +920,7 @@ impl InboxView {
                         .flex_col()
                         .gap(z(6.0))
                         .child(ui::section_label("Description"))
-                        .child(TextView::markdown(id, body.clone()).selectable(true).text_size(z(tokens::text::FIELD)).code_block_actions(ui::copy_button::for_code_block)),
+                        .child(crate::markdown::Body::new(id, body.clone()).long_form()),
                 )
             })
             .children(pull.map(|load| pull::sections(load, |url, cx: &mut App| cx.open_url(&url))))

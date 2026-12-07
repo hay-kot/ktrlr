@@ -1,7 +1,10 @@
 //! Markdown inside a view (a task's description and comments, an inbox item, a diff comment):
-//! the reader's fences, diagrams, highlighted code and copy buttons, drawn compactly in whatever
-//! width the view gives it, at the text size of the element around it. It does not scroll on its own.
+//! the reader's fences, diagrams, highlighted code and copy buttons, in whatever width the view
+//! gives it. It does not scroll on its own. A short body (a comment, a task description) is
+//! compact, at the text size of the element around it; a long-form one (an inbox item, which reads
+//! like a PR body) takes the Drive reader's typography and full fences (Hayden, t-b90rbfo3).
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::TextView;
 
@@ -17,17 +20,27 @@ pub struct Body {
     id: SharedString,
     source: String,
     hard_breaks: bool,
+    long_form: bool,
 }
 
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: false }
     }
 
     /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
     pub fn hard_breaks(mut self, on: bool) -> Self {
         self.hard_breaks = on;
+        self
+    }
+}
+
+impl Body {
+    /// The Drive reader's look (settings.json `drive.reader`: text size, line and paragraph
+    /// spacing, ink, code chips, tables), its full fences, at most the reader's column wide.
+    pub fn long_form(mut self) -> Self {
+        self.long_form = true;
         self
     }
 }
@@ -56,12 +69,20 @@ impl RenderOnce for Body {
         .absolute()
         .size_full();
         let source = if self.hard_breaks { hard_breaks(&self.source) } else { self.source };
+        let reader = self.long_form.then(super::reader::settings);
+        let density = if self.long_form { Density::Full } else { Density::Compact };
         let view = TextView::markdown(self.id, source)
             .selectable(true)
-            .markdown_extensions(fences::extensions(column, None, Density::Compact))
+            .markdown_extensions(fences::extensions(column, None, density))
             .shared_code_block_highlighter(super::highlight::fences())
-            .code_block_actions(ui::copy_button::for_code_block);
-        div().relative().w_full().child(measure).child(view)
+            .code_block_actions(ui::copy_button::for_code_block)
+            .when_some(reader.clone(), |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
+        div()
+            .relative()
+            .w_full()
+            .when_some(reader, |d, reader| d.max_w(crate::settings::z(reader.width)).text_size(crate::settings::z(reader.text_size)).line_height(relative(reader.line_spacing)))
+            .child(measure)
+            .child(view)
     }
 }
 
