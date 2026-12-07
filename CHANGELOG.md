@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- A session's right-click menu no longer lists Open diff. The + menu's Diff view, the status bar's branch and the palette still open it.
+
 ## [0.1.127] - 2026-12-07
 
 ### Features
