@@ -2026,7 +2026,7 @@ mod tests {
             MEMORY_LISTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let row = |id: &str, machine: &str, title: &str| json!({ "id": id, "machine": machine, "scope": query.scope, "title": title, "kind": "lesson", "author_kind": "agent", "user": "sam", "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
             let reply = json!({
-                "memories": [row("local/mem-build", "local", "Build through just"), row("box/mem-ports", "box", "Port 8080 is taken on box")],
+                "memories": [row("mem-build", "local", "Build through just"), row("box/mem-ports", "box", "Port 8080 is taken on box")],
                 "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "offline", "stale": true, "as_of": "2026-12-05T12:00:00Z", "error": "ssh: timed out" }],
             });
             Ok(super::memory_data::MemoryList::from_json(&reply))
@@ -2057,7 +2057,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |v, _| {
             assert!(v.memories_open());
-            assert_eq!(v.listed_memories(), ["local/mem-build", "box/mem-ports"], "a repository's memories from every machine");
+            assert_eq!(v.listed_memories(), ["mem-build", "box/mem-ports"], "a repository's memories from every machine");
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("drive-memories-page").is_some(), "the page takes the reader's place");
@@ -2065,10 +2065,10 @@ mod tests {
         let list = cx.debug_bounds("drive-memories-list").expect("the list shows");
         assert!(strip.top() >= list.bottom(), "the strip is under the list");
 
-        let first = cx.debug_bounds("drive-memory-local/mem-build").expect("a row per memory");
+        let first = cx.debug_bounds("drive-memory-mem-build").expect("a row per memory");
         cx.simulate_click(first.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        view.update(cx, |v, _| assert_eq!(v.selected_memory(), Some("local/mem-build")));
+        view.update(cx, |v, _| assert_eq!(v.selected_memory(), Some("mem-build")));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("drive-memory-detail").is_some());
 
@@ -2081,6 +2081,24 @@ mod tests {
         view.update(cx, |v, _| {
             assert!(!v.memories_open(), "a document takes the reader back");
             assert_eq!(v.body(), Some("# Runs\n"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_memory_selected_before_the_project_list_loads_stays_selected(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new(String::new()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.open(Some("local/drive/hay-kot/ktrlr".into()), None, window, cx);
+            view.open_memories(Some("local/mem-build".into()), window, cx);
+            view
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.listed_memories(), ["mem-build", "box/mem-ports"]);
+            assert_eq!(v.selected_memory(), Some("mem-build"), "a qualified local id selects the bare row, and the list that came after kept it");
         });
     }
 

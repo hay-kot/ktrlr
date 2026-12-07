@@ -68,11 +68,14 @@ impl DriveView {
                     *load = Load::Loading;
                 }
             }
-            _ => {
+            // Another project's list drops its selection. A first list keeps it: `drive.open {memory}` can select
+            // before the project list has said what scope the project has.
+            Some(_) => {
                 self.memories.list = Some((query.clone(), Load::Loading));
                 self.memories.selected = None;
                 self.memories.detail = None;
             }
+            None => self.memories.list = Some((query.clone(), Load::Loading)),
         }
         let asked = query.clone();
         self.load(window, cx, move |b| b.memories(&query), move |this, result, window, cx| {
@@ -117,7 +120,7 @@ impl DriveView {
             self.load_memories(window, cx);
         }
         if let Some(id) = memory {
-            self.select_memory(id, window, cx);
+            self.select_memory(crate::daemon::own_id(&id), window, cx);
         }
         cx.notify();
     }

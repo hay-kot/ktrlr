@@ -1571,6 +1571,14 @@ pub(crate) fn own_ids(value: &mut Value) {
     }
 }
 
+/// One id as the app keeps it: this machine's plain ids bare (`local/mem-1a2b` is `mem-1a2b`), as `own_ids` makes
+/// the daemon's replies. An id a person or an agent passes in may come either way.
+pub fn own_id(id: &str) -> String {
+    let mut id = Value::String(id.to_owned());
+    strip_local(&mut id);
+    id.as_str().unwrap_or_default().to_owned()
+}
+
 fn strip_local(field: &mut Value) {
     match field {
         Value::String(id) => {
