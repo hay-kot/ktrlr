@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 
-/// `pwsh` (PowerShell 7) when it is on PATH, else the Windows PowerShell every Windows has.
+/// `pwsh` (PowerShell 7) when it is on PATH, else the Windows PowerShell every Windows has (Hayden, #51).
 pub(crate) fn find() -> String {
     crate::machines::on_path("pwsh").unwrap_or_else(|| "powershell.exe".into())
 }
@@ -15,17 +15,41 @@ pub(crate) fn agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<
     if let Some(prompt) = prompt {
         line = format!("{line} {}", quote(prompt));
     }
-    vec![shell.into(), "-NoLogo".into(), "-NoExit".into(), "-EncodedCommand".into(), encoded(&line)]
+    let mut argv = start(shell);
+    argv.extend(["-NoExit".into(), "-EncodedCommand".into(), encoded(&line)]);
+    argv
 }
 
 /// Runs `command` and nothing after it: when it exits, so does the terminal.
 pub(crate) fn command_argv(shell: &str, command: &str) -> Vec<String> {
-    vec![shell.into(), "-NoLogo".into(), "-EncodedCommand".into(), encoded(&command_line(command))]
+    let mut argv = start(shell);
+    argv.extend(["-EncodedCommand".into(), encoded(&command_line(command))]);
+    argv
 }
 
 /// Runs `script` (from `setup_script`) and exits with its status.
 pub(crate) fn setup_argv(shell: &str, script: &str) -> Vec<String> {
-    vec![shell.into(), "-NoLogo".into(), "-NonInteractive".into(), "-EncodedCommand".into(), encoded(script)]
+    let mut argv = start(shell);
+    argv.extend(["-NonInteractive".into(), "-EncodedCommand".into(), encoded(script)]);
+    argv
+}
+
+/// The shell and the flags every launch gets. Windows PowerShell 5.1 has the execution policy Restricted by default,
+/// which refuses every script, an npm agent's `claude.ps1` shim and the person's profile among them; Bypass lifts
+/// that for this one process only (Hayden, #51). pwsh 7 defaults to RemoteSigned, which runs them, so it keeps the
+/// person's policy.
+fn start(shell: &str) -> Vec<String> {
+    let mut argv = vec![shell.to_owned(), "-NoLogo".to_owned()];
+    if is_windows_powershell(shell) {
+        argv.extend(["-ExecutionPolicy".to_owned(), "Bypass".to_owned()]);
+    }
+    argv
+}
+
+fn is_windows_powershell(shell: &str) -> bool {
+    let name = shell.rsplit(['\\', '/']).next().unwrap_or(shell);
+    let stem = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
+    stem.eq_ignore_ascii_case("powershell")
 }
 
 /// Runs each command in order and stops at the first failure with its exit status, printing `marker`, the command's
@@ -114,7 +138,43 @@ mod tests {
     fn an_agent_runs_in_powershell_with_its_prompt_and_leaves_it_open() {
         let argv = agent_argv("pwsh.exe", "claude --verbose", Some("fix 'it'"));
         assert_eq!(argv[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-EncodedCommand"]);
+        assert_eq!(argv.len(), 5);
         assert_eq!(decoded(&argv), "claude --verbose 'fix ''it'''");
+    }
+
+    #[test]
+    fn windows_powershell_bypasses_the_execution_policy_and_pwsh_keeps_it() {
+        let bypass = ["-ExecutionPolicy".to_owned(), "Bypass".to_owned()];
+        let has_bypass = |argv: &[String]| argv.windows(2).any(|pair| pair == bypass);
+        for shell in [r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "powershell.exe", "PowerShell.EXE"] {
+            assert!(has_bypass(&agent_argv(shell, "claude", None)), "{shell}");
+            assert!(has_bypass(&command_argv(shell, "claude")), "{shell}");
+            assert!(has_bypass(&setup_argv(shell, "echo")), "{shell}");
+        }
+        for shell in [r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh"] {
+            assert!(!has_bypass(&agent_argv(shell, "claude", None)), "{shell}");
+            assert!(!has_bypass(&command_argv(shell, "claude")), "{shell}");
+            assert!(!has_bypass(&setup_argv(shell, "echo")), "{shell}");
+        }
+    }
+
+    /// A script runs under powershell.exe whatever the machine's policy: the shim of an npm agent is one.
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_runs_a_script_under_a_restricted_policy() {
+        let dir = std::env::temp_dir().join(format!("ktrlr-ps-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("agent.ps1");
+        std::fs::write(&shim, "Write-Output ran-the-shim").unwrap();
+        let argv = command_argv("powershell.exe", &format!("& {}", quote(&shim.to_string_lossy())));
+        // Restricted for the user scope, as a fresh Windows has it, for this child only.
+        let restricted = |argv: &[String]| std::process::Command::new(&argv[0]).arg("-NoProfile").args(&argv[1..]).env("PSExecutionPolicyPreference", "Restricted").output().unwrap();
+        let without_bypass: Vec<String> = argv.iter().filter(|a| *a != "-ExecutionPolicy" && *a != "Bypass").cloned().collect();
+        let refused = restricted(&without_bypass);
+        assert!(!String::from_utf8_lossy(&refused.stdout).contains("ran-the-shim"), "the policy must refuse the shim without Bypass, or this test checks nothing");
+        let out = restricted(&argv);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ran-the-shim", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

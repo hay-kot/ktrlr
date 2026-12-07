@@ -3015,7 +3015,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   terminal in the session's space, before the agent starts, and stop at the
   first failure. A failed setup fails only its run step: the session still
   starts, and its row says "setup failed". The `setup` terminal stays open
-  for reading, and a restart does not run it again. Edits apply live; a bad
+  for reading, and a restart does not run it again.
+  On Windows a session's agent, a chat and the `setup` commands run in
+  PowerShell: `pwsh` (PowerShell 7) when it is on PATH, else Windows
+  PowerShell 5.1 with `-ExecutionPolicy Bypass` for that process only, so an
+  npm agent's `.ps1` shim and your profile run under its default Restricted
+  policy. Write `setup` commands and agent commands in PowerShell syntax
+  there. Edits apply live; a bad
   edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
