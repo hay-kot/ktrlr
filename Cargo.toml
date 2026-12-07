@@ -6,7 +6,7 @@ resolver = "2"
 [workspace.package]
 # The app, ktrl and the daemon are one release: scripts/release bumps this,
 # and a daemon's hello.version names the build that started it.
-version = "0.1.114"
+version = "0.1.115"
 edition = "2024"
 license = "Apache-2.0"
 publish = false

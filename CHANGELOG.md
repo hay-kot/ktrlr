@@ -2,10 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.115] - 2026-12-07
+
 ### Features
 
-- [CLI only] `ktrl memory graph` walks the links between memories across machines, with tasks, pull requests and other linked records as end points, and `ktrl memory copy <id> --to <machine>` copies a memory to another machine with a link back to the original.
-- [CLI only] `ktrl tag edit repo owner/repo --add x` tags a repository on its machine, and `ktrl memory list --tag x` then lists that repository's memories too. `ktrl tag edit memory <id>` and `tag set` tag a memory, and `tag list` counts repositories and memories.
+- [CLI only] `ktrl memory graph` walks the links between memories across machines, with tasks, pull requests and other linked records as end points, and `ktrl memory copy <id> --to <machine>` copies a memory to another machine with a link back to the original. Try it: `ktrl memory graph --help`
+- [CLI only] `ktrl tag edit repo owner/repo --add x` tags a repository on its machine, and `ktrl memory list --tag x` then lists that repository's memories too. `ktrl tag edit memory <id>` and `tag set` tag a memory, and `tag list` counts repositories and memories. Try it: `ktrl tag list`
 - Code's sidebar has a Tasks section when the Tasks feature is on: the tasks still to do, in progress first, under their machines. It follows the Code tab's filter like the other sections (`kind:task`, `tag:`, `machine:`, `repo:` on the task's repo, title words), so a project page on `tag:project/<name>` lists that project's tasks too. A click opens the task on the Tasks page, and its menu has Edit... for the title and tags. Show it from the Sections menu (right-click a section header).
 
 ### Fixes
@@ -15,6 +17,7 @@
 ### Improvements
 
 - Drive's project picker sits at the top of the file tree, as wide as the tree and lined up with its search box, and the tree's edge runs up through the header. The show/hide files button sits just right of that edge. The picker follows the tree as you resize it and folds away with it.
+- Sidebar rows in Code share one shape: every session, terminal and group row has the same height and inset, with no gap above it, and the indent guides run unbroken from a session down through its terminals.
 
 ## [0.1.114] - 2026-12-07
 
