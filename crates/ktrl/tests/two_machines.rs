@@ -4545,3 +4545,64 @@ fn a_memory_is_tagged_through_the_tag_ops_on_its_machine() {
     assert!(counted["tags"].as_array().unwrap().iter().any(|row| row["tag"] == "Linux" && row["memories"] == 1), "{counted}");
     assert_eq!(machines.local.json(&["memory", "show", &local_id])["memory"]["tags"], json!([]));
 }
+
+#[test]
+fn two_machines_user_show() {
+    let (machines, _, _) = memory_machines();
+    machines.remote.json(&["user", "set", "hayden-box"]);
+    let there = machines.local.json(&["user", "show", "--machine", REMOTE]);
+    assert_eq!((there["machine"].as_str(), there["user"].as_str(), there["configured"].as_bool()), (Some(REMOTE), Some("hayden-box"), Some(true)), "{there}");
+    let here = machines.local.json(&["user", "show"]);
+    assert_eq!((here["machine"].as_str(), here["configured"].as_bool()), (Some("local"), Some(false)), "{here}");
+}
+
+#[test]
+fn two_machines_user_set() {
+    let (machines, _, _) = memory_machines();
+    let set = machines.local.json(&["user", "set", "hayden-box", "--machine", REMOTE]);
+    assert_eq!((set["machine"].as_str(), set["user"].as_str()), (Some(REMOTE), Some("hayden-box")), "{set}");
+    assert_eq!(machines.remote.json(&["user", "show"])["user"], "hayden-box");
+    assert_eq!(machines.local.json(&["user", "show"])["configured"], false, "the hub's own user stays");
+}
+
+/// Two people who share a login name: the hub works for one, box for the other.
+fn two_users() -> (Machines, String, String) {
+    let (machines, local_id, remote_id) = memory_machines();
+    machines.local.json(&["user", "set", "hayden-a"]);
+    machines.remote.json(&["user", "set", "hayden-b"]);
+    (machines, local_id, remote_id)
+}
+
+#[test]
+fn a_private_memory_stays_out_of_other_users_lists_across_machines() {
+    let (machines, local_id, remote_id) = two_users();
+    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--repo", "acme/app", "--visibility", "private"]);
+    let theirs_id = format!("box/{}", theirs["id"].as_str().unwrap().strip_prefix("local/").unwrap());
+    let mine = machines.local.json(&["memory", "add", "hayden-a likes spaces", "--repo", "acme/app", "--visibility", "private", "--machine", REMOTE]);
+    let mine_id = mine["id"].as_str().unwrap().to_owned();
+    assert_eq!((mine["author"]["user"].as_str(), mine["visibility"].as_str()), (Some("hayden-a"), Some("private")), "the hub's user owns what it writes on box: {mine}");
+
+    let ids = |listed: &Value| listed["memories"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let hub = machines.local.json(&["memory", "list", "--repo", "acme/app"]);
+    let mut want = vec![local_id.clone(), remote_id.clone(), mine_id.clone()];
+    let mut got = ids(&hub);
+    want.sort();
+    got.sort();
+    assert_eq!(got, want, "the hub lists box's rows for its own user: {hub}");
+    let every = machines.local.json(&["memory", "list", "--repo", "acme/app", "--include-private"]);
+    assert!(ids(&every).contains(&theirs_id), "{every}");
+
+    let on_box = machines.remote.json(&["memory", "list", "--repo", "acme/app"]);
+    let on_box = ids(&on_box);
+    assert!(on_box.iter().any(|id| id.ends_with(theirs_id.strip_prefix("box/").unwrap())) && !on_box.iter().any(|id| id.ends_with(mine_id.strip_prefix("box/").unwrap())), "box's own user sees its own, not the hub user's: {on_box:?}");
+
+    let recalled = machines.local.json(&["memory", "recall", "--repo", "acme/app", "--machine", "all"]);
+    assert!(!ids(&recalled).contains(&theirs_id), "{recalled}");
+    let searched = machines.local.json(&["memory", "search", "likes"]);
+    assert_eq!(ids(&searched), [mine_id.clone()], "{searched}");
+
+    let copy = machines.local.json(&["memory", "copy", &theirs_id, "--to", "local"]);
+    assert_eq!((copy["author"]["user"].as_str(), copy["visibility"].as_str()), (Some("hayden-b"), Some("private")), "a copy keeps its owner and visibility: {copy}");
+    let here = machines.local.json(&["memory", "list", "--machine", "local"]);
+    assert!(!ids(&here).contains(&copy["id"].as_str().unwrap().to_owned()), "the copy stays out of the hub user's list: {here}");
+}

@@ -140,6 +140,8 @@ impl Catalog {
                 info::<core::memory::MemoryRecall>(),
                 info::<core::memory::MemoryGraph>(),
                 info::<core::memory::MemoryCopy>(),
+                info::<core::user::UserShow>(),
+                info::<core::user::UserSet>(),
                 info::<core::runs::RunList>(),
                 info::<core::runs::RunShow>(),
                 info::<core::runs::RunLogs>(),

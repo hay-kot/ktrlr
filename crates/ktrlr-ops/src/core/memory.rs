@@ -4,7 +4,7 @@
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
-use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, Revision, Timestamp};
+use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, Revision, Timestamp, Visibility};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -81,6 +81,7 @@ pub struct MemoryRow {
     pub paths: Vec<String>,
     pub tags: Vec<String>,
     pub author_kind: AuthorKind,
+    pub visibility: Visibility,
     pub score: i64,
     pub updated_at: Timestamp,
     /// A piece of the text around the match, for a search.
@@ -104,6 +105,7 @@ impl MemoryRow {
             paths: memory.paths,
             tags: memory.tags,
             author_kind: memory.author.kind,
+            visibility: memory.visibility,
             score: memory.score,
             updated_at: memory.updated_at,
             snippet: String::new(),
@@ -131,6 +133,15 @@ pub struct MemoryAddIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub status: Option<String>,
+    /// shared (default) lists it for everyone; private only in its author's user's lists. A preference that keeps your own
+    /// notes out of a co-worker's lists, not a lock: anyone can still read it by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub visibility: Option<Visibility>,
+    /// The user a copy keeps as its owner. memory.copy fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub owner: Option<String>,
     /// The machine to keep it on: local, or a machine's name from machine.list. Default: local, the daemon's own machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -193,6 +204,7 @@ impl Op for MemoryAdd {
         guidance: "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. \
                    paths scope it to files (globs relative to the repository root), so a recall for a change under them finds it first. \
                    cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. \
+                   visibility private keeps it out of other users' lists, for a preference of your own; it is no lock, and anyone can read it by id. \
                    links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. \
                    The author comes from the caller: an agent session's token makes it an agent's memory. \
                    A memory never holds a secret: one that looks like it holds a key, a token or a password is refused. \
@@ -299,6 +311,14 @@ pub struct MemoryFilterIn {
     #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
     #[arg(long)]
     pub links: bool,
+    /// Show other users' private memories too. Without it a list leaves out the private memories of users other than this daemon's.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub include_private: bool,
+    /// The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub user: Option<String>,
 }
 
 impl MemoryFilterIn {
@@ -344,7 +364,7 @@ impl Op for MemoryList {
         guidance: "List active memories, newest change first, without their bodies: memory.show reads one whole. \
                    The filters narrow together. status all lists every status. links answers each memory's links. \
                    The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. \
-                   machines says how each machine answered; a machine that cannot answer has an error and no rows.",
+                   machines says how each machine answered; a machine that cannot answer has an error and no rows. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
     type In = MemoryListIn;
     type Out = MemoryListOut;
@@ -379,7 +399,7 @@ impl Op for MemorySearch {
         toolset: TOOLSET,
         summary: "Search memories by their words",
         guidance: "Find active memories whose title or body hold every word, best match first on each machine, each with a snippet. \
-                   The list filters apply. Every machine is searched unless machine names one.",
+                   The list filters apply, other users' private memories left out as in memory.list. Every machine is searched unless machine names one.",
     };
     type In = MemorySearchIn;
     type Out = MemoryListOut;
@@ -405,6 +425,11 @@ pub struct MemoryEditIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub status: Option<String>,
+    /// shared (default) lists it for everyone; private only in its author's user's lists. A preference that keeps your own
+    /// notes out of a co-worker's lists, not a lock: anyone can still read it by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub visibility: Option<Visibility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub project: Option<String>,
@@ -459,8 +484,8 @@ pub struct MemoryEditIn {
 
 impl MemoryEditIn {
     fn changes_something(&self) -> bool {
-        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, project, repo, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } = self;
-        [title, body, kind, status, project, repo].iter().any(|v| v.is_some()) || paths.is_some() || *clear_paths || !add_tag.is_empty() || !remove_tag.is_empty() || cites.is_some() || *clear_cites || !add_link.is_empty() || !remove_link.is_empty() || props.is_some()
+        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, visibility, project, repo, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } = self;
+        [title, body, kind, status, project, repo].iter().any(|v| v.is_some()) || visibility.is_some() || paths.is_some() || *clear_paths || !add_tag.is_empty() || !remove_tag.is_empty() || cites.is_some() || *clear_cites || !add_link.is_empty() || !remove_link.is_empty() || props.is_some()
     }
 }
 
@@ -727,6 +752,14 @@ pub struct MemoryRecallIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub budget: Option<usize>,
+    /// Show other users' private memories too. Without it a list leaves out the private memories of users other than this daemon's.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub include_private: bool,
+    /// The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub user: Option<String>,
 }
 
 impl Validate for MemoryRecallIn {
@@ -795,7 +828,7 @@ impl Op for MemoryRecall {
                    Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. \
                    session names another session; repo and path rank without one. query and tag add words and tags. \
                    stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. \
-                   machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out.",
+                   machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
     type In = MemoryRecallIn;
     type Out = MemoryRecallOut;
@@ -893,7 +926,7 @@ impl Op for MemoryGraph {
         summary: "Walk the links between memories",
         guidance: "Start from memories (from, or the memories the filters list, every status) and follow their links up to depth links away, across machines. \
                    Answer the memories as nodes with their titles, the records they link to (tasks, reviews, sessions, Drive documents, pull requests, URLs) as nodes with only their kind and id, \
-                   and every link as an edge. rels follows only links with those meanings. A memory that is gone or whose machine does not answer is a node with missing true.",
+                   and every link as an edge. rels follows only links with those meanings. A memory that is gone or whose machine does not answer is a node with missing true. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
     type In = MemoryGraphIn;
     type Out = MemoryGraphOut;

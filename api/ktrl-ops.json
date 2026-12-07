@@ -7350,7 +7350,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. paths scope it to files (globs relative to the repository root), so a recall for a change under them finds it first. cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. The author comes from the caller: an agent session's token makes it an agent's memory. A memory never holds a secret: one that looks like it holds a key, a token or a password is refused. machine keeps it on that machine (default local); a memory stays on its machine and every list reads every machine.",
+      "guidance": "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. paths scope it to files (globs relative to the repository root), so a recall for a change under them finds it first. cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. visibility private keeps it out of other users' lists, for a preference of your own; it is no lock, and anyone can read it by id. links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. The author comes from the caller: an agent session's token makes it an agent's memory. A memory never holds a secret: one that looks like it holds a key, a token or a password is refused. machine keeps it on that machine (default local); a memory stays on its machine and every list reads every machine.",
       "input_schema": {
         "$defs": {
           "AuthorIn": {
@@ -7465,6 +7465,21 @@
                 "type": "string"
               }
             ]
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7510,6 +7525,13 @@
           },
           "machine": {
             "description": "The machine to keep it on: local, or a machine's name from machine.list. Default: local, the daemon's own machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "description": "The user a copy keeps as its owner. memory.copy fills it in.",
             "type": [
               "string",
               "null"
@@ -7561,6 +7583,17 @@
           "title": {
             "description": "One line: what an agent sees in a recall. At most 120 characters.",
             "type": "string"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Visibility"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "shared (default) lists it for everyone; private only in its author's user's lists. A preference that keeps your own\nnotes out of a co-worker's lists, not a lock: anyone can still read it by id."
           }
         },
         "required": [
@@ -7642,6 +7675,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7720,6 +7768,10 @@
           },
           "updated_at": {
             "$ref": "#/$defs/Timestamp"
+          },
+          "visibility": {
+            "$ref": "#/$defs/Visibility",
+            "description": "Private keeps it out of the lists of users other than `author.user`."
           }
         },
         "required": [
@@ -7735,6 +7787,7 @@
           "tags",
           "cites",
           "author",
+          "visibility",
           "props",
           "score",
           "created_at",
@@ -7882,6 +7935,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7960,6 +8028,10 @@
           },
           "updated_at": {
             "$ref": "#/$defs/Timestamp"
+          },
+          "visibility": {
+            "$ref": "#/$defs/Visibility",
+            "description": "Private keeps it out of the lists of users other than `author.user`."
           }
         },
         "required": [
@@ -7975,6 +8047,7 @@
           "tags",
           "cites",
           "author",
+          "visibility",
           "props",
           "score",
           "created_at",
@@ -8138,6 +8211,21 @@
                 "type": "string"
               }
             ]
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8266,6 +8354,17 @@
               "string",
               "null"
             ]
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Visibility"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "shared (default) lists it for everyone; private only in its author's user's lists. A preference that keeps your own\nnotes out of a co-worker's lists, not a lock: anyone can still read it by id."
           }
         },
         "required": [
@@ -8347,6 +8446,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8425,6 +8539,10 @@
           },
           "updated_at": {
             "$ref": "#/$defs/Timestamp"
+          },
+          "visibility": {
+            "$ref": "#/$defs/Visibility",
+            "description": "Private keeps it out of the lists of users other than `author.user`."
           }
         },
         "required": [
@@ -8440,6 +8558,7 @@
           "tags",
           "cites",
           "author",
+          "visibility",
           "props",
           "score",
           "created_at",
@@ -8754,6 +8873,10 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "visibility": {
+                "$ref": "#/$defs/Visibility",
+                "description": "Private keeps it out of the lists of users other than `author.user`."
               }
             },
             "required": [
@@ -8769,6 +8892,7 @@
               "tags",
               "cites",
               "author",
+              "visibility",
               "props",
               "score",
               "created_at",
@@ -8797,6 +8921,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8839,7 +8978,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Start from memories (from, or the memories the filters list, every status) and follow their links up to depth links away, across machines. Answer the memories as nodes with their titles, the records they link to (tasks, reviews, sessions, Drive documents, pull requests, URLs) as nodes with only their kind and id, and every link as an edge. rels follows only links with those meanings. A memory that is gone or whose machine does not answer is a node with missing true.",
+      "guidance": "Start from memories (from, or the memories the filters list, every status) and follow their links up to depth links away, across machines. Answer the memories as nodes with their titles, the records they link to (tasks, reviews, sessions, Drive documents, pull requests, URLs) as nodes with only their kind and id, and every link as an edge. rels follows only links with those meanings. A memory that is gone or whose machine does not answer is a node with missing true. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$defs": {
           "AuthorKind": {
@@ -8885,6 +9024,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "include_private": {
+            "description": "Show other users' private memories too. Without it a list leaves out the private memories of users other than this daemon's.",
+            "type": "boolean"
           },
           "kind": {
             "description": "Only memories of this kind.",
@@ -8958,6 +9101,13 @@
           },
           "tag": {
             "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user": {
+            "description": "The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.",
             "type": [
               "string",
               "null"
@@ -9198,7 +9348,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered; a machine that cannot answer has an error and no rows.",
+      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered; a machine that cannot answer has an error and no rows. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$defs": {
           "AuthorKind": {
@@ -9228,6 +9378,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "include_private": {
+            "description": "Show other users' private memories too. Without it a list leaves out the private memories of users other than this daemon's.",
+            "type": "boolean"
           },
           "kind": {
             "description": "Only memories of this kind.",
@@ -9294,6 +9448,13 @@
           },
           "tag": {
             "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user": {
+            "description": "The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.",
             "type": [
               "string",
               "null"
@@ -9532,6 +9693,9 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "visibility": {
+                "$ref": "#/$defs/Visibility"
               }
             },
             "required": [
@@ -9545,6 +9709,7 @@
               "paths",
               "tags",
               "author_kind",
+              "visibility",
               "score",
               "updated_at"
             ],
@@ -9553,6 +9718,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9584,7 +9764,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the active memories of a repository ranked for the work at hand, titles only: memory.show reads one whole. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one. query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out.",
+      "guidance": "Answer the active memories of a repository ranked for the work at hand, titles only: memory.show reads one whole. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one. query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -9596,6 +9776,10 @@
               "integer",
               "null"
             ]
+          },
+          "include_private": {
+            "description": "Show other users' private memories too. Without it a list leaves out the private memories of users other than this daemon's.",
+            "type": "boolean"
           },
           "limit": {
             "description": "The most memories to answer. Default 10.",
@@ -9647,6 +9831,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "user": {
+            "description": "The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "title": "MemoryRecallIn",
@@ -9901,6 +10092,9 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "visibility": {
+                "$ref": "#/$defs/Visibility"
               }
             },
             "required": [
@@ -9914,6 +10108,7 @@
               "paths",
               "tags",
               "author_kind",
+              "visibility",
               "score",
               "updated_at",
               "rank",
@@ -9924,6 +10119,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10100,6 +10310,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10178,6 +10403,10 @@
           },
           "updated_at": {
             "$ref": "#/$defs/Timestamp"
+          },
+          "visibility": {
+            "$ref": "#/$defs/Visibility",
+            "description": "Private keeps it out of the lists of users other than `author.user`."
           }
         },
         "required": [
@@ -10193,6 +10422,7 @@
           "tags",
           "cites",
           "author",
+          "visibility",
           "props",
           "score",
           "created_at",
@@ -10348,6 +10578,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -10426,6 +10671,10 @@
           },
           "updated_at": {
             "$ref": "#/$defs/Timestamp"
+          },
+          "visibility": {
+            "$ref": "#/$defs/Visibility",
+            "description": "Private keeps it out of the lists of users other than `author.user`."
           }
         },
         "required": [
@@ -10441,6 +10690,7 @@
           "tags",
           "cites",
           "author",
+          "visibility",
           "props",
           "score",
           "created_at",
@@ -10526,7 +10776,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Find active memories whose title or body hold every word, best match first on each machine, each with a snippet. The list filters apply. Every machine is searched unless machine names one.",
+      "guidance": "Find active memories whose title or body hold every word, best match first on each machine, each with a snippet. The list filters apply, other users' private memories left out as in memory.list. Every machine is searched unless machine names one.",
       "input_schema": {
         "$defs": {
           "AuthorKind": {
@@ -10556,6 +10806,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "include_private": {
+            "description": "Show other users' private memories too. Without it a list leaves out the private memories of users other than this daemon's.",
+            "type": "boolean"
           },
           "kind": {
             "description": "Only memories of this kind.",
@@ -10626,6 +10880,13 @@
           },
           "tag": {
             "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user": {
+            "description": "The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.",
             "type": [
               "string",
               "null"
@@ -10867,6 +11128,9 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "visibility": {
+                "$ref": "#/$defs/Visibility"
               }
             },
             "required": [
@@ -10880,6 +11144,7 @@
               "paths",
               "tags",
               "author_kind",
+              "visibility",
               "score",
               "updated_at"
             ],
@@ -10888,6 +11153,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -11166,6 +11446,10 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "visibility": {
+                "$ref": "#/$defs/Visibility",
+                "description": "Private keeps it out of the lists of users other than `author.user`."
               }
             },
             "required": [
@@ -11181,6 +11465,7 @@
               "tags",
               "cites",
               "author",
+              "visibility",
               "props",
               "score",
               "created_at",
@@ -11209,6 +11494,21 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "Visibility": {
+            "description": "Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,\nsearches, recalls and graphs, and anyone may still read it by id or ask for every user's.",
+            "oneOf": [
+              {
+                "const": "shared",
+                "description": "Everyone's lists.",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "description": "Only its owner's lists: the author's user.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -29920,6 +30220,109 @@
       },
       "summary": "Type text into a terminal and press enter",
       "toolset": "terminals"
+    },
+    {
+      "effect": "write",
+      "guidance": "Write user into that machine's daemon.json, keeping the rest of the file, and answer the user. Set it when two people share a login name, so their private memories stay apart. Memories written before keep the user they were written with.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to change. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "user": {
+            "description": "The user name: anything that tells you apart from the people you share machines with.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user"
+        ],
+        "title": "UserSetIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "user.set",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "configured": {
+            "description": "Whether daemon.json sets it. False means it is the OS login name.",
+            "type": "boolean"
+          },
+          "login": {
+            "description": "The OS login name of the daemon, the user when daemon.json sets none.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "user": {
+            "description": "The user the daemon works for now.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "user",
+          "configured",
+          "login"
+        ],
+        "title": "UserOut",
+        "type": "object"
+      },
+      "summary": "Set the user a machine's daemon works for",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the user: daemon.json's user, else the daemon's OS login name (configured false). Memories and other writes record it as their author's user, and private memories show only in its lists. It tells people apart; it is no account and nothing checks it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon to ask. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "UserShowIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "user.show",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "configured": {
+            "description": "Whether daemon.json sets it. False means it is the OS login name.",
+            "type": "boolean"
+          },
+          "login": {
+            "description": "The OS login name of the daemon, the user when daemon.json sets none.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "user": {
+            "description": "The user the daemon works for now.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "user",
+          "configured",
+          "login"
+        ],
+        "title": "UserOut",
+        "type": "object"
+      },
+      "summary": "Show the user a machine's daemon works for",
+      "toolset": "machines"
     },
     {
       "effect": "write",

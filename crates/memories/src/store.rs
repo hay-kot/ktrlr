@@ -6,7 +6,7 @@ use ktrlr_tasks::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
-use crate::model::{Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, limits};
+use crate::model::{Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits};
 use crate::secrets;
 
 const ID_LENGTH: usize = 8;
@@ -20,7 +20,13 @@ const ACTIVE: &str = "active";
 const RETIRED: &str = "retired";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
+
+/// Private memories: a preference per memory, owned by `author_user`.
+const SCHEMA_V2: &str = "ALTER TABLE memories ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared','private'));";
+
+#[cfg(test)]
+pub(crate) const SCHEMA_V1_FOR_TEST: &str = SCHEMA_V1;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE memories (
@@ -62,7 +68,7 @@ CREATE TABLE memory_revisions (
 CREATE VIRTUAL TABLE memory_fts USING fts5(id UNINDEXED, title, body);
 ";
 
-const COLUMNS: &str = "m.id, m.machine, m.project, m.repo, m.title, m.body, m.kind, m.status, m.author_kind, m.author_agent, m.author_session, m.author_user, m.props, m.retired_at, m.retired_by, m.retired_reason, m.created_at, m.updated_at";
+const COLUMNS: &str = "m.id, m.machine, m.project, m.repo, m.title, m.body, m.kind, m.status, m.author_kind, m.author_agent, m.author_session, m.author_user, m.props, m.retired_at, m.retired_by, m.retired_reason, m.created_at, m.updated_at, m.visibility";
 
 /// accurate +1, wrong -2, outdated -1, anything else 0.
 const SCORE: &str = "(SELECT COALESCE(SUM(CASE f.verdict WHEN 'accurate' THEN 1 WHEN 'wrong' THEN -2 WHEN 'outdated' THEN -1 ELSE 0 END), 0) FROM memory_feedback f WHERE f.memory_id = m.id)";
@@ -126,9 +132,9 @@ impl MemoryStore {
             return Err(MemoryError::Invalid(format!("memory {id} already exists on this machine")));
         }
         tx.execute(
-            "INSERT INTO memories (id, project, repo, title, body, kind, status, author_kind, author_agent, author_session, author_user, props, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
-            params![id, new.project.trim(), new.repo.trim(), new.title.trim(), new.body, new.kind.trim(), status_or_active(&new.status), new.author.kind.as_str(), new.author.agent, new.author.session, new.author.user, Value::Object(new.props).to_string(), now.0],
+            "INSERT INTO memories (id, project, repo, title, body, kind, status, author_kind, author_agent, author_session, author_user, props, created_at, updated_at, visibility)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
+            params![id, new.project.trim(), new.repo.trim(), new.title.trim(), new.body, new.kind.trim(), status_or_active(&new.status), new.author.kind.as_str(), new.author.agent, new.author.session, new.author.user, Value::Object(new.props).to_string(), now.0, new.visibility.as_str()],
         )?;
         write_paths(&tx, &id, &new.paths)?;
         write_tags(&tx, &id, &ktrlr_tasks::tags::normalize(&new.tags))?;
@@ -221,6 +227,10 @@ impl MemoryStore {
             }
             clauses.push(either);
         }
+        if let Some(viewer) = &filter.viewer {
+            let at = bind(&mut values, viewer.clone().into());
+            clauses.push(format!("(m.visibility = 'shared' OR m.author_user = {at})"));
+        }
         if let Some(below) = filter.score_below {
             let at = bind(&mut values, below.into());
             clauses.push(format!("{SCORE} < {at}"));
@@ -237,7 +247,7 @@ impl MemoryStore {
             sql.push_str(&format!(" LIMIT {}", filter.limit));
         }
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| Ok((row_memory(row)?, row.get::<_, String>(19)?)))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| Ok((row_memory(row)?, row.get::<_, String>(20)?)))?;
         let mut out = Vec::new();
         for row in rows {
             let (mut memory, snippet) = row?;
@@ -503,9 +513,18 @@ fn check_new(new: &NewMemory) -> Result<(), MemoryError> {
     check_tags(&new.tags)?;
     check_cites(&new.cites)?;
     new.links.iter().try_for_each(check_link)?;
+    check_owner(new.visibility, &new.author.user)?;
     check_props(&new.props)?;
     secret_free("the title", &new.title)?;
     secret_free("the body", &new.body)
+}
+
+/// A private memory belongs to a user, so it needs one.
+fn check_owner(visibility: Visibility, user: &str) -> Result<(), MemoryError> {
+    if visibility == Visibility::Private && user.trim().is_empty() {
+        return Err(MemoryError::Invalid("a private memory needs an author user: set user in the daemon's daemon.json".into()));
+    }
+    Ok(())
 }
 
 fn exists(conn: &Connection, id: &str) -> Result<bool, MemoryError> {
@@ -534,9 +553,10 @@ fn row_memory(row: &Row) -> rusqlite::Result<Memory> {
         tags: Vec::new(),
         cites: Vec::new(),
         author: Author { kind: AuthorKind::parse(&author_kind).unwrap_or(AuthorKind::Human), agent: row.get(9)?, session: row.get(10)?, user: row.get(11)? },
+        visibility: Visibility::parse(&row.get::<_, String>(18)?).unwrap_or_default(),
         props,
         retired,
-        score: row.get(18)?,
+        score: row.get(19)?,
         created_at: Timestamp(row.get(16)?),
         updated_at: Timestamp(row.get(17)?),
     })
@@ -646,6 +666,11 @@ fn apply(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, befo
             tx.execute(&format!("UPDATE memories SET {field} = ?2 WHERE id = ?1"), params![id, value])?;
         }
     }
+    if let Some(visibility) = update.visibility.filter(|v| *v != before.visibility) {
+        check_owner(visibility, &before.author.user)?;
+        old.insert("visibility".into(), json!(before.visibility));
+        tx.execute("UPDATE memories SET visibility = ?2 WHERE id = ?1", params![id, visibility.as_str()])?;
+    }
     if let Some(paths) = &update.paths {
         check_paths(paths)?;
         old.insert("paths".into(), json!(before.paths));
@@ -719,6 +744,7 @@ fn undo(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, id: &
     update.body = text("body");
     update.kind = text("kind");
     update.status = text("status");
+    update.visibility = text("visibility").as_deref().and_then(Visibility::parse);
     update.paths = revision.before.get("paths").and_then(|v| serde_json::from_value(v.clone()).ok());
     update.cites = revision.before.get("cites").and_then(|v| serde_json::from_value(v.clone()).ok());
     if let Some(Value::Object(props)) = revision.before.get("props") {

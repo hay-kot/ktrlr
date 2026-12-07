@@ -31,6 +31,7 @@ fn new(title: &str) -> NewMemory {
         cites: vec![Cite { path: "crates/ktrlr-daemon/src/machines/relay.rs".into(), quote: "daemon stdio".into() }],
         links: vec![NewLink { rel: "source".into(), kind: LinkKind::Pr, target: "hay-kot/ktrlr#181".into(), path: String::new() }],
         author: human(),
+        visibility: Visibility::Shared,
         props: Map::new(),
     }
 }
@@ -241,5 +242,48 @@ fn a_newer_database_is_refused() {
     MemoryStore::open(&path).unwrap();
     rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
     assert!(matches!(MemoryStore::open(&path), Err(MemoryError::TooNew { found: 99, .. })));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_private_memory_shows_only_in_its_owners_lists() {
+    let mut store = store();
+    let (shared, _) = store.add(new("Shared lesson"), None).unwrap();
+    let (private, _) = store.add(NewMemory { visibility: Visibility::Private, ..new("My own preference") }, None).unwrap();
+    assert_eq!(private.visibility, Visibility::Private);
+    let ids = |store: &MemoryStore, viewer: Option<&str>| store.list(&ListFilter { viewer: viewer.map(str::to_owned), ..ListFilter::default() }).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+    let mut owner = ids(&store, Some("hayden"));
+    owner.sort();
+    assert_eq!(owner, [shared.id.clone(), private.id.clone()]);
+    assert_eq!(ids(&store, Some("other")), [shared.id.clone()]);
+    assert_eq!(ids(&store, None).len(), 2, "no viewer leaves every memory in");
+    let found = store.search("preference", &ListFilter { viewer: Some("other".into()), ..ListFilter::default() }).unwrap();
+    assert!(found.is_empty(), "search hides it too");
+
+    let (shown, _) = store.update(&private.id, "hayden", MemoryUpdate { visibility: Some(Visibility::Shared), ..MemoryUpdate::default() }).unwrap();
+    assert_eq!(shown.visibility, Visibility::Shared);
+    assert_eq!(ids(&store, Some("other")).len(), 2);
+    let (back, _) = store.revert(&private.id, "hayden", 1).unwrap();
+    assert_eq!(back.visibility, Visibility::Private, "a revert restores the visibility");
+
+    let nobody = Author { user: String::new(), ..human() };
+    let refused = store.add(NewMemory { visibility: Visibility::Private, author: nobody, ..new("Ownerless") }, None).unwrap_err();
+    assert!(matches!(refused, MemoryError::Invalid(_)), "{refused}");
+}
+
+#[test]
+fn a_version_1_database_gains_visibility_and_keeps_its_memories_shared() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-memories-v1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("memories.db");
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(crate::store::SCHEMA_V1_FOR_TEST).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute("INSERT INTO memories (id, title, kind, author_kind, created_at, updated_at) VALUES ('mem-old', 'Old', 'lesson', 'human', 1, 1)", []).unwrap();
+    }
+    let store = MemoryStore::open(&path).unwrap();
+    assert_eq!(store.get("mem-old").unwrap().visibility, Visibility::Shared);
     std::fs::remove_dir_all(&dir).unwrap();
 }

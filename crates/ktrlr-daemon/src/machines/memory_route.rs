@@ -23,10 +23,24 @@ use crate::{Caller, Inner};
 const BY_ID: &[&str] = &["memory.show", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.revisions"];
 /// The write ops, which record who acts.
 const WRITES: &[&str] = &["memory.add", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback"];
+/// The reads that leave out other users' private memories.
+const READS_FOR_A_USER: &[&str] = &["memory.list", "memory.search", "memory.recall", "memory.graph"];
+
+/// Names this daemon's user as the reader, unless the call names one: another machine filters for the hub's user, not
+/// its own, and a hub that relays a call keeps the user its own hub named.
+fn with_viewer(inner: &Inner, params: &mut Value) {
+    if params.get("user").is_none_or(|u| u.as_str().is_none_or(|u| u.trim().is_empty())) && params.is_object() {
+        params["user"] = json!(inner.state().user.clone());
+    }
+}
+
 /// Link kinds whose target is a record on one machine.
 const OWNED_KINDS: &[&str] = &["memory", "task", "review", "session", "drive"];
 
-pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
+pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: Value) -> Routed {
+    if READS_FOR_A_USER.contains(&method) {
+        with_viewer(inner, &mut params);
+    }
     match method {
         "memory.list" | "memory.search" => fan_out(inner, caller, method, params),
         "memory.add" => add(inner, caller, params),
@@ -312,7 +326,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
         Target::Here => LOCAL.to_owned(),
         Target::There(machine) => machine.clone(),
     };
-    let again = json!({ "repo": answer["repo"], "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL });
+    let again = json!({ "repo": answer["repo"], "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL, "user": input.user, "include_private": input.include_private });
     let others: Vec<String> = inner.state().links.entries.keys().filter(|name| **name != first_name).cloned().collect();
     let deadline = crate::lock(&inner.config).link.list();
     let (own, answers) = std::thread::scope(|scope| {
@@ -372,8 +386,8 @@ fn place(inner: &Inner, id: &str) -> Option<(String, String)> {
 }
 
 /// One machine's memories by id with their links, named as this hub names records.
-fn graph_rows(inner: &Arc<Inner>, caller: Option<&Caller>, machine: &str, ids: &[String]) -> Result<Vec<Value>, String> {
-    let params = json!({ "ids": ids, "links": true, "status": "all", "limit": MAX_LIST_LIMIT, "machine": LOCAL });
+fn graph_rows(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryGraphIn, machine: &str, ids: &[String]) -> Result<Vec<Value>, String> {
+    let params = json!({ "ids": ids, "links": true, "status": "all", "limit": MAX_LIST_LIMIT, "machine": LOCAL, "user": input.filter.user, "include_private": input.filter.include_private });
     let mut reply = if machine == LOCAL {
         let mut own = crate::call_here(inner, caller, "memory.list", params).map_err(|e| e.message)?;
         super::qualify::reply(LOCAL, "memory.list", &mut own);
@@ -417,7 +431,7 @@ fn graph(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
             if !asked.iter().any(|m| m == machine) {
                 asked.push(machine.to_owned());
             }
-            graph_rows(inner, caller, machine, ids)
+            graph_rows(inner, caller, &input, machine, ids)
         },
         |id| place(inner, id),
     );

@@ -7318,3 +7318,39 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     let nothing = conn.call("memory.recall", json!({})).unwrap_err();
     assert!(nothing.to_string().contains("repository"), "{nothing}");
 }
+
+#[test]
+fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let shown = conn.call("user.show", json!({})).unwrap();
+    assert_eq!((shown["configured"].as_bool(), shown["user"].clone()), (Some(false), shown["login"].clone()), "unset, the user is the login name: {shown}");
+
+    let set = conn.call("user.set", json!({"user": "hayden-work"})).unwrap();
+    assert_eq!((set["user"].as_str(), set["configured"].as_bool()), (Some("hayden-work"), Some(true)), "{set}");
+    let file = h.paths.config_home.join("daemon.json");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written["user"], "hayden-work");
+    assert_eq!(kind(&conn.call("user.set", json!({"user": " "})).unwrap_err()), "invalid");
+
+    let mine = conn.call("memory.add", json!({"title": "I like short commits", "repo": "acme/app", "visibility": "private"})).unwrap();
+    assert_eq!((mine["author"]["user"].as_str(), mine["visibility"].as_str()), (Some("hayden-work"), Some("private")), "{mine}");
+    let shared = conn.call("memory.add", json!({"title": "The build needs zig", "repo": "acme/app"})).unwrap();
+    let ids = |conn: &mut Conn, params: Value| conn.call("memory.list", params).unwrap()["memories"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(ids(&mut conn, json!({})).len(), 2, "the owner sees both");
+
+    std::fs::write(&file, json!({"user": "hayden-home"}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(conn.call("user.show", json!({})).unwrap()["user"], "hayden-home", "applied without a restart");
+    assert_eq!(ids(&mut conn, json!({})), [shared["id"].as_str().unwrap()], "another user's private memory is left out");
+    assert_eq!(ids(&mut conn, json!({"include_private": true})).len(), 2);
+    let recalled = conn.call("memory.recall", json!({"repo": "acme/app"})).unwrap();
+    assert_eq!(recalled["memories"].as_array().unwrap().len(), 1, "{recalled}");
+    assert_eq!(conn.call("memory.show", json!({"id": mine["id"]})).unwrap()["memory"]["title"], "I like short commits", "an id still reads it");
+
+    std::fs::write(&file, r#"{"user": ""}"#).unwrap();
+    sub.event_until(|kind, _| kind == "config.invalid");
+    assert_eq!(conn.call("user.show", json!({})).unwrap()["user"], "hayden-home", "a bad edit keeps the last good user");
+}

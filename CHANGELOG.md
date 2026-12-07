@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- [CLI only] Private memories: `ktrl memory add --visibility private` keeps a memory out of other users' lists, searches, recalls and graphs, on every machine. It is a preference, not a lock: `--include-private` shows them, and anyone can read a memory by id. The user is set per daemon with `ktrl user set <name>` (`user` in daemon.json) and defaults to the OS login name, so two people who share a login name can tell their memories apart.
+
 ## [0.1.116] - 2026-12-07
 
 ### Features

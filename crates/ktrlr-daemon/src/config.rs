@@ -47,6 +47,21 @@ pub struct Config {
     pub forges: BTreeMap<String, String>,
     /// What this machine does with its own tasks.
     pub tasks: TasksConfig,
+    /// The person this daemon works for, as writes record their author. None is the OS login name; set it when two
+    /// people share a login name. A preference that tells people apart, not an account.
+    pub user: Option<String>,
+}
+
+impl Config {
+    /// The user this daemon works for now.
+    pub fn user(&self) -> String {
+        self.user.as_deref().map(str::trim).filter(|u| !u.is_empty()).map_or_else(login_name, str::to_owned)
+    }
+}
+
+/// The OS login name of this process, or `user` when the environment names none.
+pub fn login_name() -> String {
+    ["USER", "USERNAME", "LOGNAME"].iter().find_map(|key| std::env::var(key).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())).unwrap_or_else(|| "user".to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -214,7 +229,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), user: None }
     }
 }
 
@@ -464,6 +479,9 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         return Err(format!("{}: link times must be above zero, and backoff_ms needs at least one", path.display()));
     }
     validate_agent_workspaces(&config.agent_workspaces).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    if let Some(user) = &config.user {
+        ktrlr_ops::core::user::check_user(user).map_err(|reason| format!("{}: user: {reason}", path.display()))?;
+    }
     if let Some(root) = &config.drive.root
         && !crate::agent_workspaces::expand_home(root).is_absolute()
     {

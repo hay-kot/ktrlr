@@ -33,6 +33,7 @@ mod repo_changes;
 mod repo_folders;
 mod repo_info;
 mod memories;
+mod user;
 mod reviews;
 mod platform;
 mod powershell;
@@ -88,6 +89,7 @@ pub fn all_handlers(router: &mut Router) {
     diff::diff_handlers(router);
     reviews::review_handlers(router);
     memories::memory_handlers(router);
+    user::user_handlers(router);
     inbox::inbox_handlers(router);
     run_handlers(router);
     machine_handlers(router);
@@ -186,6 +188,8 @@ pub struct State {
     /// The reviews of this machine's sessions. In memory until the daemon opens `reviews.db`.
     pub(crate) reviews: ::reviews::Store,
     pub(crate) memories: ::memories::MemoryStore,
+    /// `Config::user`, kept here for handlers that hold the state lock and not the config: the config watcher updates it.
+    pub(crate) user: String,
     pub(crate) live: agent_sessions::LiveSessions,
     /// The links to other machines, as the link threads report them.
     pub(crate) links: machines::LinkTable,
@@ -205,7 +209,7 @@ pub struct State {
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
+        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"), user: config::login_name(), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
     }
 }
 
@@ -299,6 +303,7 @@ impl Daemon {
         state.memories = ::memories::MemoryStore::open(&options.paths.data_home.join("memories.db"))?;
         state.inbox = inbox::InboxState::new(::inbox::InboxStore::open(&options.paths.data_home.join("inbox.db"))?);
         state.config_error = initial_error.clone();
+        state.user = initial.user();
         let inner = Inner {
             state: Mutex::new(state),
             router,
@@ -333,10 +338,12 @@ impl Daemon {
             if let Some(on_config) = &inner.options.on_config {
                 on_config(&config);
             }
+            let user = config.user();
             *lock(&inner.config) = config;
             let kind = if error.is_some() { "config.invalid" } else { "config.changed" };
             {
                 let mut state = inner.state();
+                state.user = user;
                 state.config_error = error.clone();
                 state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
             }

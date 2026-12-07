@@ -41,6 +41,35 @@ impl AuthorKind {
     }
 }
 
+/// Who a list shows a memory to. A preference, not a lock: a private memory is left out of other users' lists,
+/// searches, recalls and graphs, and anyone may still read it by id or ask for every user's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Visibility {
+    /// Everyone's lists.
+    #[default]
+    Shared,
+    /// Only its owner's lists: the author's user.
+    Private,
+}
+
+impl Visibility {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Visibility::Shared => "shared",
+            Visibility::Private => "private",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "shared" => Some(Visibility::Shared),
+            "private" => Some(Visibility::Private),
+            _ => None,
+        }
+    }
+}
+
 /// What a link points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -142,6 +171,8 @@ pub struct Memory {
     pub tags: Vec<String>,
     pub cites: Vec<Cite>,
     pub author: Author,
+    /// Private keeps it out of the lists of users other than `author.user`.
+    pub visibility: Visibility,
     /// Client-defined data, stored and returned as-is.
     pub props: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +251,7 @@ pub struct NewMemory {
     pub cites: Vec<Cite>,
     pub links: Vec<NewLink>,
     pub author: Author,
+    pub visibility: Visibility,
     pub props: Map<String, Value>,
 }
 
@@ -232,6 +264,7 @@ pub struct MemoryUpdate {
     pub body: Option<String>,
     pub kind: Option<String>,
     pub status: Option<String>,
+    pub visibility: Option<Visibility>,
     pub paths: Option<Vec<String>>,
     pub add_tags: Vec<String>,
     pub remove_tags: Vec<String>,
@@ -266,6 +299,8 @@ pub struct ListFilter {
     /// A file path, relative to the repository root, that one of the memory's globs must match. A memory with no globs covers every path.
     pub path: Option<String>,
     pub score_below: Option<i64>,
+    /// The user whose lists these are: other users' private memories are left out. None leaves every memory in.
+    pub viewer: Option<String>,
     /// 0 means no limit.
     pub limit: usize,
 }

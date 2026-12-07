@@ -43,7 +43,7 @@ pub(crate) fn publish(hub: &mut EventHub, change: Change) {
         Change::Updated(memory) => ("memory.updated", memory),
         Change::Deleted(memory) => ("memory.deleted", memory),
     };
-    hub.publish(Topic::Memories, kind, json!({ "machine": memory.machine, "id": memory.id, "project": memory.project, "repo": memory.repo, "kind": memory.kind, "status": memory.status, "author_kind": memory.author.kind }));
+    hub.publish(Topic::Memories, kind, json!({ "machine": memory.machine, "id": memory.id, "project": memory.project, "repo": memory.repo, "kind": memory.kind, "status": memory.status, "author_kind": memory.author.kind, "visibility": memory.visibility, "user": memory.author.user }));
 }
 
 /// Who acts. A call with no caller may say: that is how a hub's link passes on its own caller, which this machine cannot
@@ -55,16 +55,24 @@ fn author(state: &State, caller: Option<&Caller>, given: Option<AuthorIn>) -> Au
     }
 }
 
-/// The author of a call from `caller` on this machine.
+/// The author of a call from `caller` on this machine. Every caller works for the daemon's user, agents included: an
+/// agent's memory belongs to the person it works for.
 pub(crate) fn caller_author(state: &State, caller: Option<&Caller>) -> Author {
+    let user = state.user.clone();
     match caller {
         Some(caller) if caller.verified && caller.foreign_machine.is_none() => match resolve(state, &caller.id) {
-            Ok(session) => Author { kind: AuthorKind::Agent, agent: session.launch.agent.as_deref().map(|command| agent_name(command).to_lowercase()).unwrap_or_default(), session: session.id, user: String::new() },
-            Err(_) => Author { kind: AuthorKind::Agent, agent: String::new(), session: caller.id.clone(), user: String::new() },
+            Ok(session) => Author { kind: AuthorKind::Agent, agent: session.launch.agent.as_deref().map(|command| agent_name(command).to_lowercase()).unwrap_or_default(), session: session.id, user },
+            Err(_) => Author { kind: AuthorKind::Agent, agent: String::new(), session: caller.id.clone(), user },
         },
-        Some(caller) => Author { kind: AuthorKind::Human, agent: String::new(), session: String::new(), user: caller.id.clone() },
-        None => Author { kind: AuthorKind::Human, agent: String::new(), session: String::new(), user: String::new() },
+        Some(caller) => Author { kind: AuthorKind::Human, agent: String::new(), session: caller.id.clone(), user },
+        None => Author { kind: AuthorKind::Human, agent: String::new(), session: String::new(), user },
     }
+}
+
+/// The user whose lists a read fills: the one the call names (a hub names its own), else this daemon's. None, for
+/// include_private, leaves every memory in.
+fn viewer(state: &State, user: Option<&String>, include_private: bool) -> Option<String> {
+    (!include_private).then(|| user.filter(|u| !u.trim().is_empty()).cloned().unwrap_or_else(|| state.user.clone()))
 }
 
 /// The name a revision or a link records for who made it.
@@ -107,6 +115,7 @@ pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
         author_kind: input.author_kind,
         path: input.path.clone(),
         score_below: input.score_below,
+        viewer: viewer(state, input.user.as_ref(), input.include_private),
         limit: input.limit.unwrap_or(DEFAULT_LIST_LIMIT),
     }
 }
@@ -122,7 +131,10 @@ fn show(store: &MemoryStore, id: &str) -> Result<MemoryShowOut, RpcError> {
 }
 
 fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
-    let author = author(ctx.state, ctx.caller, input.author);
+    let mut author = author(ctx.state, ctx.caller, input.author);
+    if let Some(owner) = input.owner.filter(|o| !o.trim().is_empty()) {
+        author.user = owner;
+    }
     let repo = caller_repo(ctx.state, ctx.caller, input.repo);
     let project = input.project.map(|p| p.trim().to_owned()).unwrap_or_else(|| repo.clone());
     let repo = if repo.is_empty() { repo_of_project(&project).unwrap_or_default().to_owned() } else { repo };
@@ -138,6 +150,7 @@ fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
         cites: input.cites,
         links: input.links.into_iter().map(new_link).collect(),
         author,
+        visibility: input.visibility.unwrap_or_default(),
         props: input.props.unwrap_or_default(),
     };
     let (memory, change) = ctx.state.memories.add(new, None).map_err(memory_error)?;
@@ -157,6 +170,7 @@ fn edit(ctx: &mut Ctx, input: MemoryEditIn) -> Result<Memory, RpcError> {
                 body: input.body,
                 kind: input.kind,
                 status: input.status,
+                visibility: input.visibility,
                 paths: if input.clear_paths { Some(Vec::new()) } else { input.paths },
                 add_tags: input.add_tag,
                 remove_tags: input.remove_tag,
@@ -332,7 +346,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
         if repo.is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "recall needs a repository: give repo, or a session that has one").hint("ktrl memory recall --repo owner/repo --path src/main.rs"));
         }
-        let filter = ListFilter { repo: Some(repo.clone()), status: Some(DEFAULT_STATUS.to_owned()), limit: 0, ..ListFilter::default() };
+        let filter = ListFilter { repo: Some(repo.clone()), status: Some(DEFAULT_STATUS.to_owned()), viewer: viewer(&state, input.user.as_ref(), input.include_private), limit: 0, ..ListFilter::default() };
         let candidates = state.memories.list(&filter).map_err(memory_error)?;
         let text_hits = match input.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
             Some(query) => state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id).collect(),
@@ -477,7 +491,8 @@ fn own_graph(state: &State, input: &MemoryGraphIn) -> Result<MemoryGraphOut, Rpc
         input.from.iter().map(|id| if id.contains('/') { id.clone() } else { format!("{LOCAL}/{id}") }).collect()
     };
     let place = |id: &str| id.strip_prefix("local/").map(|own| (LOCAL.to_owned(), own.to_owned()));
-    let fetch = |_: &str, ids: &[String]| own_rows(state, &ListFilter { ids: ids.to_vec(), limit: 0, ..ListFilter::default() }).map_err(|e| e.message);
+    let hops = ListFilter { ids: Vec::new(), viewer: filter.viewer.clone(), limit: 0, ..ListFilter::default() };
+    let fetch = |_: &str, ids: &[String]| own_rows(state, &ListFilter { ids: ids.to_vec(), ..hops.clone() }).map_err(|e| e.message);
     let walked = walk(seeds, input.depth(), &input.rels, fetch, place);
     Ok(MemoryGraphOut { nodes: walked.nodes, edges: walked.edges, machines: Vec::new(), truncated: walked.truncated })
 }
@@ -486,8 +501,8 @@ fn own_graph(state: &State, input: &MemoryGraphIn) -> Result<MemoryGraphOut, Rpc
 pub(crate) fn copy_of(original: &Value, links: &[Value], source: &str) -> Value {
     let mut links: Vec<Value> = links.iter().map(|link| json!({ "rel": link["rel"], "kind": link["kind"], "target": link["target"], "path": link["path"].as_str().unwrap_or_default() })).collect();
     links.push(json!({ "rel": "source", "kind": "memory", "target": source }));
-    let mut copy = json!({ "links": links });
-    for key in ["title", "body", "kind", "status", "project", "repo", "paths", "tags", "cites", "props"] {
+    let mut copy = json!({ "links": links, "owner": original["author"]["user"] });
+    for key in ["title", "body", "kind", "status", "visibility", "project", "repo", "paths", "tags", "cites", "props"] {
         copy[key] = original[key].clone();
     }
     copy
