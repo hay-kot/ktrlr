@@ -1251,14 +1251,14 @@ export default class Settings extends View {
     const quiet = n.quiet_hours;
     const rows = [
       this.row(t, "Desktop notifications", "An OS notification when you're not looking at the agent. \"In the back\" waits until Ktrlr is not the active window, unless the session or agent is set to Always.",
-        this.layoutOptionPicker(t, "st-n-desktop", NOTIFY_DESKTOP, n.desktop, (value, cx) => this.setNotifications({ desktop: value }, cx), {}), COLUMN),
+        this.layoutOptionPicker(t, "st-n-desktop", NOTIFY_DESKTOP, n.desktop, (value, cx) => this.setNotifications({ desktop: value }, cx), {})),
       ...(window()?.platform === "macos"
-        ? [this.row(t, "Bounce the Dock", "Once, when an agent needs you and Ktrlr is in the back.", this.toggle(t, "st-n-bounce", n.dock_bounce, set({ dock_bounce: !n.dock_bounce })), COLUMN)]
+        ? [this.row(t, "Bounce the Dock", "Once, when an agent needs you and Ktrlr is in the back.", this.toggle(t, "st-n-bounce", n.dock_bounce, set({ dock_bounce: !n.dock_bounce })))]
         : []),
-      this.row(t, "Unread count", "The count on the bell in the page bar. It counts only what the events, kinds, muted tags and each item's own setting let through.", this.toggle(t, "st-n-badge", n.badge, set({ badge: !n.badge })), COLUMN),
+      this.row(t, "Unread count", "The count on the bell in the page bar. It counts only what the events, kinds, muted tags and each item's own setting let through.", this.toggle(t, "st-n-badge", n.badge, set({ badge: !n.badge }))),
       this.row(t, "Events", "Which events tell you. Anything raised by a mod or ktrl notify always does.", this.checks(t, "st-n-event", NOTIFY_EVENTS, n.events, list("events")), BELOW),
       this.row(t, "Kinds", "Where they come from.", this.checks(t, "st-n-kind", NOTIFY_KINDS, n.kinds, list("kinds")), BELOW),
-      this.row(t, "Do not disturb", "Only a toast, no sound, desktop notification or Dock bounce.", this.toggle(t, "st-n-dnd", n.do_not_disturb, set({ do_not_disturb: !n.do_not_disturb })), COLUMN),
+      this.row(t, "Do not disturb", "Only a toast, no sound, desktop notification or Dock bounce.", this.toggle(t, "st-n-dnd", n.do_not_disturb, set({ do_not_disturb: !n.do_not_disturb }))),
       this.row(t, "Quiet hours", "The same as Do not disturb between these times on this computer.",
         h_flex().gap(8).items_center()
           .child(this.clockField(t, this.quietFrom, !quiet))
@@ -1267,9 +1267,9 @@ export default class Settings extends View {
           .child(this.toggle(t, "st-n-quiet", Boolean(quiet), (_e, cx) => {
             const [from, to] = [this.quietFrom.value(), this.quietTo.value()];
             this.setNotifications({ quiet_hours: quiet ? null : { from: CLOCK.test(from) ? from : DEFAULT_QUIET.from, to: CLOCK.test(to) ? to : DEFAULT_QUIET.to } }, cx);
-          })), COLUMN),
+          }))),
       this.row(t, "Muted tags", "Sessions, chats and terminals with one of these tags never notify.",
-        div().w(CONTROL_COLUMN).when(this.loaded, (el) => el.child(TagInput.new("st-n-tags", { tags: n.mute_tags, placeholder: "Add a tag", shared: "settings.mute_tags" }))), COLUMN),
+        div().w(CONTROL_COLUMN).when(this.loaded, (el) => el.child(TagInput.new("st-n-tags", { tags: n.mute_tags, placeholder: "Add a tag", shared: "settings.mute_tags" })))),
     ];
     return this.group(t, "Notifications", rows, "Every notification stays in the history whatever you pick here. Mute one session or agent from its right-click menu.");
   }
@@ -1308,7 +1308,6 @@ export default class Settings extends View {
           "Sound",
           "One sound for every notification. Do not disturb, quiet hours and muted items stay silent.",
           this.layoutOptionPicker(t, "st-sound", SOUND_CHOICES, value, (choice, cx) => this.chooseSound(choice, cx), {}),
-          COLUMN,
       ),
       this.row(
           t,
@@ -1317,7 +1316,6 @@ export default class Settings extends View {
           h_flex().gap(8)
             .child(this.button(t, "st-sound-preview", "Preview", () => run("sound.preview"), value === "none"))
             .child(this.button(t, "st-sound-reset", "Reset", () => run("sound.set", { path: null }), !name)),
-          COLUMN,
       ),
     ], "Pick a .wav, .mp3, .m4a, .aiff or .caf file. Ktrlr keeps a copy, so it still plays if the original moves."));
   }
