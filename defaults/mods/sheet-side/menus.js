@@ -19,6 +19,8 @@ const NOTIFY_MODES = [
 ];
 
 const swatches = () => [[null, "No color"], ...PALETTE];
+// No color and the first six on the first line, eight on the second.
+const SWATCH_LINE = 7;
 
 export function icon(name, size) {
   return svg(`icons/ui/${name}.svg`).size(size).flex_none();
@@ -254,7 +256,7 @@ export class SidebarMenu {
               .child(label)))];
         }
         if (!color || !this.colors) return [row];
-        return [row, h_flex().h(33).px(6).gap(3).items_center().children(swatches().map(([token, name], j) =>
+        const swatch = ([token, name], j) =>
           h_flex().id(`swatch-${token ?? "none"}`).size(28).items_center().justify_center().rounded(RADIUS.controlSm)
             .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
@@ -265,7 +267,10 @@ export class SidebarMenu {
                 .border_color(token === selected ? t.foreground : t.border).text_color(token === selected ? t.foreground : t.dim)
                 .child(icon("ban", 12))
               : h_flex().size(16).items_center().justify_center().rounded(RADIUS.sm).bg(markFill(t, token))
-                .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
+                .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))));
+        const all = swatches().map(swatch);
+        const line = (cells) => h_flex().h(33).px(6).gap(3).items_center().children(cells);
+        return [row, line(all.slice(0, SWATCH_LINE)), line(all.slice(SWATCH_LINE))];
       }));
   }
 }

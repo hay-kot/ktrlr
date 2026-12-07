@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- A session's Color menu offers 14 colours in two rows: red, orange, yellow, lime, green, teal, cyan, sky, blue, indigo, violet, magenta, pink and slate. Each theme has a dark and a light shade of each. Colours picked before still show.
+
 ### Fixes
 
 - Stopping the chat you are looking at keeps it on screen, with its Start and Delete buttons. The window used to move to the next session in the list, often another chat of the same workspace, and the next close or delete then stopped that chat instead.

@@ -546,6 +546,14 @@ fn add_component_tokens(t: &mut Theme) {
     {
         t.insert("badge_foreground".into(), hex(if is_light(badge) { 0x121212 } else { 0xffffff }));
     }
+    // The colours a session, repo or workspace can wear (a session's Color row, the group marks). They are not the
+    // theme's ansiN: a theme has six of those and picks them for a terminal. Each is at least 3:1 against its
+    // theme's well, so a 10 px square still reads (t-f8twf973, `.hive/design-docs/sessions-hierarchy-d-2026-12-07.html`).
+    for (token, on_dark, on_light) in SWATCHES {
+        if !t.contains_key(*token) {
+            t.insert((*token).to_owned(), (if light { on_light } else { on_dark }).to_string());
+        }
+    }
     // What dims the page under a dialog or a slide-over, and a popover's drop shadow: black at a strength the
     // background needs. A light page shows a shadow at a fraction of the strength a dark one needs.
     for (token, on_light, on_dark) in [("scrim", "#00000026", "#00000073"), ("shadow", "#0000002e", "#00000080")] {
@@ -554,6 +562,24 @@ fn add_component_tokens(t: &mut Theme) {
         }
     }
 }
+
+/// `(token, on a dark theme, on a light theme)`, in the order a Color row shows them.
+pub const SWATCHES: &[(&str, &str, &str)] = &[
+    ("swatch_red", "#f87171", "#dc2626"),
+    ("swatch_orange", "#fb923c", "#ea580c"),
+    ("swatch_yellow", "#facc15", "#a16207"),
+    ("swatch_lime", "#a3e635", "#4d7c0f"),
+    ("swatch_green", "#4ade80", "#16a34a"),
+    ("swatch_teal", "#2dd4bf", "#0d9488"),
+    ("swatch_cyan", "#22d3ee", "#0891b2"),
+    ("swatch_sky", "#38bdf8", "#0284c7"),
+    ("swatch_blue", "#60a5fa", "#2563eb"),
+    ("swatch_indigo", "#818cf8", "#4f46e5"),
+    ("swatch_violet", "#a78bfa", "#7c3aed"),
+    ("swatch_magenta", "#e879f9", "#c026d3"),
+    ("swatch_pink", "#f472b6", "#db2777"),
+    ("swatch_slate", "#94a3b8", "#64748b"),
+];
 
 /// `(token, the base color it starts from)`.
 const COMPONENT_TOKENS: &[(&str, &str)] = &[
@@ -1122,6 +1148,33 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
             assert_ne!(track, knob, "{name}: the knob vanishes into its track (on: {on})");
         }
     }
+}
+
+/// t-f8twf973: every theme offers the 14 swatches, each its own colour, darker on a light page.
+#[test]
+fn every_theme_has_fourteen_distinct_swatches() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let light = t.get("background").and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok()).is_some_and(is_light);
+        let mut seen = std::collections::HashSet::new();
+        for (token, on_dark, on_light) in SWATCHES {
+            let value = t.get(*token).unwrap_or_else(|| panic!("{name} has no {token}"));
+            assert_eq!(value, if light { on_light } else { on_dark }, "{name}: {token}");
+            assert!(seen.insert(value.clone()), "{name}: {token} repeats a colour");
+        }
+    }
+}
+
+/// The sheet-side mod's Color row (PALETTE in spaces.js) offers the swatches in SWATCHES's order.
+#[test]
+fn the_color_row_offers_the_swatches_in_order() {
+    let js = include_str!("../defaults/mods/sheet-side/spaces.js");
+    let palette = &js[js.find("export const PALETTE = [").expect("spaces.js has PALETTE")..];
+    let palette = &palette[..palette.find("];").unwrap()];
+    let tokens: Vec<&str> = palette.split('"').filter(|part| part.starts_with("swatch_")).collect();
+    assert_eq!(tokens, SWATCHES.iter().map(|(token, ..)| *token).collect::<Vec<_>>());
 }
 
 /// t-ysgrrmqp: a focused pane's border is a softer accent, apart from the plain border, in every theme.

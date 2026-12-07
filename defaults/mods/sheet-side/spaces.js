@@ -57,11 +57,15 @@ const FALLBACK = 60000;
 // spaces wait for FALLBACK.
 const AT_ONCE = 6;
 
+// The swatch_* theme tokens (src/settings.rs SWATCHES), in the same order. Colours saved
+// before them (ansiN, #rrggbb) still draw: colorFill takes any token.
 export const PALETTE = [
-  ["ansi6", "Cyan"], ["ansi3", "Yellow"], ["ansi4", "Blue"],
-  ["ansi5", "Magenta"], ["ansi2", "Green"], ["ansi1", "Red"],
+  ["swatch_red", "Red"], ["swatch_orange", "Orange"], ["swatch_yellow", "Yellow"], ["swatch_lime", "Lime"],
+  ["swatch_green", "Green"], ["swatch_teal", "Teal"], ["swatch_cyan", "Cyan"], ["swatch_sky", "Sky"],
+  ["swatch_blue", "Blue"], ["swatch_indigo", "Indigo"], ["swatch_violet", "Violet"], ["swatch_magenta", "Magenta"],
+  ["swatch_pink", "Pink"], ["swatch_slate", "Slate"],
 ];
-export const DEFAULT_COLOR = PALETTE[0][0];
+export const DEFAULT_COLOR = "swatch_cyan";
 // A colored square with the space's first letter, or its leading emoji.
 const lettersOn = () => layoutOptions().space_marks === "letter";
 // The color a space shows: the swatches in its menu use the same one.

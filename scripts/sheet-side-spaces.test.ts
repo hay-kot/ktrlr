@@ -44,7 +44,8 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     daemonCall,
     watchFolder: watch,
   };
-  const SpaceList = new Function(...Object.keys(bindings), `${source}; return SpaceList;`)(...Object.values(bindings));
+  const exports = new Function(...Object.keys(bindings), `${source}; return { SpaceList, markFill, PALETTE };`)(...Object.values(bindings));
+  const SpaceList = exports.SpaceList;
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
   const make = (stored = storage) => {
     const list = new SpaceList(cx, true);
@@ -53,7 +54,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     return list;
   };
   const view = make();
-  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, labels, make };
+  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, labels, make, exports };
 }
 
 const repoReply = (over: Record<string, unknown> = {}) => ({ ok: true, result: { status: "repo", top: "/work/repo", branch: "main", common_dir: "/work/repo/.git", ahead: 0, behind: 0, ...over } });
@@ -67,6 +68,18 @@ async function checked(reply: unknown, on: string | null = null, cwd = "/work/re
   await h.view.check(key, h.cx);
   return { h, key, requests };
 }
+
+test("the Color row offers the fourteen swatch tokens, and colours saved before them still draw", () => {
+  const { markFill, PALETTE } = harness().exports;
+  expect(PALETTE.map(([token]: [string]) => token)).toEqual(["swatch_red", "swatch_orange", "swatch_yellow", "swatch_lime", "swatch_green",
+    "swatch_teal", "swatch_cyan", "swatch_sky", "swatch_blue", "swatch_indigo", "swatch_violet", "swatch_magenta", "swatch_pink", "swatch_slate"]);
+  const theme = { dim: "#dim", swatch_red: "#f87171", swatch_cyan: "#22d3ee", ansi5: "#c678dd" };
+  expect(markFill(theme, "swatch_red")).toBe("#f87171");
+  expect(markFill(theme, "ansi5")).toBe("#c678dd");
+  expect(markFill(theme, "#123456")).toBe("#123456");
+  expect(markFill(theme, "gone_token")).toBe("#22d3ee");
+  expect(markFill(theme, null)).toBe("#dim");
+});
 
 test("git grouping maps repo.info for normal, linked, detached and counted places", async () => {
   const normal = await checked(repoReply({ ahead: 1, behind: 2 }));

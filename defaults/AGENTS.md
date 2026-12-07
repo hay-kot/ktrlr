@@ -858,7 +858,10 @@ The main ones:
   `space.close {id?, confirmed?}` (on a daemon session's space it runs `session.recycle`; a plain space asks first unless confirmed),
   `space.rename {id?, name}` ("": Ktrlr's name again; a daemon session's name goes to the daemon, and it can't be empty),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
-  `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
+  `session.color {id?, color}` (a swatch token from the Color row: swatch_red, swatch_orange,
+  swatch_yellow, swatch_lime, swatch_green, swatch_teal, swatch_cyan, swatch_sky, swatch_blue,
+  swatch_indigo, swatch_violet, swatch_magenta, swatch_pink, swatch_slate; any other theme token
+  such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
   `session.edit {id?}` (Edit session or Edit chat: the name and the tags in one dialog,
   and the remote of a failed create, saved as one update; the row menu's Edit... and
