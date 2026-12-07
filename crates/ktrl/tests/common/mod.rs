@@ -238,11 +238,20 @@ impl Scratch {
 
     /// Like `seed_session`, for a session cloned from `remote`, so it has a repo.
     pub fn seed_session_of(&self, id: &str, name: &str, path: &str, remote: &str, state: sessions::State) {
+        self.seed_session_running(id, name, path, remote, None, state);
+    }
+
+    /// Like `seed_session`, for a session whose agent command is `agent`.
+    pub fn seed_agent_session(&self, id: &str, name: &str, path: &str, agent: &str, state: sessions::State) {
+        self.seed_session_running(id, name, path, "", Some(agent.into()), state);
+    }
+
+    fn seed_session_running(&self, id: &str, name: &str, path: &str, remote: &str, agent: Option<String>, state: sessions::State) {
         std::fs::create_dir_all(self.path("data")).unwrap();
         let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
         let mut session = sessions::new_session(id.into(), name.into(), path.into(), remote.into(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
-        session.launch = sessions::Launch { agent: None, terminals: Vec::new(), commands: Default::default() };
+        session.launch = sessions::Launch { agent, terminals: Vec::new(), commands: Default::default() };
         store.save(&session).unwrap();
     }
 

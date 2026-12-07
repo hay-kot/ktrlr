@@ -23,11 +23,6 @@ use sessions::State;
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
 const PENDING: &[(&str, &str)] = &[
-    ("conversation.answer", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
-    ("conversation.interrupt", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
-    ("conversation.send", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
-    ("conversation.show", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
-    ("conversation.switch", "the session id carries the machine and the hub routes it (BY_SESSION, tests/multi_machine.rs); a two-machine test needs a stub claude stream-json process on the remote daemon (t-pqbzzwzw)"),
     ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
@@ -4835,4 +4830,157 @@ fn two_machines_session_action_runs_where_the_session_is() {
 
     let refused = machines.local.run(&["action", "run", "where", "--session", &id, "--machine", "local"]);
     assert_eq!(refused.status.code(), Some(2), "a session action runs on its session's machine: {}", String::from_utf8_lossy(&refused.stderr));
+}
+
+// ---- conversation ops through the hub ---------------------------------------
+//
+// Both machines hold the same session with a stub claude of their own. The
+// remote's stub logs every record it reads, so the remote's own process shows
+// that the op reached it, and the local stub's empty log shows it went nowhere else.
+
+/// A `claude` that speaks the stream-json protocol for one turn: it asks to run a Write, and answers done when allowed.
+/// It appends every line it reads to `claude.stdin` beside it.
+#[cfg(unix)]
+const STUB_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.stdin"
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":{"file_path":"a.txt"}}]}}'
+      printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt"},"tool_use_id":"toolu_1"}}' ;;
+    *'"behavior":"allow"'*)
+      printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"written","is_error":false}]}}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"done"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+struct Conversations {
+    f: Fixture,
+    hub: Relay,
+}
+
+#[cfg(unix)]
+impl Conversations {
+    /// Both sessions are active claude sessions in their terminal view; the hub is linked and `hub` talks to it.
+    fn new() -> Conversations {
+        let machines = Machines::new();
+        let folder = common::folder("ktrl-folder-");
+        let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
+        for scratch in [&machines.local, &machines.remote] {
+            std::fs::create_dir_all(scratch.path("agent")).unwrap();
+            scratch.write_executable("agent/claude", STUB_CLAUDE);
+            scratch.write_file("allow-run", "");
+            scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path("agent/claude").to_string_lossy(), State::Active);
+        }
+        machines.link(json!({}));
+        let mut hub = Relay::spawn(&machines.local.stdio_argv());
+        hub.call("hello", json!({"generation": 1}));
+        Conversations { f: Fixture { machines, folder }, hub }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let reply = self.hub.call(method, params);
+        assert!(reply["error"].is_null(), "{method}: {reply}");
+        reply["result"].clone()
+    }
+
+    fn switch(&mut self, view: &str) -> Value {
+        self.call("conversation.switch", json!({"session": Fixture::qualified(), "view": view}))
+    }
+
+    /// The remote session's conversation, shown through the hub, once `pick` accepts it.
+    fn until(&mut self, pick: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let view = self.call("conversation.show", json!({"session": Fixture::qualified()}));
+            if pick(&view) {
+                return view;
+            }
+            assert!(Instant::now() < deadline, "the conversation stays {view}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Sends a message to the remote session and waits for its stub to ask for the Write.
+    fn ask(&mut self) -> Value {
+        self.switch("conversation");
+        self.call("conversation.send", json!({"session": Fixture::qualified(), "text": "make a file"}));
+        self.until(|v| v["status"] == "blocked")
+    }
+
+    /// What the remote's claude read; the local's must have read nothing.
+    fn remote_stdin(&self) -> String {
+        assert!(!self.f.machines.local.path("agent/claude.stdin").exists(), "the local claude got input");
+        std::fs::read_to_string(self.f.machines.remote.path("agent/claude.stdin")).unwrap_or_default()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_show() {
+    let mut c = Conversations::new();
+    let shown = c.call("conversation.show", json!({"session": Fixture::qualified()}));
+    assert_eq!((shown["session"].as_str(), shown["machine"].as_str(), shown["view"].as_str(), shown["agent"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("terminal"), Some("claude")), "{shown}");
+
+    c.switch("conversation");
+    let there = c.call("conversation.show", json!({"session": Fixture::qualified()}));
+    assert_eq!(there["view"], "conversation", "{there}");
+    let here = c.call("conversation.show", json!({"session": format!("local/{SAME_ID}")}));
+    assert_eq!((here["machine"].as_str(), here["view"].as_str()), (Some("local"), Some("terminal")), "the local session with the same id stays in its terminal: {here}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_switch() {
+    let mut c = Conversations::new();
+    let switched = c.switch("conversation");
+    assert_eq!((switched["session"].as_str(), switched["view"].as_str()), (Some("box/s-same0001"), Some("conversation")), "{switched}");
+    assert_eq!(c.f.there()["props"]["ktrlr.view"], "conversation");
+    assert_eq!(c.f.here()["props"].get("ktrlr.view"), None, "the local session must not change");
+
+    let back = c.switch("terminal");
+    assert_eq!(back["view"], "terminal", "{back}");
+    assert_eq!(c.f.there()["props"].get("ktrlr.view"), None);
+    let runs = std::fs::read_to_string(c.f.machines.remote.path("runs.log")).unwrap();
+    assert!(runs.contains("agent/claude"), "the remote core started the agent terminal: {runs}");
+    assert!(!c.f.machines.local.path("runs.log").exists(), "nothing started on the local machine");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_send() {
+    let mut c = Conversations::new();
+    let asking = c.ask();
+    assert_eq!(asking["session"], "box/s-same0001", "{asking}");
+    assert!(c.remote_stdin().contains("make a file"), "{}", c.remote_stdin());
+    assert_eq!(c.f.there()["status"], "blocked", "the remote session shows its conversation's status");
+    assert_ne!(c.f.here()["status"], "blocked");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_answer() {
+    let mut c = Conversations::new();
+    c.ask();
+    c.call("conversation.answer", json!({"session": Fixture::qualified(), "request": "r1", "allow": true}));
+    let done = c.until(|v| v["status"] == "idle");
+    assert!(done["items"].as_array().unwrap().iter().any(|i| i["kind"] == "assistant" && i["text"] == "done"), "{done}");
+    assert!(c.remote_stdin().contains(r#""behavior":"allow""#), "{}", c.remote_stdin());
+
+    let unknown = c.hub.call("conversation.answer", json!({"session": Fixture::qualified(), "request": "r9", "allow": true}));
+    assert_eq!(unknown["error"]["data"]["kind"], "not_found", "the remote's own error comes back: {unknown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_interrupt() {
+    let mut c = Conversations::new();
+    c.ask();
+    let interrupted = c.call("conversation.interrupt", json!({"session": Fixture::qualified()}));
+    assert_eq!(interrupted["session"], "box/s-same0001", "{interrupted}");
+    wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
 }
