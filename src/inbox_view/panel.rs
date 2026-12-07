@@ -597,6 +597,8 @@ mod tests {
         let l = listing();
         assert_eq!(l.total_unread(&Filter::parse("machine:box")), 4);
         assert_eq!(l.total_unread(&Filter::parse("team")), 120);
+        assert_eq!(l.total_unread(&Filter::default()), 127);
+        assert_eq!(Listing::default().total_unread(&Filter::default()), 0);
     }
 
     #[test]
@@ -606,12 +608,6 @@ mod tests {
         assert_eq!(listing().strip_lines(), ["Couldn't connect to gone: ssh timed out"], "the strip names the machine that does not answer");
         assert_eq!(machine("box", "offline", None).problem().as_deref(), Some("offline"));
         assert_eq!(machine("local", "connected", None).problem(), None);
-    }
-
-    #[test]
-    fn the_heading_counts_every_unread_item() {
-        assert_eq!(listing().total_unread(&Filter::default()), 127);
-        assert_eq!(Listing::default().total_unread(&Filter::default()), 0);
     }
 
     fn commands(rows: &[super::MenuRow]) -> Vec<(&str, &str)> {
