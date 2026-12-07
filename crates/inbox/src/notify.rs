@@ -111,6 +111,23 @@ pub fn decide(history: &History, messages: &[Value], now: i64, cooldown: Duratio
 pub struct Raise {
     pub title: String,
     pub body: Option<String>,
+    /// The page a click opens: the message's own `url`. A summary stands for several messages and has none.
+    pub url: Option<String>,
+}
+
+/// The message's top-level `url` when it is an http or https address. Anything else (a `javascript:` or `file:` string, a number) is
+/// not a page to open from a notification.
+pub fn message_url(message: &Value) -> Option<String> {
+    http_url(message.get("url")?.as_str()?)
+}
+
+/// `text` trimmed, when it is an http or https address with a host and no spaces.
+pub fn http_url(text: &str) -> Option<String> {
+    let url = text.trim();
+    let scheme_end = url.find("://")?;
+    let scheme = &url[..scheme_end];
+    let has_host = url.len() > scheme_end + 3 && !url[scheme_end + 3..].starts_with('/');
+    ((scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) && has_host && !url.contains(char::is_whitespace)).then(|| url.to_owned())
 }
 
 /// The notifications for the messages that fired: one each, or one summary when there are more than `MAX_SEPARATE`. A title that
@@ -122,13 +139,14 @@ pub fn compose(node: &Notify, workflow_name: &str, fired: &[&Value]) -> Vec<Rais
     };
     if fired.len() > MAX_SEPARATE {
         let first: Vec<String> = fired.iter().take(MAX_SEPARATE).map(|message| title_of(message)).collect();
-        return vec![Raise { title: format!("{} new in {workflow_name}", fired.len()), body: Some(first.join("\n")) }];
+        return vec![Raise { title: format!("{} new in {workflow_name}", fired.len()), body: Some(first.join("\n")), url: None }];
     }
     fired
         .iter()
         .map(|message| Raise {
             title: title_of(message),
             body: node.body.as_ref().map(|body| render(body, message)).filter(|body| !body.trim().is_empty()),
+            url: message_url(message),
         })
         .collect()
 }
@@ -229,15 +247,37 @@ mod tests {
         let messages: Vec<Value> = (1..=5).map(|n| json!({"id": format!("i{n}"), "title": format!("Title {n}"), "repo": "acme/app"})).collect();
         let refs: Vec<&Value> = messages.iter().collect();
         let separate = compose(&node("{{title}}", Some("{{repo}}")), "Work", &refs[..3]);
-        assert_eq!(separate, [("Title 1", "acme/app"), ("Title 2", "acme/app"), ("Title 3", "acme/app")].map(|(title, body)| Raise { title: title.into(), body: Some(body.into()) }));
+        assert_eq!(separate, [("Title 1", "acme/app"), ("Title 2", "acme/app"), ("Title 3", "acme/app")].map(|(title, body)| Raise { title: title.into(), body: Some(body.into()), url: None }));
         let summary = compose(&node("{{title}}", Some("{{repo}}")), "Work", &refs);
-        assert_eq!(summary, [Raise { title: "5 new in Work".into(), body: Some("Title 1\nTitle 2\nTitle 3".into()) }]);
+        assert_eq!(summary, [Raise { title: "5 new in Work".into(), body: Some("Title 1\nTitle 2\nTitle 3".into()), url: None }]);
         assert!(compose(&node("{{title}}", None), "Work", &[]).is_empty());
     }
 
     #[test]
     fn a_blank_title_falls_back_to_the_id_and_a_blank_body_is_none() {
         let message = json!({"id": "x#1"});
-        assert_eq!(compose(&node("{{title}}", Some("{{repo}}")), "W", &[&message]), [Raise { title: "x#1".into(), body: None }]);
+        assert_eq!(compose(&node("{{title}}", Some("{{repo}}")), "W", &[&message]), [Raise { title: "x#1".into(), body: None, url: None }]);
+    }
+
+    #[test]
+    fn a_single_notification_carries_the_messages_url_and_a_summary_carries_none() {
+        let with_url = |n: usize| json!({"id": format!("i{n}"), "title": "T", "url": format!("https://example.com/pr/{n}")});
+        let messages: Vec<Value> = (1..=5).map(with_url).collect();
+        let refs: Vec<&Value> = messages.iter().collect();
+        let single = compose(&node("{{title}}", None), "Work", &refs[..2]);
+        assert_eq!(single.iter().map(|raise| raise.url.as_deref()).collect::<Vec<_>>(), [Some("https://example.com/pr/1"), Some("https://example.com/pr/2")]);
+        assert_eq!(compose(&node("{{title}}", None), "Work", &refs)[0].url, None);
+    }
+
+    #[test]
+    fn only_an_http_or_https_url_is_kept() {
+        let url = |value: Value| message_url(&json!({"id": "a", "url": value}));
+        assert_eq!(url(json!("http://example.com/a?b=1")).as_deref(), Some("http://example.com/a?b=1"));
+        assert_eq!(url(json!(" HTTPS://example.com ")).as_deref(), Some("HTTPS://example.com"));
+        for refused in [json!("javascript:alert(1)"), json!("file:///etc/passwd"), json!("ftp://example.com"), json!("example.com"), json!("https://"), json!("https:///x"), json!("https://a b"), json!(7), json!(null)] {
+            assert_eq!(url(refused.clone()), None, "{refused}");
+        }
+        assert_eq!(message_url(&json!({"id": "a"})), None);
+        assert_eq!(message_url(&json!({"id": "a", "links": {"url": "https://example.com"}})), None, "only the top-level url counts");
     }
 }

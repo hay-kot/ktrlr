@@ -3642,7 +3642,8 @@ fn two_machines_input_active() {
     }
     let row = &raised[0];
     assert_eq!((row["machine"].as_str(), row["kind"].as_str(), row["deliver_to"].as_str()), (Some(REMOTE), Some("inbox"), Some("app-aaaa")), "{row}");
-    assert!(row["title"].as_str().unwrap().starts_with("Box PR "), "{row}");
+    let number = row["title"].as_str().unwrap().strip_prefix("Box PR ").unwrap_or_else(|| panic!("{row}"));
+    assert_eq!(row["target_url"].as_str(), Some(format!("https://github.com/acme/app/pull/{number}").as_str()), "the hub keeps the machine's link: {row}");
 }
 
 #[test]

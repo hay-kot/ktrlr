@@ -169,7 +169,9 @@ CREATE TABLE item_tags_next (
 INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
-"];
+",
+// The web page a workflow notification opens when clicked. Older rows have none.
+"ALTER TABLE notifications ADD COLUMN target_url TEXT;"];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash";
@@ -1191,7 +1193,7 @@ mod tests {
     fn the_repo_tag_migration_keeps_old_tags_and_accepts_the_repo_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS.len() - 2;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1214,7 +1216,7 @@ mod tests {
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 4;
+        let before = MIGRATIONS.len() - 5;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1241,7 +1243,7 @@ mod tests {
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 5;
+        let before = MIGRATIONS.len() - 6;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {

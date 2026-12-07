@@ -4797,7 +4797,11 @@ impl AppWindow {
         match (&address, session) {
             (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } }),
             (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "space.select", "args": { "id": id } }),
-            _ => {}
+            _ => {
+                if let Some(url) = row["target_url"].as_str() {
+                    notification["action"] = json!({ "name": "url.open", "args": { "url": url } });
+                }
+            }
         }
         let delivery = self.delivery_for(row, address.as_deref(), false);
         if delivery.sound {
@@ -6768,6 +6772,14 @@ impl AppWindow {
                 let r = self.open_link(&url);
                 self.answer(r);
                 self.sync_pane_views(window, cx);
+            }
+            "url.open" => {
+                let Some(url) = Self::owned(a, "url") else { return self.fail("url.open needs url") };
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return self.fail("url.open opens http and https addresses only");
+                }
+                cx.open_url(&url);
+                self.answer(Ok(json!({ "url": url })));
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
@@ -18419,6 +18431,28 @@ export default class Probe extends View {
         assert_eq!((raised["title"].as_str(), raised["body"].as_str(), raised["level"].as_str()), (Some("Settings were not saved"), Some("disk full"), Some("needs")), "{raised}");
         assert_eq!(raised["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
         assert_eq!(raised["read"], json!({ "ids": [4] }));
+        // A workflow's notification with a link opens it. A row that has a terminal keeps going there.
+        view.update_in(cx, |this, window, cx| {
+            let mut row = notification_row(5, "raised", "", "local");
+            row["kind"] = json!("inbox");
+            row["at"] = json!(null);
+            row["terminal"] = json!(null);
+            row["title"] = json!("Review requested");
+            row["target_url"] = json!("https://example.com/pr/7");
+            crate::daemon::push_notification_for_test(row);
+            this.deliver_notifications(window, cx);
+        });
+        let linked = seen(cx);
+        assert_eq!(linked["title"].as_str(), Some("Review requested"), "{linked}");
+        assert_eq!(linked["action"], json!({ "name": "url.open", "args": { "url": "https://example.com/pr/7" } }));
+        view.update_in(cx, |this, window, cx| {
+            let mut row = notification_row(6, "raised", "t1", "local");
+            row["kind"] = json!("mod");
+            row["target_url"] = json!("https://example.com/pr/8");
+            crate::daemon::push_notification_for_test(row);
+            this.deliver_notifications(window, cx);
+        });
+        assert_eq!(seen(cx)["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
     }
 
     /// A history row as the daemon lists it.

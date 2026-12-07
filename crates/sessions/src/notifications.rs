@@ -83,6 +83,8 @@ pub struct NewNotification {
     pub target: NotificationTarget,
     /// The app that shows it: the one the person used last when a workflow raised it. None means every app shows it.
     pub deliver_to: Option<String>,
+    /// An http(s) page the notification opens when clicked. Kept apart from `target`, which names things on a machine.
+    pub target_url: Option<String>,
 }
 
 // The title, level and kind of each agent event are set here, so every caller words them the same way.
@@ -104,7 +106,13 @@ impl NewNotification {
 
     /// An alert someone raised by hand, through `notification.raise` or a mod.
     pub fn raised(machine: &str, kind: NotificationKind, level: NotificationLevel, title: impl Into<String>, body: Option<String>, source: Option<String>, target: NotificationTarget) -> Self {
-        NewNotification { machine: machine.to_owned(), kind, level, event: NotificationEvent::Raised, title: title.into(), body, source, target, deliver_to: None }
+        NewNotification { machine: machine.to_owned(), kind, level, event: NotificationEvent::Raised, title: title.into(), body, source, target, deliver_to: None, target_url: None }
+    }
+
+    /// Sets the page the notification opens when clicked.
+    pub fn opening(mut self, url: Option<String>) -> Self {
+        self.target_url = url;
+        self
     }
 
     /// Names the one app that shows the notification.
@@ -114,7 +122,7 @@ impl NewNotification {
     }
 
     fn agent(machine: &str, level: NotificationLevel, event: NotificationEvent, title: String, target: NotificationTarget) -> Self {
-        NewNotification { machine: machine.to_owned(), kind: NotificationKind::Agent, level, event, title, body: None, source: None, target, deliver_to: None }
+        NewNotification { machine: machine.to_owned(), kind: NotificationKind::Agent, level, event, title, body: None, source: None, target, deliver_to: None, target_url: None }
     }
 }
 
@@ -139,6 +147,9 @@ pub struct Notification {
     /// The one app that shows it. Absent when every app does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_to: Option<String>,
+    /// The page a click opens. Absent when the row has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_url: Option<String>,
     /// When the person read it. Absent while unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<Timestamp>,
@@ -152,7 +163,7 @@ pub enum ReadWhich<'a> {
     All,
 }
 
-const COLUMNS: &str = "id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at, deliver_to";
+const COLUMNS: &str = "id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at, deliver_to, target_url";
 
 fn column_error<E: std::fmt::Display>(column: usize, what: &str, value: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, format!("unknown notification {what} {value}").into())
@@ -173,6 +184,7 @@ fn row(row: &Row<'_>) -> rusqlite::Result<Notification> {
         target: NotificationTarget { session: row.get(9)?, terminal: row.get(10)?, task: row.get(11)? },
         read_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
         deliver_to: row.get(13)?,
+        target_url: row.get(14)?,
     })
 }
 
@@ -181,8 +193,8 @@ impl SessionStore {
     pub fn append_notification(&mut self, new: &NewNotification, now: Timestamp) -> Result<Notification, SessionError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO notifications (machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, deliver_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![new.machine, now.0, new.kind.as_str(), new.level.as_str(), new.event.as_str(), new.title, new.body, new.source, new.target.session, new.target.terminal, new.target.task, new.deliver_to],
+            "INSERT INTO notifications (machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, deliver_to, target_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![new.machine, now.0, new.kind.as_str(), new.level.as_str(), new.event.as_str(), new.title, new.body, new.source, new.target.session, new.target.terminal, new.target.task, new.deliver_to, new.target_url],
         )?;
         let id = tx.last_insert_rowid();
         tx.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?)", [KEEP])?;
@@ -292,9 +304,9 @@ mod tests {
         let path = dir.path().join("sessions.db");
         {
             let mut store = SessionStore::open(&path).unwrap();
-            store.conn.execute_batch("ALTER TABLE notifications DROP COLUMN deliver_to; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
+            store.conn.execute_batch("ALTER TABLE notifications DROP COLUMN deliver_to; ALTER TABLE notifications DROP COLUMN target_url; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
             let version = crate::store::MIGRATIONS.len() as u32;
-            store.conn.pragma_update(None, "user_version", version - 2).unwrap();
+            store.conn.pragma_update(None, "user_version", version - 3).unwrap();
         }
         let mut store = SessionStore::open(&path).unwrap();
         let mut new = raised("local", "new", NotificationTarget::default());
@@ -304,6 +316,25 @@ mod tests {
         let rows = store.notifications(None, 10, false, None, None).unwrap();
         assert_eq!(rows.iter().map(|n| (n.title.as_str(), n.deliver_to.as_deref())).collect::<Vec<_>>(), [("new", Some("app-bbbb")), ("old", None)]);
         assert!(serde_json::to_value(&rows[1]).unwrap().get("deliver_to").is_none());
+    }
+
+    #[test]
+    fn target_url_round_trips_and_rows_before_it_keep_their_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let mut store = SessionStore::open(&path).unwrap();
+            store.conn.execute_batch("ALTER TABLE notifications DROP COLUMN target_url; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
+            let version = crate::store::MIGRATIONS.len() as u32;
+            store.conn.pragma_update(None, "user_version", version - 1).unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        let new = raised("local", "new", NotificationTarget::default()).opening(Some("https://example.com/pr/1".into()));
+        let stored = store.append_notification(&new, Timestamp(2)).unwrap();
+        assert_eq!(stored.target_url.as_deref(), Some("https://example.com/pr/1"));
+        let rows = store.notifications(None, 10, false, None, None).unwrap();
+        assert_eq!(rows.iter().map(|n| (n.title.as_str(), n.target_url.as_deref())).collect::<Vec<_>>(), [("new", Some("https://example.com/pr/1")), ("old", None)]);
+        assert!(serde_json::to_value(&rows[1]).unwrap().get("target_url").is_none());
     }
 
     #[test]
@@ -380,7 +411,7 @@ mod tests {
             let version = crate::store::MIGRATIONS.len() as u32;
             // Put the database back before the rebuild: the old table has the narrow CHECK.
             store.conn.execute_batch("DROP TABLE notifications; CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')), level TEXT NOT NULL CHECK (level IN ('info','needs')), event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')), title TEXT NOT NULL, body TEXT, source TEXT, target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER); INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'system', 'info', 'raised', 'old');").unwrap();
-            store.conn.pragma_update(None, "user_version", version - 3).unwrap();
+            store.conn.pragma_update(None, "user_version", version - 4).unwrap();
         }
         let mut store = SessionStore::open(&path).unwrap();
         let inbox = NewNotification::raised("local", NotificationKind::Inbox, NotificationLevel::Info, "new", None, Some("Work".into()), NotificationTarget::default());

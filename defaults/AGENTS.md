@@ -1152,6 +1152,7 @@ The main ones:
   made with its first tab, and is not shown as a session.
 - `link.open {url}` opens a `ktrlr://file/<machine>/<path>` link in a Drive
   reader tab of the active session, or shows the tab that has the file.
+- `url.open {url}` opens an http or https address in the system browser.
 - New spaces and tabs are shown at once. `focus: false` on `space.new` or
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
@@ -3288,6 +3289,10 @@ wires:
   its `source`, and it shows like any other raised notification. Records are
   kept in `inbox.db` and forgotten after 30 days unseen. If raising fails, the
   error shows on the node's row in `workflow list` sources.
+- A single notification opens the message's top-level `url` in the browser when
+  its toast is clicked, if that is an http or https address (`url.open`). A
+  summary opens nothing. The row keeps it as `target_url` in `notification.list`.
+  Desktop notifications do not take clicks.
 - A notify node's notification shows in one app: the one the person used most
   recently, on any machine. Each app tells its daemon about keyboard or mouse
   input (`ktrl input active --app <id>`, at most every 30 seconds; window focus

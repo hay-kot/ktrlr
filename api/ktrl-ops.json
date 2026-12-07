@@ -11375,6 +11375,13 @@
                   "null"
                 ]
               },
+              "target_url": {
+                "description": "The page a click opens. Absent when the row has none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "task": {
                 "type": [
                   "string",
@@ -11653,6 +11660,13 @@
           },
           "source": {
             "description": "What raised it, such as `ktrl` or a mod's id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_url": {
+            "description": "The page a click opens. Absent when the row has none.",
             "type": [
               "string",
               "null"

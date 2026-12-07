@@ -173,12 +173,12 @@ fn apply_inbox_to_cache(state: &mut State, machine: &str, data: &Value) {
 }
 
 /// A notify node on the machine raised a notification. This daemon's history keeps the row, under the machine's name, so the apps of this
-/// daemon show it and its unread count includes it. The machine's own app list is not used: `deliver_to` is the app the machine was told about.
+/// daemon show it and its unread count includes it. The machine's own app list is not used: `deliver_to` is the app the machine was told about. `target_url` is validated again, since the hub opens it in the person's browser.
 fn append_notify_row(state: &mut State, machine: &str, data: &Value) {
     let Some(title) = data["title"].as_str() else { return };
     let level = if data["level"].as_str() == Some("needs") { NotificationLevel::Needs } else { NotificationLevel::Info };
     let text = |key: &str| data[key].as_str().map(str::to_owned);
-    let new = NewNotification::raised(machine, NotificationKind::Inbox, level, title, text("body"), text("source"), NotificationTarget::default()).delivered_to(text("deliver_to"));
+    let new = NewNotification::raised(machine, NotificationKind::Inbox, level, title, text("body"), text("source"), NotificationTarget::default()).delivered_to(text("deliver_to")).opening(text("target_url").and_then(|url| ::inbox::notify::http_url(&url)));
     if let Err(error) = crate::notifications::append(state, &new) {
         tracing::warn!(%machine, error = %error.message, "cannot keep a notification a machine raised");
     }
