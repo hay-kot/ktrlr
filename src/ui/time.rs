@@ -52,7 +52,7 @@ pub fn local_date_time(stamp: &str) -> String {
 }
 
 /// Howard Hinnant's civil_from_days: the inverse of the count `unix_seconds` makes.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
