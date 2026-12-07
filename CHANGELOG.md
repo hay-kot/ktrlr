@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.116] - 2026-12-07
+
 ### Features
 
 - Clicking a workflow notification's toast opens the item's link (its `url`). A summary of several items opens nothing.
