@@ -6,20 +6,21 @@ use clap::{Args, ValueEnum};
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sessions::{Notification, NotificationTarget};
+use ktrlr_kernel::notifications::{Notification, NotificationTarget};
 
 use crate::{Effect, Layer, Op, Spec, Validate};
 
-use super::sessions::TOOLSET;
+// The sessions toolset, so `ktrl mcp --tools sessions` still selects these ops beside the session ops.
+const TOOLSET: &str = "sessions";
 
 /// The most rows `notification.list` answers, and the most the history keeps.
-pub const MAX_LIMIT: u32 = sessions::notifications::KEEP as u32;
+pub const MAX_LIMIT: u32 = ktrlr_kernel::notifications::KEEP as u32;
 const DEFAULT_LIMIT: u32 = 200;
 const MAX_TITLE: usize = 200;
 const MAX_BODY: usize = 4000;
 
 fn local() -> String {
-    sessions::LOCAL_MACHINE.to_owned()
+    ktrlr_kernel::LOCAL_MACHINE.to_owned()
 }
 
 fn invalid(message: impl Into<String>) -> RpcError {
@@ -35,11 +36,11 @@ pub enum Level {
     Needs,
 }
 
-impl From<Level> for sessions::NotificationLevel {
+impl From<Level> for ktrlr_kernel::notifications::NotificationLevel {
     fn from(level: Level) -> Self {
         match level {
-            Level::Info => sessions::NotificationLevel::Info,
-            Level::Needs => sessions::NotificationLevel::Needs,
+            Level::Info => ktrlr_kernel::notifications::NotificationLevel::Info,
+            Level::Needs => ktrlr_kernel::notifications::NotificationLevel::Needs,
         }
     }
 }
@@ -53,12 +54,12 @@ pub enum RaiseKind {
     Task,
 }
 
-impl From<RaiseKind> for sessions::NotificationKind {
+impl From<RaiseKind> for ktrlr_kernel::notifications::NotificationKind {
     fn from(kind: RaiseKind) -> Self {
         match kind {
-            RaiseKind::System => sessions::NotificationKind::System,
-            RaiseKind::Mod => sessions::NotificationKind::Mod,
-            RaiseKind::Task => sessions::NotificationKind::Task,
+            RaiseKind::System => ktrlr_kernel::notifications::NotificationKind::System,
+            RaiseKind::Mod => ktrlr_kernel::notifications::NotificationKind::Mod,
+            RaiseKind::Task => ktrlr_kernel::notifications::NotificationKind::Task,
         }
     }
 }
@@ -73,14 +74,14 @@ pub enum ListKind {
     Inbox,
 }
 
-impl From<ListKind> for sessions::NotificationKind {
+impl From<ListKind> for ktrlr_kernel::notifications::NotificationKind {
     fn from(kind: ListKind) -> Self {
         match kind {
-            ListKind::Agent => sessions::NotificationKind::Agent,
-            ListKind::Task => sessions::NotificationKind::Task,
-            ListKind::Mod => sessions::NotificationKind::Mod,
-            ListKind::System => sessions::NotificationKind::System,
-            ListKind::Inbox => sessions::NotificationKind::Inbox,
+            ListKind::Agent => ktrlr_kernel::notifications::NotificationKind::Agent,
+            ListKind::Task => ktrlr_kernel::notifications::NotificationKind::Task,
+            ListKind::Mod => ktrlr_kernel::notifications::NotificationKind::Mod,
+            ListKind::System => ktrlr_kernel::notifications::NotificationKind::System,
+            ListKind::Inbox => ktrlr_kernel::notifications::NotificationKind::Inbox,
         }
     }
 }
@@ -101,7 +102,7 @@ pub fn resolve_target(machine: &str, session: &Option<String>, terminal: &Option
             return Err(invalid(format!("{what} is an id such as s-1a2b, or one with its machine, such as box/s-1a2b; got {id:?}")));
         }
         if let Some(named) = named {
-            if found.as_deref().is_some_and(|f| f != named) || (machine != sessions::LOCAL_MACHINE && machine != named) {
+            if found.as_deref().is_some_and(|f| f != named) || (machine != ktrlr_kernel::LOCAL_MACHINE && machine != named) {
                 return Err(invalid(format!("{what} {id} is on {named}, but the target is on {}", found.as_deref().unwrap_or(machine))));
             }
             found = Some(named.to_owned());
@@ -116,7 +117,7 @@ pub fn resolve_target(machine: &str, session: &Option<String>, terminal: &Option
 pub struct NotificationRaiseIn {
     /// The machine of the target. Default: local, the daemon's own machine.
     #[serde(default = "local")]
-    #[arg(long, default_value = sessions::LOCAL_MACHINE)]
+    #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// One line that says what happened.
     #[arg(long)]
@@ -181,7 +182,7 @@ impl Op for NotificationRaise {
     const SPEC: Spec = Spec {
         name: "notification.raise",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Raise a notification for the person",
         guidance: "Answer with the stored row. The row names the machine of its target, and its ids are bare ids on that machine. \
@@ -244,7 +245,7 @@ impl Op for NotificationList {
     const SPEC: Spec = Spec {
         name: "notification.list",
         effect: Effect::Read,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "List notifications, newest first",
         guidance: "Answer with a page of rows and the unread count of the whole history. For the next page, pass the id of the last row as before.",
@@ -257,7 +258,7 @@ impl Op for NotificationList {
 pub struct NotificationReadIn {
     /// The machine of the target, for session, terminal and task. Default: local.
     #[serde(default = "local")]
-    #[arg(long, default_value = sessions::LOCAL_MACHINE)]
+    #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// Mark these rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,7 +322,7 @@ impl Op for NotificationRead {
     const SPEC: Spec = Spec {
         name: "notification.read",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Mark notifications as read",
         guidance: "Give exactly one of ids, a target or all. Answer with how many unread rows changed; a read row keeps its first read time.",
@@ -363,7 +364,7 @@ impl Op for InputActive {
     const SPEC: Spec = Spec {
         name: "input.active",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Report the app the person is using",
         guidance: "An app calls this when its window gets keyboard or mouse input, at most every 30 s. The daemon keeps the newest report of each app \

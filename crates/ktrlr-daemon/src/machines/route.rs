@@ -14,7 +14,7 @@ use std::time::Duration;
 use ktrlr_ops::agent::repos::RepoListIn;
 use ktrlr_ops::agent::reviews::ReviewListIn;
 use ktrlr_ops::agent::sessions::SessionListIn;
-use ktrlr_ops::agent::tags::TagListIn;
+use ktrlr_ops::core::tags::TagListIn;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::inbox::InboxListIn;
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};

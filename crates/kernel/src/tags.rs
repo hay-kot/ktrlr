@@ -19,6 +19,14 @@ pub fn normalize(tags: &[String]) -> Vec<String> {
     out
 }
 
+/// Validates every tag, then normalizes them: the tags as a store keeps them.
+pub fn check(tags: &[String]) -> Result<Vec<String>, InvalidTag> {
+    for tag in tags {
+        validate(tag)?;
+    }
+    Ok(normalize(tags))
+}
+
 /// A comma is refused because editors and command lines use it to separate tags.
 pub fn validate(tag: &str) -> Result<(), InvalidTag> {
     let tag = tag.trim();

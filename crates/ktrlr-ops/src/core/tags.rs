@@ -1,6 +1,6 @@
 //! Tags: one set of ops for every kind of item a person sees in the Code sidebar. Each item's
 //! tags live on the daemon of the machine that runs it, so an op on `box/s-1a2b` goes to box.
-//! Tags follow one rule set (`sessions::tags`): trimmed, compared case-insensitively, the first
+//! Tags follow one rule set (`ktrlr_kernel::tags`): trimmed, compared case-insensitively, the first
 //! spelling kept, at most 40 characters, no commas.
 
 use clap::{Args, ValueEnum};
@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
-use super::sessions::TOOLSET;
+// The sessions toolset, so `ktrl mcp --tools sessions` still selects these ops beside the session ops.
+const TOOLSET: &str = "sessions";
 
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
@@ -79,7 +80,7 @@ pub struct TagsOut {
 }
 
 fn check_tags(tags: &[String]) -> Result<(), RpcError> {
-    sessions::tags::check(tags).map(drop).map_err(|e| invalid(e.to_string()))
+    ktrlr_kernel::tags::check(tags).map(drop).map_err(|e| invalid(e.to_string()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -113,7 +114,7 @@ impl Op for TagEdit {
     const SPEC: Spec = Spec {
         name: "tag.edit",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Add or remove tags on a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule, run or Drive document or folder",
         guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
@@ -154,7 +155,7 @@ impl Op for TagSet {
     const SPEC: Spec = Spec {
         name: "tag.set",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Replace the tags of a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule, run or Drive document or folder",
         guidance: "Replace the item's tags with tags: repeats that differ only in case keep the first. This is for an editor that shows the whole list; \
@@ -235,7 +236,7 @@ impl Op for TagList {
     const SPEC: Spec = Spec {
         name: "tag.list",
         effect: Effect::Read,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "List the tags in use, with how many items carry each",
         guidance: "Answer with every tag in use on each machine and how many items of each kind carry it, so a new tag can reuse an existing spelling.",

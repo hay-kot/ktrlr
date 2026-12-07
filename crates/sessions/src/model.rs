@@ -5,31 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use ktrlr_kernel::Timestamp;
-
-/// What a pin points at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum PinKind {
-    Terminal,
-    Session,
-}
-
-impl PinKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            PinKind::Terminal => "terminal",
-            PinKind::Session => "session",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<PinKind> {
-        match text {
-            "terminal" => Some(PinKind::Terminal),
-            "session" => Some(PinKind::Session),
-            _ => None,
-        }
-    }
-}
+pub use ktrlr_kernel::pins::{Pin, PinKind};
 
 /// What a tag sits on: the two kinds a pin points at (a chat is a session), and an inbox or a folder of one, which the inbox
 /// keeps by `<workflow>/<node>` and `<workflow>/<folder>`, a workflow by its id, a chat workspace by its key and one of its
@@ -139,17 +115,6 @@ impl TagCount {
             ItemKind::Drive => self.drive += 1,
         }
     }
-}
-
-/// A terminal or session kept in the Pinned list. The list order is the pin order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Pin {
-    /// The machine the target is on: `local` for the daemon's own.
-    pub machine: String,
-    pub kind: PinKind,
-    /// The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`, not `box/t7`.
-    pub target: String,
-    pub pinned_at: Timestamp,
 }
 
 /// What this machine's scheduler remembers of one schedule of an agent workspace.

@@ -6,14 +6,15 @@ use clap::{Args, ValueEnum};
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sessions::Pin;
+use ktrlr_kernel::pins::{Pin, PinKey};
 
 use crate::{Effect, Layer, Op, Spec, Validate};
 
-use super::sessions::TOOLSET;
+// The sessions toolset, so `ktrl mcp --tools sessions` still selects these ops beside the session ops.
+const TOOLSET: &str = "sessions";
 
 fn local() -> String {
-    sessions::LOCAL_MACHINE.to_owned()
+    ktrlr_kernel::LOCAL_MACHINE.to_owned()
 }
 
 fn invalid(message: impl Into<String>) -> RpcError {
@@ -30,11 +31,11 @@ pub enum PinKind {
     Session,
 }
 
-impl From<PinKind> for sessions::PinKind {
+impl From<PinKind> for ktrlr_kernel::pins::PinKind {
     fn from(kind: PinKind) -> Self {
         match kind {
-            PinKind::Terminal => sessions::PinKind::Terminal,
-            PinKind::Session => sessions::PinKind::Session,
+            PinKind::Terminal => ktrlr_kernel::pins::PinKind::Terminal,
+            PinKind::Session => ktrlr_kernel::pins::PinKind::Session,
         }
     }
 }
@@ -44,7 +45,7 @@ impl From<PinKind> for sessions::PinKind {
 pub struct PinTarget {
     /// The machine the target is on. Default: local, the daemon's own machine.
     #[serde(default = "local")]
-    #[arg(long, default_value = sessions::LOCAL_MACHINE)]
+    #[arg(long, default_value = ktrlr_kernel::LOCAL_MACHINE)]
     pub machine: String,
     /// Whether the target is a terminal or a session (a chat is a session).
     #[arg(index = 1, value_enum)]
@@ -56,7 +57,7 @@ pub struct PinTarget {
 
 impl PinTarget {
     /// A qualified target names its own machine; `machine` is then `local`, its default, or the same name.
-    pub fn key(&self) -> sessions::PinKey<'_> {
+    pub fn key(&self) -> PinKey<'_> {
         match self.target.split_once('/') {
             Some((machine, target)) => (machine, self.kind.into(), target),
             None => (&self.machine, self.kind.into(), &self.target),
@@ -71,7 +72,7 @@ impl PinTarget {
         match self.target.split_once('/') {
             _ if self.target.trim().is_empty() => return Err(shape()),
             Some((machine, target)) if machine.is_empty() || target.is_empty() || target.contains('/') => return Err(shape()),
-            Some((machine, _)) if self.machine != sessions::LOCAL_MACHINE && self.machine != machine => {
+            Some((machine, _)) if self.machine != ktrlr_kernel::LOCAL_MACHINE && self.machine != machine => {
                 return Err(invalid(format!("target {} is on {machine}, but machine says {}", self.target, self.machine)));
             }
             _ => {}
@@ -93,14 +94,14 @@ impl PinRef {
         let bad = || invalid(format!("before is `kind:target`, such as terminal:box/t7 or session:s-1a2b; got {text:?}"));
         let (kind, address) = text.split_once(':').ok_or_else(bad)?;
         let kind = PinKind::from_str(kind, true).map_err(|_| bad())?;
-        let (machine, target) = address.split_once('/').unwrap_or((sessions::LOCAL_MACHINE, address));
+        let (machine, target) = address.split_once('/').unwrap_or((ktrlr_kernel::LOCAL_MACHINE, address));
         if machine.is_empty() || target.is_empty() || target.contains('/') {
             return Err(bad());
         }
         Ok(PinRef { machine: machine.to_owned(), kind, target: target.to_owned() })
     }
 
-    pub fn key(&self) -> sessions::PinKey<'_> {
+    pub fn key(&self) -> PinKey<'_> {
         (&self.machine, self.kind.into(), &self.target)
     }
 }
@@ -143,7 +144,7 @@ impl Op for PinAdd {
     const SPEC: Spec = Spec {
         name: "pin.add",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Pin a terminal or session to the Pinned list",
         guidance: "Answer with every pin after the change. Pinning a pinned target changes nothing and does not move it; use pin.move for that. \
@@ -172,7 +173,7 @@ impl Op for PinRemove {
     const SPEC: Spec = Spec {
         name: "pin.remove",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Unpin a terminal or session",
         guidance: "Answer with every pin after the change. Unpinning a target that is not pinned changes nothing.",
@@ -204,7 +205,7 @@ impl Op for PinMove {
     const SPEC: Spec = Spec {
         name: "pin.move",
         effect: Effect::Write,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Move a pin in the Pinned list",
         guidance: "Answer with every pin after the change. A pin that is not pinned, or a before that is not pinned, is not found.",
@@ -229,7 +230,7 @@ impl Op for PinList {
     const SPEC: Spec = Spec {
         name: "pin.list",
         effect: Effect::Read,
-        layer: Layer::Agent,
+        layer: Layer::Core,
         toolset: TOOLSET,
         summary: "List the pinned terminals and sessions",
         guidance: "Answer with the pins in list order. Each pin names its machine, its kind and the target's address or id on that machine.",

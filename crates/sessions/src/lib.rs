@@ -20,9 +20,8 @@ pub mod tags;
 pub mod view;
 pub mod worktree;
 
-/// The machine name a daemon gives its own records. Another machine's records
-/// carry that machine's name once the local daemon reaches remote daemons.
-pub const LOCAL_MACHINE: &str = "local";
+pub use ktrlr_kernel::LOCAL_MACHINE;
+pub use ktrlr_kernel::pins::PinKey;
 
 /// The machine a core address belongs to: `box` for `box/t7`, local for `t7`.
 pub fn machine_of(address: &str) -> &str {
@@ -33,7 +32,7 @@ pub use git::{GitRunner, Risk};
 pub use model::{ItemKind, KIND_ONLY, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 pub use notifications::{NewNotification, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
 pub use tags::TagChanges;
-pub use store::{ItemKey, PinKey, SessionStore, new_uuid, new_id, new_session, random_chars};
+pub use store::{ItemKey, SessionStore, new_uuid, new_id, new_session, random_chars};
 
 #[cfg(test)]
 mod tests {

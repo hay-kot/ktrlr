@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ktrlr_ops::agent::tags::{TagEdit, TagKind, TagList, TagListOut, TagRow, TagSet, TagsOut};
+use ktrlr_ops::core::tags::{TagEdit, TagKind, TagList, TagListOut, TagRow, TagSet, TagsOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE, TagChanges};

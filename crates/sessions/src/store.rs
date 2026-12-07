@@ -4,6 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
+use crate::PinKey;
 use crate::model::{ItemKind, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
@@ -643,9 +644,6 @@ fn write_tags(conn: &Connection, (machine, kind, target): ItemKey<'_>, tags: &[S
 fn encode_launch(launch: &Launch) -> String {
     serde_json::to_string(launch).expect("a launch serializes")
 }
-
-/// A pin's identity: machine, kind and target on that machine.
-pub type PinKey<'a> = (&'a str, PinKind, &'a str);
 
 struct OwnedPinKey(String, PinKind, String);
 

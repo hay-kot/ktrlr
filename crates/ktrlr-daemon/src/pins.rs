@@ -8,7 +8,7 @@ use std::sync::Arc;
 use core_client::labels::labels_opt_out_of_keep;
 use core_client::types::Labels;
 use core_client::watch::{Change, EventKind};
-use ktrlr_ops::agent::pins::{PinAdd, PinAddIn, PinList, PinListIn, PinMove, PinMoveIn, PinRef, PinRemove, PinRemoveIn, PinsOut};
+use ktrlr_ops::core::pins::{PinAdd, PinAddIn, PinList, PinListIn, PinMove, PinMoveIn, PinRef, PinRemove, PinRemoveIn, PinsOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
 use serde_json::{Value, json};

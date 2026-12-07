@@ -10795,7 +10795,7 @@
         "title": "InputActiveIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "input.active",
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16256,7 +16256,7 @@
         "title": "NotificationListIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "notification.list",
       "output_schema": {
         "$defs": {
@@ -16512,7 +16512,7 @@
         "title": "NotificationRaiseIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "notification.raise",
       "output_schema": {
         "$defs": {
@@ -16700,7 +16700,7 @@
         "title": "NotificationReadIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "notification.read",
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16773,7 +16773,7 @@
         "title": "PinAddIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "pin.add",
       "output_schema": {
         "$defs": {
@@ -16852,7 +16852,7 @@
         "title": "PinListIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "pin.list",
       "output_schema": {
         "$defs": {
@@ -16966,7 +16966,7 @@
         "title": "PinMoveIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "pin.move",
       "output_schema": {
         "$defs": {
@@ -17073,7 +17073,7 @@
         "title": "PinRemoveIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "pin.remove",
       "output_schema": {
         "$defs": {
@@ -33314,7 +33314,7 @@
         "title": "TagEditIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "tag.edit",
       "output_schema": {
         "$defs": {
@@ -33430,7 +33430,7 @@
         "title": "TagListIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "tag.list",
       "output_schema": {
         "$defs": {
@@ -33739,7 +33739,7 @@
         "title": "TagSetIn",
         "type": "object"
       },
-      "layer": "agent",
+      "layer": "core",
       "name": "tag.set",
       "output_schema": {
         "$defs": {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_ops::agent::notifications::{InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn, NotificationReadOut, ReadSelection};
+use ktrlr_ops::core::notifications::{InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn, NotificationReadOut, ReadSelection};
 use ktrlr_proto::{RpcError, Topic};
 use ktrlr_kernel::Timestamp;
 use serde_json::json;

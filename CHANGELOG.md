@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- `ktrl mcp --tools core` now serves the pin, notification and tag tools, so a client without coding agents can pin, notify and tag.
+
 ## [0.1.146] - 2026-12-07
 
 ### Features
