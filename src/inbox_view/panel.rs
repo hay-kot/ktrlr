@@ -77,6 +77,8 @@ pub struct FolderEntry {
     /// The folder it sits in, `<machine>/<id>`. None at the top.
     pub parent: Option<String>,
     pub position: i64,
+    /// The tree shows it closed. The daemon keeps this per machine.
+    pub collapsed: bool,
     pub tags: Vec<String>,
 }
 
@@ -111,7 +113,7 @@ impl Listing {
                 .collect(),
             folders: list("folders")
                 .into_iter()
-                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), parent: qualified(f, "parent"), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
+                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), parent: qualified(f, "parent"), position: f["position"].as_i64().unwrap_or(0), collapsed: f["collapsed"].as_bool().unwrap_or(false), tags: tags(f) })
                 .collect(),
         }
     }
@@ -152,7 +154,8 @@ impl Listing {
 pub enum PanelRow {
     /// `unreachable` dims the heading; the reason is in the connection strip.
     Machine { name: String, unreachable: bool },
-    Folder { name: String, id: String, depth: usize, tags: Vec<String> },
+    /// `open` is None when the folder shows nothing inside it, else whether its children show.
+    Folder { name: String, id: String, depth: usize, open: Option<bool>, tags: Vec<String> },
     Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
 }
 
@@ -161,7 +164,7 @@ pub enum PanelRow {
 /// rows that `machines` does not list still shows. A folder whose parent is not listed shows at the top.
 ///
 /// With a filter, only the inboxes it matches show, and a folder or machine with none of them left below
-/// it goes too. An unreachable machine stays while its machine and the inbox kind pass, because hiding it would
+/// it goes too. A collapsed folder hides what is under it, except with a filter, which shows every match. An unreachable machine stays while its machine and the inbox kind pass, because hiding it would
 /// hide why an inbox is missing. Without a filter an empty folder shows, so it can be filled.
 pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     let filtering = !filter.is_empty();
@@ -222,8 +225,13 @@ impl Tree<'_> {
             if self.filtering && !self.holds_an_inbox(&folder.id, 0) {
                 continue;
             }
-            out.push(PanelRow::Folder { name: folder.name.clone(), id: folder.id.clone(), depth, tags: folder.tags.clone() });
-            self.push_level(Some(&folder.id), depth + 1, out);
+            let mut inside = Vec::new();
+            self.push_level(Some(&folder.id), depth + 1, &mut inside);
+            let open = (!inside.is_empty()).then_some(self.filtering || !folder.collapsed);
+            out.push(PanelRow::Folder { name: folder.name.clone(), id: folder.id.clone(), depth, open, tags: folder.tags.clone() });
+            if open != Some(false) {
+                out.append(&mut inside);
+            }
         }
     }
 }
@@ -249,6 +257,9 @@ pub struct InboxPanel {
     cursor: Option<usize>,
     by_keyboard: ui::list_nav::ByKeyboard,
     scroll: ScrollHandle,
+    /// The `(folder, collapsed)` pairs a toggle would send to the daemon, for tests: a window test has no daemon.
+    #[cfg(test)]
+    folds_sent: Vec<(String, bool)>,
     _watch: Task<()>,
 }
 
@@ -257,6 +268,13 @@ impl ui::list_nav::NavItem for PanelRow {
         match self {
             PanelRow::Machine { .. } => 0,
             PanelRow::Folder { depth, .. } | PanelRow::Inbox { depth, .. } => *depth,
+        }
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        match self {
+            PanelRow::Folder { open, .. } => *open,
+            _ => None,
         }
     }
 
@@ -289,6 +307,8 @@ impl InboxPanel {
             cursor: None,
             by_keyboard: ui::list_nav::ByKeyboard::default(),
             scroll: ScrollHandle::new(),
+            #[cfg(test)]
+            folds_sent: Vec::new(),
             _watch: watch,
         };
         panel.load(cx);
@@ -409,6 +429,37 @@ impl InboxPanel {
         self.listing.as_ref().map(Listing::strip_lines).unwrap_or_default()
     }
 
+    /// Folds or opens a folder. The list changes at once and the daemon keeps the state; when it refuses, the daemon's list wins.
+    fn set_collapsed(&mut self, folder: &str, collapsed: bool, cx: &mut Context<Self>) {
+        let Some(entry) = self.listing.as_mut().and_then(|l| l.folders.iter_mut().find(|f| f.id == folder)) else { return };
+        if entry.collapsed == collapsed {
+            return;
+        }
+        entry.collapsed = collapsed;
+        cx.notify();
+        #[cfg(test)]
+        self.folds_sent.push((folder.to_owned(), collapsed));
+        if cfg!(test) {
+            return;
+        }
+        let params = json!({ "folder": folder, "collapsed": collapsed });
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { daemon::call("inbox_folder.update", params) }).await;
+            if result.is_err() {
+                let _ = this.update(cx, |this, cx| this.load(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Whether the folder's children show now; None when it has none to show.
+    fn folder_open(&self, folder: &str) -> Option<bool> {
+        self.rows().into_iter().find_map(|row| match row {
+            PanelRow::Folder { id, open, .. } if id == folder => open,
+            _ => None,
+        })
+    }
+
     fn rows(&self) -> Vec<PanelRow> {
         self.listing.as_ref().map(|l| rows(l, &self.filter)).unwrap_or_default()
     }
@@ -437,7 +488,13 @@ impl InboxPanel {
                     cx.emit(PanelEvent::Open { inbox: id.clone() });
                 }
             }
-            ui::list_nav::Nav::Fold(..) | ui::list_nav::Nav::Stay => self.cursor = cursor,
+            ui::list_nav::Nav::Fold(at, open) => {
+                self.cursor = Some(at);
+                if let Some(PanelRow::Folder { id, .. }) = rows.get(at) {
+                    self.set_collapsed(id, !open, cx);
+                }
+            }
+            ui::list_nav::Nav::Stay => self.cursor = cursor,
         }
         cx.notify();
     }
@@ -453,16 +510,24 @@ impl InboxPanel {
                 .when(unreachable, |d| d.opacity(tokens::fade::INACTIVE))
                 .child(ui::section_label(machine_label(&name).to_owned()))
                 .into_any_element(),
-            PanelRow::Folder { name, id, depth, tags } => {
+            PanelRow::Folder { name, id, depth, open, tags } => {
                 let selector = format!("inbox-panel-folder-{id}");
                 let menu = id.clone();
-                ui::tree::SESSIONS
-                    .row(depth, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
+                let toggle = id.clone();
+                ui::tree::INBOX
+                    .row(depth, open, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
+                    .cursor_pointer()
                     .when(cursor, ui::keyboard_focus)
+                    .when(!cursor, |d| d.hover(|s| s.bg(c("hover"))))
                     .group(ROW)
                     .text_color(c("muted"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(open) = this.folder_open(&toggle) {
+                            this.set_collapsed(&toggle, open, cx);
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         cx.emit(PanelEvent::Menu { kind: "folder", id: menu.clone(), anchor: None });
@@ -474,7 +539,7 @@ impl InboxPanel {
             PanelRow::Inbox { id, title, unread, depth, tags } => {
                 let selected = self.selected.as_deref() == Some(id.as_str());
                 let selector = format!("inbox-panel-row-{id}");
-                let el = ui::tree::SESSIONS
+                let el = ui::tree::INBOX
                     .row(depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), title)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -671,7 +736,7 @@ mod tests {
     }
 
     fn folder(machine: &str, id: &str, name: &str, position: i64) -> FolderEntry {
-        FolderEntry { id: format!("{machine}/{id}"), machine: machine.into(), name: name.into(), parent: None, position, tags: Vec::new() }
+        FolderEntry { id: format!("{machine}/{id}"), machine: machine.into(), name: name.into(), parent: None, position, collapsed: false, tags: Vec::new() }
     }
 
     fn inside(mut entry: FolderEntry, parent: &str) -> FolderEntry {
@@ -753,7 +818,7 @@ mod tests {
         let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "A", "folder": "local/fo-prs", "position": 0, "unread": 0, "tags": ["work"], "folder_tags": ["Work", "mail"]}], "folders": [{"id": "local/fo-prs", "machine": "local", "name": "PRs", "position": 0, "tags": ["Work", "mail"]}]}"#).unwrap();
         let listing = Listing::from_reply(&reply);
         assert_eq!(listing.inboxes[0].all_tags(), ["work", "mail"], "its own tags, then its folder's that it does not repeat");
-        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), parent: None, position: 0, tags: vec!["Work".into(), "mail".into()] }]);
+        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), parent: None, position: 0, collapsed: false, tags: vec!["Work".into(), "mail".into()] }]);
         assert_eq!(listing.known_tags(), ["work", "mail"]);
         let shown = rows(&listing, &Filter::default());
         assert!(matches!(&shown[1], PanelRow::Folder { id, tags, .. } if id == "local/fo-prs" && tags.len() == 2), "{shown:?}");
@@ -896,6 +961,84 @@ mod tests {
         assert_eq!(l.folders[0].id, "local/fo-1");
         let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
         assert_eq!(&shown[..3], ["machine local", "0 folder One", "1 local/in-a"], "the inbox is found under its folder");
+    }
+
+    fn folded(listing: &mut Listing, folder: &str) {
+        listing.folders.iter_mut().find(|f| f.id == folder).unwrap().collapsed = true;
+    }
+
+    fn shown(listing: &Listing, filter: &Filter) -> Vec<String> {
+        rows(listing, filter).iter().map(at).collect()
+    }
+
+    #[test]
+    fn a_collapsed_folder_hides_what_is_under_it_and_a_filter_shows_it_again() {
+        let mut l = nested();
+        folded(&mut l, "local/fo-work");
+        assert_eq!(shown(&l, &Filter::default()), ["machine local", "0 folder Work", "0 folder Later"]);
+        let open_of = |l: &Listing, name: &str| rows(l, &Filter::default()).into_iter().find_map(|r| match r {
+            PanelRow::Folder { name: n, open, .. } if n == name => Some(open),
+            _ => None,
+        });
+        assert_eq!((open_of(&l, "Work"), open_of(&l, "Later")), (Some(Some(false)), Some(None)), "an empty folder has nothing to fold");
+        let mut l = nested();
+        l.inboxes[0].tags = vec!["bot".into()];
+        folded(&mut l, "local/fo-work");
+        let filter = Filter::parse("tag:bot");
+        assert_eq!(shown(&l, &filter), ["machine local", "0 folder Work", "1 folder PRs", "2 folder Bots", "3 local/in-bot"], "a filter shows every match");
+        let open = rows(&l, &filter).into_iter().find_map(|r| match r {
+            PanelRow::Folder { name, open, .. } if name == "Work" => open,
+            _ => None,
+        });
+        assert_eq!(open, Some(true), "the folder draws open while the filter shows its matches");
+    }
+
+    #[test]
+    fn the_daemons_list_carries_a_folders_collapsed_flag() {
+        let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [], "folders": [{"id": "fo-1", "machine": "local", "name": "One", "position": 0, "collapsed": true}, {"id": "fo-2", "machine": "local", "name": "Two", "position": 1}]}"#).unwrap();
+        let l = Listing::from_reply(&reply);
+        assert_eq!((l.folders[0].collapsed, l.folders[1].collapsed), (true, false));
+    }
+
+    #[gpui::test]
+    fn left_folds_an_open_folder_right_opens_it_and_right_again_enters(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        cx.update(ktrlr_shell::init);
+        let (panel, visual) = cx.add_window_view(|_, cx| InboxPanel::new(cx));
+        panel.update(visual, |p, cx| p.apply(Ok(listing()), cx));
+        visual.update(|window, cx| {
+            panel.read(cx).focus_handle(cx).focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        // Rows: machine local, Mine, folder Pull requests, Team, Review me, folder Later, ...
+        let state = |visual: &mut gpui::VisualTestContext| panel.read_with(visual, |p, _| (p.cursor, p.rows().len(), p.folds_sent.clone()));
+        visual.simulate_keystrokes("down down");
+        assert_eq!(state(visual).0, Some(2));
+        visual.simulate_keystrokes("left");
+        assert_eq!(state(visual), (Some(2), 7, vec![("local/fo-prs".to_owned(), true)]), "Left folds the open folder and the cursor stays");
+        visual.simulate_keystrokes("right");
+        assert_eq!(state(visual), (Some(2), 9, vec![("local/fo-prs".to_owned(), true), ("local/fo-prs".to_owned(), false)]), "Right opens it");
+        visual.simulate_keystrokes("right");
+        assert_eq!(state(visual).0, Some(3), "Right again enters it");
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_folder_row_folds_and_opens_it(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (panel, visual) = cx.add_window_view(|_, cx| InboxPanel::new(cx));
+        panel.update(visual, |p, cx| p.apply(Ok(listing()), cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let folder = visual.debug_bounds("inbox-panel-folder-local/fo-prs").unwrap();
+        visual.simulate_click(folder.center(), gpui::Modifiers::none());
+        assert_eq!(panel.read_with(visual, |p, _| (p.rows().len(), p.folds_sent.clone())), (7, vec![("local/fo-prs".to_owned(), true)]));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("inbox-panel-row-local/in-team").is_none(), "the folded folder's inboxes are gone");
+        let folder = visual.debug_bounds("inbox-panel-folder-local/fo-prs").unwrap();
+        visual.simulate_click(folder.center(), gpui::Modifiers::none());
+        assert_eq!(panel.read_with(visual, |p, _| p.rows().len()), 9);
+        let empty = visual.debug_bounds("inbox-panel-folder-local/fo-empty").unwrap();
+        visual.simulate_click(empty.center(), gpui::Modifiers::none());
+        assert_eq!(panel.read_with(visual, |p, _| p.folds_sent.len()), 2, "a folder with nothing inside does not fold");
     }
 
     #[gpui::test]

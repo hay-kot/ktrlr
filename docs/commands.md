@@ -605,6 +605,17 @@ Send the draft comments on a Markdown document in a Drive pane to an agent: they
 | `session` | no |
 | `note` | no |
 
+## `drive.discard_comments`
+
+Discard the unsent draft comments on a document in a Drive pane: they leave the reader's comments column and are not sent. Nothing is deleted: the daemon keeps the draft as a dismissed review, which ktrl drive comments --status dismissed lists. path defaults to the open document and must be it. A person's call asks first and answers { asked: "confirm" } unless confirmed is true; an agent's call discards at once and answers { project, path, discarded }. With no comments in the draft it fails.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `project` | no |
+| `path` | no |
+| `confirmed` | no |
+
 ## `drive.delete`
 
 Delete a document or an empty folder of a Drive project for good: there is no trash. path defaults to the open document. A folder that holds anything is refused, and so is the project folder itself. Answers { project, path, kind }. A person confirms first unless confirmed is true; an agent's call deletes at once. A pane that was opened for the document closes with it, and any other pane clears it.

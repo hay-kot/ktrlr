@@ -3737,6 +3737,11 @@ fn two_machines_inbox_folders_nest() {
     let top = machines.local.json(&["inbox", "folder", "update", &inner, "--parent", ""]);
     assert!(top["parent"].is_null(), "{top}");
     machines.local.json(&["inbox", "folder", "update", &inner, "--parent", &outer]);
+    let folded = machines.local.json(&["inbox", "folder", "update", &outer, "--collapsed", "true"]);
+    assert_eq!(folded["collapsed"], true, "{folded}");
+    let listed = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
+    let row = listed["folders"].as_array().unwrap().iter().find(|f| f["id"] == outer.as_str()).cloned().unwrap();
+    assert_eq!(row["collapsed"], true, "the remote machine keeps the fold: {listed}");
     let deleted = machines.local.json(&["inbox", "folder", "delete", &outer]);
     assert_eq!(deleted["moved_folders"], json!([inner]), "{deleted}");
     let clash = machines.local.run(&["inbox", "folder", "create", "X", "--parent", &outer, "--machine", "local"]);

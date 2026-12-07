@@ -51,6 +51,10 @@ pub const LIST: Tree = Tree { left: 12.0, right: 12.0, folds: false, gap_above: 
 /// connector, and no tree draws indent guides. Its levels do not fold.
 pub const SESSIONS: Tree = Tree { left: 14.0, right: 12.0, folds: false, gap_above: 4.0, part_gap: 8.0, leaf_height: 28.0, connectors: true };
 
+/// The Inbox section: `SESSIONS` with a fold chevron on its folders (t-xctgeb18). Inbox rows keep the chevron's place so
+/// their icons line up under their folder's.
+pub const INBOX: Tree = Tree { folds: true, ..SESSIONS };
+
 /// The column a connector is drawn in: the L's vertical starts under a session name's first letter and the
 /// leaf's icon follows it.
 const STEM: f32 = 14.0;

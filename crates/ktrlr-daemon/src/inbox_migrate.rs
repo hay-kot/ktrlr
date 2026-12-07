@@ -252,6 +252,7 @@ fn to_migration(plan: &Plan) -> Migration {
                 name: folder.name.clone(),
                 parent: None,
                 position: position as i64,
+                collapsed: false,
             })
             .collect(),
         inboxes: plan

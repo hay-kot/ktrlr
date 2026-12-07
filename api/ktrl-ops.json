@@ -8192,6 +8192,10 @@
           "FolderRow": {
             "description": "A named group of inboxes and folders on one machine.",
             "properties": {
+              "collapsed": {
+                "description": "The Inbox section tree shows the folder closed.",
+                "type": "boolean"
+              },
               "id": {
                 "description": "`<machine>/<id>`: `local/fo-3k9x0abq`. It is the id `tag.edit folder` takes.",
                 "type": "string"
@@ -8226,6 +8230,7 @@
               "machine",
               "name",
               "position",
+              "collapsed",
               "tags"
             ],
             "type": "object"
@@ -8603,6 +8608,9 @@
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "collapsed": {
+            "type": "boolean"
+          },
           "id": {
             "description": "`<machine>/fo-3k9x0abq`.",
             "type": "string"
@@ -8629,7 +8637,8 @@
           "id",
           "machine",
           "name",
-          "position"
+          "position",
+          "collapsed"
         ],
         "title": "InboxFolderOut",
         "type": "object"
@@ -8701,10 +8710,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Only the name, parent and position change. The id never does. A parent must be on the same machine as the folder.",
+      "guidance": "Only the name, parent, position and collapsed change. The id never does. A parent must be on the same machine as the folder.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "collapsed": {
+            "description": "Whether the Inbox section tree shows the folder closed. It is kept per machine.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "folder": {
             "description": "The folder, as `<machine>/<id>` or `<id>`.",
             "type": "string"
@@ -8750,6 +8766,9 @@
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "collapsed": {
+            "type": "boolean"
+          },
           "id": {
             "description": "`<machine>/fo-3k9x0abq`.",
             "type": "string"
@@ -8776,12 +8795,13 @@
           "id",
           "machine",
           "name",
-          "position"
+          "position",
+          "collapsed"
         ],
         "title": "InboxFolderOut",
         "type": "object"
       },
-      "summary": "Rename an inbox folder, move it into another folder or change its position",
+      "summary": "Rename an inbox folder, move it into another folder, change its position or fold it",
       "toolset": "inbox"
     },
     {

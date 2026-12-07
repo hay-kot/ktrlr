@@ -252,7 +252,7 @@ pub enum Topic {
     /// Reviews of sessions' diffs: `review.changed {machine, session, review, open, unseen}` after any review write, with the counts the session tree shows.
     Reviews,
     /// The inbox of the home machine: `inbox.changed {machine, inbox, unread, open}` after an inbox's items or seen mark change or the inbox is made or changed (then also `title` and `folder`),
-    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, `inbox.deleted {machine, inbox}`, `inbox.folder.changed {machine, folder, name, parent}` and `inbox.folder.deleted {machine, folder, moved, moved_folders}` after an inbox or folder is made, changed or deleted, `workflow.changed {machine, workflow, error}` after a workflow file is read, and `action.changed {machine, error}` after `actions.yml` is read.
+    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, `inbox.deleted {machine, inbox}`, `inbox.folder.changed {machine, folder, name, parent, collapsed}` and `inbox.folder.deleted {machine, folder, moved, moved_folders}` after an inbox or folder is made, changed or deleted, `workflow.changed {machine, workflow, error}` after a workflow file is read, and `action.changed {machine, error}` after `actions.yml` is read.
     Inbox,
     /// Repository memories: `memory.created`, `memory.updated` and `memory.deleted` with `{machine, id, project, repo, kind, status, author_kind}` after a write.
     Memories,

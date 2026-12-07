@@ -68,6 +68,8 @@ CREATE TABLE notify_occurrences (
 CREATE INDEX notify_occurrences_seen ON notify_occurrences(seen_at);
 ", "
 ALTER TABLE folders ADD COLUMN parent TEXT;
+", "
+ALTER TABLE folders ADD COLUMN collapsed INTEGER NOT NULL DEFAULT 0;
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -167,6 +169,18 @@ pub struct FolderRecord {
     /// The folder it sits in. None at the top.
     pub parent: Option<String>,
     pub position: i64,
+    /// The folder shows no children in the Inbox section tree.
+    pub collapsed: bool,
+}
+
+/// The fields of a folder to change. A `None` field stays as it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FolderPatch<'a> {
+    pub name: Option<&'a str>,
+    /// `Some(None)` moves the folder to the top.
+    pub parent: Option<Option<&'a str>>,
+    pub position: Option<i64>,
+    pub collapsed: Option<bool>,
 }
 
 /// What a folder delete moved up to the deleted folder's parent.
@@ -465,7 +479,7 @@ impl InboxStore {
     /// The folders of this machine, in the order people put them.
     pub fn folders(&self) -> Result<Vec<FolderRecord>, InboxError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, name, parent, position FROM folders WHERE machine = ? ORDER BY position, name, id",
+            "SELECT id, name, parent, position, collapsed FROM folders WHERE machine = ? ORDER BY position, name, id",
         )?;
         let rows = statement.query_map(params![LOCAL], |row| {
             Ok(FolderRecord {
@@ -473,6 +487,7 @@ impl InboxStore {
                 name: row.get(1)?,
                 parent: row.get(2)?,
                 position: row.get(3)?,
+                collapsed: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -526,17 +541,13 @@ impl InboxStore {
             name: name.to_owned(),
             parent: parent.map(str::to_owned),
             position,
+            collapsed: false,
         })
     }
 
-    /// Changes a folder's name, parent (`Some(None)` moves it to the top) or position. The id stays.
-    pub fn update_folder(
-        &mut self,
-        id: &str,
-        name: Option<&str>,
-        parent: Option<Option<&str>>,
-        position: Option<i64>,
-    ) -> Result<FolderRecord, InboxError> {
+    /// Applies `patch` to a folder. The id stays.
+    pub fn update_folder(&mut self, id: &str, patch: FolderPatch<'_>) -> Result<FolderRecord, InboxError> {
+        let FolderPatch { name, parent, position, collapsed } = patch;
         let current = self
             .folders()?
             .into_iter()
@@ -554,15 +565,17 @@ impl InboxStore {
             }
         };
         let position = position.unwrap_or(current.position);
+        let collapsed = collapsed.unwrap_or(current.collapsed);
         self.conn.execute(
-            "UPDATE folders SET name = ?, parent = ?, position = ? WHERE machine = ? AND id = ?",
-            params![name, parent, position, LOCAL, id],
+            "UPDATE folders SET name = ?, parent = ?, position = ?, collapsed = ? WHERE machine = ? AND id = ?",
+            params![name, parent, position, collapsed, LOCAL, id],
         )?;
         Ok(FolderRecord {
             id: id.to_owned(),
             name,
             parent,
             position,
+            collapsed,
         })
     }
 
@@ -1173,13 +1186,13 @@ mod tests {
         assert!(matches!(store.create_folder("X", Some("fo-nope")), Err(InboxError::NotFound(_))));
 
         for loop_parent in [&work.id, &prs.id, &bots.id] {
-            assert!(matches!(store.update_folder(&work.id, None, Some(Some(loop_parent)), None), Err(InboxError::Invalid(_))), "{loop_parent}");
+            assert!(matches!(store.update_folder(&work.id, FolderPatch { parent: Some(Some(loop_parent)), ..Default::default() }), Err(InboxError::Invalid(_))), "{loop_parent}");
         }
-        let top = store.update_folder(&bots.id, None, Some(None), None).unwrap();
+        let top = store.update_folder(&bots.id, FolderPatch { parent: Some(None), ..Default::default() }).unwrap();
         assert_eq!(top.parent, None, "Some(None) moves it to the top");
-        let back = store.update_folder(&bots.id, Some("Renovate"), None, None).unwrap();
+        let back = store.update_folder(&bots.id, FolderPatch { name: Some("Renovate"), ..Default::default() }).unwrap();
         assert_eq!((back.name.as_str(), back.parent), ("Renovate", None), "no parent input keeps it where it is");
-        store.update_folder(&bots.id, None, Some(Some(&prs.id)), None).unwrap();
+        store.update_folder(&bots.id, FolderPatch { parent: Some(Some(&prs.id)), ..Default::default() }).unwrap();
 
         let inbox = store.create_inbox("Mine", Some(&prs.id), 1).unwrap();
         let moved = store.delete_folder(&prs.id).unwrap();
@@ -1350,6 +1363,7 @@ mod tests {
                 name: "PRs".into(),
                 parent: None,
                 position: 0,
+                collapsed: false,
             }],
             inboxes: vec![InboxMove {
                 from: "work/mine".into(),
@@ -1451,6 +1465,38 @@ mod tests {
         unique.dedup();
         assert_eq!(unique.len(), 5, "every item once");
         assert!(Cursor::parse("nope").is_none() && Cursor::parse("12:").is_none());
+    }
+
+    #[test]
+    fn a_folder_starts_open_and_keeps_its_collapsed_flag_through_other_updates() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let work = store.create_folder("Work", None).unwrap();
+        assert!(!work.collapsed);
+        let folded = store.update_folder(&work.id, FolderPatch { collapsed: Some(true), ..Default::default() }).unwrap();
+        assert!(folded.collapsed);
+        store.update_folder(&work.id, FolderPatch { name: Some("Jobs"), ..Default::default() }).unwrap();
+        let listed = store.folders().unwrap();
+        assert_eq!((listed[0].name.as_str(), listed[0].collapsed), ("Jobs", true), "a rename keeps the fold");
+        let opened = store.update_folder(&work.id, FolderPatch { collapsed: Some(false), ..Default::default() }).unwrap();
+        assert!(!opened.collapsed);
+    }
+
+    #[test]
+    fn a_database_from_before_the_collapsed_column_keeps_its_folders_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let before = MIGRATIONS.len() - 1;
+            for (index, sql) in MIGRATIONS[..before].iter().enumerate() {
+                conn.execute_batch(sql).unwrap();
+                conn.pragma_update(None, "user_version", index as u32 + 1).unwrap();
+            }
+            conn.execute("INSERT INTO folders (machine, id, name, parent, position) VALUES ('local', 'fo-old', 'Old', NULL, 0)", []).unwrap();
+        }
+        let store = InboxStore::open(&path).unwrap();
+        let folders = store.folders().unwrap();
+        assert_eq!((folders.len(), folders[0].name.as_str(), folders[0].collapsed), (1, "Old", false));
     }
 
     #[test]

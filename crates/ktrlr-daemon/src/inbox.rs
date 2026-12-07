@@ -276,6 +276,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             name: folder.name,
             parent: folder.parent,
             position: folder.position,
+            collapsed: folder.collapsed,
             tags,
         });
     }
@@ -432,6 +433,7 @@ fn folder_out(folder: ::inbox::FolderRecord) -> InboxFolderOut {
         name: folder.name,
         parent: folder.parent,
         position: folder.position,
+        collapsed: folder.collapsed,
     }
 }
 
@@ -439,7 +441,7 @@ fn publish_folder(state: &mut State, folder: &::inbox::FolderRecord) {
     state.hub.publish(
         Topic::Inbox,
         "inbox.folder.changed",
-        json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name, "parent": folder.parent }),
+        json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name, "parent": folder.parent, "collapsed": folder.collapsed }),
     );
 }
 
@@ -470,9 +472,12 @@ fn update_folder(
         .store
         .update_folder(
             own_id(&input.folder),
-            input.name.as_deref(),
-            own_parent(input.parent.as_deref()),
-            input.position,
+            ::inbox::FolderPatch {
+                name: input.name.as_deref(),
+                parent: own_parent(input.parent.as_deref()),
+                position: input.position,
+                collapsed: input.collapsed,
+            },
         )
         .map_err(store_error)?;
     publish_folder(state, &folder);

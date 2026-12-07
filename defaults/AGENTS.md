@@ -3626,7 +3626,9 @@ row's menu (the ⋮ button or a right-click) has Edit..., Refresh and Delete. Th
 folder, or it sits in one; the choices are that machine's folders and No folder) and Delete. Folders nest to any depth,
 each one's inboxes, then its folders, indented under it. A folder's menu has Edit..., New folder inside..., Move to folder...
 (the folders it can go into, never itself or one inside it, and Top level) and Delete (its inboxes and folders stay and move
-up into its parent, or to the top). When the app knows other machines, a create asks which one in the same dialog as the
+up into its parent, or to the top). A folder with something inside shows a chevron, and a click on the row, or Left and
+Right on it, folds and opens it; the daemon keeps that per machine (`collapsed` on the folder, `inbox_folder.update`), and
+a filter shows every match whatever is folded. When the app knows other machines, a create asks which one in the same dialog as the
 name (this computer first, a machine that is not connected is listed faded); with only this computer there is no picker. Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
@@ -3726,7 +3728,8 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   and deleting a folder keeps its inboxes and folders and moves them up into its parent (to the top when it has none).
   `inbox_folder.move {folder, parent?}` moves a folder into `parent` (a folder on the same machine, not the folder itself
   or one inside it) or, with an empty text, to the top, with `inbox_folder.update`; a person's call without `parent` opens
-  a menu of the choices, an agent's call needs it.
+  a menu of the choices, an agent's call needs it. `inbox_folder.update {folder, collapsed}` (`ktrl inbox folder update
+  <folder> --collapsed true|false`) folds or opens a folder in the Inbox section; `inbox.list` folders carry `collapsed`.
 - `workflow.open {workflow}` opens a workflow as a tab in its own space (`workflow:<machine>/<id>`): the workflow view
   (view kind `workflow`, props `{ "workflow": "<machine>/<id>" }`), a graph of its
   nodes and wires. `workflow` is `<machine>/<id>` (`ktrl workflow list`),

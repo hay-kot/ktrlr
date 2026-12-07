@@ -5,6 +5,7 @@
 ### Features
 
 - Settings groups its pages under headings: General (Setup, Look, Keyboard), Features (Features, Drive), Machines, Notifications (Alerts) and System (Updates, Privacy). Up and Down walk every page across the groups.
+- Inbox folders with something inside show a chevron and fold. A click on the row, or Left and Right with the keyboard, closes and opens it, and each machine remembers which folders are closed.
 - A `<details>` block in Markdown draws closed with a triangle beside its summary, as on GitHub, and a click opens it. Renovate's release notes in inbox items fold away this way.
 - Inbox folders nest. A folder's menu has New folder inside... and Move to folder..., and the Inbox section indents each folder's inboxes and folders under it. Deleting a folder moves what it held up one level instead of out of every folder. `ktrl inbox folder create|update` take a parent.
 - The Conversation view folds each run of tool calls and thinking into one dim line ("Worked for 20s", or what it did), with a spinner and the live step while it runs. Opened, each call is a card with an icon and a plain header: a shell command shows its description, then the command and its output in terminal blocks with copy buttons; an edit shows a small diff; a todo list shows as a checklist. Hover an answer to copy its Markdown or plain text.

@@ -102,6 +102,8 @@ pub struct FolderRow {
     pub parent: Option<String>,
     /// Where it sits among the folders of its parent: lower first.
     pub position: i64,
+    /// The Inbox section tree shows the folder closed.
+    pub collapsed: bool,
     pub tags: Vec<String>,
 }
 
@@ -316,6 +318,7 @@ pub struct InboxFolderOut {
     /// The folder it sits in, None at the top.
     pub parent: Option<String>,
     pub position: i64,
+    pub collapsed: bool,
 }
 
 pub struct InboxFolderCreate;
@@ -350,6 +353,10 @@ pub struct InboxFolderUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub position: Option<i64>,
+    /// Whether the Inbox section tree shows the folder closed. It is kept per machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub collapsed: Option<bool>,
     /// The machine that holds the folder. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -360,8 +367,8 @@ impl Validate for InboxFolderUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_folder(&self.folder)?;
-        if self.name.is_none() && self.parent.is_none() && self.position.is_none() {
-            return Err(invalid("give a name, a parent or a position"));
+        if self.name.is_none() && self.parent.is_none() && self.position.is_none() && self.collapsed.is_none() {
+            return Err(invalid("give a name, a parent, a position or collapsed"));
         }
         if let Some(parent) = self.parent.as_deref().filter(|p| !p.is_empty()) {
             check_folder(parent)?;
@@ -385,8 +392,8 @@ impl Op for InboxFolderUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Rename an inbox folder, move it into another folder or change its position",
-        guidance: "Only the name, parent and position change. The id never does. A parent must be on the same machine as the folder.",
+        summary: "Rename an inbox folder, move it into another folder, change its position or fold it",
+        guidance: "Only the name, parent, position and collapsed change. The id never does. A parent must be on the same machine as the folder.",
     };
     type In = InboxFolderUpdateIn;
     type Out = InboxFolderOut;

@@ -5924,6 +5924,17 @@ fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
     assert_eq!(top["parent"], Value::Null, "an empty parent moves it to the top: {top}");
     conn.call("inbox_folder.update", json!({"folder": bots, "parent": prs.trim_start_matches("local/")})).unwrap();
 
+    let folded = conn.call("inbox_folder.update", json!({"folder": work, "collapsed": true})).unwrap();
+    assert_eq!(folded["collapsed"], true, "{folded}");
+    sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == work.as_str() && data["collapsed"] == true);
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let collapsed_of = |listed: &Value, folder: &str| listed["folders"].as_array().unwrap().iter().find(|f| f["id"] == folder).unwrap()["collapsed"].clone();
+    assert_eq!((collapsed_of(&listed, &work), collapsed_of(&listed, &prs)), (json!(true), json!(false)), "{listed}");
+    conn.call("inbox_folder.update", json!({"folder": work, "name": "Jobs"})).unwrap();
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    assert_eq!(collapsed_of(&listed, &work), json!(true), "a rename keeps the fold: {listed}");
+    conn.call("inbox_folder.update", json!({"folder": work, "collapsed": false})).unwrap();
+
     let deleted = conn.call("inbox_folder.delete", json!({"folder": prs})).unwrap();
     assert_eq!((deleted["moved"].clone(), deleted["moved_folders"].clone()), (json!([]), json!([bots])), "{deleted}");
     sub.event_until(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == prs.as_str() && data["moved_folders"] == json!([bots]));
