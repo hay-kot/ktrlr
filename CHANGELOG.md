@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.119] - 2026-12-07
+
 ### Features
 
-- [CLI only] A memory has one `--scope` instead of `--project` and `--repo`: `repo/owner/name`, `workspace/<key>`, `project/<name>` or `global`. `ktrl memory list --scope 'repo/*'` takes a whole kind, and `--path` globs go with a `repo/` scope only. A `memories.db` written by an earlier build is refused: delete it.
+- [CLI only] A memory has one `--scope` instead of `--project` and `--repo`: `repo/owner/name`, `workspace/<key>`, `project/<name>` or `global`. `ktrl memory list --scope 'repo/*'` takes a whole kind, and `--path` globs go with a `repo/` scope only. A `memories.db` written by an earlier build is refused: delete it. Try it: `ktrl memory list --scope 'repo/*'`
 - Chat workspaces and their schedules take tags (Edit... on a workspace row in Chats, `ktrl tag edit workspace|schedule`). A workspace's tags count for its chats on a Code page, so a project page on `tag:project/<name>` lists the chats of a tagged workspace. With the Chats feature, Code has a Schedules section (hidden until shown from the Sections menu) that follows the filter too (`kind:schedule`, a schedule's own tags or its workspace's); a click opens the workspace's settings, and Edit... renames a schedule and edits its tags.
 
 ### Improvements
