@@ -536,7 +536,7 @@ layout's look and a block can differ:
 
 ```json
 { "id": "root", "type": "row", "theme": "hive", "colors": { "accent": "#a7b4c6" },
-  "font": "Geist Mono", "font_size": 15, "ui_font": "Geist",
+  "font": "Geist Mono", "font_size": 15, "ui_font": "Inter",
   "terminal_padding": [10, 6], "terminal_opacity": 1, ... }
 ```
 
@@ -575,10 +575,10 @@ layout's look and a block can differ:
 - `font` / `font_size`: the terminals', the Files preview's and the Changes
   diff's (px at zoom 1); `ui_font`: the mods' (their text sizes are their own,
   in px, and follow zoom). Optional: without them a layout uses settings.json's,
-  else Ktrlr's (JetBrains Mono 14, Geist).
+  else Ktrlr's (JetBrains Mono 14, Inter).
   Ktrlr (main) leaves these unset; Terminals sets text size 15, and Ktrlr 98
   brings its own fonts.
-  JetBrains Mono, Geist Mono and Geist ship with Ktrlr; any installed font
+  JetBrains Mono, Geist Mono and Inter ship with Ktrlr; any installed font
   works (a terminal font the machine lacks falls back to JetBrains Mono).
   A layout brings its own fonts: `.ttf`/`.otf` files in a mod's `fonts/`
   folder (or the home's `fonts/`) load at start and on the next look change,

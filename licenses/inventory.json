@@ -182,10 +182,17 @@
       ]
     },
     {
-      "name": "Geist and Geist Mono fonts",
+      "name": "Geist Mono fonts",
       "source": "https://github.com/vercel/geist-font",
       "files": [
         "assets/fonts/OFL.txt"
+      ]
+    },
+    {
+      "name": "Inter fonts",
+      "source": "https://github.com/rsms/inter (v4.1)",
+      "files": [
+        "assets/fonts/OFL-Inter.txt"
       ]
     },
     {

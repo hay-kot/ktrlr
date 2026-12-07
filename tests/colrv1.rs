@@ -353,16 +353,16 @@ fn foreground_variants_retire_after_leaving_both_live_scenes() {
 
 const COLOR: &[u8] = include_bytes!("../vendor/gpui-pre-wgpu/test-assets/Noto-COLRv1-subset.ttf");
 fn system() -> CosmicTextSystem {
-    let system = CosmicTextSystem::new_without_system_fonts("Geist");
+    let system = CosmicTextSystem::new_without_system_fonts("Inter");
     system
         .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../assets/fonts/Geist.ttf"
+            "../assets/fonts/Inter-Regular.ttf"
         ))])
         .unwrap();
     system
 }
 fn layout(system: &CosmicTextSystem, text: &str) -> gpui::LineLayout {
-    let id = system.font_id(&gpui::font("Geist")).unwrap();
+    let id = system.font_id(&gpui::font("Inter")).unwrap();
     system.layout_line(
         text,
         px(14.0),
@@ -468,10 +468,10 @@ fn configured_system(broken: bool) -> (CosmicTextSystem, gpui::FontId) {
 }
 fn configured_system_with_fonts(broken: bool, real: bool) -> (CosmicTextSystem, gpui::FontId) {
     let system = if real {
-        let system = CosmicTextSystem::new("Geist");
+        let system = CosmicTextSystem::new("Inter");
         system
             .add_fonts(vec![Cow::Borrowed(include_bytes!(
-                "../assets/fonts/Geist.ttf"
+                "../assets/fonts/Inter-Regular.ttf"
             ))])
             .unwrap();
         system
@@ -488,7 +488,7 @@ fn configured_system_with_fonts(broken: bool, real: bool) -> (CosmicTextSystem, 
         fonts.push(Cow::Owned(broken_color()));
     }
     system.add_fonts(fonts).unwrap();
-    let mut font = gpui::font("Geist");
+    let mut font = gpui::font("Inter");
     font.fallbacks = Some(gpui::FontFallbacks::from_fonts(if broken {
         vec!["Fail Color Emoji".into(), "Zzzz Emoji".into()]
     } else {
@@ -587,7 +587,7 @@ fn failed_color_cluster_relayouts_metrics_including_rtl() {
             fonts.push(Cow::Owned(broken_color()));
         }
         system.add_fonts(fonts).unwrap();
-        let mut font = gpui::font("Geist");
+        let mut font = gpui::font("Inter");
         font.fallbacks = Some(gpui::FontFallbacks::from_fonts(if broken {
             vec!["Fail Color Emoji".into(), "Zzzz Emoji".into()]
         } else {
@@ -679,7 +679,7 @@ fn emoji_only_face_is_allowed_in_fallback_chain_not_as_primary() {
     let system = system();
     system.add_fonts(vec![Cow::Borrowed(COLOR)]).unwrap();
     assert!(system.font_id(&gpui::font("Noto Color Emoji")).is_err());
-    let mut font = gpui::font("Geist");
+    let mut font = gpui::font("Inter");
     font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
         "Noto Color Emoji".into(),
     ]));

@@ -4,8 +4,8 @@
 //! (`.hive/research/2026-12-06-drive-reader-typography.md`). Sizes are relative to the body text
 //! (`drive.reader.text_size`), as Hive's are `em`, so a larger reader keeps the same rhythm.
 //!
-//! Hive sets prose in Inter; ktrlr reads in Geist, and GPUI has no letter spacing, so tracking is
-//! not here.
+//! Prose is in the UI font, Inter by default, as in Hive. GPUI has no letter spacing, so Hive's
+//! tracking is not here.
 
 use crate::ui::tokens;
 use gpui::{FontWeight, Pixels, Rems, StyleRefinement, Styled as _, px, relative, rems, transparent_black};

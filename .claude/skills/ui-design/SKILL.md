@@ -147,7 +147,7 @@ Rendered documents (Drive's reader, and any view that reads Markdown at length) 
 - Headings 1.41/1.22/1.11/1.04 of the body at line height 1.3, semibold. The header's title is the h1 size.
 - Inline code must stand out from the prose (Hayden): a chip in the `inline_code` tint (the ink at 12% on the page, as GitHub's) with 5/1 px padding and radius 4, its own `inline_code_foreground` ink (a third of the way to the accent), at 0.86 of the body. Never the `code`/`raised` fill: it vanishes on dark themes.
 - Code blocks at 0.86 of the body, line height 1.5, 12/14 px padding, radius 7, a 1 px `border` rim. Tables are rules between rows: no frame but the last rule, no column lines, a quiet `dim` header with no fill.
-- Hive reads in Inter; ktrlr in Geist, and GPUI has no letter spacing, so the font is the one open difference.
+- The reader is in the UI font (Inter), as Hive's is. GPUI has no letter spacing, so Hive's tracking is the one open difference.
 - The whole pane scrolls the document, margins included, and the text runs to the pane's bottom edge: no padding on the scroll viewport, which would clip the text short of the edge (`reader::column`).
 
 ## Text areas where people write
@@ -181,7 +181,7 @@ A count, a chip, a section heading, a row's buttons and a code block look the sa
 - A row's buttons: one filled `primary`, the rest `secondary`. A dialog's full-width call to action stays the warm `ui::Button` primary.
 - Code blocks: `code` behind `code_foreground` text, set once for every TextView (`apply_theme`, `src/mods.rs`).
 - The row the keys act on: a `focus` bar, `row_step` and accent text for a selection, a fainter bar for the keyboard's place (`ui::quiet_selection`, `ui::keyboard_focus`).
-- UI text is the interface font; monospace only for terminals, code, diffs and ids.
+- UI text is the interface font, Inter (Hayden, approval #49), the Drive reader included: `settings::DEFAULT_UI_FONT`, bundled as static weights (Regular, Medium, SemiBold, Bold) because GPUI draws an embedded variable font at one weight. Never name a font on a view: inherit the window's `ui_font_family`, or `mono()` for monospace. Monospace only for terminals, code, diffs and ids.
 
 ## One owner per status, one scale per number
 

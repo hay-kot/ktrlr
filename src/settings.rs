@@ -886,7 +886,7 @@ impl Default for Settings {
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             session_age_days: SESSION_AGE_DAYS,
-            ui_font_family: "Geist".into(),
+            ui_font_family: DEFAULT_UI_FONT.into(),
             ui_font_size: 13.0,
             zoom: 1.0,
             theme: DEFAULT_DARK.into(),
@@ -1457,7 +1457,10 @@ pub fn terminal_font() -> String {
 pub const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Variable.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Italic-Variable.ttf"),
-    include_bytes!("../assets/fonts/Geist.ttf"),
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Italic-Variable.ttf"),
     SYMBOLS_FONT_FILE,
@@ -1471,6 +1474,11 @@ pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 
 /// Terminals' font unless a layout or settings.json picks another.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
+
+/// The interface's and the Drive reader's font unless a layout or settings.json picks another.
+/// Inter ships as static weights: GPUI loads an embedded variable font as one face, so every
+/// weight would draw as Regular.
+pub const DEFAULT_UI_FONT: &str = "Inter";
 
 #[cfg(test)]
 mod tests {

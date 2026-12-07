@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- The app and the Drive reader are set in Inter, as Hive is, and medium, semibold and bold text now draws at its weight instead of regular. Terminals and code keep their monospace font, and a `ui_font` in settings.json or a layout still wins.
+
 ## [0.1.107] - 2026-12-07
 
 ### Features
