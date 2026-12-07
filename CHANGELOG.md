@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.151] - 2026-12-07
+
 ### Features
 
 - Comment on a whole element of an HTML document in Drive: turn on the crosshair in the reader's top bar and click an image, a table or any element. Links don't open while it is on, and Esc turns it off. `c` now comments on a selection in an HTML page too.
