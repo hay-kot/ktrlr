@@ -143,6 +143,9 @@ fn a_frozen_machine_times_out_reads_and_writes_and_the_write_may_have_applied() 
 
 // ---- closed mid-reply ----------------------------------------------------------
 
+// On Windows the relayed ktrl is a grandchild (run-env spawns it) that keeps the relay's stdout open after the relay
+// closes; ending the whole tree is t-f46si8hg.
+#[cfg(unix)]
 #[test]
 fn a_link_that_closes_mid_reply_drops_the_machine_and_the_write_may_have_applied() {
     let f = Fixture::linked();
