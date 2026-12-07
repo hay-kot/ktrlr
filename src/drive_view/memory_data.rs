@@ -154,7 +154,52 @@ impl MemoryDetail {
     }
 }
 
-/// What the edit form holds when the person saves.
+/// Where a new memory can go: one per Drive project, each a scope on the machine the project is on. Drive lists what
+/// exists, so the picker offers only real places: a repository, a workspace, the machine's `global` (its shared
+/// project) and the person's own `user` scope (their personal project).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeChoice {
+    pub scope: String,
+    pub machine: String,
+    /// The project's words: `acme/app`, `Workspace homelab`, `Yours`, `Everything on box`.
+    pub label: String,
+}
+
+impl ScopeChoice {
+    pub fn of(project: &Project) -> ScopeChoice {
+        let (scope, label) = match project.kind {
+            ProjectKind::Repo => (format!("repo/{}", project.name), project.name.clone()),
+            ProjectKind::Workspace => {
+                let key = project.name.strip_prefix("workspaces/").unwrap_or(&project.name);
+                (format!("workspace/{key}"), format!("Workspace {key}"))
+            }
+            ProjectKind::Shared => ("global".to_owned(), format!("Everything on {}", project.machine)),
+            ProjectKind::Personal => ("user".to_owned(), "Yours, about you".to_owned()),
+        };
+        ScopeChoice { scope, machine: project.machine.clone(), label }
+    }
+
+    /// The Select's value: a scope is only unique with its machine.
+    pub fn key(&self) -> String {
+        format!("{}\t{}", self.machine, self.scope)
+    }
+
+    pub fn takes_paths(&self) -> bool {
+        self.scope.starts_with("repo/")
+    }
+
+    /// Only the person's own memories can be private: other scopes are for everyone who works there.
+    pub fn takes_visibility(&self) -> bool {
+        self.scope == "user"
+    }
+}
+
+/// A choice per project, in Drive's order.
+pub fn scope_choices(projects: &[Project]) -> Vec<ScopeChoice> {
+    super::data::grouped(projects).into_iter().map(ScopeChoice::of).collect()
+}
+
+/// What the memory form holds when the person saves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MemoryDraft {
     pub title: String,
@@ -163,12 +208,56 @@ pub struct MemoryDraft {
     /// As typed: globs split by spaces, commas or lines.
     pub paths: String,
     pub body: String,
+    /// A new memory's place: None while editing one, whose scope stays.
+    pub place: Option<ScopeChoice>,
+    pub private: bool,
 }
 
 impl MemoryDraft {
     pub fn of(memory: &MemoryDetail) -> MemoryDraft {
-        MemoryDraft { title: memory.title.clone(), kind: memory.kind.clone(), tags: memory.tags.clone(), paths: memory.paths.join(" "), body: memory.body.clone() }
+        MemoryDraft { title: memory.title.clone(), kind: memory.kind.clone(), tags: memory.tags.clone(), paths: memory.paths.join(" "), body: memory.body.clone(), place: None, private: false }
     }
+
+    /// An empty form for a new memory in `place`.
+    pub fn new_in(place: ScopeChoice) -> MemoryDraft {
+        MemoryDraft { kind: "lesson".to_owned(), place: Some(place), ..MemoryDraft::default() }
+    }
+}
+
+fn title_and_kind(draft: &MemoryDraft) -> Result<(&str, &str), String> {
+    let title = draft.title.trim();
+    let kind = draft.kind.trim();
+    if title.is_empty() {
+        return Err("A memory needs a title".to_owned());
+    }
+    if kind.is_empty() {
+        return Err("A memory needs a kind: lesson, convention, hazard, fact or a word of your own".to_owned());
+    }
+    Ok((title, kind))
+}
+
+/// The `memory.add` a new memory's save makes. Err says what the form must fix first; the daemon checks the rest.
+pub fn add_params(draft: &MemoryDraft) -> Result<Value, String> {
+    let (title, kind) = title_and_kind(draft)?;
+    let Some(place) = &draft.place else { return Err("Pick where the memory applies".to_owned()) };
+    let mut params = json!({ "title": title, "kind": kind, "scope": place.scope, "machine": place.machine });
+    if !draft.body.trim().is_empty() {
+        params["body"] = json!(draft.body);
+    }
+    let paths = split_paths(&draft.paths);
+    if !paths.is_empty() {
+        if !place.takes_paths() {
+            return Err(format!("Only a repository's memories have paths, and {} is not one", place.label));
+        }
+        params["paths"] = json!(paths);
+    }
+    if !draft.tags.is_empty() {
+        params["tags"] = json!(draft.tags);
+    }
+    if draft.private && place.takes_visibility() {
+        params["visibility"] = json!("private");
+    }
+    Ok(params)
 }
 
 /// The globs of the paths field, in order, each once.
@@ -185,14 +274,7 @@ pub fn split_paths(text: &str) -> Vec<String> {
 /// The `memory.edit` a save makes, with only what changed: None when nothing did. Err says what the form must fix
 /// first; the daemon checks the rest (lengths, secrets) and its refusal shows in the form.
 pub fn edit_params(was: &MemoryDetail, draft: &MemoryDraft) -> Result<Option<Value>, String> {
-    let title = draft.title.trim();
-    let kind = draft.kind.trim();
-    if title.is_empty() {
-        return Err("A memory needs a title".to_owned());
-    }
-    if kind.is_empty() {
-        return Err("A memory needs a kind: lesson, convention, hazard, fact or a word of your own".to_owned());
-    }
+    let (title, kind) = title_and_kind(draft)?;
     let mut params = serde_json::Map::new();
     if title != was.title {
         params.insert("title".into(), json!(title));
@@ -317,5 +399,33 @@ mod tests {
         assert!(edit_params(&was, &MemoryDraft { kind: "".into(), ..MemoryDraft::of(&was) }).is_err());
         let global = MemoryDetail { paths: vec![], ..detail("global") };
         assert_eq!(edit_params(&global, &MemoryDraft { paths: "src/**".into(), ..MemoryDraft::of(&global) }), Err("Only a repository's memories have paths, and this one is global".to_owned()));
+    }
+
+    #[test]
+    fn every_drive_project_is_a_place_for_a_new_memory_on_its_machine() {
+        let projects = [project("box", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Workspace, "workspaces/homelab"), project("box", ProjectKind::Shared, "shared"), project("local", ProjectKind::Personal, "personal")];
+        let choices = scope_choices(&projects);
+        let places: Vec<(&str, &str)> = choices.iter().map(|c| (c.scope.as_str(), c.machine.as_str())).collect();
+        for want in [("repo/acme/app", "box"), ("workspace/homelab", "local"), ("global", "box"), ("user", "local")] {
+            assert!(places.contains(&want), "{want:?} in {places:?}");
+        }
+        let repo = choices.iter().find(|c| c.scope == "repo/acme/app").unwrap();
+        assert!(repo.takes_paths() && !repo.takes_visibility());
+        assert_ne!(repo.key(), ScopeChoice { machine: "local".into(), ..repo.clone() }.key(), "the same repository on two machines is two places");
+    }
+
+    #[test]
+    fn a_new_memory_adds_on_its_places_machine_with_only_what_was_filled_in() {
+        let repo = ScopeChoice::of(&project("box", ProjectKind::Repo, "acme/app"));
+        let draft = MemoryDraft { title: " Build through just ".into(), paths: "src/**, src/**".into(), tags: vec!["build".into()], ..MemoryDraft::new_in(repo.clone()) };
+        assert_eq!(add_params(&draft), Ok(json!({ "title": "Build through just", "kind": "lesson", "scope": "repo/acme/app", "machine": "box", "paths": ["src/**"], "tags": ["build"] })));
+        let private_repo = MemoryDraft { title: "T".into(), private: true, ..MemoryDraft::new_in(repo) };
+        assert!(add_params(&private_repo).unwrap().get("visibility").is_none(), "only the person's own memories can be private");
+
+        let mine = ScopeChoice::of(&project("local", ProjectKind::Personal, "personal"));
+        let draft = MemoryDraft { title: "Prefers hyphens".into(), body: "Never em-dashes.".into(), private: true, ..MemoryDraft::new_in(mine.clone()) };
+        assert_eq!(add_params(&draft), Ok(json!({ "title": "Prefers hyphens", "kind": "lesson", "scope": "user", "machine": "local", "body": "Never em-dashes.", "visibility": "private" })));
+        assert!(add_params(&MemoryDraft { title: "T".into(), paths: "src/**".into(), ..MemoryDraft::new_in(mine.clone()) }).is_err(), "paths only fit a repository");
+        assert!(add_params(&MemoryDraft::new_in(mine)).is_err(), "a title first");
     }
 }

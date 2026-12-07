@@ -522,7 +522,7 @@ Start an ended run again (a failed session create repeats itself on the same ses
 
 ## `drive.open`
 
-Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, read-only), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
+Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, retired ones faded, New memory in its top bar, and Edit, Approve, Retire or Restore, and Delete on the selected one), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
 
 | Argument | Required |
 |---|---|
@@ -636,6 +636,16 @@ Delete a document or an empty folder of a Drive project for good: there is no tr
 | `pane` | no |
 | `project` | no |
 | `path` | no |
+| `confirmed` | no |
+
+## `drive.memory_delete`
+
+Delete a memory for good, with its links, feedback and revisions, from the Memories page of a Drive pane: id is a memory id from memory.list (local/mem-1a2b3c4d, box/mem-1a2b3c4d). Answers { id }. A person confirms first unless confirmed is true; an agent's call deletes at once (ktrl memory delete does the same without a window). To keep a memory that no longer holds for the evidence that names it, retire it instead.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `id` | yes |
 | `confirmed` | no |
 
 ## `drive.reveal`

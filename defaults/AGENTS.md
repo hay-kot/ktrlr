@@ -1064,7 +1064,12 @@ The main ones:
   machine, the same list on each machine's personal project. While daemon.json
   names no user, a line under its Memories row asks for your name and opens the
   welcome, whose first step sets it. Rows of a machine that did not answer show faded, as last seen, and the machine
-  shows in the strip under the list. Retired memories stay listed, faded. The
+  shows in the strip under the list. Retired memories stay listed, faded. New
+  memory in the page's top bar adds one: it applies to the shown project's
+  scope unless the person picks another Drive project's (a repository, a
+  workspace, a machine's `global` or their own `user` scope, which alone can be
+  Private), on that project's machine, and the page selects it when it lands in
+  its list. The
   selected memory has a person's controls under its title: Edit (title, kind,
   tags, paths for a repository's memory, and the Markdown body, in place;
   Cmd+Enter saves, Esc cancels), Approve (marks it Verified in every list, and

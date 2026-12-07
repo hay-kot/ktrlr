@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- New memory on the Memories page adds a memory where it applies: the shown project's scope, or any other Drive project's (a repository, a workspace, a machine's global scope, or your own, which can be private), on that project's machine.
+
 ## [0.1.150] - 2026-12-07
 
 ### Features

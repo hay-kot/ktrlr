@@ -1685,7 +1685,7 @@ impl DriveView {
                 cx.notify();
             }));
         if self.memories.open && self.file.is_none() {
-            return (self.memories_top_bar(self.tree_toggle(toggle)), self.render_memories(cx));
+            return (self.memories_top_bar(self.tree_toggle(toggle), cx), self.render_memories(cx));
         }
         let doc = match &self.document {
             Some(Load::Ready(doc)) => doc,

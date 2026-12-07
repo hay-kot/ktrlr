@@ -1,7 +1,7 @@
 //! A Drive project's Memories page: the Memories row at the top of the tree opens it in the
 //! reader's place, with the memories of the project's scope in a list on the left and the one
 //! selected on the right, its body rendered as Markdown. A person has the controls agents have
-//! through `ktrl memory`: edit in place, approve as verified (only a person can), retire or
+//! through `ktrl memory`: add one where it applies, edit in place, approve as verified (only a person can), retire or
 //! restore, and delete after the window's confirm. Every write is a daemon op on the memory's own
 //! machine, and a `memory.*` event from any machine reads the list again.
 
@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::data::User;
-use super::memory_data::{MemoryDetail, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, edit_params};
+use super::memory_data::{MemoryDetail, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices};
 use super::memory_form::{MemoryForm, MemoryFormEvent, RetireEvent, RetireForm};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
@@ -35,7 +35,7 @@ pub(super) struct Memories {
     user: Option<User>,
     /// `daemon::memory_changes()`, `daemon::connects()` and `daemon::daemon_config_changes()` at the last read.
     seen: (u64, u64, u64),
-    /// The selected memory's Edit form, in the detail pane in place of the memory.
+    /// The selected memory's Edit form, or a new memory's, in the detail pane in place of the memory.
     edit: Option<(Entity<MemoryForm>, Subscription)>,
     /// Retire's reason, under the memory's actions.
     retire: Option<(Entity<RetireForm>, Subscription)>,
@@ -167,7 +167,8 @@ impl DriveView {
     }
 
     fn select_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.memories.selected.as_deref() == Some(id.as_str()) && matches!(self.memories.detail, Some(Load::Ready(_))) {
+        let adding = self.memories.edit.as_ref().is_some_and(|(form, _)| form.read(cx).is_new());
+        if !adding && self.memories.selected.as_deref() == Some(id.as_str()) && matches!(self.memories.detail, Some(Load::Ready(_))) {
             return;
         }
         self.memories.selected = Some(id.clone());
@@ -266,8 +267,8 @@ impl DriveView {
         )
     }
 
-    /// The page's top bar, in the reader's: the tree toggle, "Memories" and the scope.
-    pub(super) fn memories_top_bar(&self, toggle: Option<Stateful<Div>>) -> Div {
+    /// The page's top bar, in the reader's: the tree toggle, "Memories", the scope and New memory.
+    pub(super) fn memories_top_bar(&self, toggle: Option<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
         let scope = self.memories.list.as_ref().map(|(q, _)| q.label()).unwrap_or_default();
         let mono = crate::settings::get().font_family.clone();
         div()
@@ -284,6 +285,12 @@ impl DriveView {
             .child(div().flex_none().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child("Memories"))
             .child(div().min_w_0().truncate().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(scope))
             .child(div().flex_1())
+            .child(
+                Button::new("drive-memory-new", "New memory", ButtonKind::Secondary)
+                    .compact()
+                    .disabled(self.memory_places().is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.new_memory(window, cx))),
+            )
     }
 
     /// The page: the list on the left, resizable from its edge, and the selected memory on the right.
@@ -320,7 +327,9 @@ impl DriveView {
             .flex_col()
             .child(list)
             .children(ui::connection_strip::strip("drive-memories-machine-errors", strip_lines));
+        let adding = self.memories.edit.as_ref().filter(|(form, _)| form.read(cx).is_new()).map(|(form, _)| form.clone().into_any_element());
         let right = match &self.memories.detail {
+            _ if adding.is_some() => adding.unwrap_or_else(|| div().into_any_element()),
             None => ui::empty_state("No memory selected", Some("Pick one in the list to read it here.".into())).into_any_element(),
             Some(Load::Loading) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
             Some(Load::Failed(e)) => ui::failed_note("drive-memory-failed", e.clone(), ui::Place::Pane, None),
@@ -394,6 +403,7 @@ fn verified_mark(id: SharedString) -> Stateful<Div> {
 /// What a write does, in the words of its failure toast ("Couldn't approve the memory").
 fn verb(method: &str) -> &'static str {
     match method {
+        "memory.add" => "add",
         "memory.edit" => "save",
         "memory.approve" => "change the approval of",
         "memory.retire" => "retire",
@@ -418,20 +428,65 @@ impl DriveView {
 
     /// Runs a memory write on the daemon, then reads the list and the memory again: the event that follows would too,
     /// but a write answers sooner. `done` hears the result first, so a form can keep what was typed when it fails.
-    fn write_memory(&mut self, method: &'static str, params: Value, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static) {
+    fn write_memory(&mut self, method: &'static str, params: Value, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Context<Self>) + 'static) {
         self.memories.writing = true;
         cx.notify();
         self.load(window, cx, move |b| b.memory_write(method, params), move |this, result, window, cx| {
             this.memories.writing = false;
-            let result = result.map(drop).map_err(|e| e.message);
+            let result = result.map_err(|e| e.message);
             done(this, result, window, cx);
             this.load_memories(window, cx);
             cx.notify();
         });
     }
 
+    /// Where a new memory can go: one place per Drive project.
+    fn memory_places(&self) -> Vec<ScopeChoice> {
+        match &self.projects {
+            Load::Ready(p) => scope_choices(&p.projects),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens a new memory's form in the detail pane, in the shown project's scope.
+    pub(super) fn new_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let places = self.memory_places();
+        let here = self.project.as_deref().and_then(|p| self.project_record(p)).map(ScopeChoice::of);
+        let Some(chosen) = here.or_else(|| places.first().cloned()) else { return };
+        self.memories.retire = None;
+        let form = cx.new(|cx| MemoryForm::create(places, chosen, window, cx));
+        let subscription = cx.subscribe_in(&form, window, move |this, form, event: &MemoryFormEvent, window, cx| match event {
+            MemoryFormEvent::Cancel => {
+                this.memories.edit = None;
+                cx.notify();
+            }
+            MemoryFormEvent::Save(draft) => this.add_memory(form.clone(), draft, window, cx),
+        });
+        self.memories.edit = Some((form, subscription));
+        cx.notify();
+    }
+
+    /// Adds the memory, then shows it: selected when it lands in this page's list, which a memory in another
+    /// project's scope does not.
+    fn add_memory(&mut self, form: Entity<MemoryForm>, draft: &MemoryDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let params = match add_params(draft) {
+            Ok(params) => params,
+            Err(e) => return form.update(cx, |f, cx| f.failed(e, cx)),
+        };
+        form.update(cx, |f, cx| f.saving(cx));
+        self.write_memory("memory.add", params, window, cx, move |this, result, window, cx| match result {
+            Ok(memory) => {
+                this.memories.edit = None;
+                if let Some(id) = memory["id"].as_str().filter(|id| !id.is_empty()) {
+                    this.select_memory(crate::daemon::own_id(id), window, cx);
+                }
+            }
+            Err(e) => form.update(cx, |f, cx| f.failed(e, cx)),
+        });
+    }
+
     /// The toast a failed write raises when no form is there to hold its error.
-    fn memory_write_failed(&self, method: &str, result: &Result<(), String>, cx: &mut Context<Self>) {
+    fn memory_write_failed(&self, method: &str, result: &Result<Value, String>, cx: &mut Context<Self>) {
         if let Err(e) = result {
             self.notice(&format!("Couldn't {} the memory", verb(method)), e, true, cx);
         }
@@ -464,7 +519,7 @@ impl DriveView {
         form.update(cx, |f, cx| f.saving(cx));
         let id = was.id.clone();
         self.write_memory("memory.edit", params, window, cx, move |this, result, window, cx| match result {
-            Ok(()) => {
+            Ok(_) => {
                 this.memories.edit = None;
                 this.read_memory(id, window, cx);
             }
@@ -496,7 +551,7 @@ impl DriveView {
                 let form = form.clone();
                 let id = id.clone();
                 this.write_memory("memory.retire", json!({ "id": id, "reason": reason }), window, cx, move |this, result, window, cx| match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         this.memories.retire = None;
                         this.read_memory(id, window, cx);
                     }
@@ -529,7 +584,7 @@ impl DriveView {
                 this.memories.detail = None;
                 this.close_memory_forms();
             }
-            done(result.map(|()| json!({ "id": asked })));
+            done(result.map(|_| json!({ "id": asked })));
         });
     }
 
@@ -625,11 +680,14 @@ mod tests {
         retired: Mutex<Option<String>>,
         title: Mutex<String>,
         refuse: Mutex<Option<String>>,
+        /// Memories added in the page's scope, listed after `mem-a`.
+        added: Mutex<Vec<String>>,
     }
 
     impl Backend for Store {
         fn projects(&self) -> Result<Projects, String> {
-            Ok(Projects { projects: vec![Project { id: "local/drive/acme/app".into(), machine: "local".into(), kind: ProjectKind::Repo, name: "acme/app".into(), documents: 0, root: None }], unreachable: vec![] })
+            let project = |kind, name: &str| Project { id: format!("local/drive/{name}"), machine: "local".into(), kind, name: name.into(), documents: 0, root: None };
+            Ok(Projects { projects: vec![project(ProjectKind::Repo, "acme/app"), project(ProjectKind::Personal, "personal")], unreachable: vec![] })
         }
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
             Ok(vec![])
@@ -652,7 +710,9 @@ mod tests {
         fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
             let status = if self.retired.lock().unwrap().is_some() { "retired" } else { "active" };
             let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z" });
-            Ok(MemoryList::from_json(&json!({ "memories": [row], "machines": [{ "name": "local", "state": "connected" }] })))
+            let mut rows = vec![row];
+            rows.extend(self.added.lock().unwrap().iter().map(|id| json!({ "id": id, "machine": "local", "scope": query.scope, "title": "Added", "kind": "lesson", "status": "active", "author_kind": "human", "user": "sam", "score": 0, "updated_at": "2026-12-07T12:00:00Z" })));
+            Ok(MemoryList::from_json(&json!({ "memories": rows, "machines": [{ "name": "local", "state": "connected" }] })))
         }
         fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
             let mut memory = json!({ "id": id, "machine": "local", "scope": "repo/acme/app", "title": *self.title.lock().unwrap(), "body": "Run cargo through `just`.", "kind": "lesson", "status": "active", "tags": ["build"], "paths": [], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
@@ -674,6 +734,12 @@ mod tests {
                 "memory.approve" => *self.approved.lock().unwrap() = params.get("remove").is_none(),
                 "memory.retire" => *self.retired.lock().unwrap() = params["reason"].as_str().map(str::to_owned),
                 "memory.restore" => *self.retired.lock().unwrap() = None,
+                "memory.add" => {
+                    if params["scope"] == "repo/acme/app" {
+                        self.added.lock().unwrap().push("mem-new".into());
+                    }
+                    return Ok(json!({ "id": "local/mem-new", "scope": params["scope"] }));
+                }
                 "memory.edit" => {
                     if let Some(title) = params["title"].as_str() {
                         *self.title.lock().unwrap() = title.to_owned();
@@ -799,5 +865,60 @@ mod tests {
         assert_eq!(writes(&store), [("memory.delete".to_owned(), json!({ "id": "local/mem-a" }))]);
         assert_eq!(*answer.borrow(), Some(Ok(json!({ "id": "local/mem-a" }))));
         view.read_with(cx, |v, _| assert_eq!(v.selected_memory(), None, "the deleted memory is no longer shown"));
+    }
+
+    fn new_form(cx: &mut VisualTestContext, view: &Entity<DriveView>) -> Entity<super::MemoryForm> {
+        click(cx, "drive-memory-new");
+        assert!(cx.debug_bounds("drive-memory-form").is_some(), "the form takes the detail pane");
+        view.read_with(cx, |v, cx| {
+            let form = v.memories.edit.as_ref().expect("a form is open").0.clone();
+            assert!(form.read(cx).is_new());
+            form
+        })
+    }
+
+    #[gpui::test]
+    fn new_memory_adds_in_the_pages_scope_and_selects_it(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = new_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_for_test("Run the gate after a push", "Use `just test`.", window, cx));
+        click(cx, "drive-memory-form-save");
+        assert_eq!(writes(&store), [("memory.add".to_owned(), json!({ "title": "Run the gate after a push", "kind": "lesson", "scope": "repo/acme/app", "machine": "local", "body": "Use `just test`." }))]);
+        view.read_with(cx, |v, _| {
+            assert!(v.memories.edit.is_none(), "an add closes the form");
+            assert_eq!(v.selected_memory(), Some("mem-new"), "and shows the new memory");
+            assert_eq!(v.listed_memories(), ["mem-a", "mem-new"]);
+        });
+    }
+
+    #[gpui::test]
+    fn new_memory_can_go_to_your_own_scope_as_private(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = new_form(cx, &view);
+        form.update_in(cx, |f, window, cx| {
+            f.set_for_test("Prefers hyphens", "", window, cx);
+            f.pick_place_for_test("repo/acme/app", "local", true, cx);
+        });
+        assert_eq!(form.read_with(cx, |f, cx| f.draft(cx).private), false, "a repository's memory is never private");
+        form.update(cx, |f, cx| f.pick_place_for_test("user", "local", true, cx));
+        click(cx, "drive-memory-form-save");
+        assert_eq!(writes(&store), [("memory.add".to_owned(), json!({ "title": "Prefers hyphens", "kind": "lesson", "scope": "user", "machine": "local", "visibility": "private" }))]);
+        view.read_with(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-a"], "a memory in another scope is not this page's"));
+    }
+
+    #[gpui::test]
+    fn a_refused_add_keeps_the_form_and_cancel_brings_the_memory_back(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        let form = new_form(cx, &view);
+        click(cx, "drive-memory-form-save");
+        assert_eq!(form.read_with(cx, |f, _| f.error().map(str::to_owned)).as_deref(), Some("A memory needs a title"));
+        assert!(writes(&store).is_empty());
+        *store.refuse.lock().unwrap() = Some("the body looks like it holds a secret".into());
+        form.update_in(cx, |f, window, cx| f.set_for_test("Token", "ghp_x", window, cx));
+        click(cx, "drive-memory-form-save");
+        assert_eq!(form.read_with(cx, |f, _| f.error().map(str::to_owned)).as_deref(), Some("the body looks like it holds a secret"));
+        click(cx, "drive-memory-form-cancel");
+        assert!(cx.debug_bounds("drive-memory-actions").is_some(), "the selected memory is back");
+        view.read_with(cx, |v, _| assert_eq!(v.selected_memory(), Some("mem-a")));
     }
 }

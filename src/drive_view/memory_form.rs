@@ -1,15 +1,15 @@
-//! The Memories page's forms, drawn in the detail pane in place of the memory: Edit (title, kind, tags, paths and
-//! the Markdown body) and Retire (why it no longer holds). They hold what the person types and say when they are
+//! The Memories page's forms, drawn in the detail pane in place of the memory: New and Edit (where it applies,
+//! title, kind, tags, paths and the Markdown body) and Retire (why it no longer holds). They hold what the person types and say when they are
 //! done; the page makes the daemon writes.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 
-use super::memory_data::{MemoryDetail, MemoryDraft};
+use super::memory_data::{MemoryDetail, MemoryDraft, ScopeChoice};
 use crate::settings::{color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
-use crate::ui::{Button, ButtonKind, TagInput, TagInputEvent, tag_input, tokens};
+use crate::ui::{Button, ButtonKind, Select, SelectEvent, SelectItem, Switch, TagInput, TagInputEvent, tag_input, tokens};
 
 const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "\u{2318}\u{21b5}" } else { "Ctrl\u{21b5}" };
 
@@ -19,12 +19,23 @@ pub enum MemoryFormEvent {
     Save(MemoryDraft),
 }
 
+/// A new memory's place: the picker, the places it offers, the one picked, and whether it is private.
+struct Place {
+    select: Entity<Select>,
+    choices: Vec<ScopeChoice>,
+    chosen: ScopeChoice,
+    private: bool,
+}
+
 pub struct MemoryForm {
     title: Entity<InputState>,
     kind: Entity<InputState>,
     tags: Entity<TagInput>,
     paths: Entity<InputState>,
+    /// An edited memory's: its scope stays. A new one's follows the place picked.
     takes_paths: bool,
+    /// Only a new memory picks where it goes.
+    place: Option<Place>,
     body: Entity<TextareaState>,
     error: Option<String>,
     /// A save is with the daemon: the buttons wait.
@@ -43,9 +54,35 @@ fn line(value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<In
     state
 }
 
+fn place_item(choice: &ScopeChoice, machines: usize) -> SelectItem {
+    let item = SelectItem::new(choice.key(), choice.label.clone()).detail(choice.scope.clone());
+    if machines > 1 { item.hint(choice.machine.clone()) } else { item }
+}
+
 impl MemoryForm {
+    /// Edits `memory`: its scope stays.
     pub fn new(memory: &MemoryDetail, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let draft = MemoryDraft::of(memory);
+        Self::build(MemoryDraft::of(memory), memory.takes_paths(), None, window, cx)
+    }
+
+    /// A new memory, in `chosen` until the person picks another of `choices`.
+    pub fn create(choices: Vec<ScopeChoice>, chosen: ScopeChoice, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut machines: Vec<&str> = choices.iter().map(|c| c.machine.as_str()).collect();
+        machines.sort_unstable();
+        machines.dedup();
+        let items: Vec<SelectItem> = choices.iter().map(|c| place_item(c, machines.len())).collect();
+        let selected = items.iter().find(|i| i.value.as_ref() == chosen.key()).cloned();
+        let select = cx.new(|cx| {
+            let mut select = Select::new("drive-memory-form-scope", window, cx);
+            select.set_items(items, cx);
+            select.set_selected(selected, cx);
+            select
+        });
+        let place = Place { select, choices, chosen: chosen.clone(), private: false };
+        Self::build(MemoryDraft::new_in(chosen.clone()), chosen.takes_paths(), Some(place), window, cx)
+    }
+
+    fn build(draft: MemoryDraft, takes_paths: bool, place: Option<Place>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| line(&draft.title, "One line an agent sees in a recall", window, cx));
         let kind = cx.new(|cx| line(&draft.kind, "lesson, convention, hazard or fact", window, cx));
         let paths = cx.new(|cx| line(&draft.paths, "src/** docs/*.md", window, cx));
@@ -70,6 +107,9 @@ impl MemoryForm {
             TagInputEvent::Cancel => cx.emit(MemoryFormEvent::Cancel),
             TagInputEvent::Change(_) => this.clear_error(cx),
         }));
+        if let Some(place) = &place {
+            subscriptions.push(cx.subscribe(&place.select, |this, _, SelectEvent::Change(item), cx| this.pick_place(item.value.as_ref(), cx)));
+        }
         let weak = cx.entity().downgrade();
         // Esc cancels and Cmd+Enter saves from any field, the body included, where Enter types a newline. The tag
         // field answers its own Esc (it closes its suggestions first).
@@ -79,6 +119,12 @@ impl MemoryForm {
                 return;
             }
             let k = &event.keystroke;
+            if let Some(select) = this.read(cx).place.as_ref().map(|p| p.select.clone())
+                && select.update(cx, |s, cx| s.handle_key(k, window, cx))
+            {
+                cx.stop_propagation();
+                return;
+            }
             let tags_focused = this.read(cx).tags.read(cx).focus_handle(cx).is_focused(window);
             match crate::ui::dialog::key_answer(&k.key, &k.modifiers, true) {
                 Some(crate::ui::dialog::Answer::Cancel) if !tags_focused => this.update(cx, |_, cx| cx.emit(MemoryFormEvent::Cancel)),
@@ -87,7 +133,28 @@ impl MemoryForm {
             }
             cx.stop_propagation();
         }));
-        MemoryForm { title, kind, tags, paths, takes_paths: memory.takes_paths(), body, error: None, saving: false, focused_once: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        MemoryForm { title, kind, tags, paths, takes_paths, place, body, error: None, saving: false, focused_once: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
+    }
+
+    fn pick_place(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(place) = &mut self.place else { return };
+        let Some(choice) = place.choices.iter().find(|c| c.key() == key).cloned() else { return };
+        self.takes_paths = choice.takes_paths();
+        place.chosen = choice;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn set_private(&mut self, private: bool, cx: &mut Context<Self>) {
+        if let Some(place) = &mut self.place {
+            place.private = private;
+            cx.notify();
+        }
+    }
+
+    /// A new memory's form, as against an edit.
+    pub fn is_new(&self) -> bool {
+        self.place.is_some()
     }
 
     fn clear_error(&mut self, cx: &mut Context<Self>) {
@@ -106,6 +173,8 @@ impl MemoryForm {
             tags: tags.list,
             paths: self.paths.read(cx).value().to_string(),
             body: self.body.read(cx).value().to_string(),
+            place: self.place.as_ref().map(|p| p.chosen.clone()),
+            private: self.place.as_ref().is_some_and(|p| p.private && p.chosen.takes_visibility()),
         }
     }
 
@@ -134,8 +203,26 @@ impl MemoryForm {
     }
 
     #[cfg(test)]
+    pub fn pick_place_for_test(&mut self, scope: &str, machine: &str, private: bool, cx: &mut Context<Self>) {
+        let key = ScopeChoice { scope: scope.into(), machine: machine.into(), label: String::new() }.key();
+        self.pick_place(&key, cx);
+        self.set_private(private, cx);
+    }
+
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+}
+
+impl MemoryForm {
+    fn save_label(&self) -> &'static str {
+        match (self.saving, self.is_new()) {
+            (true, true) => "Adding…",
+            (true, false) => "Saving…",
+            (false, true) => "Add memory",
+            (false, false) => "Save",
+        }
     }
 }
 
@@ -156,6 +243,26 @@ impl Render for MemoryForm {
         } else {
             form_field("Paths", false, div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Only a repository's memories have paths: they are globs from its root.")).into_any_element()
         };
+        let place = self.place.as_ref().map(|place| {
+            let can_hide = place.chosen.takes_visibility();
+            let weak = cx.entity().downgrade();
+            let why = if can_hide { "Private keeps it out of other people's lists. Anyone can still read it by id." } else { "Only your own memories can be private: the others are for everyone who works there." };
+            let private = div()
+                .id("drive-memory-form-private")
+                .debug_selector(|| "drive-memory-form-private".into())
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .h(z(28.0))
+                .text_size(z(tokens::text::BODY))
+                .text_color(c(if can_hide { "foreground" } else { "dim" }))
+                .child("Private")
+                .child(Switch::new("drive-memory-form-private-switch", place.private && can_hide).disabled(!can_hide).label("Private").on_change(move |on, _, cx| {
+                    weak.update(cx, |this, cx| this.set_private(on, cx)).ok();
+                }))
+                .tooltip(move |_, cx| cx.new(|_| crate::ui::Tip(why.into())).into());
+            div().flex().items_end().gap(z(12.0)).child(div().flex_1().min_w_0().child(form_field("Applies to", false, place.select.clone()))).child(private)
+        });
         div()
             .id("drive-memory-form")
             .debug_selector(|| "drive-memory-form".into())
@@ -169,6 +276,7 @@ impl Render for MemoryForm {
                     .gap(z(16.0))
                     .px(z(32.0))
                     .py(z(24.0))
+                    .children(place)
                     .child(text_field("Title", false, &self.title, title_focused))
                     .child(div().flex().gap(z(12.0)).child(div().flex_1().child(text_field("Kind", false, &self.kind, kind_focused))).child(div().flex_1().child(form_field("Tags", true, self.tags.clone()))))
                     .child(paths)
@@ -180,7 +288,7 @@ impl Render for MemoryForm {
                             .justify_end()
                             .gap(z(8.0))
                             .child(Button::new("drive-memory-form-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(MemoryFormEvent::Cancel))))
-                            .child(Button::new("drive-memory-form-save", if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary).kbd(SAVE_KEYS).disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+                            .child(Button::new("drive-memory-form-save", self.save_label(), ButtonKind::Primary).kbd(SAVE_KEYS).disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
                     ),
             )
     }
