@@ -1,0 +1,97 @@
+//! Markdown inside a view (a task's description and comments, an inbox item, a diff comment):
+//! the reader's fences, diagrams, highlighted code and copy buttons, drawn compactly in whatever
+//! width the view gives it, at the text size of the element around it. It does not scroll on its own.
+
+use gpui::*;
+use gpui_base::TextView;
+
+use super::fences::{self, Density};
+use super::mermaid::card::ColumnWidth;
+use crate::ui;
+
+/// A diagram's width before the body has been measured once.
+const FIRST_WIDTH: f32 = 480.0;
+
+#[derive(IntoElement)]
+pub struct Body {
+    id: SharedString,
+    source: String,
+    hard_breaks: bool,
+}
+
+impl Body {
+    /// `id` keys the text view's state, so it stays the same while the text is the same item.
+    pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
+        Body { id: id.into(), source: source.into(), hard_breaks: false }
+    }
+
+    /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
+    pub fn hard_breaks(mut self, on: bool) -> Self {
+        self.hard_breaks = on;
+        self
+    }
+}
+
+impl RenderOnce for Body {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let width = window.use_keyed_state(SharedString::from(format!("{}-width", self.id)), cx, |_, _| {
+            let width = ColumnWidth::default();
+            width.set(px(FIRST_WIDTH));
+            width
+        });
+        let column = width.read(cx).clone();
+        let measure = canvas(
+            {
+                let column = column.clone();
+                move |bounds, window, _| {
+                    if column.get() != bounds.size.width {
+                        column.set(bounds.size.width);
+                        // A refresh asked for while the frame draws is dropped (`Window::refresh`).
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let source = if self.hard_breaks { hard_breaks(&self.source) } else { self.source };
+        let view = TextView::markdown(self.id, source)
+            .selectable(true)
+            .markdown_extensions(fences::extensions(column, None, Density::Compact))
+            .shared_code_block_highlighter(super::highlight::fences())
+            .code_block_actions(ui::copy_button::for_code_block);
+        div().relative().w_full().child(measure).child(view)
+    }
+}
+
+/// Markdown joins single newlines into one paragraph. A comment keeps the lines it was typed with,
+/// so each line break outside a code fence becomes a hard break.
+pub fn hard_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        out.push_str(line);
+        if let Some(next) = lines.peek() {
+            let breaks = !fenced && !line.trim().is_empty() && !next.trim().is_empty() && !line.ends_with("  ");
+            out.push_str(if breaks { "  \n" } else { "\n" });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hard_breaks;
+
+    #[test]
+    fn line_breaks_hold_outside_fences_only() {
+        assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");
+        assert_eq!(hard_breaks("```\nx\ny\n```\nz"), "```\nx\ny\n```  \nz");
+        assert_eq!(hard_breaks("one line"), "one line");
+    }
+}

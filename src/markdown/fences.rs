@@ -254,10 +254,22 @@ pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
     fences
 }
 
-/// The reader's Markdown extensions: the fence parser and its renderer. `column` is the reader's
-/// text column, which sizes a diagram card. `full_screen` shows a diagram full screen; without it
-/// the cards' full-screen control is disabled.
-pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>) -> MarkdownExtensions {
+/// How much room a fence takes. The reader draws every fence in `Full`; Markdown inside a view
+/// (`markdown::Body`) uses `Compact` (Hayden, t-b90rbfo3): a long tree starts with its folders
+/// folded and PR and issue cards are one row each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Density {
+    Full,
+    Compact,
+}
+
+/// A compact tree starts folded once it would show more rows than this.
+const COMPACT_TREE_ROWS: usize = 8;
+
+/// The Markdown extensions: the fence parser and its renderer. `column` is the text's width, which
+/// sizes a diagram card. `full_screen` shows a diagram full screen; without it the cards'
+/// full-screen control is disabled.
+pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .wikilinks(true)
         .block_parser(|node, cx| {
@@ -282,8 +294,9 @@ pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>) -> M
         .block_renderer(NODE, move |node, window, cx| {
             let key = node.source_range().map_or(0, |r| r.start);
             match node.data::<Fence>() {
-                Some(Fence::Tree(tree)) => render_tree(tree, key, window, cx),
+                Some(Fence::Tree(tree)) => render_tree(tree, key, density, window, cx),
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
+                Some(Fence::Forge(forge)) if density == Density::Compact => render_forge_rows(forge, key),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
                 Some(Fence::Mermaid { source, index }) => {
                     let full_screen = match &full_screen {
@@ -379,8 +392,19 @@ fn status_mark(status: Status) -> (&'static str, Hsla) {
     (change.letter(), c(change.token()))
 }
 
-fn render_tree(tree: &Tree, key: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-    let folded = window.use_keyed_state(SharedString::from(format!("fence-tree-{key}")), cx, |_, _| HashSet::<String>::new());
+/// The folders a tree starts with folded: none in the reader; in a compact body, every folder
+/// under the root once the open tree would run past `COMPACT_TREE_ROWS`. The root stays open, so
+/// the tree's first level still shows.
+pub fn first_folds(tree: &Tree, density: Density) -> HashSet<String> {
+    if density == Density::Full || tree_rows(tree, &HashSet::new()).len() <= COMPACT_TREE_ROWS {
+        return HashSet::new();
+    }
+    let top = usize::from(tree.root.is_some());
+    tree_rows(tree, &HashSet::new()).into_iter().filter(|row| row.file.is_none() && row.depth >= top).map(|row| row.key).collect()
+}
+
+fn render_tree(tree: &Tree, key: usize, density: Density, window: &mut Window, cx: &mut App) -> AnyElement {
+    let folded = window.use_keyed_state(SharedString::from(format!("fence-tree-{key}")), cx, |_, _| first_folds(tree, density));
     let rows = tree_rows(tree, folded.read(cx));
     frame()
         .flex()
@@ -572,6 +596,36 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
         .into_any_element()
 }
 
+/// The compact cards: one row an item (state, reference, title), the rest on hover.
+fn render_forge_rows(forge: &Forge, key: usize) -> AnyElement {
+    let rows = forge.items.iter().enumerate().map(|(i, item)| {
+        let (state, color) = state_label(item.state);
+        let url = forge_url(item, forge.host.as_deref());
+        let kind = if item.kind == ForgeKind::Pr { "PR" } else { "Issue" };
+        let mut detail = vec![format!("{kind} {}", item.reference)];
+        detail.extend(item.author.clone());
+        detail.extend(item.checks.as_ref().map(|c| format!("checks {c}")));
+        detail.extend(item.diff.clone());
+        detail.extend((!item.labels.is_empty()).then(|| item.labels.join(", ")));
+        detail.extend(forge.snapshot.as_ref().map(|s| format!("as of {s}")));
+        let detail = detail.join(" · ");
+        div()
+            .id(SharedString::from(format!("fence-forge-{key}-{i}")))
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(26.0))
+            .px(z(8.0))
+            .rounded(z(tokens::radius::MD))
+            .when_some(url, |d, url| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| cx.open_url(&url)))
+            .tooltip(ui::tip(detail))
+            .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
+            .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(item.reference.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(item.title.clone()))
+    });
+    frame().flex().flex_col().py(z(2.0)).children(rows).into_any_element()
+}
+
 // ---- invalid ----
 
 fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
@@ -582,7 +636,19 @@ fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{CallKind, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, forge_url, mermaid_fences, parse, tree_rows};
+    use super::{CallKind, Density, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, first_folds, forge_url, mermaid_fences, parse, tree_rows};
+
+    #[test]
+    fn a_compact_tree_folds_its_folders_only_when_it_runs_long() {
+        let Some(Fence::Tree(short)) = parse("hive-tree", TREE) else { panic!("the example parses") };
+        assert!(first_folds(&short, Density::Compact).is_empty(), "a short tree opens whole");
+        let files = (0..12).map(|i| format!("  - path: pkg{}/f{i}.go\n", i % 3)).collect::<String>();
+        let Some(Fence::Tree(long)) = parse("hive-tree", &format!("files:\n{files}")) else { panic!("the long tree parses") };
+        assert_eq!(first_folds(&long, Density::Compact), ["pkg0/", "pkg1/", "pkg2/"].map(String::from).into_iter().collect());
+        assert!(first_folds(&long, Density::Full).is_empty(), "the reader opens every folder");
+        let Some(Fence::Tree(rooted)) = parse("hive-tree", &format!("root: src\nfiles:\n{files}")) else { panic!("the rooted tree parses") };
+        assert!(!first_folds(&rooted, Density::Compact).contains("src/"), "the root stays open");
+    }
 
     const TREE: &str = "root: internal/auth\nfiles:\n  - path: service.go\n    status: modified\n    note: \"NewService takes a clock; Login checks expiry\"\n  - path: service_test.go\n    status: modified\n  - path: store/sql.go\n    status: added\n  - path: legacy/cookie.go\n    status: deleted\n  - path: tokens.go\n    status: renamed\n    from: token.go\n";
 

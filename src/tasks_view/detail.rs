@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::TextView;
 use serde_json::Value;
 
 use super::tree;
@@ -18,8 +17,8 @@ fn section(label: &'static str) -> Div {
     div().text_size(z(tokens::text::BODY)).text_color(c("muted")).font_weight(FontWeight::MEDIUM).child(label)
 }
 
-fn markdown(id: String, source: &str) -> TextView {
-    TextView::markdown(SharedString::from(id), source.to_owned()).selectable(true)
+fn markdown(id: String, source: &str) -> crate::markdown::Body {
+    crate::markdown::Body::new(id, source)
 }
 
 impl TasksView {
@@ -208,7 +207,7 @@ impl TasksView {
                                     .bg(c("surface"))
                                     .text_size(z(tokens::text::FIELD))
                                     .line_height(z(20.0))
-                                    .child(markdown(format!("tasks-comment-{}", text(comment, "id")), &super::hard_breaks(text(comment, "message")))),
+                                    .child(markdown(format!("tasks-comment-{}", text(comment, "id")), text(comment, "message")).hard_breaks(true)),
                             ),
                     )
             }))

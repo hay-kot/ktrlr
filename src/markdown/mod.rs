@@ -4,6 +4,7 @@
 //! document links (`doc_links`), and the reader's typography (`typography`). The Drive reader is
 //! `reader`. A view that shows Markdown builds it here, never with a bare `TextView::markdown`.
 
+pub mod body;
 pub mod doc_links;
 pub mod fences;
 pub mod highlight;
@@ -14,6 +15,8 @@ pub mod typography;
 use std::sync::Arc;
 
 use gpui::{ImageSource, SharedUri};
+
+pub use body::Body;
 
 /// What a text view calls for each image of a document, to read a relative one.
 pub type ImageResolver = Arc<dyn Fn(&SharedUri) -> ImageSource + Send + Sync>;

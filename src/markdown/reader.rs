@@ -73,7 +73,7 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
     view
         .scrollable(true)
         .selectable(true)
-        .markdown_extensions(super::fences::extensions(options.column, options.full_screen))
+        .markdown_extensions(super::fences::extensions(options.column, options.full_screen, super::fences::Density::Full))
         .shared_code_block_highlighter(super::highlight::fences())
         .code_block_actions(ui::copy_button::for_code_block)
 }

@@ -17,7 +17,7 @@ mod search;
 pub mod web;
 mod words;
 
-use crate::markdown::{doc_links, fences, mermaid, reader, typography};
+use crate::markdown::{doc_links, fences, mermaid, reader};
 use crate::ui::Load;
 use crate::ui::tokens;
 use std::cell::Cell;
@@ -3610,7 +3610,7 @@ mod tests {
         let title = cx.debug_bounds("drive-doc-title").expect("the header shows the title");
         let reader = super::reader::settings();
         // The header block's bottom padding (`reader::render_header`), then the gap under a block.
-        title.bottom() + crate::settings::z(8.0) + super::typography::paragraph_gap(&reader).to_pixels(cx.update(|window, _| window.rem_size())) + crate::settings::z(reader.text_size * reader.line_spacing) * 0.5
+        title.bottom() + crate::settings::z(8.0) + crate::markdown::typography::paragraph_gap(&reader).to_pixels(cx.update(|window, _| window.rem_size())) + crate::settings::z(reader.text_size * reader.line_spacing) * 0.5
     }
 
     /// A real drag over part of the reader's first line, as a person selects.

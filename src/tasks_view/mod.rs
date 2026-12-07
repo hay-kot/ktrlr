@@ -156,26 +156,6 @@ pub(crate) fn without_newline_before(text: &str, cursor: usize) -> String {
     }
 }
 
-/// Markdown joins single newlines into one paragraph. A comment keeps the
-/// lines it was typed with, so each line break outside a code fence becomes
-/// a hard break.
-pub(crate) fn hard_breaks(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut fenced = false;
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        }
-        out.push_str(line);
-        if let Some(next) = lines.peek() {
-            let breaks = !fenced && !line.trim().is_empty() && !next.trim().is_empty() && !line.ends_with("  ");
-            out.push_str(if breaks { "  \n" } else { "\n" });
-        }
-    }
-    out
-}
-
 /// Values the search field completes for keys the Filter menu does not list.
 fn extra_completes() -> HashMap<String, Vec<String>> {
     HashMap::from([("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect()), ("is".into(), ["blocked", "assigned", "unassigned", "archived"].map(String::from).to_vec())])
@@ -945,7 +925,7 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Stat
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use crate::ui::Tone;
-    use super::{NewTask, assignable, session_shown, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
+    use super::{NewTask, assignable, session_shown, create_params, detail_after, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
     use gpui::Keystroke;
 
     #[test]
@@ -1073,13 +1053,6 @@ mod tests {
         assert_eq!(without_newline_before("one\n\ntwo", 4), "one\ntwo");
         assert_eq!(without_newline_before("one\ntwo", 7), "one\ntwo", "no newline at the cursor");
         assert_eq!(without_newline_before("", 0), "");
-    }
-
-    #[test]
-    fn typed_lines_stay_lines_outside_code_fences() {
-        assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");
-        assert_eq!(hard_breaks("```\nx\ny\n```\nz"), "```\nx\ny\n```  \nz");
-        assert_eq!(hard_breaks("one line"), "one line");
     }
 
     #[test]
