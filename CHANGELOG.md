@@ -4,6 +4,7 @@
 
 ### Fixes
 
+- A session in the Conversation view keeps its agent's icon, name and status in its sidebar row and its tab, as it has in the terminal, instead of "Conversation" with a speech-bubble icon.
 - A side panel's resize edge no longer lights up or starts a drag through Settings or another dialog or popup on top of it.
 
 ### Improvements
@@ -18,7 +19,6 @@
 
 ### Fixes
 
-- A session in the Conversation view keeps its agent's icon, name and status in its sidebar row and its tab, as it has in the terminal, instead of "Conversation" with a speech-bubble icon.
 - Folded inbox folders stay folded in the Inbox view, and an empty folder shows there. The view's own `kind:inbox` filter opened every folder and hid empty ones, as a search does.
 
 ## [0.1.140] - 2026-12-07
