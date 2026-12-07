@@ -783,6 +783,8 @@ pub struct AppWindow {
     pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
+    /// The conversation view of each conversation pane, by pane id.
+    conversation_views: HashMap<String, Entity<crate::conversation_view::ConversationView>>,
     diff_views: HashMap<String, (Entity<crate::diff_view::DiffView>, Subscription)>,
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
@@ -1027,6 +1029,7 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
+            conversation_views: HashMap::new(),
             diff_views: HashMap::new(),
             diagram_views: HashMap::new(),
             workspace_views: HashMap::new(),
@@ -1878,6 +1881,14 @@ impl AppWindow {
             });
             self.run_views.insert(pane, (view, subscription));
         }
+        let conversations = self.view_blocks(crate::conversation_view::VIEW);
+        self.conversation_views.retain(|id, _| conversations.iter().any(|(p, _)| p == id));
+        for (pane, props) in conversations {
+            if !self.conversation_views.contains_key(&pane) {
+                let view = cx.new(|cx| crate::conversation_view::ConversationView::from_props(&props, window, cx));
+                self.conversation_views.insert(pane, view);
+            }
+        }
         let diffs = self.view_blocks(crate::diff_view::VIEW);
         self.diff_views.retain(|id, _| diffs.iter().any(|(p, _)| p == id));
         for (pane, props) in diffs {
@@ -2703,6 +2714,31 @@ impl AppWindow {
         Ok(opened)
     }
 
+    /// A session's conversation tab: the one its space shows already, else a new one in its space. Without a session, the shown space's.
+    fn open_conversation(&mut self, session: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<(Value, Entity<crate::conversation_view::ConversationView>), String> {
+        let space = match session {
+            Some(session) => session,
+            None => self.shown_space().ok_or("conversation.open: no space is shown; name a session")?,
+        };
+        let shown = self.model.space(&space).and_then(|s| {
+            s.tabs.iter().find_map(|t| {
+                let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && props["session"] == space.as_str()))?;
+                Some((t.id.clone(), pane.id.clone()))
+            })
+        });
+        let opened = match shown {
+            Some((tab, pane)) => {
+                self.model.select_tab(&tab);
+                json!({ "space": space, "tab": tab, "pane": pane })
+            }
+            None => self.new_view_tab(Some(space), "Conversation", crate::conversation_view::VIEW, json!({}), true)?,
+        };
+        self.sync_pane_views(window, cx);
+        let pane = opened["pane"].as_str().unwrap_or_default();
+        let entity = self.conversation_views.get(pane).cloned().ok_or("the conversation pane did not open")?;
+        Ok((opened, entity))
+    }
+
     /// `file.edit`: a file of a session's checkout, or a workflow's file, at a line, in the person's editor (settings.json
     /// `editor`). The daemon of the machine that holds it finds the file, so a remote session's or workflow's file opens there.
     fn file_edit(&mut self, args: &Value, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
@@ -2924,7 +2960,7 @@ impl AppWindow {
         }
         let mut props = if props.is_object() { props } else { json!({}) };
         // A diff reads its space's session: a session's space id is its session id.
-        if view == crate::diff_view::VIEW && props.get("session").is_none() {
+        if (view == crate::diff_view::VIEW || view == crate::conversation_view::VIEW) && props.get("session").is_none() {
             props["session"] = json!(space);
         }
         if props.get("machine").is_none() {
@@ -6668,6 +6704,21 @@ impl AppWindow {
             }
             "diff.open" => {
                 let r = self.open_diff(Self::owned(a, "session"), window, cx);
+                self.answer(r);
+            }
+            "conversation.open" => {
+                let r = self.open_conversation(Self::owned(a, "session"), window, cx).map(|(opened, _)| opened);
+                self.answer(r);
+            }
+            "conversation.switch" => {
+                let view = Self::owned(a, "view").unwrap_or_else(|| "conversation".to_owned());
+                if view != "conversation" && view != "terminal" {
+                    return self.fail("conversation.switch: view is conversation or terminal");
+                }
+                let r = self.open_conversation(Self::owned(a, "session"), window, cx).map(|(opened, entity)| {
+                    entity.update(cx, |v, cx| v.switch(&view, cx));
+                    opened
+                });
                 self.answer(r);
             }
             n if n.starts_with("diff.") => {

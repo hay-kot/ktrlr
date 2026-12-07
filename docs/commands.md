@@ -201,6 +201,23 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 |---|---|
 | `session` | no |
 
+## `conversation.open`
+
+Experimental (feature conversation). Open a claude session's conversation view as a tab (default: the shown space's session): its messages, tool calls with Allow and Decline, and a box to write to the agent. A tab that shows it already is shown instead. While the agent runs in its terminal the view offers to move it there.
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+
+## `conversation.switch`
+
+Experimental (feature conversation). Move a claude session's agent to the conversation view (view conversation, the default) or back to its terminal (view terminal), keeping its conversation, and show the conversation tab. A working agent is refused.
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+| `view` | no |
+
 ## `file.edit`
 
 Open a file of a session's checkout (session and path, relative to it, as diff.changes names it), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.
@@ -727,6 +744,24 @@ Archive an inbox item, or bring it back: it leaves the inbox's open list for its
 |---|---|
 | `item` | no |
 | `archived` | no |
+
+## `inbox.action`
+
+Run an item action of this machine's `actions.yml` on an inbox item (`action.run` of the daemon, as a run): item is `<machine>/i-xxxx`, action the action's id as `ktrl action list` shows it. An action with inputs, or one that starts a session, opens a dialog for its inputs and machine first; any other runs at once. A refused or failed start raises a toast. The entries of an item's ⋮ menu do the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `item` | yes |
+| `action` | yes |
+
+## `session.action`
+
+Run a session or status bar action of `actions.yml` on a session (`action.run` of the daemon, as a run): it runs on the session's machine, with that machine's `actions.yml`, in the session's folder. session is the session's id (`box/s-xxxx` for one on another machine), action the action's id. An action with inputs opens a dialog first; any other runs at once. A refused or failed start raises a toast. The session row menu's action entries and the status bar's action buttons do the same.
+
+| Argument | Required |
+|---|---|
+| `session` | yes |
+| `action` | yes |
 
 ## `inbox.next`
 
@@ -1473,7 +1508,7 @@ Open Settings (default: setup). Sections are setup, look, features, machines, al
 
 ## `feature.set`
 
-Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json. What it adds shows or goes at once.
+Turn a feature (sessions, chats, tasks, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.
 
 | Argument | Required |
 |---|---|

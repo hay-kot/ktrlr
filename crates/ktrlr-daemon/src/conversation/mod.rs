@@ -212,11 +212,15 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
     show(inner, &input.session)
 }
 
+fn created(session: &Session) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_nanos(u64::try_from(session.created_at.0).unwrap_or(0))
+}
+
 fn to_conversation(inner: &Arc<Inner>, session: Session, force: bool) -> Result<(), RpcError> {
     if !force && agent_terminal_working(&inner.state(), &session) {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, or pass force to cut it off"));
     }
-    let id = session.agent_session_id.clone().or_else(|| claude_config_dir(inner).and_then(|config| claude::newest_conversation(&config, &session.path)));
+    let id = session.agent_session_id.clone().or_else(|| claude_config_dir(inner).and_then(|config| claude::newest_conversation(&config, &session.path, created(&session))));
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
     let session = update_record(inner, &session.id, None, |s| {
         s.props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));

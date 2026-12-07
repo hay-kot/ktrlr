@@ -1610,10 +1610,36 @@ in the sidebar, which takes the plain spaces list's place, the Files and
 Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
 `chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default)
-`drive` (off by default; its views are still to come) and `inbox` (off by
+`drive` (off by default; its views are still to come), `inbox` (off by
 default and experimental: Settings > Features shows an Experimental badge, as
-`experimental: true` in the registry does for any feature; see "The inbox").
+`experimental: true` in the registry does for any feature; see "The inbox")
+and `conversation` (off by default and experimental; see "The conversation view").
 Pages need no feature to be hidden: the bar shows only what was opened (see Pages).
+
+### The conversation view
+
+Experimental, behind the `conversation` feature. A claude session's agent can
+show as a conversation instead of its terminal: messages, the agent's answers
+as Markdown, tool calls as rows that open to their input and output, and Allow
+and Decline on a tool that asks. The agent stays the claude CLI: the daemon runs
+it in its structured mode (`claude -p --input-format stream-json`) and keeps the
+same conversation id, so moving back to the terminal resumes it there
+(`claude --resume <id>`). Only one of the two runs at a time.
+
+- `conversation.open {session?}` opens the session's Conversation tab (default:
+  the shown space's session), or shows the one already open. While the agent
+  runs in its terminal, the tab offers "Move the agent here".
+- `conversation.switch {session?, view?}` moves the agent to the conversation
+  view (`view` conversation, the default) or back to its terminal (`terminal`).
+  A working agent is refused.
+- The tab's composer sends with Cmd+Enter (Ctrl+Enter off macOS); Interrupt
+  stops the turn; "Open in terminal" moves the agent back.
+- From the shell: `ktrl conversation show|switch|send|answer|interrupt <session>`.
+
+```sh
+ktrlr do conversation.open
+ktrlr do conversation.switch --view terminal
+```
 
 ### Chats
 

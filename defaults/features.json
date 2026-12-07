@@ -53,6 +53,14 @@
         "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"], "own_header": true, "new": "inbox.new" }, { "kind": "workflow", "title": "Workflow", "icon": "flow", "view": "workflow", "where": ["commands"], "own_header": true, "new": "workflow.new" }],
         "commands": ["inbox.open", "workflow.open", "workflow.new", "workflow.delete", "inbox.new", "inbox.move", "inbox.delete", "inbox_folder.new", "inbox_folder.delete", "inbox.refresh", "inbox.archive", "inbox.edit", "workflow.edit", "inbox.next", "inbox.prev", "inbox.open_url", "inbox.seen", "inbox.search", "inbox.sort", "inbox.escape", "inbox.details", "inbox.panel", "inbox.go"]
       }
+    },
+    {
+      "id": "conversation",
+      "title": "Conversation view",
+      "about": "Show a claude session as a conversation instead of its terminal: messages, tool calls you allow or decline, and a box to write in. The agent stays the real claude CLI and keeps its conversation when you move it back to the terminal.",
+      "default": false,
+      "experimental": true,
+      "adds": { "views": [{ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation", "where": ["sessions"], "own_header": true }], "commands": ["conversation.open", "conversation.switch"] }
     }
   ]
 }

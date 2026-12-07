@@ -61,8 +61,10 @@ pub(crate) fn transcript_file(config_dir: &Path, cwd: &str, id: &str) -> Option<
     std::fs::read_dir(&projects).ok()?.flatten().map(|entry| entry.path().join(&file)).find(|path| path.is_file())
 }
 
-/// The newest conversation claude holds for `cwd`: the agent of a session started without a conversation id.
-pub(crate) fn newest_conversation(config_dir: &Path, cwd: &str) -> Option<String> {
+/// The newest conversation claude holds for `cwd` that changed at or after `since`: the agent of a session started
+/// without a conversation id. Older ones belong to whoever used the folder before the session, which a session on a
+/// shared folder (`--path`) must not take over.
+pub(crate) fn newest_conversation(config_dir: &Path, cwd: &str, since: std::time::SystemTime) -> Option<String> {
     let dirs = [cwd.to_owned(), std::fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
     dirs.iter()
         .filter(|d| !d.is_empty())
@@ -71,6 +73,7 @@ pub(crate) fn newest_conversation(config_dir: &Path, cwd: &str) -> Option<String
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path().file_stem()?.to_string_lossy().into_owned())))
+        .filter(|(modified, _)| *modified >= since)
         .max()
         .map(|(_, id)| id)
 }
@@ -356,6 +359,9 @@ mod tests {
         std::fs::write(other.join("c2.jsonl"), "").unwrap();
         assert_eq!(transcript_file(config.path(), "/work", "c2"), Some(other.join("c2.jsonl")));
         assert_eq!(transcript_file(config.path(), "/work", "c3"), None);
-        assert_eq!(newest_conversation(config.path(), "/work/my.repo").as_deref(), Some("c1"));
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(newest_conversation(config.path(), "/work/my.repo", epoch).as_deref(), Some("c1"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(newest_conversation(config.path(), "/work/my.repo", later), None, "a conversation from before the session is not its own");
     }
 }

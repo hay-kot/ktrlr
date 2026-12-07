@@ -677,12 +677,42 @@ struct Shared {
     config_error: Option<String>,
     /// A new daemon.json error that no toast has shown yet.
     config_error_news: Option<String>,
+    /// The conversation view's state by the app's session id, for the sessions a view read with `conversation.show`.
+    /// `conversation.item` and `conversation.changed` events keep them current; other sessions' events are dropped.
+    conversations: HashMap<String, Conversation>,
     watchers: Vec<async_channel::Sender<()>>,
+}
+
+/// A session's conversation as the conversation view shows it.
+#[derive(Clone, Debug, Default)]
+pub struct Conversation {
+    /// `conversation.show`'s answer without its items: view, status, agent, error.
+    pub view: Value,
+    /// The items, oldest first; an event replaces the one with its id or appends a new one.
+    pub items: Vec<Value>,
+}
+
+impl Conversation {
+    /// From a `conversation.show` answer.
+    pub fn from_reply(mut reply: Value) -> Self {
+        let items = reply.get_mut("items").map(Value::take).and_then(|i| match i {
+            Value::Array(items) => Some(items),
+            _ => None,
+        });
+        Conversation { view: reply, items: items.unwrap_or_default() }
+    }
+
+    fn put(&mut self, item: Value) {
+        match self.items.iter_mut().find(|i| i["id"] == item["id"]) {
+            Some(held) => *held = item,
+            None => self.items.push(item),
+        }
+    }
 }
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -738,6 +768,12 @@ impl Shared {
         own_ids(&mut data);
         if kind.starts_with("session.") {
             self.sessions.apply(&machine, seq, data);
+        } else if kind == "conversation.item" || kind == "conversation.changed" {
+            let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(session)) else { return false };
+            match kind.as_str() {
+                "conversation.item" => conversation.put(data["item"].take()),
+                _ => conversation.view = data,
+            }
         } else if kind.starts_with("run.") {
             self.runs.apply(&machine, seq, &kind, data);
         } else if kind.starts_with("task.") {
@@ -1165,6 +1201,25 @@ pub fn with_pins<T>(f: impl FnOnce(&Pins) -> T) -> T {
 #[cfg(test)]
 pub fn set_pins_for_test(pins: Vec<Value>) {
     change(|s| s.pins.replace(1, &pins));
+}
+
+/// Reads a session's conversation, by the app's session id, when a view read it.
+pub fn with_conversation<T>(session: &str, f: impl FnOnce(Option<&Conversation>) -> T) -> T {
+    f(shared().conversations.get(session))
+}
+
+/// Holds a session's conversation from a `conversation.show` answer, so its events apply from now on.
+pub fn set_conversation(session: &str, reply: Value) {
+    change(|s| drop(s.conversations.insert(session.to_owned(), Conversation::from_reply(reply))));
+}
+
+/// Changes the view part of a held conversation from an answer without items (`conversation.send`, `.answer`, `.switch`).
+pub fn update_conversation_view(session: &str, view: Value) {
+    change(|s| {
+        if let Some(conversation) = s.conversations.get_mut(session) {
+            conversation.view = view;
+        }
+    });
 }
 
 /// Reads the run state under the lock.
@@ -1686,6 +1741,23 @@ mod tests {
         assert_eq!(tasks.seqs[LOCAL_MACHINE], 7);
         tasks.apply(LOCAL_MACHINE, 8, "task.deleted", json!({"id": "t-2"}));
         assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
+    }
+
+    #[test]
+    fn conversation_events_update_only_a_conversation_a_view_read() {
+        let mut shared = Shared::new();
+        let item = |seq, id: &str, text: &str| Event { seq, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": id, "kind": "assistant", "text": text } }) };
+        assert!(!shared.apply_event(item(1, "m:0", "Hel")), "no view read s-1 yet");
+        assert!(shared.conversations.is_empty());
+        shared.conversations.insert("s-1".into(), Conversation::from_reply(json!({ "session": "s-1", "view": "conversation", "status": "idle", "items": [{ "id": "u-1", "kind": "user", "text": "hi" }] })));
+        shared.apply_event(item(2, "m:0", "Hel"));
+        shared.apply_event(item(3, "m:0", "Hello"));
+        let changed = json!({ "machine": "local", "session": "local/s-1", "view": "conversation", "status": "working" });
+        shared.apply_event(Event { seq: 4, machine: "local".into(), kind: "conversation.changed".into(), data: changed });
+        let held = &shared.conversations["s-1"];
+        assert_eq!(held.items.iter().map(|i| i["text"].as_str().unwrap()).collect::<Vec<_>>(), ["hi", "Hello"], "an item with a held id is replaced");
+        assert_eq!(held.view["status"], "working");
+        assert!(held.view.get("items").is_none());
     }
 
     #[test]
