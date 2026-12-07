@@ -1451,7 +1451,8 @@ impl DriveView {
         if selected {
             ui::quiet_selection(row)
         } else if menu_open {
-            ui::keyboard_focus(row)
+            // The hover look holds while the row's menu is open; keyboard_focus means only the keyboard's place.
+            row.bg(c("row_step"))
         } else {
             row
         }
@@ -1492,7 +1493,8 @@ impl DriveView {
         if selected {
             ui::quiet_selection(row)
         } else if menu_open {
-            ui::keyboard_focus(row)
+            // The hover look holds while the row's menu is open; keyboard_focus means only the keyboard's place.
+            row.bg(c("row_step"))
         } else {
             row
         }
