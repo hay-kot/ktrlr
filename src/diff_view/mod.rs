@@ -1855,7 +1855,7 @@ impl DiffView {
         let reviews: Vec<&data::Review> = self.reviews.as_ref().map(|r| r.open.iter().collect()).unwrap_or_default();
         let mine: Vec<usize> = (0..self.drafts.len()).filter(|&i| self.drafts[i].parent.is_none()).collect();
         let commits = self.described_commits();
-        let subtitle = if base == Base::Branch { format!("{} into {}", plural(commits.len(), "commit"), self.against()) } else { base.about().to_owned() };
+        let subtitle = if base == Base::Branch { format!("{} into {}", crate::confirm::count(commits.len(), "commit"), self.against()) } else { base.about().to_owned() };
         let heading = div()
             .flex()
             .flex_col()
@@ -1986,7 +1986,7 @@ impl DiffView {
                     .pb(z(24.0))
                     .child(section("Comparison", comparison.into_any_element()))
                     .child(section("Reviews", if reviews.is_empty() { quiet("None yet".into()) } else { reviewers.into_any_element() }))
-                    .child(section("Your comments", quiet(if drafts == 0 { "None yet".into() } else { plural(drafts, "draft") })))
+                    .child(section("Your comments", quiet(if drafts == 0 { "None yet".into() } else { crate::confirm::count(drafts, "draft") })))
                     .child(
                         div()
                             .id("diff-walk-start")
@@ -2916,10 +2916,6 @@ fn span_dim(text: String) -> Div {
 /// The Markdown key of a commit's message body.
 fn commit_key(commit: &CommitInfo) -> String {
     format!("cm:{}", commit.id)
-}
-
-fn plural(n: usize, noun: &str) -> String {
-    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
 }
 
 /// A label and its value on one line of the Overview's facts column.

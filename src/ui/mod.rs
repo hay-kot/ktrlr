@@ -141,7 +141,7 @@ pub fn count_badge(count: usize) -> Div {
         .text_color(c("badge_foreground"))
         .text_size(z(tokens::text::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(if count > 99 { "99+".to_owned() } else { count.to_string() })
+        .child(shell::badge_text(count))
 }
 
 /// A tooltip builder for `.tooltip(..)`: one short line.

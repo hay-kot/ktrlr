@@ -122,7 +122,7 @@ pub fn badge(count: usize) -> Div {
         .child(badge_text(count))
 }
 
-fn badge_text(count: usize) -> String {
+pub(crate) fn badge_text(count: usize) -> String {
     if count > 99 { "99+".to_owned() } else { count.to_string() }
 }
 

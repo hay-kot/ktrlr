@@ -652,7 +652,7 @@ impl DriveView {
     /// One toast for the answer. A failure that carries the text offers to copy it.
     pub(super) fn send_comments_toast(&mut self, result: Result<(SentComments, String), SendCommentsError>, cx: &mut Context<Self>) {
         match result {
-            Ok((sent, label)) => self.notice(&format!("Sent {} to {label}", count_label(sent.sent as usize)), "", false, cx),
+            Ok((sent, label)) => self.notice(&format!("Sent {} to {label}", crate::confirm::count(sent.sent as usize, "comment")), "", false, cx),
             Err(SendCommentsError { message, text: None }) => self.notice("Couldn't send the comments", &message, true, cx),
             Err(SendCommentsError { message, text: Some(text) }) => {
                 let actions = json!([{ "label": "Copy comments", "name": "app.copy", "args": { "text": text } }, { "label": "Dismiss" }]);
@@ -712,7 +712,7 @@ impl DriveView {
         } else if drafts == 0 {
             "Nothing to send: select text to comment on it".into()
         } else {
-            format!("Send {} to an agent, with an optional note ({keys})", count_label(drafts)).into()
+            format!("Send {} to an agent, with an optional note ({keys})", crate::confirm::count(drafts, "comment")).into()
         };
         let accent = c("accent");
         let tint = |a: f32| Hsla { a, ..accent };
@@ -1038,10 +1038,6 @@ fn first_line(text: &str) -> &str {
 fn body_lines(body: &str, at: Range<usize>) -> (u32, u32) {
     let line = |to: usize| body[..to.min(body.len())].matches('\n').count() as u32 + 1;
     (line(at.start), line(at.end.saturating_sub(1).max(at.start)))
-}
-
-fn count_label(n: usize) -> String {
-    if n == 1 { "1 comment".to_owned() } else { format!("{n} comments") }
 }
 
 #[cfg(test)]
