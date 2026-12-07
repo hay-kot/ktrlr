@@ -414,6 +414,8 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
                     let blocked = if method == "repo.status" {
                         calls.set(calls.get() + 1);
                         started && calls.get() == 1
+                    } else if method == "file.list" {
+                        false
                     } else {
                         assert_eq!(method, "repo.diff");
                         reads.set(reads.get() + 1);
@@ -422,6 +424,8 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
                     let reply = if method == "repo.status" {
                         json!({"ok":true,"result":{"state":"repo","root":"/fixture/project","has_head":false,"total":1,"limited":false,
                             "entries":[{"path":"recovered.txt","xy":"??","add":0,"del":0,"binary":false}]}})
+                    } else if method == "file.list" {
+                        json!({"ok":true,"result":{"machine":"local","path":"/fixture/project","entries":[{"name":"recovered.txt","dir":false}],"truncated":false}})
                     } else {
                         json!({"ok":true,"result":{"kind":"text","added":1,"lines":["@@ -0,0 +1,1 @@","+recovered diff"]}})
                     };
