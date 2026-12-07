@@ -183,6 +183,7 @@ pub struct State {
     pub runs: RunStore,
     /// The reviews of this machine's sessions. In memory until the daemon opens `reviews.db`.
     pub(crate) reviews: ::reviews::Store,
+    pub(crate) memories: ::memories::MemoryStore,
     pub(crate) live: agent_sessions::LiveSessions,
     /// The links to other machines, as the link threads report them.
     pub(crate) links: machines::LinkTable,
@@ -202,7 +203,7 @@ pub struct State {
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
+        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
     }
 }
 
@@ -293,6 +294,7 @@ impl Daemon {
         let mut state = State::new(tasks, sessions, runs);
         state.kv = kv::KvStore::open(&options.paths.data_home.join("kv.db"))?;
         state.reviews = ::reviews::Store::open(&options.paths.data_home.join("reviews.db"))?;
+        state.memories = ::memories::MemoryStore::open(&options.paths.data_home.join("memories.db"))?;
         state.inbox = inbox::InboxState::new(::inbox::InboxStore::open(&options.paths.data_home.join("inbox.db"))?);
         state.config_error = initial_error.clone();
         let inner = Inner {

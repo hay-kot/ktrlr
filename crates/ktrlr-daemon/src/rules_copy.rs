@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::rules::glob_match;
+use ktrlr_proto::glob::glob_match;
 
 /// What a copy did, one line per file or glob, for the step's log.
 #[derive(Debug, Default, PartialEq, Eq)]

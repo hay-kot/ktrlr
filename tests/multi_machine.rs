@@ -164,6 +164,12 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("item_events", "what happened to an inbox item"),
     ("log_lines", "lines of a run"),
     ("memberships", "the inboxes an inbox item is in"),
+    ("memory_cites", "lines of code a memory rests on"),
+    ("memory_feedback", "verdicts on a memory"),
+    ("memory_links", "a memory's links to other records"),
+    ("memory_paths", "a memory's path globs"),
+    ("memory_revisions", "the history of a memory's changes"),
+    ("memory_tags", "a memory's tags"),
     (
         "node_kv",
         "what a script node of a workflow remembers between calls",
@@ -238,7 +244,7 @@ fn every_persisted_record_has_a_machine() {
 // ---- 3. The app reaches domain data only through the daemon ------------------
 
 /// Crates that open a domain store. The app talks to the daemon instead.
-const STORE_CRATES: &[&str] = &["ktrlr-daemon", "ktrlr-inbox", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces", "rusqlite"];
+const STORE_CRATES: &[&str] = &["ktrlr-daemon", "ktrlr-inbox", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces", "rusqlite"];
 
 #[test]
 fn the_app_links_no_domain_store() {

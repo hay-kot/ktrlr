@@ -1,0 +1,245 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+
+use serde_json::{Map, json};
+
+use crate::*;
+
+fn store() -> MemoryStore {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let ids = Arc::new(AtomicU32::new(0));
+    MemoryStore::open_in_memory()
+        .unwrap()
+        .with_clock(move || Timestamp(clock.fetch_add(1_000, Ordering::SeqCst)))
+        .with_ids(move |prefix| format!("{prefix}{:04}", ids.fetch_add(1, Ordering::SeqCst)))
+}
+
+fn human() -> Author {
+    Author { kind: AuthorKind::Human, agent: String::new(), session: String::new(), user: "hayden".into() }
+}
+
+fn new(title: &str) -> NewMemory {
+    NewMemory {
+        project: "hay-kot/ktrlr".into(),
+        repo: "hay-kot/ktrlr".into(),
+        title: title.into(),
+        body: "The relay needs an absolute path.".into(),
+        kind: "hazard".into(),
+        status: String::new(),
+        paths: vec!["crates/ktrlr-daemon/src/machines/**".into()],
+        tags: vec!["project/remote".into()],
+        cites: vec![Cite { path: "crates/ktrlr-daemon/src/machines/relay.rs".into(), quote: "daemon stdio".into() }],
+        links: vec![NewLink { rel: "source".into(), kind: LinkKind::Pr, target: "hay-kot/ktrlr#181".into(), path: String::new() }],
+        author: human(),
+        props: Map::new(),
+    }
+}
+
+fn feedback(verdict: &str) -> NewFeedback {
+    NewFeedback { verdict: verdict.into(), note: String::new(), by_kind: AuthorKind::Human, by: "hayden".into() }
+}
+
+#[test]
+fn an_added_memory_reads_back_with_its_parts() {
+    let mut store = store();
+    let (memory, change) = store.add(new("Remote ktrl path must be absolute"), None).unwrap();
+    assert_eq!(memory.id, "mem-0000");
+    assert_eq!((memory.machine.as_str(), memory.status.as_str(), memory.score), ("local", "active", 0));
+    assert_eq!(memory.paths, ["crates/ktrlr-daemon/src/machines/**"]);
+    assert_eq!(memory.tags, ["project/remote"]);
+    assert_eq!(memory.cites[0].quote, "daemon stdio");
+    assert!(matches!(change, Change::Created(_)));
+    let links = store.links(&memory.id).unwrap();
+    assert_eq!((links[0].kind, links[0].target.as_str(), links[0].by.as_str()), (LinkKind::Pr, "hay-kot/ktrlr#181", "hayden"));
+    assert_eq!(store.get(&memory.id).unwrap(), memory);
+}
+
+#[test]
+fn a_copy_keeps_its_id_once() {
+    let mut store = store();
+    store.add(new("one"), Some("mem-keep0001")).unwrap();
+    assert!(matches!(store.add(new("two"), Some("mem-keep0001")), Err(MemoryError::Invalid(_))));
+}
+
+#[test]
+fn bad_input_is_refused() {
+    let mut store = store();
+    let cases: Vec<(&str, Box<dyn Fn(&mut NewMemory)>)> = vec![
+        ("empty title", Box::new(|m| m.title = " ".into())),
+        ("long title", Box::new(|m| m.title = "x".repeat(121))),
+        ("long body", Box::new(|m| m.body = "x".repeat(2001))),
+        ("empty kind", Box::new(|m| m.kind = String::new())),
+        ("absolute path", Box::new(|m| m.paths = vec!["/etc/**".into()])),
+        ("escaping path", Box::new(|m| m.paths = vec!["../other/**".into()])),
+        ("comma tag", Box::new(|m| m.tags = vec!["a,b".into()])),
+        ("empty quote", Box::new(|m| m.cites[0].quote = String::new())),
+        ("drive link with no path", Box::new(|m| m.links = vec![NewLink { rel: "source".into(), kind: LinkKind::Drive, target: "local/drive/x".into(), path: String::new() }])),
+    ];
+    for (what, change) in cases {
+        let mut memory = new("ok");
+        change(&mut memory);
+        assert!(matches!(store.add(memory, None), Err(MemoryError::Invalid(_))), "{what}");
+    }
+    assert!(store.list(&ListFilter::default()).unwrap().is_empty(), "a refused add stores nothing");
+}
+
+#[test]
+fn a_secret_anywhere_is_refused() {
+    let mut store = store();
+    let token = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+    let mut in_body = new("ok");
+    in_body.body = format!("CI uses {token}");
+    assert!(matches!(store.add(in_body, None), Err(MemoryError::SecretSuspected(what, _)) if what == "the body"));
+    let mut in_props = new("ok");
+    in_props.props.insert("note".into(), json!(format!("token {token}")));
+    assert!(matches!(store.add(in_props, None), Err(MemoryError::SecretSuspected(..))));
+    let (memory, _) = store.add(new("ok"), None).unwrap();
+    let update = MemoryUpdate { title: Some(format!("see {token}")), ..Default::default() };
+    assert!(matches!(store.update(&memory.id, "hayden", update), Err(MemoryError::SecretSuspected(..))));
+    let note = NewFeedback { note: format!("password = {}", "hunter2hunter2"), ..feedback("wrong") };
+    assert!(matches!(store.add_feedback(&memory.id, note), Err(MemoryError::SecretSuspected(..))));
+}
+
+#[test]
+fn lists_filter_together_newest_first() {
+    let mut store = store();
+    let (a, _) = store.add(new("a"), None).unwrap();
+    let mut other = new("b");
+    other.repo = "hay-kot/hive".into();
+    other.project = "hay-kot/hive".into();
+    other.paths = Vec::new();
+    other.tags = Vec::new();
+    other.author.kind = AuthorKind::Agent;
+    let (b, _) = store.add(other, None).unwrap();
+
+    let ids = |filter: ListFilter| store.list(&filter).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(ListFilter::default()), [b.id.clone(), a.id.clone()]);
+    assert_eq!(ids(ListFilter { repo: Some("hay-kot/ktrlr".into()), ..Default::default() }), [a.id.clone()]);
+    assert_eq!(ids(ListFilter { tag: Some("PROJECT/remote".into()), ..Default::default() }), [a.id.clone()]);
+    assert_eq!(ids(ListFilter { tag: Some("group/home".into()), tag_repos: vec!["hay-kot/hive".into()], ..Default::default() }), [b.id.clone()], "a repo tag reaches its memories");
+    assert_eq!(ids(ListFilter { author_kind: Some(AuthorKind::Agent), ..Default::default() }), [b.id.clone()]);
+    assert_eq!(ids(ListFilter { path: Some("crates/ktrlr-daemon/src/machines/relay.rs".into()), ..Default::default() }), [b.id.clone(), a.id.clone()], "no globs covers every path");
+    assert_eq!(ids(ListFilter { path: Some("src/main.rs".into()), ..Default::default() }), [b.id.clone()]);
+    assert_eq!(ids(ListFilter { ids: vec![a.id.clone()], ..Default::default() }), [a.id.clone()]);
+    assert_eq!(ids(ListFilter { limit: 1, ..Default::default() }), [b.id.clone()]);
+    assert_eq!(ids(ListFilter { path: Some("src/main.rs".into()), limit: 1, ..Default::default() }), [b.id.clone()]);
+}
+
+#[test]
+fn feedback_scores_a_memory() {
+    let mut store = store();
+    let (memory, _) = store.add(new("a"), None).unwrap();
+    store.add_feedback(&memory.id, feedback("accurate")).unwrap();
+    store.add_feedback(&memory.id, feedback("accurate")).unwrap();
+    let (scored, change) = store.add_feedback(&memory.id, feedback("wrong")).unwrap();
+    assert!(matches!(change, Change::Updated(_)));
+    assert_eq!(scored.score, 0);
+    store.add_feedback(&memory.id, feedback("outdated")).unwrap();
+    store.add_feedback(&memory.id, feedback("meh")).unwrap();
+    assert_eq!(store.get(&memory.id).unwrap().score, -1);
+    assert_eq!(store.feedback(&memory.id).unwrap().len(), 5);
+    let low = store.list(&ListFilter { score_below: Some(0), ..Default::default() }).unwrap();
+    assert_eq!(low.len(), 1);
+}
+
+#[test]
+fn search_finds_words_and_quotes_operators() {
+    let mut store = store();
+    let (a, _) = store.add(new("Remote ktrl path must be absolute"), None).unwrap();
+    let mut other = new("Drive index rebuilds on start");
+    other.body = "The watcher feeds it.".into();
+    store.add(other, None).unwrap();
+    let found = store.search("absolute relay", &ListFilter::default()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0.id, a.id);
+    assert!(found[0].1.contains('['), "a snippet marks the match: {}", found[0].1);
+    assert!(store.search("NOT \"(path:*", &ListFilter::default()).is_ok(), "operators are plain words");
+    assert!(matches!(store.search("  ", &ListFilter::default()), Err(MemoryError::Invalid(_))));
+    store.delete(&a.id).unwrap();
+    assert!(store.search("absolute", &ListFilter::default()).unwrap().is_empty(), "a delete takes the index row too");
+}
+
+#[test]
+fn an_update_records_a_revision_and_a_revert_undoes_it() {
+    let mut store = store();
+    let (memory, _) = store.add(new("first"), None).unwrap();
+    let link = store.links(&memory.id).unwrap().remove(0);
+    let update = MemoryUpdate {
+        title: Some("second".into()),
+        add_tags: vec!["new".into()],
+        remove_tags: vec!["project/remote".into()],
+        paths: Some(vec!["src/**".into()]),
+        props: Some(json!({"acme.n": 1}).as_object().unwrap().clone()),
+        add_links: vec![NewLink { rel: "see_also".into(), kind: LinkKind::Memory, target: "mem-other001".into(), path: String::new() }],
+        remove_links: vec![link.id.clone()],
+        ..Default::default()
+    };
+    let (updated, _) = store.update(&memory.id, "agent-1", update).unwrap();
+    assert_eq!((updated.title.as_str(), updated.tags.clone(), updated.paths.clone()), ("second", vec!["new".to_owned()], vec!["src/**".to_owned()]));
+    assert_eq!(store.links(&memory.id).unwrap().iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["mem-other001"]);
+    let revisions = store.revisions(&memory.id).unwrap();
+    assert_eq!((revisions.len(), revisions[0].rev, revisions[0].by.as_str()), (1, 1, "agent-1"));
+    assert_eq!(revisions[0].before["title"], "first");
+
+    store.update(&memory.id, "agent-1", MemoryUpdate { body: Some("changed".into()), ..Default::default() }).unwrap();
+    let (reverted, _) = store.revert(&memory.id, "hayden", 1).unwrap();
+    assert_eq!((reverted.title.as_str(), reverted.body.as_str()), ("first", memory.body.as_str()));
+    assert_eq!((reverted.tags.clone(), reverted.paths.clone(), reverted.props.clone()), (memory.tags.clone(), memory.paths.clone(), memory.props.clone()));
+    assert_eq!(store.links(&memory.id).unwrap().iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["hay-kot/ktrlr#181"]);
+    let revisions = store.revisions(&memory.id).unwrap();
+    assert_eq!(revisions.len(), 3, "the revert is a revision of its own");
+    assert_eq!(revisions[2].before["title"], "second");
+    assert!(matches!(store.revert(&memory.id, "hayden", 9), Err(MemoryError::NotFound(_))));
+}
+
+#[test]
+fn an_empty_or_unchanged_update_is_handled() {
+    let mut store = store();
+    let (memory, _) = store.add(new("first"), None).unwrap();
+    assert!(matches!(store.update(&memory.id, "x", MemoryUpdate::default()), Err(MemoryError::Invalid(_))));
+    store.update(&memory.id, "x", MemoryUpdate { title: Some("first".into()), ..Default::default() }).unwrap();
+    assert!(store.revisions(&memory.id).unwrap().is_empty(), "a change to the same value records nothing");
+}
+
+#[test]
+fn retire_and_restore_keep_the_memory() {
+    let mut store = store();
+    let (memory, _) = store.add(new("first"), None).unwrap();
+    assert!(matches!(store.retire(&memory.id, "hayden", " "), Err(MemoryError::Invalid(_))));
+    let (retired, _) = store.retire(&memory.id, "hayden", "the relay was rewritten").unwrap();
+    assert_eq!(retired.status, "retired");
+    assert_eq!(retired.retired.as_ref().map(|r| r.reason.as_str()), Some("the relay was rewritten"));
+    assert!(store.list(&ListFilter { status: Some("active".into()), ..Default::default() }).unwrap().is_empty());
+    let (restored, _) = store.restore(&memory.id, "hayden").unwrap();
+    assert_eq!((restored.status.as_str(), restored.retired.is_none()), ("active", true));
+    assert!(matches!(store.restore(&memory.id, "hayden"), Err(MemoryError::Invalid(_))));
+
+    store.retire(&memory.id, "hayden", "again").unwrap();
+    let (back, _) = store.revert(&memory.id, "hayden", 3).unwrap();
+    assert_eq!((back.status.as_str(), back.retired.is_none()), ("active", true), "a revert undoes a retire");
+}
+
+#[test]
+fn delete_removes_every_part() {
+    let mut store = store();
+    let (memory, _) = store.add(new("first"), None).unwrap();
+    store.add_feedback(&memory.id, feedback("accurate")).unwrap();
+    store.update(&memory.id, "x", MemoryUpdate { title: Some("second".into()), ..Default::default() }).unwrap();
+    assert!(matches!(store.delete(&memory.id).unwrap(), Change::Deleted(m) if m.id == memory.id));
+    assert!(matches!(store.get(&memory.id), Err(MemoryError::NotFound(_))));
+    for table in ["memory_paths", "memory_tags", "memory_cites", "memory_links", "memory_feedback", "memory_revisions", "memory_fts"] {
+        let count: i64 = store.conn_for_test().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+}
+
+#[test]
+fn a_newer_database_is_refused() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-memories-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("memories.db");
+    MemoryStore::open(&path).unwrap();
+    rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
+    assert!(matches!(MemoryStore::open(&path), Err(MemoryError::TooNew { found: 99, .. })));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

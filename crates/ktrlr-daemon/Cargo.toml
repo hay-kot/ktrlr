@@ -17,6 +17,7 @@ ktrlr-gitdiff = { path = "../gitdiff" }
 ktrlr-inbox = { path = "../inbox" }
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
+ktrlr-memories = { path = "../memories" }
 ktrlr-reviews = { path = "../reviews" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-drive = { path = "../drive" }

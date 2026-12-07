@@ -1,0 +1,293 @@
+use clap::ValueEnum;
+use ktrlr_tasks::Timestamp;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The sizes a memory may have. Recall returns titles, so a title stays short and a long lesson belongs in a Drive document the memory links.
+pub mod limits {
+    pub const TITLE: usize = 120;
+    pub const BODY: usize = 2000;
+    /// Kind, status, verdict and link rel: short words of an open vocabulary.
+    pub const WORD: usize = 40;
+    pub const PATHS: usize = 50;
+    pub const CITES: usize = 20;
+    pub const QUOTE: usize = 500;
+    pub const NOTE: usize = 2000;
+    pub const PROPS_BYTES: usize = 16 * 1024;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthorKind {
+    Human,
+    Agent,
+}
+
+impl AuthorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AuthorKind::Human => "human",
+            AuthorKind::Agent => "agent",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "human" => Some(AuthorKind::Human),
+            "agent" => Some(AuthorKind::Agent),
+            _ => None,
+        }
+    }
+}
+
+/// What a link points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    /// Another memory, by its id.
+    Memory,
+    /// A task or epic, by its id.
+    Task,
+    /// A review of a session's diff, by its id.
+    Review,
+    /// A session or chat, by its id.
+    Session,
+    /// A Drive document: the project id as target and the document as path.
+    Drive,
+    /// A pull request, as owner/repo#123.
+    Pr,
+    /// Any URL.
+    Url,
+}
+
+impl LinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Memory => "memory",
+            LinkKind::Task => "task",
+            LinkKind::Review => "review",
+            LinkKind::Session => "session",
+            LinkKind::Drive => "drive",
+            LinkKind::Pr => "pr",
+            LinkKind::Url => "url",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "memory" => LinkKind::Memory,
+            "task" => LinkKind::Task,
+            "review" => LinkKind::Review,
+            "session" => LinkKind::Session,
+            "drive" => LinkKind::Drive,
+            "pr" => LinkKind::Pr,
+            "url" => LinkKind::Url,
+            _ => return None,
+        })
+    }
+
+    /// Whether the target is a record that lives on one machine, so its id names that machine on the wire.
+    pub fn is_machine_owned(self) -> bool {
+        matches!(self, LinkKind::Memory | LinkKind::Task | LinkKind::Review | LinkKind::Session | LinkKind::Drive)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Author {
+    pub kind: AuthorKind,
+    /// The agent's name (claude, codex, pi), when an agent wrote it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// The session the author worked in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// The person, or the free name a client gave.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+}
+
+/// A line of code a memory rests on. Recall checks that the quote is still in the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Cite {
+    /// The file, relative to the repository root.
+    pub path: String,
+    /// A short piece of the file's text.
+    pub quote: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Retired {
+    pub at: Timestamp,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Memory {
+    pub id: String,
+    /// The machine that holds the memory: `local` for the daemon's own.
+    pub machine: String,
+    /// The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.
+    pub project: String,
+    /// The repository, as owner/repo, or empty.
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub kind: String,
+    pub status: String,
+    /// Globs relative to the repository root. Empty means the whole repository.
+    pub paths: Vec<String>,
+    pub tags: Vec<String>,
+    pub cites: Vec<Cite>,
+    pub author: Author,
+    /// Client-defined data, stored and returned as-is.
+    pub props: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<Retired>,
+    /// From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.
+    pub score: i64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Link {
+    pub id: String,
+    /// What the link means, in an open vocabulary: source, evidence_for, replaces, merges, proposes_change_to, contradicts, see_also.
+    pub rel: String,
+    pub kind: LinkKind,
+    pub target: String,
+    /// The document of a Drive link.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NewLink {
+    pub rel: String,
+    pub kind: LinkKind,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Feedback {
+    pub id: String,
+    pub verdict: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub by_kind: AuthorKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewFeedback {
+    pub verdict: String,
+    pub note: String,
+    pub by_kind: AuthorKind,
+    pub by: String,
+}
+
+/// One change to a memory: the values its fields had before, so the change can be undone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Revision {
+    pub rev: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// The changed fields with their old values. `links_added` holds the ids of links the change added and `links_removed` the links it removed.
+    pub before: Map<String, Value>,
+    pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewMemory {
+    pub project: String,
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub kind: String,
+    pub status: String,
+    pub paths: Vec<String>,
+    pub tags: Vec<String>,
+    pub cites: Vec<Cite>,
+    pub links: Vec<NewLink>,
+    pub author: Author,
+    pub props: Map<String, Value>,
+}
+
+/// A change to a memory. Every field left `None` or empty stays as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MemoryUpdate {
+    pub project: Option<String>,
+    pub repo: Option<String>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub paths: Option<Vec<String>>,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
+    pub cites: Option<Vec<Cite>>,
+    pub add_links: Vec<NewLink>,
+    /// Link ids.
+    pub remove_links: Vec<String>,
+    /// Keys merge; a null value removes a key.
+    pub props: Option<Map<String, Value>>,
+}
+
+impl MemoryUpdate {
+    pub fn is_empty(&self) -> bool {
+        *self == MemoryUpdate::default()
+    }
+}
+
+/// Filters of a list; they narrow together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListFilter {
+    pub ids: Vec<String>,
+    pub project: Option<String>,
+    pub repo: Option<String>,
+    /// A tag the memory carries, or that `tag_repos` lists the memory's repo under.
+    pub tag: Option<String>,
+    /// The repositories tagged with `tag` on this machine.
+    pub tag_repos: Vec<String>,
+    pub kind: Option<String>,
+    /// None means every status.
+    pub status: Option<String>,
+    pub author_kind: Option<AuthorKind>,
+    /// A file path, relative to the repository root, that one of the memory's globs must match. A memory with no globs covers every path.
+    pub path: Option<String>,
+    pub score_below: Option<i64>,
+    /// 0 means no limit.
+    pub limit: usize,
+}
+
+/// A write as events report it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Created(Memory),
+    Updated(Memory),
+    Deleted(Memory),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MemoryError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0} looks like it holds a secret ({1}); memories travel between machines and agents, so they never hold one")]
+    SecretSuspected(String, &'static str),
+    #[error("database is newer than this ktrl; update ktrl")]
+    TooNew { found: u32, known: u32 },
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+}

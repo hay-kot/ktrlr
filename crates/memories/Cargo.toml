@@ -1,0 +1,21 @@
+[package]
+name = "ktrlr-memories"
+version = "0.1.0"
+description = "SQLite store of repository memories for the ktrl daemon: lessons with path globs, links, feedback and history."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[lib]
+name = "memories"
+
+[dependencies]
+clap = { version = "4", default-features = false, features = ["derive", "std"] }
+getrandom = "0.3"
+ktrlr-proto = { path = "../ktrlr-proto" }
+ktrlr-tasks = { path = "../tasks" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
