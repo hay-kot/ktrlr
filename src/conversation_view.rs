@@ -5,6 +5,7 @@
 //! The pane's right-click menu switches it with the agent's terminal in place (`conversation.switch`).
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -38,6 +39,11 @@ const LANE_MARGIN: f32 = 20.0;
 /// where a turn starts.
 const ITEM_GAP: f32 = 12.0;
 const TURN_GAP: f32 = 32.0;
+/// Lines of a tool's output shown before "Show all", and of a diff or a new file shown in a card.
+const CLIPPED_LINES: usize = 10;
+const PREVIEW_LINES: usize = 12;
+/// The hover group of an assistant reply, whose copy buttons show only while it is hovered.
+const REPLY_GROUP: &str = "conversation-reply";
 
 pub struct ConversationView {
     session: String,
@@ -84,6 +90,368 @@ pub fn tool_summary(input: &Value) -> String {
         }
     }
     String::new()
+}
+
+/// The tool kinds the view draws its own way. Agents name the same tool differently (claude `Bash`, codex
+/// `commandExecution`, pi `bash`), so names compare case-insensitively.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolKind {
+    Shell,
+    Read,
+    Write,
+    Edit,
+    Grep,
+    Glob,
+    Web,
+    Todo,
+    Other,
+}
+
+impl ToolKind {
+    fn icon(self) -> Icon {
+        match self {
+            ToolKind::Shell => Icon::Terminal,
+            ToolKind::Read | ToolKind::Write => Icon::Document,
+            ToolKind::Edit => Icon::Pencil,
+            ToolKind::Grep | ToolKind::Glob => Icon::Search,
+            ToolKind::Web => Icon::ExternalLink,
+            ToolKind::Todo => Icon::List,
+            ToolKind::Other => Icon::Code,
+        }
+    }
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match name.to_ascii_lowercase().as_str() {
+        "bash" | "shell" | "commandexecution" | "exec_command" | "local_shell" => ToolKind::Shell,
+        "read" | "read_file" => ToolKind::Read,
+        "write" => ToolKind::Write,
+        "edit" | "multiedit" => ToolKind::Edit,
+        "grep" => ToolKind::Grep,
+        "glob" => ToolKind::Glob,
+        "webfetch" | "websearch" => ToolKind::Web,
+        "todowrite" => ToolKind::Todo,
+        _ => ToolKind::Other,
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default().trim()
+}
+
+fn base_name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+fn path_of(input: &Value) -> &str {
+    input["file_path"].as_str().or_else(|| input["path"].as_str()).unwrap_or_default()
+}
+
+/// A tool card's kind, title and dim hint: the words a person scans, never the input's JSON.
+fn tool_header(name: &str, input: &Value) -> (ToolKind, String, String) {
+    let kind = tool_kind(name);
+    let s = |key: &str| input[key].as_str().unwrap_or_default();
+    let (title, hint) = match kind {
+        ToolKind::Shell => {
+            let (command, description) = (first_line(s("command")), s("description").trim());
+            // Without a description the command is the title already; repeating it as the hint is noise.
+            if description.is_empty() { (command.to_owned(), String::new()) } else { (description.to_owned(), command.to_owned()) }
+        }
+        ToolKind::Read => {
+            let (offset, limit) = (input["offset"].as_u64(), input["limit"].as_u64());
+            let range = match (offset, limit) {
+                (Some(o), Some(l)) => format!("L{o}-{}", o + l),
+                (Some(o), None) => format!("L{o}"),
+                (None, Some(l)) => format!("L1-{l}"),
+                (None, None) => String::new(),
+            };
+            (format!("Read  {}", path_of(input)), range)
+        }
+        ToolKind::Write => (format!("Write  {}", path_of(input)), String::new()),
+        ToolKind::Edit => {
+            let (added, removed) = edit_counts(&edit_pairs(input));
+            (format!("Edit  {}", path_of(input)), format!("+{added} -{removed}"))
+        }
+        ToolKind::Grep => (format!("Grep  {} in {}", s("pattern"), Some(s("path")).filter(|p| !p.is_empty()).unwrap_or(".")), String::new()),
+        ToolKind::Glob => (format!("Glob  {}", s("pattern")), String::new()),
+        ToolKind::Web => (format!("{name}  {}", Some(s("url")).filter(|u| !u.is_empty()).unwrap_or(s("query"))), String::new()),
+        ToolKind::Todo => ("Todos".to_owned(), String::new()),
+        ToolKind::Other => (name.to_owned(), tool_summary(input)),
+    };
+    (kind, title, hint)
+}
+
+/// The (old, new) text pairs an edit tool call carries: one for `Edit`, several for `MultiEdit`.
+fn edit_pairs(input: &Value) -> Vec<(String, String)> {
+    let pair = |v: &Value| (v["old_string"].as_str().unwrap_or_default().to_owned(), v["new_string"].as_str().unwrap_or_default().to_owned());
+    match input["edits"].as_array() {
+        Some(edits) => edits.iter().map(pair).collect(),
+        None if input["old_string"].is_string() || input["new_string"].is_string() => vec![pair(input)],
+        None => Vec::new(),
+    }
+}
+
+fn line_count(text: &str) -> usize {
+    text.lines().count()
+}
+
+/// Lines added and removed by `pairs`.
+fn edit_counts(pairs: &[(String, String)]) -> (usize, usize) {
+    pairs.iter().fold((0, 0), |(added, removed), (old, new)| (added + line_count(new), removed + line_count(old)))
+}
+
+/// The diff's lines as (sign, text), at most `PREVIEW_LINES`, and how many more there are.
+fn diff_preview(pairs: &[(String, String)]) -> (Vec<(char, String)>, usize) {
+    let all: Vec<(char, String)> = pairs.iter().flat_map(|(old, new)| old.lines().map(|l| ('-', l.to_owned())).chain(new.lines().map(|l| ('+', l.to_owned())))).collect();
+    let hidden = all.len().saturating_sub(PREVIEW_LINES);
+    (all.into_iter().take(PREVIEW_LINES).collect(), hidden)
+}
+
+/// A shell command with its leading `cd <path> && ` shortened to `cd …/<last folder> && `; the copy button keeps the
+/// full command.
+fn shorten_cd(command: &str) -> String {
+    let Some((path, rest)) = command.strip_prefix("cd ").and_then(|c| c.split_once(" && ")) else { return command.to_owned() };
+    let path = path.trim().trim_matches(['"', '\'']).trim_end_matches('/');
+    match path.rsplit_once('/') {
+        Some((parent, last)) if !parent.is_empty() && !last.is_empty() => format!("cd \u{2026}/{last} && {rest}"),
+        _ => command.to_owned(),
+    }
+}
+
+/// The first `limit` lines of `text`, and how many lines it has.
+fn clip_lines(text: &str, limit: usize) -> (String, usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    (lines.iter().take(limit).copied().collect::<Vec<_>>().join("\n"), lines.len())
+}
+
+fn is_run_item(item: &Value) -> bool {
+    matches!(item["kind"].as_str(), Some("tool" | "thinking"))
+}
+
+/// The run `ix` belongs to: the maximal stretch of consecutive tool and thinking items around it, or `ix..ix + 1` for
+/// any other item.
+fn run_bounds(items: &[Value], ix: usize) -> Range<usize> {
+    if !items.get(ix).is_some_and(is_run_item) {
+        return ix..ix + 1;
+    }
+    let start = items[..ix].iter().rposition(|i| !is_run_item(i)).map_or(0, |p| p + 1);
+    let end = items[ix..].iter().position(|i| !is_run_item(i)).map_or(items.len(), |p| ix + p);
+    start..end
+}
+
+fn is_live(item: &Value) -> bool {
+    item["streaming"] == true || matches!(item["tool"]["status"].as_str(), Some("running" | "asking"))
+}
+
+fn is_asking(item: &Value) -> bool {
+    item["tool"]["status"] == "asking"
+}
+
+/// "20s", "3m 5s": at least a second.
+fn duration_words(ms: u64) -> String {
+    let secs = (ms / 1000).max(1);
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}s"),
+        (m, 0) => format!("{m}m"),
+        (m, s) => format!("{m}m {s}s"),
+    }
+}
+
+/// The time from the earliest start to the latest end among `items`, when the daemon sent both.
+fn duration_between<'a>(items: impl IntoIterator<Item = &'a Value> + Clone) -> Option<String> {
+    let start = items.clone().into_iter().filter_map(|i| i["started_at"].as_u64()).min()?;
+    let end = items.into_iter().filter_map(|i| i["ended_at"].as_u64()).max()?;
+    Some(duration_words(end.saturating_sub(start)))
+}
+
+/// The run's one line.
+#[derive(Debug, PartialEq)]
+struct RunLine {
+    live: bool,
+    failed: bool,
+    text: String,
+}
+
+fn summarize_run(items: &[Value]) -> RunLine {
+    let failed = items.iter().any(|i| i["tool"]["status"] == "failed");
+    if let Some(step) = items.iter().rev().find(|i| is_live(i)) {
+        return RunLine { live: true, failed, text: live_step(step) };
+    }
+    let thinking_only = items.iter().all(|i| i["kind"] == "thinking");
+    let took = duration_between(items);
+    let text = match (thinking_only, took) {
+        (true, Some(took)) => format!("Thought {took}"),
+        (true, None) => "Thought".to_owned(),
+        (false, Some(took)) => format!("Worked for {took}"),
+        // Transcripts read back from disk carry no times: say what the run did instead.
+        (false, None) => run_overview(items),
+    };
+    RunLine { live: false, failed, text }
+}
+
+/// What the agent does now, for the live line.
+fn live_step(item: &Value) -> String {
+    if item["kind"] == "thinking" {
+        return "Thinking".to_owned();
+    }
+    let name = item["tool"]["name"].as_str().unwrap_or_default();
+    let input = &item["tool"]["input"];
+    let file = base_name(path_of(input));
+    match tool_kind(name) {
+        ToolKind::Shell if !first_line(input["command"].as_str().unwrap_or_default()).is_empty() => format!("Running {}", first_line(input["command"].as_str().unwrap_or_default())),
+        ToolKind::Write | ToolKind::Edit if !file.is_empty() => format!("Writing {file}"),
+        ToolKind::Read if !file.is_empty() => format!("Reading {file}"),
+        _ => format!("Running {name}"),
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The line over an opened run: "Explored 2 files, 1 search · edited login.ts · ran 1 command".
+fn run_overview(items: &[Value]) -> String {
+    let (mut files, mut searches, mut commands) = (0, 0, 0);
+    let mut edited: Vec<&str> = Vec::new();
+    for item in items.iter().filter(|i| i["kind"] == "tool") {
+        match tool_kind(item["tool"]["name"].as_str().unwrap_or_default()) {
+            ToolKind::Read => files += 1,
+            ToolKind::Grep | ToolKind::Glob => searches += 1,
+            ToolKind::Shell => commands += 1,
+            ToolKind::Write | ToolKind::Edit => {
+                let file = base_name(path_of(&item["tool"]["input"]));
+                if !file.is_empty() && !edited.contains(&file) {
+                    edited.push(file);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    let explored: Vec<String> = [(files, "file", "files"), (searches, "search", "searches")].into_iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(n, one, many)).collect();
+    if !explored.is_empty() {
+        parts.push(format!("Explored {}", explored.join(", ")));
+    }
+    if !edited.is_empty() {
+        parts.push(format!("edited {}", edited.join(", ")));
+    }
+    if commands > 0 {
+        parts.push(format!("ran {}", plural(commands, "command", "commands")));
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn run_key(first_id: &str) -> String {
+    format!("{first_id}\u{0}run")
+}
+
+/// A reply's Markdown as plain text: headings, emphasis, code marks, link syntax and fences dropped, bullets kept as
+/// "- ". Text inside a fence stays as written.
+fn markdown_to_plain(markdown: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            out.push(line.to_owned());
+            continue;
+        }
+        let indent = &line[..line.len() - trimmed.len()];
+        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+        let body = if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') { trimmed[hashes..].trim_start() } else { trimmed };
+        let (bullet, rest) = ["- ", "* ", "+ "].iter().find_map(|m| body.strip_prefix(m)).map_or(("", body), |rest| ("- ", rest));
+        out.push(format!("{indent}{bullet}{}", inline_plain(rest)));
+    }
+    out.join("\n")
+}
+
+fn inline_plain(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '`' | '*' => {}
+            // Underscores inside a word are part of an identifier, not emphasis.
+            '_' if i > 0 && chars[i - 1].is_alphanumeric() && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric()) => out.push('_'),
+            '_' => {}
+            '!' if link_at(&chars, i + 1).is_some() => {}
+            '[' => match link_at(&chars, i) {
+                Some((label, end)) => {
+                    out.push_str(&inline_plain(&label));
+                    i = end;
+                    continue;
+                }
+                None => out.push('['),
+            },
+            other => out.push(other),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A `[label](target)` starting at `at`: the label and the index after the closing parenthesis.
+fn link_at(chars: &[char], at: usize) -> Option<(String, usize)> {
+    if chars.get(at) != Some(&'[') {
+        return None;
+    }
+    let close = (at + 1..chars.len()).find(|&j| chars[j] == ']')?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = (close + 2..chars.len()).find(|&j| chars[j] == ')')?;
+    Some((chars[at + 1..close].iter().collect(), end + 1))
+}
+
+/// The bordered block an opened tool card draws its sections in.
+fn tool_frame() -> Div {
+    div().flex().flex_col().overflow_hidden().rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).bg(c("code")).text_color(c("code_foreground")).font_family(mono()).text_size(z(tokens::text::DETAIL))
+}
+
+/// A section of a tool frame with a copy button in its corner.
+fn copy_section(key: String, shown: String, copy: String, window: &mut Window, cx: &mut App) -> Div {
+    div().relative().p(z(8.0)).pr(z(36.0)).child(shown).child(div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx)))
+}
+
+fn diff_section(lines: Vec<(char, String)>, hidden: usize) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .py(z(4.0))
+        .children(lines.into_iter().map(|(sign, line)| {
+            let (fg, bg) = if sign == '+' { (c("git_added"), c("diff_added_bg")) } else { (c("git_removed"), c("diff_removed_bg")) };
+            div().px(z(8.0)).bg(bg).text_color(fg).child(format!("{sign} {line}"))
+        }))
+        .when(hidden > 0, |d| d.child(div().px(z(8.0)).pt(z(4.0)).text_color(c("dim")).child(format!("{hidden} more lines"))))
+}
+
+fn todo_section(input: &Value) -> Div {
+    let rows = input["todos"].as_array().cloned().unwrap_or_default().into_iter().map(|todo| {
+        let (icon, tone) = match todo["status"].as_str() {
+            Some("completed") => (Icon::Check, c("dim")),
+            Some("in_progress") => (Icon::StatusInProgress, c("foreground")),
+            _ => (Icon::StatusOpen, c("dim")),
+        };
+        div().flex().items_center().gap(z(8.0)).text_color(tone).child(ui::icon(icon, sidebar_icons::ROW_ICON, tone)).child(div().min_w_0().child(text(&todo, "content")))
+    });
+    div().flex().flex_col().gap(z(4.0)).p(z(8.0)).children(rows)
+}
+
+/// An unknown tool's input as rows: strings raw, anything nested as pretty JSON.
+fn input_rows(input: &Value) -> Vec<Div> {
+    let Some(fields) = input.as_object() else { return Vec::new() };
+    fields
+        .iter()
+        .map(|(key, value)| {
+            let shown = value.as_str().map_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default(), str::to_owned);
+            div().flex().gap(z(8.0)).child(div().flex_none().text_color(c("dim")).child(key.clone())).child(div().min_w_0().child(shown))
+        })
+        .collect()
 }
 
 impl ConversationView {
@@ -149,17 +517,29 @@ impl ConversationView {
     /// Brings the list up to the held conversation: new items are added, changed ones remeasured, and a conversation
     /// read again from the start replaces them all. Whether anything moved.
     fn sync_list(&mut self) -> bool {
-        let Some((revision, items)) = daemon::with_conversation(&self.session, |c| c.filter(|c| c.revision != self.seen_revision).map(|c| (c.revision, c.item_revisions.clone()))) else {
+        // A run's first row draws the run's line, so a change anywhere in a run, or a new item joining one, remeasures
+        // from the run's start. The range is worked out against the held items, so one remeasure covers it.
+        let Some((revision, items, remeasure)) = daemon::with_conversation(&self.session, |c| {
+            c.filter(|c| c.revision != self.seen_revision).map(|c| {
+                let revisions = c.item_revisions.clone();
+                let old = self.seen_items.len();
+                let changed = |ix: &usize| revisions.get(*ix) != self.seen_items.get(*ix);
+                let mut range = (0..old.min(revisions.len())).find(changed).zip((0..old.min(revisions.len())).rfind(changed)).map(|(first, last)| run_bounds(&c.items, first).start..last + 1);
+                if old > 0 && revisions.len() > old && c.items.get(old).is_some_and(is_run_item) && c.items.get(old - 1).is_some_and(is_run_item) {
+                    let join = run_bounds(&c.items, old - 1).start..old;
+                    range = Some(range.map_or(join.clone(), |r| r.start.min(join.start)..r.end.max(join.end)));
+                }
+                (c.revision, revisions, range)
+            })
+        }) else {
             return false;
         };
         let old = self.seen_items.len();
         if items.len() < old {
             self.list.reset(items.len());
         } else {
-            let changed = || items.iter().zip(&self.seen_items).enumerate().filter(|(_, (a, b))| a != b).map(|(ix, _)| ix);
-            // One range: each remeasure rebuilds the list's tree, and a stream changes only the last items anyway.
-            if let (Some(first), Some(last)) = (changed().next(), changed().last()) {
-                self.list.remeasure_items(first..last + 1);
+            if let Some(range) = remeasure {
+                self.list.remeasure_items(range);
             }
             if items.len() > old {
                 self.list.splice(old..old, items.len() - old);
@@ -181,14 +561,88 @@ impl ConversationView {
     }
 
     /// The list's item at `ix`, read from the held conversation: one item, not the whole conversation, per draw.
-    fn render_item_at(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.get(ix).cloned())) else { return div().into_any_element() };
+    /// A run of tool calls and thinking is one line: the run's first row draws it, and the other rows have no height
+    /// until the run opens.
+    fn render_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some((item, run, run_items, open)) = daemon::with_conversation(&self.session, |c| {
+            let c = c?;
+            let item = c.items.get(ix)?.clone();
+            if !is_run_item(&item) {
+                return Some((item, ix..ix + 1, Vec::new(), false));
+            }
+            let run = run_bounds(&c.items, ix);
+            let open = self.open.contains(&run_key(c.items[run.start]["id"].as_str().unwrap_or_default())) || c.items[run.clone()].iter().any(is_asking);
+            let run_items = if ix == run.start { c.items[run.clone()].to_vec() } else { Vec::new() };
+            Some((item, run, run_items, open))
+        }) else {
+            return div().into_any_element();
+        };
+        let in_run = is_run_item(&item);
+        if in_run && ix != run.start && !open {
+            return div().into_any_element();
+        }
         let top = match (ix, item["kind"].as_str()) {
             (0, _) => 16.0,
             (_, Some("user")) => TURN_GAP - ITEM_GAP,
             _ => 0.0,
         };
-        div().px(self.lane_padding()).pb(z(ITEM_GAP)).pt(z(top)).child(self.render_item(&item, cx)).into_any_element()
+        let bottom = if in_run && open && ix + 1 < run.end { 4.0 } else { ITEM_GAP };
+        let body = if in_run { self.render_run_row(ix == run.start, &run_items, &item, open, window, cx) } else { self.render_item(&item, window, cx) };
+        div().px(self.lane_padding()).pb(z(bottom)).pt(z(top)).child(body).into_any_element()
+    }
+
+    /// A row of a run: the first row draws the run's line (and the overview when open), every open row its card.
+    fn render_run_row(&mut self, first: bool, run_items: &[Value], item: &Value, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let card = open.then(|| self.render_card(item, window, cx));
+        let line = first.then(|| self.run_line(run_items, open, cx));
+        let overview = (first && open).then(|| run_overview(run_items)).filter(|o| !o.is_empty());
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(4.0))
+            .children(line)
+            .when_some(overview, |d, overview| d.child(div().px(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(overview)))
+            .children(card)
+            .into_any_element()
+    }
+
+    /// The run as one dim line with a chevron and a hairline under it.
+    fn run_line(&self, run_items: &[Value], open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let line = summarize_run(run_items);
+        let first_id = text(&run_items[0], "id");
+        let toggle_id = first_id.clone();
+        div()
+            .id(SharedString::from(format!("conversation-run-{first_id}")))
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(tokens::size::LIST_ROW))
+            .px(z(8.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .cursor_pointer()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .hover(|s| s.text_color(c("foreground")))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&toggle_id, cx)))
+            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
+            .when(line.live, |d| d.child(ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON)))
+            .child(div().min_w_0().truncate().child(line.text))
+            .when(line.failed, |d| d.child(ui::chip("Failed", None, ui::Tone::Danger)))
+            .into_any_element()
+    }
+
+    /// Opens or closes the run starting at item `first_id` and remeasures every row of it.
+    fn toggle_run(&mut self, first_id: &str, cx: &mut Context<Self>) {
+        let key = run_key(first_id);
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+        let run = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == first_id).map(|ix| run_bounds(&c.items, ix))));
+        if let Some(run) = run {
+            self.list.remeasure_items(run);
+        }
+        cx.notify();
     }
 
     /// The space either side of the conversation's centred column (settings.json `conversation.width`).
@@ -266,7 +720,7 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn render_item(&mut self, item: &Value, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&mut self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = text(item, "id");
         let images = item["images"].as_array().cloned().unwrap_or_default();
         match item["kind"].as_str().unwrap_or_default() {
@@ -282,16 +736,33 @@ impl ConversationView {
                     .into_any_element()
             }
             "event" => self.render_event(&id, item, cx),
-            "assistant" => div().w_full().child(crate::markdown::Body::new(format!("conversation-answer-{id}"), text(item, "text")).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))).into_any_element(),
-            "thinking" => {
-                let thought = text(item, "text");
-                let thought = if thought.trim().is_empty() && item["streaming"] == true { "Thinking\u{2026}".to_owned() } else { thought };
-                div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).italic().child(thought).into_any_element()
-            }
-            "tool" if images.is_empty() => self.render_tool(&id, &item["tool"], cx),
-            "tool" => div().flex().flex_col().gap(z(6.0)).child(self.render_tool(&id, &item["tool"], cx)).child(div().pl(z(28.0)).child(self.thumbnails(&id, &images, cx))).into_any_element(),
+            "assistant" => self.render_reply(&id, text(item, "text"), window, cx),
+            "thinking" | "tool" => self.render_card(item, window, cx),
             _ => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text(item, "text")).into_any_element(),
         }
+    }
+
+    /// The agent's reply, with copy buttons in its corner that show on hover: the Markdown as written, and plain text.
+    fn render_reply(&self, id: &str, markdown: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let plain = markdown_to_plain(&markdown);
+        let body = crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+        let plain_button = div()
+            .id(SharedString::from(format!("conversation-copy-plain-{id}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(z(24.0))
+            .px(z(6.0))
+            .rounded(z(tokens::radius::MD))
+            .cursor_pointer()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("muted"))
+            .hover(|s| s.bg(c("hover")))
+            .tooltip(ui::tip("Copy as plain text"))
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain.clone())))
+            .child("Plain text");
+        let buttons = ui::hover_only(div().absolute().top_0().right_0().flex().items_center().gap(z(2.0)).rounded(z(tokens::radius::MD)).bg(c("surface")), REPLY_GROUP).child(ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx)).child(plain_button);
+        div().relative().w_full().group(REPLY_GROUP).child(body).child(buttons).into_any_element()
     }
 
     /// The person's message: its words, with each paste folded to one line that opens.
@@ -446,7 +917,56 @@ impl ConversationView {
             .into_any_element()
     }
 
-    fn render_tool(&self, id: &str, tool: &Value, cx: &mut Context<Self>) -> AnyElement {
+    /// One card of a run: a tool call or the agent's thinking. A thinking card opens to its text, dim.
+    fn render_card(&mut self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = text(item, "id");
+        let images = item["images"].as_array().cloned().unwrap_or_default();
+        if item["kind"] == "thinking" {
+            return self.render_thought(&id, item, cx);
+        }
+        let card = self.render_tool(&id, &item["tool"], window, cx);
+        if images.is_empty() {
+            return card;
+        }
+        // The images sit in the card's own row, so they come and go with the run.
+        div().flex().flex_col().gap(z(6.0)).child(card).child(div().pl(z(28.0)).child(self.thumbnails(&id, &images, cx))).into_any_element()
+    }
+
+    fn render_thought(&self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.open.contains(id);
+        let streaming = item["streaming"] == true;
+        let title = match (streaming, duration_between([item])) {
+            (false, Some(took)) => format!("Thought {took}"),
+            (false, None) => "Thought".to_owned(),
+            (true, _) => "Thinking".to_owned(),
+        };
+        let thought = text(item, "text");
+        let toggle_id = id.to_owned();
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(4.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("conversation-thought-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .h(z(tokens::size::LIST_ROW))
+                    .px(z(8.0))
+                    .rounded(z(tokens::radius::MD))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("row_step")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
+                    .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
+                    .child(ui::icon(Icon::Lightbulb, sidebar_icons::ROW_ICON, c("dim")))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(title)),
+            )
+            .when(open && !thought.trim().is_empty(), |d| d.child(div().ml(z(28.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(thought)))
+            .into_any_element()
+    }
+
+    fn render_tool(&self, id: &str, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let status = tool["status"].as_str().unwrap_or_default();
         let open = self.open.contains(id);
         let mark: AnyElement = match status {
@@ -455,6 +975,7 @@ impl ConversationView {
             "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
             _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
         };
+        let (kind, title, hint) = tool_header(tool["name"].as_str().unwrap_or_default(), &tool["input"]);
         let toggle_id = id.to_owned();
         let header = div()
             .id(SharedString::from(format!("conversation-tool-{id}")))
@@ -468,8 +989,9 @@ impl ConversationView {
             .hover(|s| s.bg(c("row_step")))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
-            .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::MEDIUM).child(tool["name"].as_str().unwrap_or_default().to_owned()))
-            .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(tool_summary(&tool["input"])))
+            .child(ui::icon(kind.icon(), sidebar_icons::ROW_ICON, c("dim")))
+            .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(z(tokens::text::DETAIL)).font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
             .child(div().flex_none().child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
         div()
@@ -496,32 +1018,77 @@ impl ConversationView {
                         })),
                 )
             })
-            .when(open, |d| {
-                let input = serde_json::to_string_pretty(&tool["input"]).unwrap_or_default();
-                let output = tool["output"].as_str().unwrap_or_default();
-                let lines: Vec<&str> = output.lines().collect();
-                let hidden = lines.len().saturating_sub(OUTPUT_LINES);
-                let shown = lines[..lines.len() - hidden].join("\n");
-                d.child(
-                    div()
-                        .ml(z(28.0))
-                        .flex()
-                        .flex_col()
-                        .gap(z(6.0))
-                        .p(z(8.0))
-                        .rounded(z(tokens::radius::MD))
-                        .border_1()
-                        .border_color(c("border"))
-                        .bg(c("code"))
-                        .text_color(c("code_foreground"))
-                        .font_family(mono())
-                        .text_size(z(tokens::text::DETAIL))
-                        .child(div().child(input))
-                        .when(!shown.is_empty(), |d| d.child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(shown)))
-                        .when(hidden > 0, |d| d.child(div().text_color(c("dim")).child(format!("{hidden} more lines"))))
-                )
-            })
+            .when(open, |d| d.child(self.tool_body(id, kind, tool, window, cx)))
             .into_any_element()
+    }
+
+    /// What an opened tool card shows, by kind: never the input's raw JSON for a tool the view knows.
+    fn tool_body(&self, id: &str, kind: ToolKind, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let input = &tool["input"];
+        let output = tool["output"].as_str().unwrap_or_default();
+        let mut frame = tool_frame();
+        match kind {
+            ToolKind::Shell => {
+                let command = input["command"].as_str().unwrap_or_default();
+                frame = frame.child(copy_section(format!("{id}-cmd"), format!("$ {}", shorten_cd(command)), command.to_owned(), window, cx));
+                if !output.is_empty() {
+                    frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
+                }
+            }
+            ToolKind::Edit => {
+                let (lines, hidden) = diff_preview(&edit_pairs(input));
+                frame = frame.child(diff_section(lines, hidden));
+            }
+            ToolKind::Write => {
+                let content = input["content"].as_str().unwrap_or_default();
+                let total = content.lines().count();
+                let lines: Vec<(char, String)> = content.lines().take(PREVIEW_LINES).map(|l| ('+', l.to_owned())).collect();
+                frame = frame.child(div().px(z(8.0)).pt(z(8.0)).text_color(c("dim")).child("Created")).child(diff_section(lines, total.saturating_sub(PREVIEW_LINES)));
+            }
+            ToolKind::Todo => {
+                frame = frame.child(todo_section(input));
+                if !output.is_empty() && tool["status"] == "failed" {
+                    frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
+                }
+            }
+            ToolKind::Read | ToolKind::Grep | ToolKind::Glob | ToolKind::Web => {
+                if !output.is_empty() {
+                    frame = frame.child(self.output_section(id, output, window, cx));
+                }
+            }
+            ToolKind::Other => {
+                let rows = input_rows(input);
+                if !rows.is_empty() {
+                    frame = frame.child(div().flex().flex_col().gap(z(4.0)).p(z(8.0)).children(rows));
+                }
+                if !output.is_empty() {
+                    frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
+                }
+            }
+        }
+        div().ml(z(28.0)).child(frame).into_any_element()
+    }
+
+    /// A tool's output: the first lines, with a click for the rest, and its own copy button.
+    fn output_section(&self, id: &str, output: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let key = format!("{id}\u{0}all");
+        let all = self.open.contains(&key);
+        let (shown, total) = clip_lines(output, if all { usize::MAX } else { CLIPPED_LINES });
+        let item_id = id.to_owned();
+        let toggle_key = key.clone();
+        copy_section(format!("{id}-out"), shown, output.to_owned(), window, cx).when(total > CLIPPED_LINES, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("conversation-all-{id}")))
+                    .px(z(8.0))
+                    .pb(z(8.0))
+                    .text_color(c("dim"))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(c("foreground")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&item_id, &toggle_key, cx)))
+                    .child(if all { "Show less".to_owned() } else { format!("Show all {total} lines") }),
+            )
+        })
     }
 
     fn header(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
@@ -777,7 +1344,7 @@ impl Render for ConversationView {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.render_item_at(ix, cx))).size_full())
+                .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
                 .children(self.jump_button(cx))
                 .into_any_element()
         };
@@ -811,7 +1378,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Segment, bubble_segments, interrupts_on, jumps_on, tool_summary};
+    use super::{RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -851,5 +1418,97 @@ mod tests {
         assert_eq!(tool_summary(&json!({"file_path": "/w/a.rs", "content": "x"})), "/w/a.rs");
         assert_eq!(tool_summary(&json!({"pattern": "fn main"})), "fn main");
         assert_eq!(tool_summary(&json!({"other": 1})), "");
+    }
+
+    fn items(kinds: &[&str]) -> Vec<serde_json::Value> {
+        kinds.iter().enumerate().map(|(n, kind)| json!({"id": format!("i{n}"), "kind": kind})).collect()
+    }
+
+    fn tool(name: &str, input: serde_json::Value, status: &str) -> serde_json::Value {
+        json!({"id": "t", "kind": "tool", "tool": {"name": name, "input": input, "status": status}})
+    }
+
+    #[test]
+    fn a_run_is_the_consecutive_tool_and_thinking_items() {
+        let list = items(&["user", "thinking", "tool", "tool", "assistant", "tool", "user"]);
+        assert_eq!(run_bounds(&list, 1), 1..4);
+        assert_eq!(run_bounds(&list, 3), 1..4);
+        assert_eq!(run_bounds(&list, 5), 5..6);
+        assert_eq!(run_bounds(&list, 0), 0..1);
+        assert_eq!(run_bounds(&list, 4), 4..5);
+    }
+
+    #[test]
+    fn the_run_line_says_worked_thought_or_the_live_step() {
+        let mut done = vec![tool("Bash", json!({}), "ok"), tool("Read", json!({}), "ok")];
+        done[0]["started_at"] = json!(1_000);
+        done[1]["ended_at"] = json!(21_000);
+        assert_eq!(summarize_run(&done), RunLine { live: false, failed: false, text: "Worked for 20s".into() });
+        assert_eq!(summarize_run(&[tool("Bash", json!({}), "ok")]).text, run_overview(&[tool("Bash", json!({}), "ok")]));
+        let mut thought = items(&["thinking"]);
+        assert_eq!(summarize_run(&thought).text, "Thought");
+        thought[0]["started_at"] = json!(0);
+        thought[0]["ended_at"] = json!(4_200);
+        assert_eq!(summarize_run(&thought).text, "Thought 4s");
+
+        let live = |name: &str, input| summarize_run(&[tool(name, input, "running")]);
+        assert_eq!(live("Bash", json!({"command": "bun test\nmore"})), RunLine { live: true, failed: false, text: "Running bun test".into() });
+        assert_eq!(live("Write", json!({"file_path": "/a/login.ts"})).text, "Writing login.ts");
+        assert_eq!(live("Read", json!({"file_path": "/a/login.ts"})).text, "Reading login.ts");
+        assert_eq!(live("mcp__x__y", json!({})).text, "Running mcp__x__y");
+        let mut streaming = items(&["thinking"]);
+        streaming[0]["streaming"] = json!(true);
+        assert_eq!(summarize_run(&streaming).text, "Thinking");
+        assert!(summarize_run(&[tool("Bash", json!({}), "failed")]).failed);
+    }
+
+    #[test]
+    fn a_tool_header_names_what_the_call_did() {
+        let header = |name, input| tool_header(name, &input);
+        assert_eq!(header("Bash", json!({"command": "bun test\nx", "description": "Run the tests"})), (ToolKind::Shell, "Run the tests".into(), "bun test".into()));
+        assert_eq!(header("commandExecution", json!({"command": "ls -la\nx"})), (ToolKind::Shell, "ls -la".into(), String::new()));
+        assert_eq!(header("Read", json!({"file_path": "a.ts", "offset": 10, "limit": 32})), (ToolKind::Read, "Read  a.ts".into(), "L10-42".into()));
+        assert_eq!(header("Write", json!({"file_path": "a.ts"})).1, "Write  a.ts");
+        assert_eq!(header("Edit", json!({"file_path": "a.ts", "old_string": "x", "new_string": "y\nz"})), (ToolKind::Edit, "Edit  a.ts".into(), "+2 -1".into()));
+        assert_eq!(header("Grep", json!({"pattern": "rate", "path": "src"})).1, "Grep  rate in src");
+        assert_eq!(header("Grep", json!({"pattern": "rate"})).1, "Grep  rate in .");
+        assert_eq!(header("Glob", json!({"pattern": "*.rs"})).1, "Glob  *.rs");
+        assert_eq!(header("WebFetch", json!({"url": "https://x.dev"})).1, "WebFetch  https://x.dev");
+        assert_eq!(header("TodoWrite", json!({})).1, "Todos");
+        assert_eq!(header("mcp__db__query", json!({"query": "select 1"})), (ToolKind::Other, "mcp__db__query".into(), "select 1".into()));
+    }
+
+    #[test]
+    fn edits_count_added_and_removed_lines() {
+        assert_eq!(edit_counts(&edit_pairs(&json!({"old_string": "a\nb", "new_string": "c"}))), (1, 2));
+        assert_eq!(edit_counts(&edit_pairs(&json!({"edits": [{"old_string": "a", "new_string": "b\nc"}, {"old_string": "", "new_string": "d"}]}))), (3, 1));
+        assert_eq!(edit_counts(&edit_pairs(&json!({"file_path": "x"}))), (0, 0));
+    }
+
+    #[test]
+    fn an_opened_run_is_summarised_in_one_sentence() {
+        let list = vec![
+            tool("Read", json!({"file_path": "a.ts"}), "ok"),
+            tool("Read", json!({"file_path": "b.ts"}), "ok"),
+            tool("Grep", json!({"pattern": "x"}), "ok"),
+            tool("Edit", json!({"file_path": "src/login.ts"}), "ok"),
+            tool("Bash", json!({"command": "bun test"}), "ok"),
+        ];
+        assert_eq!(run_overview(&list), "Explored 2 files, 1 search \u{b7} edited login.ts \u{b7} ran 1 command");
+        assert_eq!(run_overview(&items(&["thinking"])), "");
+    }
+
+    #[test]
+    fn a_leading_cd_is_shortened_to_its_last_folder() {
+        assert_eq!(shorten_cd("cd /Users/x/code/ktrlr && cargo test"), "cd \u{2026}/ktrlr && cargo test");
+        assert_eq!(shorten_cd("cd \"/a/b c/\" && ls"), "cd \u{2026}/b c && ls");
+        assert_eq!(shorten_cd("cd src && ls"), "cd src && ls");
+        assert_eq!(shorten_cd("cargo test"), "cargo test");
+    }
+
+    #[test]
+    fn markdown_becomes_plain_text() {
+        let markdown = "## Title\n\n**Bold** and *soft* and `code` with [a link](http://x.dev) in snake_case_name.\n\n* one\n  - two\n\n```rust\nlet _x = *y;\n```";
+        assert_eq!(markdown_to_plain(markdown), "Title\n\nBold and soft and code with a link in snake_case_name.\n\n- one\n  - two\n\nlet _x = *y;");
     }
 }

@@ -1684,6 +1684,11 @@ a time.
   the start as `turn_started_at`. Text, thoughts and tool rows stream in as the
   agent writes them. Scrolled up, the view stays put and a round button jumps
   back to the latest.
+- Consecutive tool calls and thoughts fold into one dim line ("Worked for
+  20s", or what the run did when the times are unknown) that opens into one
+  card per call: shell commands with their output, edits as a small diff,
+  todos as a checklist. A tool that asks keeps its run open. Hovering an
+  answer offers Copy (its Markdown) and Plain text.
 - Messages the agent's harness wrote (a background task's end, hook feedback,
   a compaction summary, a message from another session, a `!` command) are
   `event` items: one dim line that opens to the raw message, never the
