@@ -1,5 +1,5 @@
 //! Conversation ops: a session's agent driven through its CLI's structured mode
-//! (claude's stream-json, codex's app server) instead of its terminal, so a client can draw the
+//! (claude's stream-json, codex's app server, pi's rpc mode) instead of its terminal, so a client can draw the
 //! conversation as messages, tool calls and approvals. Experimental: the app
 //! offers it behind the `conversation` feature, which is off by default.
 
@@ -134,7 +134,7 @@ pub struct ConversationView {
     pub machine: String,
     pub view: AgentView,
     pub status: ConversationStatus,
-    /// The agent program (`claude`, `codex`), or empty when the session's agent has no structured mode.
+    /// The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.
     pub agent: String,
     /// The id the agent keeps the conversation under, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,7 +167,7 @@ impl Op for ConversationShow {
         summary: "Show a session's agent conversation as items (experimental)",
         guidance: "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: \
                    user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
-                   A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude sessions and codex coding sessions have one so far). \
+                   A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude and pi sessions and codex coding sessions have one so far). \
                    Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
     };
     type In = ConversationRef;
@@ -200,7 +200,7 @@ impl Op for ConversationSwitch {
         toolset: TOOLSET,
         summary: "Move a session's agent between its terminal and the conversation view (experimental)",
         guidance: "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. \
-                   To conversation: the agent terminal closes and the runtime resumes the same conversation when the next message is sent (claude --resume; codex thread/resume, whose app server starts at once to load the history); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. \
+                   To conversation: the agent terminal closes and the runtime resumes the same conversation when the next message is sent (claude --resume; codex thread/resume, whose app server starts at once to load the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. \
                    To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. \
                    A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. \
                    Answers the conversation view.",

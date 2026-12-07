@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- The experimental conversation view works for pi sessions too. It runs `pi --mode rpc` on the session's pi conversation, loads the earlier turns from pi's session file, and moves back to the terminal with `pi --session-id`. pi runs its tools without asking, so there is nothing to allow.
+
 ### Improvements
 
 - Settings' section list resizes from its edge, as every side panel does; a double-click on the edge sets it back. Mods get the same resize edge from `ktrlr-ui` (`SideWidth`).

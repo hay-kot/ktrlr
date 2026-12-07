@@ -1,0 +1,509 @@
+//! pi's structured mode: `pi --mode rpc`. JSONL commands go in on stdin; responses and session events come out on
+//! stdout (`docs/rpc.md`, `docs/json.md` in pi's package). Tested against pi 1.7.0; records this does not read are
+//! skipped, so a newer pi degrades to fewer items.
+//!
+//! pi runs tools without asking (`docs/security.md`), so a pi conversation has no approvals.
+
+use std::path::{Path, PathBuf};
+
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use serde_json::{Value, json};
+
+use super::{Signal, Transcript};
+
+/// The flag that puts pi in its structured mode.
+pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
+
+/// The longest tool output an item keeps, as for claude.
+const MAX_OUTPUT: usize = 16 * 1024;
+
+/// The line that runs `agent` (the session's pi command) in structured mode on conversation `id`. pi opens the
+/// folder's session with that id, or creates it, so a fresh start and a resume are the same line.
+pub(crate) fn line(agent: &str, id: &str) -> String {
+    format!("{} {STRUCTURED_FLAGS}", terminal_line(agent, id))
+}
+
+/// The line that runs `agent` in its terminal on conversation `id`.
+pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
+    format!("{agent} --session-id {id}")
+}
+
+/// pi's session folder: `PI_CODING_AGENT_SESSION_DIR`, else `sessions` in `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+/// pi's `sessionDir` setting is not read: a session folder moved there is not found, and the view starts empty.
+pub(crate) fn sessions_dir_from_env() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pi/agent")))?;
+    Some(agent_dir.join("sessions"))
+}
+
+/// pi's folder name for a working folder's sessions: the path without its leading separator, with `/`, `\` and `:`
+/// as `-`, between `--` and `--`.
+fn cwd_dir_name(cwd: &str) -> String {
+    let path: String = cwd.trim_start_matches(['/', '\\']).chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
+    format!("--{path}--")
+}
+
+fn cwd_dirs(sessions: &Path, cwd: &str) -> Vec<PathBuf> {
+    // pi names the folder after the real path (/tmp is /private/tmp on macOS); the session's path may be either.
+    let mut names = vec![cwd_dir_name(cwd)];
+    if let Ok(real) = std::fs::canonicalize(cwd) {
+        names.push(cwd_dir_name(&real.to_string_lossy()));
+    }
+    names.dedup();
+    names.into_iter().map(|name| sessions.join(name)).collect()
+}
+
+/// The id a session file `<timestamp>_<id>.jsonl` belongs to.
+fn file_id(path: &Path) -> Option<&str> {
+    if path.extension()? != "jsonl" {
+        return None;
+    }
+    path.file_stem()?.to_str()?.split_once('_').map(|(_, id)| id)
+}
+
+/// The session file of conversation `id`: under the working folder's name first, then in any folder.
+pub(crate) fn session_file(sessions: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
+    let find = |dir: &Path| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| file_id(p) == Some(id));
+    cwd_dirs(sessions, cwd).iter().find_map(|dir| find(dir)).or_else(|| std::fs::read_dir(sessions).ok()?.flatten().find_map(|entry| find(&entry.path())))
+}
+
+/// The newest pi session for `cwd` that changed at or after `since`: the agent of a session started without an id.
+/// Older ones belong to whoever used the folder before, which a session on a shared folder must not take over.
+pub(crate) fn newest_session(sessions: &Path, cwd: &str, since: std::time::SystemTime) -> Option<String> {
+    cwd_dirs(sessions, cwd)
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let id = file_id(&path)?.to_owned();
+            Some((entry.metadata().ok()?.modified().ok()?, id))
+        })
+        .filter(|(modified, _)| *modified >= since)
+        .max()
+        .map(|(_, id)| id)
+}
+
+/// The conversation in a session file: the messages on the branch that ends at the last entry, as items.
+///
+/// A session file is a tree (`docs/session-format.md`): each entry names its parent, and `/tree` moves to another
+/// branch by appending under an earlier entry. The last entry is where pi continues, so its line of parents is what
+/// the agent remembers. A move with `/tree` that appended nothing yet still reads as the branch before it.
+pub(crate) fn load(text: &str) -> Transcript {
+    let entries: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let by_id: std::collections::HashMap<&str, &Value> = entries.iter().filter_map(|e| Some((e["id"].as_str()?, e))).collect();
+    let mut branch = Vec::new();
+    let mut at = entries.iter().rev().find(|e| e["type"] != "session" && e["id"].is_string());
+    while let Some(entry) = at {
+        branch.push(entry);
+        if branch.len() > entries.len() {
+            break; // a parent loop in a damaged file
+        }
+        at = entry["parentId"].as_str().and_then(|parent| by_id.get(parent).copied());
+    }
+    let mut items = Transcript::default();
+    for entry in branch.iter().rev().filter(|e| e["type"] == "message") {
+        message_end(&mut items, &entry["message"], true);
+    }
+    for item in &mut items.items {
+        item.streaming = false;
+        if let Some(tool) = item.tool.as_mut().filter(|t| t.status == ToolStatus::Running) {
+            tool.status = ToolStatus::Done;
+        }
+    }
+    items
+}
+
+/// Item ids. pi's messages carry no id, but every message has a millisecond timestamp, and the live events and the
+/// session file carry the same one, so an item keeps its id when a later process reads the file.
+fn block_id(message: &Value, index: usize) -> Option<String> {
+    Some(format!("m{}:{index}", message["timestamp"].as_u64()?))
+}
+
+fn user_id(message: &Value) -> Option<String> {
+    Some(format!("u{}", message["timestamp"].as_u64()?))
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn new_item(id: &str, kind: ItemKind) -> Item {
+    Item { id: id.to_owned(), kind, text: String::new(), tool: (kind == ItemKind::Tool).then(ToolCall::default), streaming: false }
+}
+
+/// Settles one whole message into items. `with_user` keeps the person's messages: the file has them, but live, the
+/// runtime already added what the person sent.
+fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<String> {
+    match message["role"].as_str().unwrap_or_default() {
+        "user" if with_user => {
+            let text = text_of(&message["content"]);
+            let Some(id) = user_id(message).filter(|_| !text.trim().is_empty()) else { return Vec::new() };
+            items.entry(&id, || new_item(&id, ItemKind::User)).text = text;
+            vec![id]
+        }
+        "assistant" => {
+            let mut changed = Vec::new();
+            for (index, block) in message["content"].as_array().into_iter().flatten().enumerate() {
+                match block["type"].as_str().unwrap_or_default() {
+                    "text" => {
+                        let Some(id) = block_id(message, index) else { continue };
+                        let item = items.entry(&id, || new_item(&id, ItemKind::Assistant));
+                        item.text = block["text"].as_str().unwrap_or_default().to_owned();
+                        item.streaming = false;
+                        changed.push(id);
+                    }
+                    "thinking" => {
+                        let text = block["thinking"].as_str().unwrap_or_default();
+                        let Some(id) = block_id(message, index) else { continue };
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        let item = items.entry(&id, || new_item(&id, ItemKind::Thinking));
+                        item.text = text.to_owned();
+                        item.streaming = false;
+                        changed.push(id);
+                    }
+                    "toolCall" => {
+                        let Some(id) = block["id"].as_str() else { continue };
+                        let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+                        tool.name = block["name"].as_str().unwrap_or_default().to_owned();
+                        tool.input = block["arguments"].clone();
+                        changed.push(id.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            changed
+        }
+        "toolResult" => {
+            let Some(id) = message["toolCallId"].as_str() else { return Vec::new() };
+            let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+            if tool.name.is_empty() {
+                tool.name = message["toolName"].as_str().unwrap_or_default().to_owned();
+            }
+            tool.output = clip(&text_of(&message["content"]));
+            tool.status = if message["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
+            vec![id.to_owned()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Folds pi's events into items and answers what pi waits on.
+#[derive(Default)]
+pub(crate) struct Fold {
+    /// The assistant message that streams: its `message_start`, whose timestamp names its blocks.
+    streaming: Option<Value>,
+    /// The last failure of this run, reported when it settles.
+    error: Option<String>,
+    /// A run is going: a prompt sent now must say how pi queues it.
+    running: bool,
+    requests: u64,
+}
+
+impl Fold {
+    /// Applies one record: the ids of the items it changed, what the runtime has to do, and the records to write back.
+    pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        let mut replies = Vec::new();
+        let (changed, signal) = match record["type"].as_str().unwrap_or_default() {
+            "agent_start" => {
+                self.running = true;
+                (Vec::new(), Signal::None)
+            }
+            "message_start" if record["message"]["role"] == "assistant" => {
+                self.streaming = Some(record["message"].clone());
+                (Vec::new(), Signal::None)
+            }
+            "message_update" => (self.update(items, &record["assistantMessageEvent"]), Signal::None),
+            "message_end" => {
+                let message = &record["message"];
+                if message["role"] == "assistant" {
+                    self.streaming = None;
+                    if message["stopReason"] == "error" {
+                        self.error = Some(message["errorMessage"].as_str().unwrap_or("the model call failed").to_owned());
+                    }
+                }
+                (message_end(items, message, false), Signal::None)
+            }
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => (tool_execution(items, record), Signal::None),
+            "auto_retry_end" if record["success"] == false => {
+                self.error = Some(record["finalError"].as_str().unwrap_or("pi gave up retrying").to_owned());
+                (Vec::new(), Signal::None)
+            }
+            "agent_settled" => {
+                self.running = false;
+                self.streaming = None;
+                let error = self.error.take().filter(|_| record["aborted"] != true);
+                (Vec::new(), Signal::TurnDone { error })
+            }
+            "response" if record["success"] == false && record["command"] == "prompt" => {
+                self.running = false;
+                (Vec::new(), Signal::TurnDone { error: Some(record["error"].as_str().unwrap_or("pi refused the prompt").to_owned()) })
+            }
+            // A prompt that ran no model work (an extension command) never settles, so it ends the turn here.
+            "response" if record["command"] == "prompt" && record["data"]["disposition"] == "handled" && !self.running => (Vec::new(), Signal::TurnDone { error: None }),
+            "extension_ui_request" => {
+                // A dialog blocks pi until it gets an answer, and the conversation view has no place for an
+                // extension's dialogs yet, so it is cancelled at once, as a timeout would.
+                if matches!(record["method"].as_str(), Some("select" | "confirm" | "input" | "editor"))
+                    && let Some(id) = record["id"].as_str()
+                {
+                    replies.push(json!({ "type": "extension_ui_response", "id": id, "cancelled": true }));
+                }
+                (Vec::new(), Signal::None)
+            }
+            _ => (Vec::new(), Signal::None),
+        };
+        (changed, signal, replies)
+    }
+
+    fn update(&mut self, items: &mut Transcript, event: &Value) -> Vec<String> {
+        let Some(message) = &self.streaming else { return Vec::new() };
+        let Some(index) = event["contentIndex"].as_u64().and_then(|i| usize::try_from(i).ok()) else { return Vec::new() };
+        let kind = match event["type"].as_str().unwrap_or_default() {
+            "text_start" | "text_delta" | "text_end" => ItemKind::Assistant,
+            "thinking_start" | "thinking_delta" | "thinking_end" => ItemKind::Thinking,
+            "toolcall_start" => {
+                let Some(id) = event["id"].as_str() else { return Vec::new() };
+                let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+                tool.name = event["toolName"].as_str().unwrap_or_default().to_owned();
+                return vec![id.to_owned()];
+            }
+            "toolcall_end" => {
+                let call = &event["toolCall"];
+                let Some(id) = call["id"].as_str() else { return Vec::new() };
+                let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+                tool.name = call["name"].as_str().unwrap_or_default().to_owned();
+                tool.input = call["arguments"].clone();
+                return vec![id.to_owned()];
+            }
+            _ => return Vec::new(),
+        };
+        let Some(id) = block_id(message, index) else { return Vec::new() };
+        let item = items.entry(&id, || Item { streaming: true, ..new_item(&id, kind) });
+        match event["type"].as_str().unwrap_or_default() {
+            "text_delta" | "thinking_delta" => item.text.push_str(event["delta"].as_str().unwrap_or_default()),
+            "text_end" | "thinking_end" => {
+                item.text = event["content"].as_str().unwrap_or_default().to_owned();
+                item.streaming = false;
+            }
+            _ => {}
+        }
+        // A thinking block that stays empty (a provider that hides its reasoning) is not worth a row.
+        if kind == ItemKind::Thinking && !item.streaming && item.text.trim().is_empty() {
+            return Vec::new();
+        }
+        vec![id]
+    }
+
+    /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a
+    /// follow-up, it waits for the run to finish, the way claude queues a message sent mid-turn.
+    pub(crate) fn send(&mut self, text: &str) -> Vec<Value> {
+        self.requests += 1;
+        let mut prompt = json!({ "id": format!("prompt-{}", self.requests), "type": "prompt", "message": text });
+        if self.running {
+            prompt["streamingBehavior"] = json!("followUp");
+        }
+        vec![prompt]
+    }
+
+    pub(crate) fn interrupt(&mut self) -> Option<Value> {
+        self.requests += 1;
+        Some(json!({ "id": format!("abort-{}", self.requests), "type": "abort" }))
+    }
+}
+
+fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
+    let Some(id) = record["toolCallId"].as_str() else { return Vec::new() };
+    let tool = items.entry(id, || new_item(id, ItemKind::Tool)).tool.get_or_insert_with(ToolCall::default);
+    if tool.name.is_empty() {
+        tool.name = record["toolName"].as_str().unwrap_or_default().to_owned();
+    }
+    if tool.input.is_null() {
+        tool.input = record["args"].clone();
+    }
+    match record["type"].as_str().unwrap_or_default() {
+        "tool_execution_update" => {
+            let partial = text_of(&record["partialResult"]["content"]);
+            if !partial.is_empty() {
+                tool.output = clip(&partial);
+            }
+        }
+        "tool_execution_end" => {
+            tool.output = clip(&text_of(&record["result"]["content"]));
+            tool.status = if record["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
+        }
+        _ => tool.status = ToolStatus::Running,
+    }
+    vec![id.to_owned()]
+}
+
+fn clip(text: &str) -> String {
+    if text.len() <= MAX_OUTPUT {
+        return text.to_owned();
+    }
+    let mut end = MAX_OUTPUT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n... ({} more bytes)", &text[..end], text.len() - end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOOL: &str = "call_1|fc_1";
+
+    fn run(records: &[Value]) -> (Transcript, Vec<Signal>, Vec<Value>) {
+        let mut items = Transcript::default();
+        let mut fold = Fold::default();
+        let mut signals = Vec::new();
+        let mut replies = Vec::new();
+        for record in records {
+            let (_, signal, reply) = fold.apply(&mut items, record);
+            signals.push(signal);
+            replies.extend(reply);
+        }
+        (items, signals, replies)
+    }
+
+    /// The records pi 1.7.0 wrote for "run `echo hi > a.txt`, then reply", trimmed to the fields this reads.
+    fn exchange() -> Vec<Value> {
+        let call = json!({"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"echo hi > a.txt"}});
+        vec![
+            json!({"id":"prompt-1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}),
+            json!({"type":"agent_start"}),
+            json!({"type":"turn_start"}),
+            json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"run it"}],"timestamp":100}}),
+            json!({"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"run it"}],"timestamp":100}}),
+            json!({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","timestamp":108}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":TOOL,"toolName":"bash"}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":0,"delta":"{\""}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":call}}),
+            json!({"type":"message_end","message":{"role":"assistant","content":[call],"stopReason":"toolUse","timestamp":108}}),
+            json!({"type":"tool_execution_start","toolCallId":TOOL,"toolName":"bash","args":{"command":"echo hi > a.txt"}}),
+            json!({"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"shells"}),
+            json!({"type":"tool_execution_end","toolCallId":TOOL,"toolName":"bash","result":{"content":[{"type":"text","text":"(no output)"}]},"isError":false}),
+            json!({"type":"message_end","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"bash","content":[{"type":"text","text":"(no output)"}],"isError":false,"timestamp":2419}}),
+            json!({"type":"turn_end"}),
+            json!({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","timestamp":2423}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Created "}}),
+            json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Created `a.txt`."}}),
+            json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Created `a.txt`."}],"stopReason":"stop","timestamp":2423}}),
+            json!({"type":"agent_end","messages":[]}),
+            json!({"type":"agent_settled","aborted":false}),
+        ]
+    }
+
+    #[test]
+    fn a_run_with_a_tool_folds_into_a_tool_and_an_answer() {
+        let (items, signals, replies) = run(&exchange());
+        let kinds: Vec<ItemKind> = items.items.iter().map(|i| i.kind).collect();
+        assert_eq!(kinds, [ItemKind::Tool, ItemKind::Assistant], "the person's message is the runtime's to add, not the echo's");
+        let tool = items.items[0].tool.as_ref().unwrap();
+        assert_eq!((items.items[0].id.as_str(), tool.name.as_str(), tool.status, tool.output.as_str()), (TOOL, "bash", ToolStatus::Done, "(no output)"));
+        assert_eq!(tool.input["command"], "echo hi > a.txt");
+        assert_eq!((items.items[1].id.as_str(), items.items[1].text.as_str(), items.items[1].streaming), ("m2423:0", "Created `a.txt`.", false));
+        assert_eq!(signals.last(), Some(&Signal::TurnDone { error: None }));
+        assert!(signals[..signals.len() - 1].iter().all(|s| *s == Signal::None), "only the settle ends the turn: {signals:?}");
+        assert!(replies.is_empty(), "a status line needs no answer");
+    }
+
+    #[test]
+    fn streamed_text_grows_one_item_until_its_block_ends() {
+        let mut items = Transcript::default();
+        let mut fold = Fold::default();
+        fold.apply(&mut items, &json!({"type":"message_start","message":{"role":"assistant","content":[],"timestamp":7}}));
+        for delta in ["Hel", "lo"] {
+            fold.apply(&mut items, &json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":delta}}));
+        }
+        assert_eq!((items.items.len(), items.items[0].id.as_str(), items.items[0].text.as_str(), items.items[0].streaming), (1, "m7:1", "Hello", true));
+        fold.apply(&mut items, &json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"Hello."}}));
+        assert_eq!((items.items[0].text.as_str(), items.items[0].streaming), ("Hello.", false));
+    }
+
+    #[test]
+    fn a_failed_model_call_is_reported_when_the_run_settles_and_an_abort_is_not() {
+        let failed = json!({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate limited","timestamp":1}});
+        let (_, signals, _) = run(&[failed.clone(), json!({"type":"agent_settled","aborted":false})]);
+        assert_eq!(signals[1], Signal::TurnDone { error: Some("429 rate limited".into()) });
+        let (_, signals, _) = run(&[failed, json!({"type":"agent_settled","aborted":true})]);
+        assert_eq!(signals[1], Signal::TurnDone { error: None });
+        let (_, signals, _) = run(&[json!({"type":"response","command":"prompt","success":false,"error":"No model selected"})]);
+        assert_eq!(signals[0], Signal::TurnDone { error: Some("No model selected".into()) });
+    }
+
+    #[test]
+    fn an_extension_dialog_is_cancelled_so_pi_does_not_wait_on_it() {
+        let (_, _, replies) = run(&[
+            json!({"type":"extension_ui_request","id":"d1","method":"confirm","title":"Allow?"}),
+            json!({"type":"extension_ui_request","id":"n1","method":"notify","message":"hi"}),
+        ]);
+        assert_eq!(replies, [json!({"type":"extension_ui_response","id":"d1","cancelled":true})]);
+    }
+
+    #[test]
+    fn a_prompt_during_a_run_queues_as_a_follow_up() {
+        let mut fold = Fold::default();
+        assert!(fold.send("first")[0].get("streamingBehavior").is_none());
+        fold.apply(&mut Transcript::default(), &json!({"type":"agent_start"}));
+        assert_eq!(fold.send("second")[0]["streamingBehavior"], "followUp");
+        fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
+        assert!(fold.send("third")[0].get("streamingBehavior").is_none());
+        assert_eq!(fold.interrupt().unwrap()["type"], "abort");
+    }
+
+    #[test]
+    fn a_session_file_loads_the_branch_that_ends_at_its_last_entry_with_the_live_ids() {
+        let line = |v: Value| format!("{v}\n");
+        let mut file = String::new();
+        file += &line(json!({"type":"session","version":3,"id":"conv","cwd":"/w"}));
+        file += &line(json!({"type":"message","id":"a","parentId":null,"message":{"role":"system","content":"","timestamp":1}}));
+        file += &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"user","content":[{"type":"text","text":"first try"}],"timestamp":2}}));
+        file += &line(json!({"type":"message","id":"c","parentId":"b","message":{"role":"assistant","content":[{"type":"text","text":"abandoned"}],"timestamp":3}}));
+        file += &line(json!({"type":"message","id":"d","parentId":"a","message":{"role":"user","content":"run it","timestamp":100}}));
+        file += &line(json!({"type":"message","id":"e","parentId":"d","message":{"role":"assistant","content":[{"type":"thinking","thinking":"plan"},{"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"ls"}}],"timestamp":108}}));
+        file += &line(json!({"type":"message","id":"f","parentId":"e","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false,"timestamp":2419}}));
+        file += &line(json!({"type":"message","id":"g","parentId":"f","message":{"role":"assistant","content":[{"type":"text","text":"One file."}],"timestamp":2423}}));
+        file += &line(json!({"type":"label","id":"h","parentId":"g","targetId":"d","label":"x"}));
+        file += "not json\n";
+        let items = load(&file);
+        let rows: Vec<(&str, ItemKind, &str)> = items.items.iter().map(|i| (i.id.as_str(), i.kind, i.text.as_str())).collect();
+        assert_eq!(rows, [("u100", ItemKind::User, "run it"), ("m108:0", ItemKind::Thinking, "plan"), (TOOL, ItemKind::Tool, ""), ("m2423:0", ItemKind::Assistant, "One file.")]);
+        let tool = items.items[2].tool.as_ref().unwrap();
+        assert_eq!((tool.status, tool.output.as_str()), (ToolStatus::Done, "a.txt"));
+    }
+
+    #[test]
+    fn lines_name_the_conversation_the_same_way_in_both_views() {
+        assert_eq!(line("pi --approve", "c1"), "pi --approve --session-id c1 --mode rpc");
+        assert_eq!(terminal_line("pi", "c1"), "pi --session-id c1");
+    }
+
+    #[test]
+    fn a_session_file_is_found_by_its_folders_name_or_in_any_folder() {
+        let sessions = tempfile::tempdir().unwrap();
+        let named = sessions.path().join("--work-my.repo--");
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join("2026-12-07T07-13-19-218Z_c1.jsonl"), "").unwrap();
+        assert_eq!(session_file(sessions.path(), "/work/my.repo", "c1"), Some(named.join("2026-12-07T07-13-19-218Z_c1.jsonl")));
+        let other = sessions.path().join("--private-work--");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("2026-12-07T08-00-00-000Z_c2.jsonl"), "").unwrap();
+        assert_eq!(session_file(sessions.path(), "/work", "c2"), Some(other.join("2026-12-07T08-00-00-000Z_c2.jsonl")));
+        assert_eq!(session_file(sessions.path(), "/work", "c3"), None);
+        assert_eq!(newest_session(sessions.path(), "/work/my.repo", std::time::UNIX_EPOCH).as_deref(), Some("c1"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(newest_session(sessions.path(), "/work/my.repo", later), None, "a session from before ktrlr's is not its own");
+    }
+}

@@ -203,7 +203,7 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 
 ## `conversation.open`
 
-Experimental (feature conversation). Open a claude or codex session's conversation view as a tab (default: the shown space's session): its messages, tool calls with Allow and Decline, and a box to write to the agent. A tab that shows it already is shown instead. While the agent runs in its terminal the view offers to move it there.
+Experimental (feature conversation). Open a claude, codex or pi session's conversation view as a tab (default: the shown space's session): its messages, tool calls with Allow and Decline, and a box to write to the agent. A tab that shows it already is shown instead. While the agent runs in its terminal the view offers to move it there.
 
 | Argument | Required |
 |---|---|
@@ -211,7 +211,7 @@ Experimental (feature conversation). Open a claude or codex session's conversati
 
 ## `conversation.switch`
 
-Experimental (feature conversation). Move a claude or codex session's agent to the conversation view (view conversation, the default) or back to its terminal (view terminal), keeping its conversation, and show the conversation tab. A working agent is refused.
+Experimental (feature conversation). Move a claude, codex or pi session's agent to the conversation view (view conversation, the default) or back to its terminal (view terminal), keeping its conversation, and show the conversation tab. A working agent is refused.
 
 | Argument | Required |
 |---|---|

@@ -7,11 +7,12 @@
 //! so a daemon restart loses nothing: the next send resumes.
 //!
 //! The process is a pipe child of this daemon, on the session's machine, like the session's terminals belong to that
-//! machine's core. Each CLI has an adapter: claude (`claude.rs`) and codex (`codex.rs`, coding sessions only: a chat's
-//! workspace command is a template codex has no resume form for).
+//! machine's core. Each CLI has an adapter: claude (`claude.rs`), codex (`codex.rs`, coding sessions only: a chat's
+//! workspace command is a template codex has no resume form for) and pi (`pi.rs`).
 
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod pi;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -78,6 +79,7 @@ pub(crate) enum Signal {
 pub(crate) enum Agent {
     Claude,
     Codex,
+    Pi,
 }
 
 impl Agent {
@@ -85,6 +87,7 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Pi => "pi",
         }
     }
 
@@ -93,6 +96,7 @@ impl Agent {
         match (program(command).as_str(), session.kind) {
             ("claude", _) => Some(Agent::Claude),
             ("codex", Kind::Code) => Some(Agent::Codex),
+            ("pi", _) => Some(Agent::Pi),
             _ => None,
         }
     }
@@ -102,6 +106,7 @@ impl Agent {
 enum Driver {
     Claude(claude::Fold),
     Codex(codex::Fold),
+    Pi(pi::Fold),
 }
 
 impl Driver {
@@ -112,6 +117,7 @@ impl Driver {
                 (changed, signal, Vec::new())
             }
             Driver::Codex(fold) => fold.apply(items, record),
+            Driver::Pi(fold) => fold.apply(items, record),
         }
     }
 
@@ -119,6 +125,7 @@ impl Driver {
         match self {
             Driver::Claude(_) => vec![claude::user_message(text)],
             Driver::Codex(fold) => fold.send(text),
+            Driver::Pi(fold) => fold.send(text),
         }
     }
 
@@ -127,6 +134,8 @@ impl Driver {
         match self {
             Driver::Claude(_) => claude::answer(request, held, allow, message),
             Driver::Codex(_) => codex::answer(held, allow),
+            // pi never asks, so nothing is held to answer; the runtime refuses an answer before it gets here.
+            Driver::Pi(_) => Value::Null,
         }
     }
 
@@ -134,6 +143,7 @@ impl Driver {
         match self {
             Driver::Claude(_) => Some(claude::interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))),
             Driver::Codex(fold) => fold.interrupt(),
+            Driver::Pi(fold) => fold.interrupt(),
         }
     }
 
@@ -142,6 +152,7 @@ impl Driver {
         match self {
             Driver::Claude(_) => tool_input,
             Driver::Codex(_) => serde_json::from_str(request).unwrap_or(Value::Null),
+            Driver::Pi(_) => Value::Null,
         }
     }
 }
@@ -212,6 +223,10 @@ fn codex_home(inner: &Inner) -> Option<PathBuf> {
     inner.options.codex_home.clone().or_else(codex::home_from_env)
 }
 
+fn pi_sessions_dir(inner: &Inner) -> Option<PathBuf> {
+    inner.options.pi_sessions_dir.clone().or_else(pi::sessions_dir_from_env)
+}
+
 /// The conversation entry of a session, remembering which agent it runs.
 fn entry<'a>(state: &'a mut State, session: &str, agent: Agent) -> &'a mut Conversation {
     let conversation = state.conversations.by_session.entry(session.to_owned()).or_default();
@@ -262,7 +277,14 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
         return Ok(());
     }
     let mut transcript = Transcript::default();
-    if let (Some(id), Some(config)) = (&session.agent_session_id, claude_config_dir(inner))
+    if agent == Agent::Pi {
+        if let (Some(id), Some(dir)) = (&session.agent_session_id, pi_sessions_dir(inner))
+            && let Some(file) = pi::session_file(&dir, &session.path, id)
+            && let Ok(text) = std::fs::read_to_string(&file)
+        {
+            transcript = pi::load(&text);
+        }
+    } else if let (Some(id), Some(config)) = (&session.agent_session_id, claude_config_dir(inner))
         && let Some(file) = claude::transcript_file(&config, &session.path, id)
         && let Ok(text) = std::fs::read_to_string(&file)
     {
@@ -310,7 +332,7 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
     }
     let command = agent_command(inner, &session)?;
     let Some(agent) = Agent::of(&session, &command) else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))).hint("claude sessions and codex coding sessions have one so far"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))).hint("claude and pi sessions and codex coding sessions have one so far"));
     };
     if AgentView::of(&session.props) == input.view {
         return show(inner, &session.id);
@@ -330,10 +352,11 @@ fn to_conversation(inner: &Arc<Inner>, session: Session, command: &str, agent: A
     if !force && agent_terminal_working(&inner.state(), &session) {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, or pass force to cut it off"));
     }
-    let known = session.agent_session_id.clone().filter(|id| agent == Agent::Claude || has_transcript(inner, &session, agent, id));
+    let known = session.agent_session_id.clone().filter(|id| agent != Agent::Codex || has_transcript(inner, &session, agent, id));
     let id = known.or_else(|| match agent {
         Agent::Claude => claude_config_dir(inner).and_then(|config| claude::newest_conversation(&config, &session.path, created(&session))),
         Agent::Codex => codex_home(inner).and_then(|home| codex::newest_thread(&home, &session.path, created(&session))),
+        Agent::Pi => pi_sessions_dir(inner).and_then(|dir| pi::newest_session(&dir, &session.path, created(&session))),
     });
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
     let session = update_record(inner, &session.id, None, |s| {
@@ -381,9 +404,11 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
         (Some(id), Kind::Code) if has_transcript(inner, &session, agent, id) => match agent {
             Agent::Claude => claude::terminal_line(command, id),
             Agent::Codex => codex::terminal_line(command, id),
+            Agent::Pi => pi::terminal_line(command, id),
         },
         (Some(id), Kind::Chat) => match crate::chats::agent_line(inner, &session, id, true)? {
             (line, true) => line,
+            (line, false) if agent == Agent::Pi => pi::terminal_line(&line, id),
             (line, false) => claude::terminal_line(&line, id),
         },
         _ => command.to_owned(),
@@ -406,6 +431,7 @@ fn has_transcript(inner: &Inner, session: &Session, agent: Agent, id: &str) -> b
     match agent {
         Agent::Claude => claude_config_dir(inner).is_none_or(|config| claude::transcript_file(&config, &session.path, id).is_some()),
         Agent::Codex => codex_home(inner).is_some_and(|home| codex::has_thread(&home, id)),
+        Agent::Pi => pi_sessions_dir(inner).is_none_or(|dir| pi::session_file(&dir, &session.path, id).is_some()),
     }
 }
 
@@ -518,6 +544,21 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: A
             };
             (line, Driver::Claude(claude::Fold::default()))
         }
+        Agent::Pi => {
+            let id = session.agent_session_id.clone().unwrap_or_else(sessions::new_agent_session_id);
+            if session.agent_session_id.is_none() {
+                let id = id.clone();
+                update_record(inner, &session.id, None, move |s| s.agent_session_id = Some(id))?;
+            }
+            let line = match session.kind {
+                Kind::Code => pi::line(&agent_sessions::wired(inner, command), &id),
+                Kind::Chat => match crate::chats::agent_line(inner, session, &id, true)? {
+                    (line, true) => format!("{line} {}", pi::STRUCTURED_FLAGS),
+                    (line, false) => pi::line(&line, &id),
+                },
+            };
+            (line, Driver::Pi(pi::Fold::default()))
+        }
         Agent::Codex => {
             let resume = session.agent_session_id.clone().filter(|id| has_transcript(inner, session, agent, id));
             (codex::line(&agent_sessions::wired(inner, command)), Driver::Codex(codex::Fold::new(resume, &session.path, command)))
@@ -525,7 +566,7 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: A
     };
     let opening = match &mut driver {
         Driver::Codex(fold) => fold.start(),
-        Driver::Claude(_) => Vec::new(),
+        Driver::Claude(_) | Driver::Pi(_) => Vec::new(),
     };
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);

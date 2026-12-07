@@ -285,6 +285,7 @@ impl Harness {
         options.machines = catalog.clone();
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         options.codex_home = Some(paths.data_home.join("codex"));
+        options.pi_sessions_dir = Some(paths.data_home.join("pi/sessions"));
         // A path that never exists keeps every other test off the real `gh`; the pull request test writes the script.
         options.gh_program = paths.data_home.join("fake-gh");
         options.curl_program = paths.data_home.join("fake-curl");
@@ -7841,4 +7842,82 @@ fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it()
     let again = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let kinds: Vec<&str> = again["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["user", "assistant"], "moving back loads the thread's history from codex");
+}
+
+/// A `pi --mode rpc` that answers each prompt with one bash call and a reply, the records pi 1.7.0 writes, trimmed. It
+/// asks an extension dialog first, which hangs unless the daemon answers it. It records its arguments.
+const STUB_PI: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"shells"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Trust?"}'
+      IFS= read -r answer
+      case "$answer" in *'"id":"d1"'*) ;; *) exit 3 ;; esac
+      case "$answer" in *'"cancelled":true'*) ;; *) exit 3 ;; esac
+      printf '%s\n' '{"id":"x","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+      printf '%s\n' '{"type":"agent_start"}'
+      printf '%s\n' '{"type":"message_start","message":{"role":"user","content":"echoed","timestamp":10}}'
+      printf '%s\n' '{"type":"message_end","message":{"role":"user","content":"echoed","timestamp":10}}'
+      printf '%s\n' '{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","timestamp":11}}'
+      printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_1","toolName":"bash"}}'
+      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"ls"}}],"stopReason":"toolUse","timestamp":11}}'
+      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call_1","toolName":"bash","args":{"command":"ls"}}'
+      printf '%s\n' '{"type":"tool_execution_end","toolCallId":"call_1","toolName":"bash","result":{"content":[{"type":"text","text":"a.txt"}]},"isError":false}'
+      printf '%s\n' '{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","timestamp":12}}'
+      printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"one "}}'
+      printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"one file"}],"stopReason":"stop","timestamp":12}}'
+      printf '%s\n' '{"type":"agent_settled","aborted":false}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_moves_back_to_its_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("pi-conv");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pi = bin.join("pi");
+    std::fs::write(&pi, STUB_PI).unwrap();
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "pi-conv", "path": folder, "agent": pi.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    // pi ran in the terminal and saved its session under the folder's name: <path with / as ->, between -- and --.
+    let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let history = [
+        json!({"type":"session","version":3,"id":"conv1","cwd":folder}),
+        json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"earlier question","timestamp":1}}),
+        json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"earlier answer"}],"timestamp":2}}),
+    ];
+    std::fs::write(sessions.join("2026-12-07T07-00-00-000Z_conv1.jsonl"), history.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["agent_session_id"].as_str()), (Some("conversation"), Some("pi"), Some("conv1")), "{switched}");
+    let texts: Vec<&str> = switched["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["earlier question", "earlier answer"], "the history comes from pi's session file");
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
+
+    let error = conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap_err();
+    assert_eq!(kind(&error), "not_found", "pi never asks, so there is nothing to answer");
+
+    conn.call("conversation.send", json!({"session": id, "text": "list files"})).unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" || v["status"] == "stopped" && v["error"].is_string());
+    assert_eq!((done["status"].as_str(), done["error"].as_str()), (Some("idle"), None), "{done}");
+    let items: Vec<(&str, &str)> = done["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap(), i["text"].as_str().unwrap_or_default())).collect();
+    assert_eq!(items, [("user", "earlier question"), ("assistant", "earlier answer"), ("user", "list files"), ("tool", ""), ("assistant", "one file")], "pi's echo of the prompt adds no second message");
+    let tool = &done["items"][3]["tool"];
+    assert_eq!((tool["name"].as_str(), tool["status"].as_str(), tool["output"].as_str()), (Some("bash"), Some("done"), Some("a.txt")));
+    let args = std::fs::read_to_string(bin.join("pi.args")).unwrap();
+    assert!(args.contains("--session-id conv1 --mode rpc"), "{args}");
+
+    let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(agent.argv.iter().any(|a| a.contains("pi --session-id conv1")), "{:?}", agent.argv);
 }

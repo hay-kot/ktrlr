@@ -136,6 +136,9 @@ pub struct DaemonOptions {
     pub claude_config_dir: Option<PathBuf>,
     /// Where codex keeps its threads, for the conversation view. Unset: `$CODEX_HOME`, else `~/.codex`.
     pub codex_home: Option<PathBuf>,
+    /// Where pi keeps its sessions, for the conversation view. Unset: `$PI_CODING_AGENT_SESSION_DIR`, else `sessions` in
+    /// `$PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+    pub pi_sessions_dir: Option<PathBuf>,
     /// How `workspace.delete` removes a folder. Production: the OS Trash. Tests record the path or move it into a temp folder, so a test never fills the real Trash.
     pub trash: TrashFn,
     /// The time schedules are read by. Production: now, in the machine's time zone. Tests fix it and call `Daemon::tick_schedules` with the time they want.
@@ -169,6 +172,7 @@ impl DaemonOptions {
             installer: None,
             claude_config_dir: None,
             codex_home: None,
+            pi_sessions_dir: None,
             trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)),
             clock: scheduler::system_clock(),
             seed_builtins: true,
