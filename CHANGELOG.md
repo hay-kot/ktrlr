@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.132] - 2026-12-07
+
 ### Improvements
 
 - `action.list`, `action.run`, `memory.recall`, `terminal.hc` and `task.list` are agent ops now, because they take a session or a repository: `ktrl mcp --tools core` no longer serves them.
