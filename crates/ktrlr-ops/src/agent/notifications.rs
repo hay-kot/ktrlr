@@ -70,6 +70,7 @@ pub enum ListKind {
     Task,
     Mod,
     System,
+    Inbox,
 }
 
 impl From<ListKind> for sessions::NotificationKind {
@@ -79,6 +80,7 @@ impl From<ListKind> for sessions::NotificationKind {
             ListKind::Task => sessions::NotificationKind::Task,
             ListKind::Mod => sessions::NotificationKind::Mod,
             ListKind::System => sessions::NotificationKind::System,
+            ListKind::Inbox => sessions::NotificationKind::Inbox,
         }
     }
 }

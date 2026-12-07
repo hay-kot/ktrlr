@@ -2570,7 +2570,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl`. `--level needs` asks the person to act, so use it only for that. An
   id may name its machine (`box/s-1a2b`); the row keeps the target's machine and
   bare ids. `ktrl notification list [--before <id>] [--limit 200] [--unread]
-  [--kind agent|task|mod|system] [--machine box]` answers `{notifications,
+  [--kind agent|task|mod|system|inbox] [--machine box]` answers `{notifications,
   unread}`, newest first (limit at most 1000); pass the last row's id as
   `--before` for the next page. `ktrl notification read` marks rows read with
   exactly one of `--ids 1,2`, a target (`--session`, `--terminal` or `--task`,
@@ -3204,9 +3204,54 @@ wires:
 - An item a script drops is handled like one the search stopped returning: it
   is looked up, and leaves the inbox unless it was archived.
 - A wire must name nodes of the workflow, `out` must exist on its node, a source
-  node takes no wire in, a `deliver` node has none out, and wires cannot make a
-  cycle. A script that does not compile is a workflow error, so the last good
+  node takes no wire in, a `deliver` or `notify` node has none out, and wires
+  cannot make a cycle. A script that does not compile is a workflow error, so the last good
   version keeps running. Each machine runs its own workflows and scripts.
+
+A `notify` node raises a notification for each new message that reaches it. It
+takes one input and has no output, and it can sit beside a `deliver` node on the
+same port: a wire that fans out copies each message to both. A source that
+reaches only a `notify` node is still polled.
+
+```yaml
+nodes:
+  - { id: prs, type: github, query: "is:open is:pr review-requested:@me" }
+  - { id: mine, type: deliver, inbox: in-mine0001 }
+  - id: ping
+    type: notify
+    title: "{{title}}"        # default
+    body: "{{repo}} #{{num}}" # default: none
+    level: info               # info | needs, default info
+    cooldown: 5m              # 0s to 24h, default 5m
+wires:
+  - { from: prs, to: mine }
+  - { from: prs, to: ping }
+```
+
+- `title` and `body` are templates over the message: `{{path}}`, with spaces
+  allowed inside the braces, where `path` is a dot path (`{{a.b}}`, and an array
+  index is a number: `{{labels.0}}`). A missing or null value is empty, a string
+  is used as it is, and any other value is compact JSON. Nothing is escaped and
+  there is no logic. A `{{` with no `}}` stays as written. A title that renders
+  blank becomes the message `id`.
+- A message is new to the node by its occurrence, `"{id}:{state}:{updatedAt}"`
+  (a missing `state` or `updatedAt` is empty), the same for every source. An
+  item that changes state or updates again is a new occurrence.
+- The first poll of a node (workflow id and node id) only records what it saw
+  and raises nothing. Later polls raise a notification for each occurrence the
+  node has not recorded. An occurrence never raises twice. A new occurrence of an
+  item the node raised for less than `cooldown` ago is recorded and stays quiet.
+  `workflow preview` never raises or records anything.
+- When more than 3 messages raise in one poll, the node raises one notification
+  instead: `<n> new in <workflow name>`, with the first 3 titles in its body,
+  one per line. Otherwise each message gets its own notification, in order. The
+  notification has kind `inbox`, the node's `level` and the workflow's name as
+  its `source`, and it shows like any other raised notification. Records are
+  kept in `inbox.db` and forgotten after 30 days unseen. If raising fails, the
+  error shows on the node's row in `workflow list` sources.
+- For now a notify node's notification goes into the history of the machine
+  that runs the workflow, so only an app whose own daemon is that machine shows
+  it. Showing it in the app you used last, on any machine, comes later.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in the inboxes it delivers to, and an

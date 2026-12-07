@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Workflows have a `notify` node: wire a source or script to it and each new item raises a notification, with `title` and `body` templates, a level and a cooldown. Its first poll only records what is there, so adding one to a busy workflow stays quiet, and more than three at once become one summary.
+
 ## [0.1.108] - 2026-12-07
 
 ### Improvements

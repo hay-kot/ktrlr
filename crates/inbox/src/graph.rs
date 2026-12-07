@@ -7,8 +7,8 @@
 use serde_json::{Map, Value, json};
 
 use crate::workflow::{
-    self, DEFAULT_EXEC_INTERVAL, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_TIMEOUT, NodeKind,
-    Workflow,
+    self, DEFAULT_EXEC_INTERVAL, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_NOTIFY_COOLDOWN, DEFAULT_NOTIFY_TITLE, DEFAULT_TIMEOUT, NodeKind,
+    NotifyLevel, Workflow,
 };
 
 struct Field {
@@ -16,6 +16,8 @@ struct Field {
     kind: &'static str,
     required: bool,
     default: Option<Value>,
+    /// The values of an `enum` field.
+    options: &'static [&'static str],
 }
 
 struct NodeType {
@@ -28,7 +30,11 @@ struct NodeType {
 }
 
 fn field(name: &'static str, kind: &'static str, required: bool, default: Option<Value>) -> Field {
-    Field { name, kind, required, default }
+    Field { name, kind, required, default, options: &[] }
+}
+
+fn choice(name: &'static str, options: &'static [&'static str], default: &'static str) -> Field {
+    Field { name, kind: "enum", required: false, default: Some(json!(default)), options }
 }
 
 /// The node types, with their fields in the order a workflow file writes them. The field names are those the parser reads
@@ -83,18 +89,41 @@ fn catalog() -> Vec<NodeType> {
             outputs: 0,
             fields: vec![field("inbox", "string", true, None)],
         },
+        NodeType {
+            name: "notify",
+            // A sink like `deliver`: the editor draws both the same way until it has a notify tint.
+            kind: "deliver",
+            inputs: 1,
+            outputs: 0,
+            fields: vec![
+                field("title", "string", false, Some(json!(DEFAULT_NOTIFY_TITLE))),
+                field("body", "string", false, None),
+                choice("level", &NotifyLevel::NAMES, "info"),
+                field("cooldown", "duration", false, Some(json!(format!("{}m", DEFAULT_NOTIFY_COOLDOWN.as_secs() / 60)))),
+            ],
+        },
     ]
 }
 
 /// The node catalog the editor's palette shows: `[{type, kind, inputs, outputs, fields: [{name, kind, required, default, options?}]}]`.
-/// `kind` of a node is `source`, `script` or `deliver`. A field's `kind` is `string`, `text`, `number`, `duration`, `code`, `map` (an object of text values) or `enum`.
+/// `kind` of a node is `source`, `script` or `deliver` (a notify node is a `deliver`: both end the graph). A field's `kind` is `string`, `text`, `number`, `duration`, `code`, `map` (an object of text values) or `enum`.
 /// `default` is null when the field has none. `outputs` of a script is its default: the node's `outputs` field sets it.
 pub fn node_types() -> Value {
     Value::Array(
         catalog()
             .into_iter()
             .map(|node| {
-                let fields: Vec<Value> = node.fields.iter().map(|f| json!({"name": f.name, "kind": f.kind, "required": f.required, "default": f.default})).collect();
+                let fields: Vec<Value> = node
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let mut row = json!({"name": f.name, "kind": f.kind, "required": f.required, "default": f.default});
+                        if !f.options.is_empty() {
+                            row["options"] = json!(f.options);
+                        }
+                        row
+                    })
+                    .collect();
                 json!({"type": node.name, "kind": node.kind, "inputs": node.inputs, "outputs": node.outputs, "fields": fields})
             })
             .collect(),
@@ -108,7 +137,7 @@ pub fn ports(workflow: &Workflow) -> Value {
         let (inputs, outputs) = match &node.kind {
             NodeKind::Source(_) => (0, 1),
             NodeKind::Script(script) => (1, script.outputs),
-            NodeKind::Deliver(_) => (1, 0),
+            NodeKind::Deliver(_) | NodeKind::Notify(_) => (1, 0),
         };
         ports.insert(node.id.clone(), json!({"inputs": inputs, "outputs": outputs}));
     }
@@ -533,6 +562,9 @@ mod tests {
                     (_, "code") => json!("return msg;"),
                     ("github", "limit") => json!(MAX_LIMIT),
                     ("script", "outputs") => json!(MAX_OUTPUTS),
+                    ("notify", "title" | "body") => json!("{{title}}"),
+                    ("notify", "level") => json!("needs"),
+                    ("notify", "cooldown") => json!("1h"),
                     (_, "interval") => json!("5m"),
                     (_, "timeout") => json!("1s"),
                     other => panic!("a field the test does not know: {other:?}"),
@@ -559,7 +591,7 @@ mod tests {
                 .iter()
                 .map(|t| t["type"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["github", "exec", "script", "deliver"]
+            ["github", "exec", "script", "deliver", "notify"]
         );
         assert_eq!(
             types[0]["fields"][1],
@@ -568,6 +600,8 @@ mod tests {
         assert_eq!(types[0]["fields"][2]["default"], "60s");
         assert_eq!(types[1]["fields"][4], json!({"name": "interval", "kind": "duration", "required": false, "default": "5m"}));
         assert_eq!(types[2]["fields"][2]["default"], "5s");
+        assert_eq!(types[4]["fields"][2], json!({"name": "level", "kind": "enum", "required": false, "default": "info", "options": ["info", "needs"]}));
+        assert_eq!(types[4]["fields"][3]["default"], "5m");
     }
 
     fn parse_one(text: &str) -> Result<Workflow, String> {

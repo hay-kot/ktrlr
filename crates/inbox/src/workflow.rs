@@ -33,6 +33,19 @@
 //! A `script` node sits between a source and a deliver node: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
 //! is how many ports it has, and a wire names the port it leaves from with `out` (default 0).
 //!
+//! A `notify` node raises a notification for each new message that reaches it, with no output of its own. `title` and `body` are
+//! templates over the message (`{{repo}} #{{num}}`), `level` is `info` or `needs`, and `cooldown` is the least time between two
+//! notifications for one item.
+//!
+//! ```yaml
+//!   - id: ping
+//!     type: notify
+//!     title: "{{title}}"  # default
+//!     body: "{{repo}} #{{num}}"
+//!     level: info         # default
+//!     cooldown: 5m        # default, 0s to 24h
+//! ```
+//!
 //! Decoding is strict: an unknown key in a node is an error, so a typo never reads as a default.
 
 use std::collections::BTreeMap;
@@ -48,6 +61,9 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
 pub const DEFAULT_EXEC_INTERVAL: Duration = Duration::from_secs(300);
 pub const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_EXEC_ENV: usize = 32;
+pub const DEFAULT_NOTIFY_TITLE: &str = "{{title}}";
+pub const DEFAULT_NOTIFY_COOLDOWN: Duration = Duration::from_secs(300);
+pub const MAX_NOTIFY_COOLDOWN: Duration = Duration::from_secs(24 * 3600);
 pub use flows::{DEFAULT_TIMEOUT, MAX_OUTPUTS, MAX_TIMEOUT, MIN_TIMEOUT};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +88,7 @@ pub enum NodeKind {
     Source(Source),
     Script(Script),
     Deliver(Deliver),
+    Notify(Notify),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +176,27 @@ impl Deliver {
     }
 }
 
+/// A node that raises a notification for each new message that reaches it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notify {
+    /// A template over the message: see `notify::render`.
+    pub title: String,
+    pub body: Option<String>,
+    pub level: NotifyLevel,
+    /// The least time between two notifications for one item.
+    pub cooldown: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyLevel {
+    Info,
+    Needs,
+}
+
+impl NotifyLevel {
+    pub const NAMES: [&'static str; 2] = ["info", "needs"];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wire {
     pub from: String,
@@ -184,8 +222,8 @@ impl Workflow {
         format!("{}/{node}", self.id)
     }
 
-    /// The deliver nodes a source node can reach, through script nodes or not, in the order of the nodes.
-    pub fn deliveries_of(&self, source: &str) -> Vec<&Node> {
+    /// The nodes a source node can reach by wires, through script nodes or not.
+    fn reachable_from<'a>(&'a self, source: &'a str) -> Vec<&'a str> {
         let mut seen: Vec<&str> = vec![source];
         let mut pending: Vec<&str> = vec![source];
         while let Some(from) = pending.pop() {
@@ -196,10 +234,29 @@ impl Workflow {
                 }
             }
         }
+        seen
+    }
+
+    /// The deliver nodes a source node can reach, through script nodes or not, in the order of the nodes.
+    pub fn deliveries_of(&self, source: &str) -> Vec<&Node> {
+        let seen = self.reachable_from(source);
         self.nodes
             .iter()
             .filter(|node| {
                 matches!(node.kind, NodeKind::Deliver(_)) && seen.contains(&node.id.as_str())
+            })
+            .collect()
+    }
+
+    /// The notify nodes a source node can reach, in the order of the nodes.
+    pub fn notifies_of(&self, source: &str) -> Vec<(&Node, &Notify)> {
+        let seen = self.reachable_from(source);
+        self.nodes
+            .iter()
+            .filter(|node| seen.contains(&node.id.as_str()))
+            .filter_map(|node| match &node.kind {
+                NodeKind::Notify(notify) => Some((node, notify)),
+                _ => None,
             })
             .collect()
     }
@@ -282,6 +339,15 @@ struct RawDeliver {
     inbox: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNotify {
+    title: Option<String>,
+    body: Option<String>,
+    level: Option<String>,
+    cooldown: Option<String>,
+}
+
 /// A workflow's id is its file's stem: letters, digits, `-`, `_` and `.`.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -319,6 +385,12 @@ pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
             NodeKind::Deliver(_) => {
                 return Err(format!(
                     "wires[{index}]: {} -> {}: a deliver node has no output",
+                    wire.from, wire.to
+                ));
+            }
+            NodeKind::Notify(_) => {
+                return Err(format!(
+                    "wires[{index}]: {} -> {}: a notify node has no output",
                     wire.from, wire.to
                 ));
             }
@@ -378,9 +450,10 @@ fn parse_node(value: Value) -> Result<Node, String> {
         "exec" => NodeKind::Source(Source::Exec(exec(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "script" => NodeKind::Script(script(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "deliver" => NodeKind::Deliver(deliver(rest).map_err(|e| format!("node {id:?}: {e}"))?),
+        "notify" => NodeKind::Notify(notify(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         other => {
             return Err(format!(
-                "node {id:?}: {other:?} is not a node type this version reads (github, exec, script, deliver)"
+                "node {id:?}: {other:?} is not a node type this version reads (github, exec, script, deliver, notify)"
             ));
         }
     };
@@ -500,6 +573,28 @@ fn deliver(rest: Value) -> Result<Deliver, String> {
         return Err(format!("inbox {inbox:?} is an inbox id, or <machine>/<id>"));
     }
     Ok(Deliver { inbox })
+}
+
+fn notify(rest: Value) -> Result<Notify, String> {
+    let raw: RawNotify = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    let title = raw.title.unwrap_or_else(|| DEFAULT_NOTIFY_TITLE.to_owned());
+    if title.trim().is_empty() {
+        return Err("title is empty".into());
+    }
+    let body = raw.body.filter(|body| !body.trim().is_empty());
+    let level = match raw.level.as_deref() {
+        None | Some("info") => NotifyLevel::Info,
+        Some("needs") => NotifyLevel::Needs,
+        Some(other) => return Err(format!("level {other:?} is info or needs")),
+    };
+    let cooldown = match raw.cooldown {
+        None => DEFAULT_NOTIFY_COOLDOWN,
+        Some(text) => parse_interval(&text).map_err(|e| e.replace("interval", "cooldown"))?,
+    };
+    if cooldown > MAX_NOTIFY_COOLDOWN {
+        return Err("cooldown is between 0s and 24h".into());
+    }
+    Ok(Notify { title, body, level, cooldown })
 }
 
 /// `90s`, `1m`, `2h` or `1d`.
@@ -769,5 +864,47 @@ mod tests {
         assert_eq!(parse_interval("90s"), Ok(Duration::from_secs(90)));
         assert_eq!(parse_interval(" 2h "), Ok(Duration::from_secs(7200)));
         assert!(parse_interval("m").is_err() && parse_interval("5").is_err() && parse_interval("1w").is_err());
+    }
+
+    #[test]
+    fn a_notify_node_reads_its_fields_and_defaults() {
+        let good = parse("w", "nodes:\n  - {id: n, type: notify, title: \"{{repo}}\", body: \"#{{num}}\", level: needs, cooldown: 1h}\n").unwrap();
+        let NodeKind::Notify(notify) = &good.nodes[0].kind else { panic!("a notify node") };
+        assert_eq!(
+            (notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown),
+            ("{{repo}}", Some("#{{num}}"), NotifyLevel::Needs, Duration::from_secs(3600))
+        );
+        let bare = parse("w", "nodes:\n  - {id: n, type: notify}\n").unwrap();
+        let NodeKind::Notify(notify) = &bare.nodes[0].kind else { panic!() };
+        assert_eq!((notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown), ("{{title}}", None, NotifyLevel::Info, Duration::from_secs(300)));
+        let zero = parse("w", "nodes:\n  - {id: n, type: notify, cooldown: 0s}\n").unwrap();
+        let NodeKind::Notify(notify) = &zero.nodes[0].kind else { panic!() };
+        assert!(notify.cooldown.is_zero());
+        assert!(parse("w", "nodes:\n  - {id: n, type: notify, cooldown: 24h}\n").is_ok());
+    }
+
+    #[test]
+    fn a_notify_node_refuses_bad_fields_and_an_output_wire() {
+        for (field, expect) in [
+            ("level: loud", "level"),
+            ("cooldown: 25h", "cooldown"),
+            ("cooldown: 2d", "cooldown"),
+            ("cooldown: soon", "cooldown"),
+            ("title: \" \"", "title"),
+            ("color: red", "color"),
+        ] {
+            let error = parse("w", &format!("nodes:\n  - {{id: n, type: notify, {field}}}\n")).unwrap_err();
+            assert!(error.contains(expect), "{field}: {error}");
+        }
+        let wired = "nodes:\n  - {id: n, type: notify}\n  - {id: d, type: deliver, inbox: in-1}\nwires:\n  - {from: n, to: d}\n";
+        assert!(parse("w", wired).unwrap_err().contains("a notify node has no output"));
+    }
+
+    #[test]
+    fn a_notify_node_sits_beside_a_deliver_node_on_one_port() {
+        let text = "nodes:\n  - {id: s, type: exec, command: x, timeout: 5s}\n  - {id: d, type: deliver, inbox: in-1}\n  - {id: n, type: notify}\nwires:\n  - {from: s, to: d}\n  - {from: s, to: n}\n";
+        let workflow = parse("w", text).unwrap();
+        assert_eq!(workflow.deliveries_of("s").len(), 1);
+        assert_eq!(workflow.notifies_of("s").iter().map(|(node, _)| node.id.as_str()).collect::<Vec<_>>(), ["n"]);
     }
 }

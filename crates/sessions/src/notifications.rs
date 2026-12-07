@@ -35,7 +35,7 @@ macro_rules! text_enum {
 
 text_enum! {
     /// What raised the notification.
-    NotificationKind { Agent => "agent", Task => "task", Mod => "mod", System => "system" }
+    NotificationKind { Agent => "agent", Task => "task", Mod => "mod", System => "system", Inbox => "inbox" }
 }
 
 text_enum! {
@@ -336,5 +336,25 @@ mod tests {
         assert_eq!(ids(&read), [3, 4]);
         assert_eq!(store.unread_notifications().unwrap(), 0);
         assert_eq!(store.notifications(None, 10, false, None, None).unwrap().iter().filter(|n| n.id == 1).map(|n| n.read_at).next(), Some(Some(Timestamp(9))), "a read keeps its first time");
+    }
+
+    #[test]
+    fn an_inbox_row_is_stored_and_listed_by_kind_and_older_rows_survive_the_table_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let mut store = SessionStore::open(&path).unwrap();
+            store.append_notification(&raised("local", "old", NotificationTarget::default()), Timestamp(1)).unwrap();
+            let version = crate::store::MIGRATIONS.len() as u32;
+            // Put the database back before the rebuild: the old table has the narrow CHECK.
+            store.conn.execute_batch("DROP TABLE notifications; CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')), level TEXT NOT NULL CHECK (level IN ('info','needs')), event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')), title TEXT NOT NULL, body TEXT, source TEXT, target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER); INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'system', 'info', 'raised', 'old');").unwrap();
+            store.conn.pragma_update(None, "user_version", version - 1).unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        let inbox = NewNotification::raised("local", NotificationKind::Inbox, NotificationLevel::Info, "new", None, Some("Work".into()), NotificationTarget::default());
+        let row = store.append_notification(&inbox, Timestamp(2)).unwrap();
+        assert_eq!((row.id, row.kind), (2, NotificationKind::Inbox));
+        assert_eq!(ids(&store.notifications(None, 10, false, Some(NotificationKind::Inbox), None).unwrap()), [2]);
+        assert_eq!(ids(&store.notifications(None, 10, false, None, None).unwrap()), [2, 1]);
     }
 }

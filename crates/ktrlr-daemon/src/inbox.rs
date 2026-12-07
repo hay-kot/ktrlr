@@ -18,8 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
+use ::inbox::notify as rules;
 use ::inbox::route::{self, NodeReport};
-use ::inbox::workflow::{self, Deliver, Exec, NodeKind, Source, Workflow};
+use ::inbox::workflow::{self, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
 use ::inbox::{
     ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation,
     Outcome,
@@ -47,7 +48,7 @@ use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
 use serde_json::{Value, json};
 
-use sessions::{ItemKind, LOCAL_MACHINE};
+use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use crate::agent_sessions::session_error;
 use crate::machines::capture_command_group;
@@ -106,6 +107,8 @@ pub(crate) struct InboxState {
     sources: BTreeMap<String, SourceStatus>,
     /// By script node address, `<workflow>/<node>`: what its last calls did.
     scripts: BTreeMap<String, ScriptStatus>,
+    /// By notify node address: why its last poll could not record or raise a notification. A node that worked has no entry.
+    notify_errors: BTreeMap<String, String>,
     /// How many times each workflow was loaded, so the poller knows when to compile its scripts again.
     generations: BTreeMap<String, u64>,
     /// What each source returned in its last poll, by source address, for `workflow.preview`. The settings it was polled with come first.
@@ -121,6 +124,7 @@ impl InboxState {
             read_text: BTreeMap::new(),
             sources: BTreeMap::new(),
             scripts: BTreeMap::new(),
+            notify_errors: BTreeMap::new(),
             generations: BTreeMap::new(),
             snapshots: BTreeMap::new(),
         }
@@ -600,7 +604,8 @@ fn sources_of(store: &InboxStore, workflow: &Workflow, inbox: Option<&str>) -> V
                 .into_iter()
                 .filter_map(|(_, inbox)| inbox)
                 .collect();
-            !fed.is_empty() && inbox.is_none_or(|wanted| fed.iter().any(|target| target == wanted))
+            let notifies = inbox.is_none() && !workflow.notifies_of(&node.id).is_empty();
+            notifies || (!fed.is_empty() && inbox.is_none_or(|wanted| fed.iter().any(|target| target == wanted)))
         })
         .map(|node| workflow.address(&node.id))
         .collect()
@@ -726,10 +731,17 @@ fn accept(inner: &Arc<Inner>, folder: &Path, workflow: Workflow, text: String) {
         .scripts()
         .map(|(node, _)| node.id.clone())
         .collect();
+    let notifies: Vec<String> = workflow
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, NodeKind::Notify(_)))
+        .map(|node| node.id.clone())
+        .collect();
     {
         let mut state = inner.state();
         *state.inbox.generations.entry(id.clone()).or_default() += 1;
         state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{id}/")) || scripts.iter().any(|node| *address == format!("{id}/{node}")));
+        state.inbox.notify_errors.retain(|address, _| !address.starts_with(&format!("{id}/")) || notifies.iter().any(|node| *address == format!("{id}/{node}")));
         if let Err(e) = state.inbox.store.kv_retain_nodes(&id, &scripts) {
             tracing::warn!(error = %e, workflow = %id, "cannot drop the kv rows of script nodes that left a workflow");
         }
@@ -778,6 +790,7 @@ fn remove(inner: &Arc<Inner>, folder: &Path, stem: &str) {
     state.inbox.read_text.remove(stem);
     state.inbox.generations.remove(stem);
     state.inbox.scripts.retain(|address, _| !address.starts_with(&format!("{stem}/")));
+    state.inbox.notify_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     if let Err(e) = state.inbox.store.kv_retain_nodes(stem, &[]) {
         tracing::warn!(error = %e, workflow = stem, "cannot drop the kv rows of a removed workflow");
     }
@@ -858,6 +871,7 @@ fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOu
                 NodeKind::Deliver(deliver) => {
                     ("deliver".to_owned(), None, inbox.deliver_error(deliver))
                 }
+                NodeKind::Notify(_) => ("notify".to_owned(), None, inbox.notify_errors.get(&address).cloned()),
                 NodeKind::Script(_) => {
                     let status = inbox.scripts.get(&address);
                     (
@@ -1050,18 +1064,20 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
     };
     let node_errors = {
         let state = inner.state();
-        let running = state.inbox.workflows.get(id);
-        running
-            .into_iter()
-            .flat_map(|workflow| workflow.nodes.iter())
-            .filter_map(|node| match &node.kind {
-                NodeKind::Deliver(deliver) => state
-                    .inbox
-                    .deliver_error(deliver)
-                    .map(|error| (node.id.clone(), error)),
-                _ => None,
-            })
-            .collect()
+        let mut errors = BTreeMap::new();
+        if let Some(workflow) = state.inbox.workflows.get(id) {
+            for node in &workflow.nodes {
+                let error = match &node.kind {
+                    NodeKind::Deliver(deliver) => state.inbox.deliver_error(deliver),
+                    NodeKind::Notify(_) => state.inbox.notify_errors.get(&workflow.address(&node.id)).cloned(),
+                    _ => None,
+                };
+                if let Some(error) = error {
+                    errors.insert(node.id.clone(), error);
+                }
+            }
+        }
+        errors
     };
     Ok(WorkflowGetOut {
         id: id.to_owned(),
@@ -1203,6 +1219,10 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
             let (kind, items, deliver_error) = match &node.kind {
                 NodeKind::Source(source) => (source.type_name(), Vec::new(), None),
                 NodeKind::Script(_) => ("script", Vec::new(), None),
+                NodeKind::Notify(_) => {
+                    let ids = run.notified.get(&node.id).into_iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
+                    ("notify", ids, None)
+                }
                 NodeKind::Deliver(deliver) => {
                     let mut ids: Vec<String> = run
                         .landed
@@ -1330,7 +1350,7 @@ struct Job {
 
 /// Brings the source statuses in line with the workflows: a source that is new or whose settings, wiring or inboxes changed polls at
 /// once, and one that left is forgotten. Returns the polled sources, each with the inboxes it feeds. A source with no deliver node
-/// that reaches an existing inbox has nothing to deliver, so it is not polled.
+/// that reaches an existing inbox and no notify node has nothing to deliver, so it is not polled.
 fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
     let mut jobs = Vec::new();
     for workflow in inbox.workflows.values() {
@@ -1343,7 +1363,8 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 .iter()
                 .filter_map(|(node, target)| Some((node.clone(), target.clone()?)))
                 .collect();
-            if deliveries.is_empty() {
+            let notifies: Vec<_> = workflow.notifies_of(&node.id).into_iter().map(|(node, notify)| (&node.id, notify)).collect();
+            if deliveries.is_empty() && notifies.is_empty() {
                 continue;
             }
             let address = workflow.address(&node.id);
@@ -1351,7 +1372,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 .scripts()
                 .map(|(node, script)| (&node.id, script))
                 .collect();
-            let signature = format!("{source:?}{reached:?}{scripts:?}{:?}", workflow.wires);
+            let signature = format!("{source:?}{reached:?}{scripts:?}{notifies:?}{:?}", workflow.wires);
             let status = inbox.sources.entry(address.clone()).or_default();
             if status.signature != signature {
                 status.signature.clone_from(&signature);
@@ -1671,6 +1692,9 @@ fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdict
     if let Ok(routed) = &routed {
         record_scripts(&mut state.inbox, &job.workflow, &routed.run.reports, now);
     }
+    if let Ok(routed) = &routed {
+        raise_notifications(&mut state, job, routed, now);
+    }
     let outcome = routed.and_then(|routed| apply(&mut state, job, &routed, verdicts, now));
     if let Err(error) = &outcome {
         tracing::warn!(source = %job.address, %error, "inbox poll failed");
@@ -1679,6 +1703,42 @@ fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdict
         status.last_poll_at = Some(now);
         status.error = outcome.err();
     }
+}
+
+/// Runs the notify nodes the source reaches over this poll's messages: records what they saw, then raises what is new. The record
+/// comes first, so a notification that fails to raise is not raised again by the next poll.
+fn raise_notifications(state: &mut State, job: &Job, routed: &Routed, now: i64) {
+    for (node, notify) in job.workflow.notifies_of(&job.node) {
+        let address = job.workflow.address(&node.id);
+        let messages = routed.run.notified.get(&node.id).map_or(&[][..], Vec::as_slice);
+        match raise_for_node(state, &job.workflow, &node.id, notify, messages, now) {
+            Ok(()) => {
+                state.inbox.notify_errors.remove(&address);
+            }
+            Err(error) => {
+                tracing::warn!(node = %address, %error, "inbox notify node failed");
+                state.inbox.notify_errors.insert(address, error);
+            }
+        }
+    }
+}
+
+fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &Notify, messages: &[Value], now: i64) -> Result<(), String> {
+    let items: Vec<String> = messages.iter().filter_map(rules::occurrence).map(|(item, _)| item).collect();
+    let history = state.inbox.store.notify_history(&workflow.id, node, &items).map_err(|e| e.to_string())?;
+    let decision = rules::decide(&history, messages, now, notify.cooldown);
+    let records: Vec<(String, String, bool)> = decision.records.into_iter().map(|record| (record.item, record.occurrence, record.fired)).collect();
+    state.inbox.store.notify_record(&workflow.id, node, now, &records).map_err(|e| e.to_string())?;
+    let fired: Vec<&Value> = decision.fire.iter().map(|&index| &messages[index]).collect();
+    let level = match notify.level {
+        NotifyLevel::Info => NotificationLevel::Info,
+        NotifyLevel::Needs => NotificationLevel::Needs,
+    };
+    for raise in rules::compose(notify, &workflow.name, &fired) {
+        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, raise.title, raise.body, Some(workflow.name.clone()), NotificationTarget::default());
+        crate::notifications::append(state, &new).map_err(|e| e.message)?;
+    }
+    Ok(())
 }
 
 /// The workflow's compiled scripts, made again when the workflow loaded since.

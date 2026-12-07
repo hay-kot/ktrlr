@@ -1,0 +1,243 @@
+//! The rules of a `notify` node, with no store and no clock of their own: what a template renders, which messages are new to a node
+//! and which of those raise a notification.
+//!
+//! A message is new to a node by its occurrence, `"{id}:{state}:{updatedAt}"`, so an item that changes state or is updated again
+//! counts as new, whatever the source. A node's first poll only records occurrences (the baseline), so an inbox that fills for the
+//! first time stays quiet.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::workflow::Notify;
+
+/// More firings than this in one poll raise one summary notification instead.
+pub const MAX_SEPARATE: usize = 3;
+
+/// Renders `template` over `message`: each `{{path}}` becomes the value at `path`, a dot path into the message (`a.b`, and a number
+/// as an array index: `labels.0`). A missing or null value is empty, a string is taken as it is and any other value is compact JSON.
+/// Nothing is escaped and there is no logic. A `{{` with no `}}` after it stays as written.
+pub fn render(template: &str, message: &Value) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        let Some(close) = rest[open + 2..].find("}}") else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(&lookup(message, rest[open + 2..open + 2 + close].trim()));
+        rest = &rest[open + 2 + close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn lookup(message: &Value, path: &str) -> String {
+    let mut value = message;
+    for segment in path.split('.') {
+        let next = match value {
+            Value::Object(fields) => fields.get(segment),
+            Value::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
+            _ => None,
+        };
+        let Some(next) = next else { return String::new() };
+        value = next;
+    }
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The item a message is about and the occurrence of it this message stands for. None when it has no id.
+pub fn occurrence(message: &Value) -> Option<(String, String)> {
+    let id = message.get("id")?.as_str().filter(|id| !id.is_empty())?;
+    let field = |name: &str| message.get(name).and_then(Value::as_str).unwrap_or_default();
+    Some((id.to_owned(), format!("{id}:{}:{}", field("state"), field("updatedAt"))))
+}
+
+/// What a node recorded before, for the items of one poll.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct History {
+    /// The node has had its first poll.
+    pub baselined: bool,
+    /// (item, occurrence) pairs recorded.
+    pub seen: HashSet<(String, String)>,
+    /// When the node last raised a notification for an item, in milliseconds.
+    pub last_fired: HashMap<String, i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub item: String,
+    pub occurrence: String,
+    pub fired: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// Indexes into the poll's messages, in message order.
+    pub fire: Vec<usize>,
+    /// Every occurrence of the poll, once each. The store keeps what it had and adds what is new.
+    pub records: Vec<Record>,
+}
+
+/// Decides which `messages` of one poll raise a notification. An occurrence recorded before never does. A new occurrence of an item
+/// the node raised for less than `cooldown` before is recorded and stays quiet.
+pub fn decide(history: &History, messages: &[Value], now: i64, cooldown: Duration) -> Decision {
+    let cooldown = i64::try_from(cooldown.as_millis()).unwrap_or(i64::MAX);
+    let mut last_fired = history.last_fired.clone();
+    let mut done: HashSet<(String, String)> = HashSet::new();
+    let mut decision = Decision::default();
+    for (index, message) in messages.iter().enumerate() {
+        let Some((item, occurrence)) = occurrence(message) else { continue };
+        if !done.insert((item.clone(), occurrence.clone())) {
+            continue;
+        }
+        let new = !history.seen.contains(&(item.clone(), occurrence.clone()));
+        let cooled = last_fired.get(&item).is_none_or(|at| now.saturating_sub(*at) >= cooldown);
+        let fired = new && history.baselined && cooled;
+        if fired {
+            last_fired.insert(item.clone(), now);
+            decision.fire.push(index);
+        }
+        decision.records.push(Record { item, occurrence, fired });
+    }
+    decision
+}
+
+/// A notification to raise, before its level and source are added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raise {
+    pub title: String,
+    pub body: Option<String>,
+}
+
+/// The notifications for the messages that fired: one each, or one summary when there are more than `MAX_SEPARATE`. A title that
+/// renders blank falls back to the message's `id`.
+pub fn compose(node: &Notify, workflow_name: &str, fired: &[&Value]) -> Vec<Raise> {
+    let title_of = |message: &Value| match render(&node.title, message).trim() {
+        "" => message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        title => title.to_owned(),
+    };
+    if fired.len() > MAX_SEPARATE {
+        let first: Vec<String> = fired.iter().take(MAX_SEPARATE).map(|message| title_of(message)).collect();
+        return vec![Raise { title: format!("{} new in {workflow_name}", fired.len()), body: Some(first.join("\n")) }];
+    }
+    fired
+        .iter()
+        .map(|message| Raise {
+            title: title_of(message),
+            body: node.body.as_ref().map(|body| render(body, message)).filter(|body| !body.trim().is_empty()),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::workflow::NotifyLevel;
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn message(id: &str, updated: &str) -> Value {
+        json!({"id": id, "title": format!("T {id}"), "state": "open", "updatedAt": updated})
+    }
+
+    fn node(title: &str, body: Option<&str>) -> Notify {
+        Notify { title: title.to_owned(), body: body.map(str::to_owned), level: NotifyLevel::Info, cooldown: 5 * MINUTE }
+    }
+
+    #[test]
+    fn a_template_fills_paths_from_the_message() {
+        let message = json!({"repo": "acme/app", "num": 7, "a": {"b": "deep"}, "labels": ["bug", "ui"], "gone": null, "open": true, "obj": {"x": 1}});
+        for (template, expect) in [
+            ("{{repo}} #{{num}}", "acme/app #7"),
+            ("{{ repo }}", "acme/app"),
+            ("{{a.b}}", "deep"),
+            ("{{labels.1}}", "ui"),
+            ("{{labels.5}}", ""),
+            ("[{{missing}}]", "[]"),
+            ("[{{gone}}]", "[]"),
+            ("{{open}} {{obj}} {{labels}}", "true {\"x\":1} [\"bug\",\"ui\"]"),
+            ("no braces", "no braces"),
+            ("{{repo}", "{{repo}"),
+            ("{{repo}} and {{num", "acme/app and {{num"),
+            ("{{}}x", "x"),
+            ("{{repo.x}}", ""),
+        ] {
+            assert_eq!(render(template, &message), expect, "{template}");
+        }
+    }
+
+    #[test]
+    fn an_occurrence_names_the_item_state_and_update_time() {
+        assert_eq!(occurrence(&message("a#1", "t1")), Some(("a#1".into(), "a#1:open:t1".into())));
+        assert_eq!(occurrence(&json!({"id": "x"})), Some(("x".into(), "x::".into())));
+        assert_eq!(occurrence(&json!({"title": "x"})), None);
+        assert_eq!(occurrence(&json!({"id": 5})), None);
+    }
+
+    fn seen_of(messages: &[Value]) -> HashSet<(String, String)> {
+        messages.iter().filter_map(occurrence).collect()
+    }
+
+    #[test]
+    fn the_first_poll_records_everything_and_fires_nothing() {
+        let messages = [message("a", "1"), message("b", "1")];
+        let decision = decide(&History::default(), &messages, 1000, MINUTE);
+        assert!(decision.fire.is_empty());
+        assert_eq!(decision.records.len(), 2);
+        assert!(decision.records.iter().all(|record| !record.fired));
+    }
+
+    #[test]
+    fn a_later_poll_fires_only_for_an_occurrence_it_has_not_recorded() {
+        let before = [message("a", "1")];
+        let history = History { baselined: true, seen: seen_of(&before), last_fired: HashMap::new() };
+        let messages = [message("a", "1"), message("b", "1")];
+        let decision = decide(&history, &messages, 1000, MINUTE);
+        assert_eq!(decision.fire, [1]);
+        assert_eq!(decision.records.iter().map(|r| (r.item.as_str(), r.fired)).collect::<Vec<_>>(), [("a", false), ("b", true)]);
+        assert!(decide(&History { seen: seen_of(&messages), ..history }, &messages, 2000, MINUTE).fire.is_empty());
+    }
+
+    #[test]
+    fn a_new_occurrence_inside_the_cooldown_is_recorded_without_firing() {
+        let history = History { baselined: true, seen: seen_of(&[message("a", "1")]), last_fired: HashMap::from([("a".to_owned(), 1_000_000)]) };
+        let updated = [message("a", "2")];
+        let inside = decide(&history, &updated, 1_000_000 + 299_999, 5 * MINUTE);
+        assert!(inside.fire.is_empty());
+        assert_eq!(inside.records, [Record { item: "a".into(), occurrence: "a:open:2".into(), fired: false }]);
+        assert_eq!(decide(&history, &updated, 1_000_000 + 300_000, 5 * MINUTE).fire, [0]);
+        assert_eq!(decide(&history, &updated, 1_000_001, Duration::ZERO).fire, [0]);
+    }
+
+    #[test]
+    fn one_item_fires_once_per_poll_and_a_message_without_an_id_is_ignored() {
+        let history = History { baselined: true, ..History::default() };
+        let messages = [message("a", "1"), message("a", "2"), message("a", "1"), json!({"title": "no id"})];
+        let decision = decide(&history, &messages, 5000, 5 * MINUTE);
+        assert_eq!(decision.fire, [0]);
+        assert_eq!(decision.records.len(), 2);
+    }
+
+    #[test]
+    fn up_to_three_firings_raise_one_notification_each_and_more_raise_a_summary() {
+        let messages: Vec<Value> = (1..=5).map(|n| json!({"id": format!("i{n}"), "title": format!("Title {n}"), "repo": "acme/app"})).collect();
+        let refs: Vec<&Value> = messages.iter().collect();
+        let separate = compose(&node("{{title}}", Some("{{repo}}")), "Work", &refs[..3]);
+        assert_eq!(separate, [("Title 1", "acme/app"), ("Title 2", "acme/app"), ("Title 3", "acme/app")].map(|(title, body)| Raise { title: title.into(), body: Some(body.into()) }));
+        let summary = compose(&node("{{title}}", Some("{{repo}}")), "Work", &refs);
+        assert_eq!(summary, [Raise { title: "5 new in Work".into(), body: Some("Title 1\nTitle 2\nTitle 3".into()) }]);
+        assert!(compose(&node("{{title}}", None), "Work", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_blank_title_falls_back_to_the_id_and_a_blank_body_is_none() {
+        let message = json!({"id": "x#1"});
+        assert_eq!(compose(&node("{{title}}", Some("{{repo}}")), "W", &[&message]), [Raise { title: "x#1".into(), body: None }]);
+    }
+}

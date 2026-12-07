@@ -57,12 +57,25 @@ CREATE TABLE inboxes (
   machine TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, folder TEXT, position INTEGER NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (machine, id));
 ALTER TABLE node_kv RENAME COLUMN sheet TO workflow;
+", "
+CREATE TABLE notify_baselines (
+  machine TEXT NOT NULL, workflow TEXT NOT NULL, node TEXT NOT NULL, baselined_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, workflow, node));
+CREATE TABLE notify_occurrences (
+  machine TEXT NOT NULL, workflow TEXT NOT NULL, node TEXT NOT NULL, item TEXT NOT NULL, occurrence TEXT NOT NULL,
+  seen_at INTEGER NOT NULL, fired_at INTEGER,
+  PRIMARY KEY (machine, workflow, node, item, occurrence));
+CREATE INDEX notify_occurrences_seen ON notify_occurrences(seen_at);
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
 pub const ARCHIVED_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// The newest events kept per item.
 pub const EVENTS_PER_ITEM: i64 = 500;
+
+/// A notify node forgets an occurrence it has not seen in a poll for this long. Every poll that lists the occurrence renews it, so a
+/// listing that never changes does not raise a notification again after the cutoff.
+pub const NOTIFY_OCCURRENCE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum InboxError {
@@ -185,11 +198,15 @@ pub struct MigrationCounts {
     pub kv_rows: usize,
 }
 
+/// What a notify node recorded before, as `notify::History` reads it.
+pub type NotifyHistory = crate::notify::History;
+
 /// What `prune` removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pruned {
     pub items: usize,
     pub events: usize,
+    pub occurrences: usize,
 }
 
 /// Whether `set_archived` changed anything, and the item as it is now.
@@ -374,8 +391,9 @@ impl InboxStore {
             "DELETE FROM item_events WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY created_at DESC, id DESC) AS place FROM item_events) WHERE place > ?)",
             params![events_per_item],
         )?;
+        let occurrences = tx.execute("DELETE FROM notify_occurrences WHERE seen_at < ?", params![now.saturating_sub(NOTIFY_OCCURRENCE_RETENTION_MS)])?;
         tx.commit()?;
-        Ok(Pruned { items, events })
+        Ok(Pruned { items, events, occurrences })
     }
 
     /// Makes `source` put exactly `items` into each of `inboxes`. A row for an item the source no longer returns goes away, except
@@ -810,6 +828,47 @@ impl InboxStore {
             )?;
         }
         Ok(removed)
+    }
+
+    /// What a notify node recorded about `items` (item ids), and whether it has had its first poll.
+    pub fn notify_history(&self, workflow: &str, node: &str, items: &[String]) -> Result<NotifyHistory, InboxError> {
+        let baselined = self
+            .conn
+            .query_row("SELECT 1 FROM notify_baselines WHERE machine = ? AND workflow = ? AND node = ?", params![LOCAL, workflow, node], |_| Ok(()))
+            .optional()?
+            .is_some();
+        let mut history = NotifyHistory { baselined, ..NotifyHistory::default() };
+        let mut statement = self.conn.prepare(
+            "SELECT item, occurrence, fired_at FROM notify_occurrences WHERE machine = ? AND workflow = ? AND node = ? AND item IN (SELECT value FROM json_each(?))",
+        )?;
+        let rows = statement.query_map(params![LOCAL, workflow, node, serde_json::to_string(items).unwrap_or_default()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<i64>>(2)?))
+        })?;
+        for row in rows {
+            let (item, occurrence, fired_at) = row?;
+            if let Some(at) = fired_at {
+                let last = history.last_fired.entry(item.clone()).or_insert(at);
+                *last = (*last).max(at);
+            }
+            history.seen.insert((item, occurrence));
+        }
+        Ok(history)
+    }
+
+    /// Records one poll of a notify node and marks its first poll done. `occurrences` are (item, occurrence, fired): an occurrence
+    /// the node had keeps its first `fired_at` and only renews `seen_at`.
+    pub fn notify_record(&mut self, workflow: &str, node: &str, now: i64, occurrences: &[(String, String, bool)]) -> Result<(), InboxError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO notify_baselines (machine, workflow, node, baselined_at) VALUES (?, ?, ?, ?)", params![LOCAL, workflow, node, now])?;
+        for (item, occurrence, fired) in occurrences {
+            tx.execute(
+                "INSERT INTO notify_occurrences (machine, workflow, node, item, occurrence, seen_at, fired_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (machine, workflow, node, item, occurrence) DO UPDATE SET seen_at = excluded.seen_at",
+                params![LOCAL, workflow, node, item, occurrence, now, fired.then_some(now)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Deletes the `kv` rows that expired before `now`.
@@ -1552,5 +1611,31 @@ mod tests {
             "another workflow's rows stay"
         );
         assert_eq!(store.kv_keys("w", "a", "", 0, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_notify_node_remembers_occurrences_and_its_first_poll_until_they_go_unseen_for_a_month() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let items = ["a".to_owned(), "b".to_owned()];
+        assert_eq!(store.notify_history("w", "n", &items).unwrap(), NotifyHistory::default());
+
+        store.notify_record("w", "n", 1000, &[("a".into(), "a:open:1".into(), false)]).unwrap();
+        store.notify_record("w", "n", 2000, &[("a".into(), "a:open:1".into(), true), ("b".into(), "b:open:1".into(), true)]).unwrap();
+        let history = store.notify_history("w", "n", &items).unwrap();
+        assert!(history.baselined);
+        assert_eq!(history.seen.len(), 2);
+        assert_eq!(history.last_fired.get("a"), None, "a recorded occurrence keeps its first answer");
+        assert_eq!(history.last_fired.get("b"), Some(&2000));
+        assert_eq!(store.notify_history("w", "n", &items[..1]).unwrap().seen.len(), 1);
+        let other = store.notify_history("w", "other", &items).unwrap();
+        assert!(!other.baselined && other.seen.is_empty());
+
+        store.notify_record("w", "n", 3000, &[("a".into(), "a:open:1".into(), false)]).unwrap();
+        let later = 3000 + NOTIFY_OCCURRENCE_RETENTION_MS;
+        let pruned = store.prune(later, ARCHIVED_RETENTION_MS, 5).unwrap();
+        assert_eq!(pruned.occurrences, 1, "b was not seen since 2000");
+        let history = store.notify_history("w", "n", &items).unwrap();
+        assert!(history.baselined);
+        assert_eq!(history.seen.len(), 1);
     }
 }

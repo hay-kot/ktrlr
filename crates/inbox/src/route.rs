@@ -27,7 +27,7 @@ pub struct PortReport {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct NodeReport {
     pub received: usize,
-    /// One entry per output port. A source has one, a deliver node none.
+    /// One entry per output port. A source has one, a deliver or notify node none.
     pub emitted: Vec<PortReport>,
     /// Messages in that produced no message out: dropped by the script, or lost to its error.
     pub dropped: usize,
@@ -41,6 +41,8 @@ pub struct Run {
     pub reports: BTreeMap<String, NodeReport>,
     /// The messages each deliver node received, by node id.
     pub landed: BTreeMap<String, Vec<Value>>,
+    /// The messages each notify node received, by node id.
+    pub notified: BTreeMap<String, Vec<Value>>,
 }
 
 /// Compiles every script node of `workflow` into one runtime. The error names the node and the problem.
@@ -74,7 +76,7 @@ pub fn run(
             NodeKind::Script(script) => {
                 (inputs.remove(&node.id).unwrap_or_default(), script.outputs)
             }
-            NodeKind::Deliver(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
+            NodeKind::Deliver(_) | NodeKind::Notify(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
         };
         let mut report = NodeReport { received: messages.len(), emitted: vec![PortReport::default(); outputs], ..NodeReport::default() };
         let mut ports: Vec<Vec<Value>> = vec![Vec::new(); outputs];
@@ -105,6 +107,10 @@ pub fn run(
             NodeKind::Deliver(_) => {
                 report.emitted.clear();
                 run.landed.insert(node.id.clone(), messages);
+            }
+            NodeKind::Notify(_) => {
+                report.emitted.clear();
+                run.notified.insert(node.id.clone(), messages);
             }
         }
         for (port, messages) in ports.iter().enumerate() {
@@ -256,5 +262,20 @@ wires:
         assert_eq!(observation.payload, message);
         assert!(super::observation(&json!({"title": "x"}), "github", "h").is_err());
         assert!(super::observation(&json!({"id": 5}), "github", "h").is_err());
+    }
+
+    #[test]
+    fn a_notify_node_gets_a_copy_of_what_a_deliver_node_gets() {
+        let text = "nodes:
+  - {id: src, type: github, query: x}
+  - {id: d, type: deliver, inbox: in-d}
+  - {id: n, type: notify}
+wires:
+  - {from: src, to: d}
+  - {from: src, to: n}
+";
+        let result = go(text, json!({"src": [{"id": "1"}, {"id": "2"}]}));
+        assert_eq!(result.landed["d"], result.notified["n"]);
+        assert_eq!((result.reports["n"].received, result.reports["n"].emitted.len()), (2, 0));
     }
 }

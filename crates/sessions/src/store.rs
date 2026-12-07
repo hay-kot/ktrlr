@@ -13,7 +13,7 @@ const ID_LENGTH: usize = 8;
 const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &["
+pub(crate) const MIGRATIONS: &[&str] = &["
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
   remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
@@ -142,6 +142,21 @@ CREATE TABLE item_tags_next (
 INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
+",
+// Notifications from inbox workflows. SQLite cannot change a CHECK, so the table is rebuilt with its ids and rows.
+"
+CREATE TABLE notifications_next (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system','inbox')),
+  level TEXT NOT NULL CHECK (level IN ('info','needs')),
+  event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')),
+  title TEXT NOT NULL, body TEXT, source TEXT,
+  target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER);
+INSERT INTO notifications_next (id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at)
+  SELECT id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at FROM notifications;
+DROP TABLE notifications;
+ALTER TABLE notifications_next RENAME TO notifications;
+CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 "];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -1164,7 +1179,7 @@ mod tests {
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS.len() - 2;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1191,7 +1206,7 @@ mod tests {
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 2;
+        let before = MIGRATIONS.len() - 3;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {

@@ -6707,7 +6707,8 @@ fn a_workflow_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
             ("github", "source"),
             ("exec", "source"),
             ("script", "script"),
-            ("deliver", "deliver")
+            ("deliver", "deliver"),
+            ("notify", "deliver")
         ]
     );
     assert_eq!(
@@ -6846,7 +6847,7 @@ fn a_workflow_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
             broken["ports"].clone(),
             broken["types"].as_array().unwrap().len()
         ),
-        (Value::Null, json!({}), 4),
+        (Value::Null, json!({}), 5),
         "{broken}"
     );
 }
@@ -6880,6 +6881,38 @@ fn refresh_exec(h: &Harness, conn: &mut Conn, inbox: &str) {
 
 fn source_error(conn: &mut Conn) -> Value {
     sources(conn)[0]["error"].clone()
+}
+
+fn notify_rows(conn: &mut Conn) -> Vec<Value> {
+    conn.call("notification.list", json!({"kind": "inbox"})).unwrap()["notifications"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_notify_node_baselines_its_first_poll_then_raises_one_inbox_notification_per_new_item() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "repo": "acme/app", "num": 1}]"#);
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: ping\n    type: notify\n    body: \"{{repo}} #{{num}}\"\n    level: needs\nwires:\n  - { from: builds, to: ping }\n");
+    write_workflow(&h, "ci", &text);
+    wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
+    assert!(notify_rows(&mut conn).is_empty(), "the first poll only records");
+    assert_eq!(sources(&mut conn).as_array().unwrap().iter().filter(|row| row["kind"] == "notify").count(), 1);
+
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "repo": "acme/app", "num": 1}, {"id": "b2", "title": "Build 2", "repo": "acme/app", "num": 2}]"#);
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the notification", || !notify_rows(&mut conn).is_empty());
+    let rows = notify_rows(&mut conn);
+    let titles: Vec<_> = rows.iter().map(|row| (row["title"].as_str(), row["body"].as_str(), row["level"].as_str(), row["source"].as_str())).collect();
+    assert_eq!(titles, [(Some("Build 2"), Some("acme/app #2"), Some("needs"), Some("Ci"))], "{rows:?}");
+    assert_eq!(rows[0]["kind"], "inbox");
+
+    let polled = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "exec").unwrap()["last_poll_at"].clone();
+    let before = polled(&mut conn);
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the poll to settle", || polled(&mut conn) != before);
+    assert_eq!(notify_rows(&mut conn).len(), 1, "an unchanged listing raises nothing");
+    assert_eq!(item_titles(&mut conn, &ci).len(), 2);
 }
 
 #[test]

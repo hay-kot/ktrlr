@@ -7218,7 +7218,8 @@
               "agent",
               "task",
               "mod",
-              "system"
+              "system",
+              "inbox"
             ],
             "type": "string"
           }
@@ -7369,7 +7370,8 @@
               "agent",
               "task",
               "mod",
-              "system"
+              "system",
+              "inbox"
             ],
             "type": "string"
           },
@@ -7530,7 +7532,8 @@
               "agent",
               "task",
               "mod",
-              "system"
+              "system",
+              "inbox"
             ],
             "type": "string"
           },
