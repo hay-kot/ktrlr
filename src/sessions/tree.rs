@@ -250,8 +250,9 @@ pub fn workspace_place(id: &str) -> Option<(Option<&str>, &str)> {
     Some(((machine != "local" && !machine.is_empty()).then_some(machine), key))
 }
 
-/// The `kv` key a group's colour is stored under on its machine, for a repo (`repo:acme/api`) or workspace (`workspace:homelab`) row.
-pub fn group_color_key(id: &NodeId) -> Option<(Option<String>, String)> {
+/// The `kv` key a group's colour and session order are stored under on its machine, for a repo (`repo:acme/api`) or workspace
+/// (`workspace:homelab`) row.
+pub fn group_kv_key(id: &NodeId) -> Option<(Option<String>, String)> {
     match id {
         NodeId::Repo { machine, repo: Some(repo) } => Some((machine.clone(), format!("repo:{repo}"))),
         NodeId::Workspace(id) => workspace_place(id).map(|(machine, key)| (machine.map(str::to_owned), format!("workspace:{key}"))),
@@ -266,19 +267,92 @@ pub fn group_color_target(kind: &str, id: &str, machine: Option<&str>, color: &s
         "workspace" => NodeId::Workspace(id.to_owned()),
         _ => return Err("group.color needs kind (repo or workspace) and the group's id".into()),
     };
-    let (machine, key) = group_color_key(&node).ok_or_else(|| format!("{id:?} is not a workspace id like local/workspace/homelab"))?;
+    let (machine, key) = group_kv_key(&node).ok_or_else(|| format!("{id:?} is not a workspace id like local/workspace/homelab"))?;
     Ok((machine, key, Some(color.to_owned()).filter(|c| !c.is_empty())))
 }
 
 /// Puts the colour picked for a repo or workspace group on its row; a group without one stays uncoloured.
 pub fn apply_stored_colors(rows: &mut [Row], stored: &dyn Fn(Option<&str>, &str) -> Option<String>) {
     for row in rows {
-        if let Some((machine, key)) = group_color_key(&row.id)
+        if let Some((machine, key)) = group_kv_key(&row.id)
             && let Some(color) = stored(machine.as_deref(), &key)
         {
             row.color = Some(color);
         }
     }
+}
+
+/// Sorts a repo or workspace group's sessions: running before stopped (as `running_first`), then in the order the person dragged
+/// them into, then A-Z. A session the stored order does not name (new since, or hidden by a filter when it was saved) goes after
+/// the ones it names.
+fn sort_group(list: &mut [&Session], group: &NodeId) {
+    let key = group_kv_key(group);
+    crate::daemon::with_session_orders(|orders| {
+        let order = key.as_ref().and_then(|(machine, key)| orders.get(machine.as_deref(), key));
+        list.sort_by(|a, b| a.stopped.cmp(&b.stopped).then_with(|| rank(order, a).cmp(&rank(order, b))).then_with(|| natural(&a.name, &b.name)));
+    });
+}
+
+fn rank(order: Option<&[String]>, session: &Session) -> usize {
+    order.and_then(|o| o.iter().position(|id| *id == session.id)).unwrap_or(usize::MAX)
+}
+
+/// A session row's place in its repo or workspace group, for dragging it within the group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupSlot {
+    /// The group's machine, None for this one, and its `kv` key (`group_kv_key`).
+    pub machine: Option<String>,
+    pub key: String,
+    /// The group's shown sessions, first to last.
+    pub ids: std::rc::Rc<Vec<String>>,
+    /// This row's place in `ids`.
+    pub at: usize,
+    /// Stopped sessions sort after running ones, so a drop only lands among rows of the same kind.
+    pub stopped: bool,
+}
+
+/// The group slot of each session row (by its index in `rows`) that sits directly under a repo or workspace heading.
+/// Rows in a fold under a group (a workspace's older chats) and rows of other orders (priority, machine, tag) get none:
+/// their place comes from the sort, not from the person.
+pub fn group_slots(rows: &[Row]) -> HashMap<usize, GroupSlot> {
+    let mut groups: Vec<(Option<String>, String, Vec<usize>)> = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    for (i, row) in rows.iter().enumerate() {
+        if open.is_some_and(|(_, depth)| row.depth <= depth) {
+            open = None;
+        }
+        if let Some((machine, key)) = group_kv_key(&row.id) {
+            groups.push((machine, key, Vec::new()));
+            open = Some((groups.len() - 1, row.depth));
+            continue;
+        }
+        if let (Some((group, depth)), NodeId::Session(_)) = (open, &row.id)
+            && row.depth == depth + 1
+        {
+            groups[group].2.push(i);
+        }
+    }
+    let mut slots = HashMap::new();
+    for (machine, key, members) in groups {
+        let ids: std::rc::Rc<Vec<String>> = std::rc::Rc::new(members.iter().filter_map(|&i| if let NodeId::Session(id) = &rows[i].id { Some(id.clone()) } else { None }).collect());
+        for (at, &i) in members.iter().enumerate() {
+            slots.insert(i, GroupSlot { machine: machine.clone(), key: key.clone(), ids: ids.clone(), at, stopped: rows[i].stopped });
+        }
+    }
+    slots
+}
+
+/// The order to store after the session at `from` in `shown` is dropped on the row at `at`: it takes that row's place, and the
+/// rows between move one step toward where it came from. Ids in `stored` that are not shown (hidden by a filter) follow, in their
+/// stored order.
+pub fn dropped_order(shown: &[String], from: usize, at: usize, stored: &[String]) -> Vec<String> {
+    let mut order = shown.to_vec();
+    if from < order.len() && at < order.len() {
+        let moved = order.remove(from);
+        order.insert(at, moved);
+    }
+    order.extend(stored.iter().filter(|id| !shown.contains(id)).cloned());
+    order
 }
 
 /// Running sessions first, then stopped ones, each part A-Z (Hayden, t-bcij0t47: "can we put idle
@@ -434,7 +508,7 @@ impl TreeState {
             let mut groups: Vec<_> = groups.into_iter().collect();
             groups.sort_by(|(_, a), (_, b)| natural(&a.label, &b.label));
             for (id, mut group) in groups {
-                group.chats.sort_by(|a, b| running_first(a, b));
+                sort_group(&mut group.chats, &NodeId::Workspace(id.clone()));
                 let (recent, older): (Vec<&Session>, Vec<&Session>) = group.chats.iter().partition(|s| !s.stopped || s.updated_at.is_none_or(|at| now - at <= RECENT_SECS));
                 let older_id = NodeId::Group(format!("older\0{id}"));
                 let id = NodeId::Workspace(id);
@@ -543,8 +617,8 @@ impl TreeState {
             let (other, mut repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(r, _)| r.is_none());
             repos.sort_by(|(a, _), (b, _)| natural(&a.as_ref().unwrap().1, &b.as_ref().unwrap().1));
             for (repo, mut list) in repos.into_iter().chain(other) {
-                list.sort_by(|a, b| running_first(a, b));
                 let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
+                sort_group(&mut list, &id);
                 let open = self.is_expanded(&id);
                 rows.push(Row {
                     label: repo.map_or_else(|| "Other folders".into(), |(_, name)| name),
@@ -903,6 +977,45 @@ mod tests {
                 format!("{}{mark}{}{}", "  ".repeat(r.depth), r.label, r.status.map(|s| format!(" [{s}]")).unwrap_or_default())
             })
             .collect()
+    }
+
+    #[test]
+    fn a_dragged_order_sorts_its_group_and_stopped_sessions_stay_last() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        crate::daemon::note_session_order(None, "repo:/src/drag-sort/.git", &ids(&["c", "d", "a"]));
+        let mut list: Vec<Session> = ["a", "b", "c", "d"].iter().map(|n| session(n, None, Some("drag-sort"), vec![])).collect();
+        list[3].stopped = true;
+        let labels: Vec<String> = TreeState::default().rows(&list).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, ["drag-sort", "c", "a", "b", "d"], "dragged order first, a session it does not name next, stopped last");
+
+        crate::daemon::note_session_order(None, "workspace:drag-chats", &ids(&["y", "x"]));
+        let chats = [chat("x", None, "local/workspace/drag-chats"), chat("y", None, "local/workspace/drag-chats")];
+        let labels: Vec<String> = TreeState::default().workspace_rows(&chats, &[], NOW).into_iter().filter(|r| matches!(r.id, NodeId::Session(_))).map(|r| r.label).collect();
+        assert_eq!(labels, ["y", "x"], "a workspace's chats take their dragged order");
+    }
+
+    #[test]
+    fn group_slots_hold_the_sessions_right_under_a_repo_or_workspace() {
+        let mut list = vec![session("a", None, Some("drag-slots"), vec![term("p1", None), term("p2", None)]), session("b", None, Some("drag-slots"), vec![]), session("c", None, Some("drag-other"), vec![])];
+        list[1].stopped = true;
+        let rows = TreeState::default().rows(&list);
+        let slots = group_slots(&rows);
+        let at = |id: &str| rows.iter().position(|r| r.id == NodeId::Session(id.into())).unwrap();
+        let a = &slots[&at("a")];
+        assert_eq!((a.key.as_str(), a.ids.as_slice(), a.at, a.stopped), ("repo:/src/drag-slots/.git", &["a".to_string(), "b".to_string()][..], 0, false));
+        assert_eq!((slots[&at("b")].at, slots[&at("b")].stopped), (1, true));
+        assert_eq!(slots[&at("c")].ids.as_slice(), ["c".to_string()], "each repo is its own group");
+        assert_eq!(slots.len(), 3, "headings and terminal rows have no slot");
+        assert!(group_slots(&TreeState::new(Order::Priority).rows(&list)).is_empty(), "the priority list sorts itself");
+    }
+
+    #[test]
+    fn a_drop_puts_the_session_in_the_rows_place_and_keeps_hidden_ones_after() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let shown = ids(&["a", "b", "c", "d"]);
+        assert_eq!(dropped_order(&shown, 3, 1, &[]), ids(&["a", "d", "b", "c"]), "dragged up: it lands above the row");
+        assert_eq!(dropped_order(&shown, 0, 2, &[]), ids(&["b", "c", "a", "d"]), "dragged down: it lands below the row");
+        assert_eq!(dropped_order(&shown, 1, 1, &ids(&["x", "b"])), ids(&["a", "b", "c", "d", "x"]), "a session a filter hides keeps a place after");
     }
 
     #[test]

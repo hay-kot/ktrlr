@@ -12,7 +12,7 @@ use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
-use crate::sessions::tree::{Action, LooseTerminal, NodeId, Row};
+use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, dropped_order, group_slots};
 use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
@@ -111,6 +111,28 @@ impl Render for PinDrag {
         };
         ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
+}
+
+/// A session or chat row in hand: dropping it on another row of its repo or workspace group stores the group's new order
+/// (`kv` under `daemon::SESSION_ORDER_NS`, on the group's machine). A type of its own, so pane and pin targets ignore it.
+#[derive(Clone)]
+pub(super) struct SessionDrag {
+    slot: GroupSlot,
+    row: Row,
+    width: Option<Pixels>,
+}
+
+impl Render for SessionDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
+        let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center().h(z(tree::ROW_HEIGHT)).px(z(tree::SESSIONS.indent(0))).child(label);
+        ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
+    }
+}
+
+/// Whether a session dropped from `a` may land on `b`: the same group, and both running or both stopped.
+fn same_group(a: &GroupSlot, b: &GroupSlot) -> bool {
+    a.machine == b.machine && a.key == b.key && a.stopped == b.stopped
 }
 
 /// Where a pinned row's pin sits: its place and every pin's key in the order shown.
@@ -366,11 +388,12 @@ impl AppWindow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
             let span = self.rows_in_view(&rows, scroll);
+            let groups = group_slots(&rows);
             div()
                 .flex()
                 .flex_col()
                 .child(div().flex_none().h(px(span.above)))
-                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), place, None, cx)))
+                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), place, None, groups.get(&i).cloned(), cx)))
                 .child(div().flex_none().h(px(span.below)))
         };
         let focus_on_click = focus.clone();
@@ -490,7 +513,7 @@ impl AppWindow {
                     heads += 1;
                     PinSlot { at: heads - 1, keys: keys.clone() }
                 });
-                self.tree_row(row, cursor == Some(i), Place::Pinned, slot, cx)
+                self.tree_row(row, cursor == Some(i), Place::Pinned, slot, None, cx)
             });
             div().flex().flex_col().children(items.collect::<Vec<_>>())
         };
@@ -921,7 +944,7 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn tree_row(&self, row: &Row, cursor: bool, place: Place, pin: Option<PinSlot>, cx: &mut Context<Self>) -> AnyElement {
+    fn tree_row(&self, row: &Row, cursor: bool, place: Place, pin: Option<PinSlot>, group: Option<GroupSlot>, cx: &mut Context<Self>) -> AnyElement {
         let clicked = row.clone();
         let key = place.key(&row.id);
         let el = div()
@@ -958,11 +981,15 @@ impl AppWindow {
             NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, cx),
             NodeId::Session(_) => {
                 let el = self.session_row(el, row, place, cx);
+                let el = match group {
+                    Some(slot) => self.session_reorder(el, slot, row, cx),
+                    None => el,
+                };
                 self.row_actions(el, row, place, cx)
             }
             NodeId::Terminal { session, pane } => {
                 let el = self.terminal_row(el, row, place, cx);
-                let el = if place == Place::Tree { self.row_reorder(el, session, pane, row, cx) } else { el };
+                let el = if place == Place::Pinned { el } else { self.row_reorder(el, session, pane, row, cx) };
                 self.row_actions(el, row, place, cx)
             }
             NodeId::Pin(_) => self.missing_pin_row(el, row, cx),
@@ -1295,6 +1322,48 @@ impl AppWindow {
                     this.run("tab.move", json!({ "id": drag.tab, "index": at + 1 }), window, cx);
                 }
             }))
+    }
+
+    /// Dragging a session or chat row reorders its repo or workspace group. Rows of the same group, running or stopped as the
+    /// dragged one is (stopped ones always sort last), draw the drop line, in the drag color, on the side it lands.
+    fn session_reorder(&self, el: Stateful<Div>, slot: GroupSlot, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+        let drag = SessionDrag { slot: slot.clone(), row: row.clone(), width: None };
+        let (rows, key) = (self.tree_rows.clone(), row.id.key());
+        let over = slot.clone();
+        el.child(self.tree_rows.track(key.clone()))
+            .on_drag(drag, move |drag, _, _, cx| {
+                let width = rows.bounds(&key).map(|b| b.size.width);
+                cx.new(|_| SessionDrag { width, ..drag.clone() })
+            })
+            .drag_over::<SessionDrag>(move |style, drag, _, _| {
+                let line = c(settings::DRAG);
+                match same_group(&drag.slot, &over).then(|| drag.slot.at.cmp(&over.at)) {
+                    Some(std::cmp::Ordering::Greater) => style.border_t_2().border_color(line),
+                    Some(std::cmp::Ordering::Less) => style.border_b_2().border_color(line),
+                    _ => style,
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &SessionDrag, window, cx| this.move_session(&drag.slot, &slot, window, cx)))
+    }
+
+    /// Stores the group's order with the dragged session in `target`'s place, and shows it before the daemon's `kv.changed`.
+    fn move_session(&mut self, dragged: &GroupSlot, target: &GroupSlot, window: &mut Window, cx: &mut Context<Self>) {
+        if !same_group(dragged, target) || dragged.at == target.at {
+            return;
+        }
+        let stored = crate::daemon::with_session_orders(|o| o.get(target.machine.as_deref(), &target.key).map(<[String]>::to_vec)).unwrap_or_default();
+        let order = dropped_order(&target.ids, dragged.at, target.at, &stored);
+        crate::daemon::note_session_order(target.machine.as_deref(), &target.key, &order);
+        let machine = target.machine.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE);
+        let params = json!({ "ns": crate::daemon::SESSION_ORDER_NS, "key": target.key, "machine": machine, "value": order });
+        let calls = self.session_calls.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(e) = cx.background_executor().spawn(async move { calls.lifecycle("kv.set", params) }).await else { return };
+            let error = format!("{e:#}");
+            let _ = this.update_in(cx, |this, window, cx| this.command_error("kv.set", &error, window, cx));
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Dragging a top-level pinned row reorders the pins. Rows draw the drop line, in the drag

@@ -148,7 +148,11 @@ the highlighted line shows where it will land.
   terminal, agent, view or launcher in that session) and ⋮ (its right-click
   menu, where Recycle is); a terminal row shows ⋮ and its X. The tree lists a session's terminals in its tab
   order: `tab.move` moves both, and dragging a terminal row within its
-  session (or within its space in the Terminals section) runs it.
+  session (or within its space in the Terminals section) runs it. Dragging a session
+  or chat row within its repo or workspace group reorders the group (stopped ones stay
+  last). The group's machine keeps the order in `kv` namespace `ktrlr.session_order`,
+  under the key its colour uses (`repo:acme/api`, `workspace:homelab`), as the list of
+  session ids, so every client of that machine shows it.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
   `settled` on each tab. The shipped layouts don't use it (they list every
   tab); a mod that does can hide or fold settled tabs. Showing one, or an

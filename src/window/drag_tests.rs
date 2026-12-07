@@ -300,3 +300,59 @@ fn pin_drag(cx: &mut gpui::TestAppContext) {
     assert!(drag(cx, "sessions-row-pinned\0t\0pc", two));
     assert_eq!(fake.calls.lock().unwrap().clone(), [("pin.move".to_owned(), json!({"machine": "local", "kind": "terminal", "target": "t3", "before": "session:s-2"}))], "landing on a row above puts it before that pin");
 }
+
+#[test]
+fn dragging_a_session_row_stores_its_groups_new_order() {
+    in_own_process("session_drag");
+}
+
+#[gpui::test]
+fn session_drag(cx: &mut gpui::TestAppContext) {
+    use gpui::MouseButton;
+    use serde_json::json;
+    if !running_alone("session_drag") { return; }
+    let layout = json!({ "id":"root", "type":"row", "children":[{"id":"sessions","type":"block","content":{"view":"sessions"}}] });
+    let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+    let named = [("s-1", "alpha", "acme/drag"), ("s-2", "bravo", "acme/drag"), ("s-3", "charlie", "acme/drag"), ("s-4", "delta", "acme/other")];
+    view.update_in(cx, |this, window, cx| {
+        for (i, (id, name, _)) in named.iter().enumerate() {
+            this.model.add_space(id, "", &format!("/r/{name}"), crate::model::Tab::new(&format!("tab{i}"), "", &format!("p{i}"), &format!("t{i}")));
+        }
+        this.documents.entry(String::new()).or_default().available = true;
+        this.sync(window, cx);
+    });
+    crate::daemon::set_sessions_for_test(named.iter().enumerate().map(|(i, (id, name, repo))| json!({"id": id, "machine": "local", "name": name, "state": "active", "path": format!("/r/{name}"), "repo": repo,
+        "terminals": [{"name": "sh", "role": "shell", "address": format!("t{i}")}]})).collect());
+    let fake = FakeCalls::new();
+    view.update_in(cx, |this, _, _| this.session_calls = fake.clone());
+    let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()).into_iter().filter(|r| matches!(r.id, crate::sessions::tree::NodeId::Session(_))).map(|r| r.label).collect::<Vec<_>>())
+    };
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let drag = |cx: &mut gpui::VisualTestContext, from: &'static str, to: &'static str| {
+        let (from, to) = (cx.debug_bounds(from).expect("row to drag").center(), cx.debug_bounds(to).expect("row to land on").center());
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(gpui::point(from.x, from.y + gpui::px(4.0)), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        draw(cx);
+        let held = cx.debug_bounds("sessions-drag").is_some();
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        held
+    };
+    draw(cx);
+    assert_eq!(shown(&view, cx), ["alpha", "bravo", "charlie", "delta"]);
+
+    assert!(drag(cx, "sessions-row-s\0s-3", "sessions-row-s\0s-1"), "a session row is lifted in hand");
+    let order = json!({"ns": crate::daemon::SESSION_ORDER_NS, "key": "repo:acme/drag", "machine": "local", "value": ["s-3", "s-1", "s-2"]});
+    assert_eq!(fake.calls.lock().unwrap().clone(), [("kv.set".to_owned(), order)], "the group's order goes to its machine");
+    draw(cx);
+    assert_eq!(shown(&view, cx), ["charlie", "alpha", "bravo", "delta"], "the rows move before the daemon answers");
+
+    fake.calls.lock().unwrap().clear();
+    drag(cx, "sessions-row-s\0s-1", "sessions-row-s\0s-4");
+    assert!(fake.calls.lock().unwrap().is_empty(), "a session does not land in another repo's group");
+}

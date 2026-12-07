@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Drag a session or chat in the sidebar to reorder it within its repository or workspace. The order is kept on the group's machine, so every window shows it. Terminals under a chat drag too, as they do under a session.
+
 ### Fixes
 
 - The conversation view's model chip works before you send the first message: the agent starts when the view opens, so its models are there at once. While the chip can't open yet, its tooltip says why. (Experimental.)
