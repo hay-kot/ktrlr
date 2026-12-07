@@ -4,6 +4,7 @@
 
 ### Features
 
+- [CLI only] `actions.yml` in the config folder defines shell and launch-session actions for inbox items. `ktrl action list` shows them, and `ktrl action run <id> --item <machine>/<item id>` runs one as a run, on the machine you name or on this one, even for an item that sits on another machine. A session started this way keeps its item as `source_item`. The item menu in the app comes next. Try it: `ktrl action list --help`
 - [CLI only] `ktrl memory recall` reads a chain of scopes, narrowest first: a session's repo, the `project/<name>` tags that repo carries, then global; a chat's workspace, then global. It no longer needs a repo, and `--scope` adds a scope.
 
 ### Improvements

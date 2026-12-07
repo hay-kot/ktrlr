@@ -109,6 +109,12 @@ pub(crate) fn session_view(machine: &str, view: &mut Value) {
         let moved = requalify(machine, id);
         *id = moved;
     }
+    if let Some(Value::String(item)) = view.get_mut("source_item") {
+        // An item of the session's own machine is bare there (or `local/` from a remote). One that names another machine keeps that machine.
+        if !item.contains('/') || item.starts_with("local/") {
+            *item = qualify(machine, item);
+        }
+    }
     if let Some(slot) = view.get_mut("machine") {
         set_machine(slot, machine);
     }
@@ -353,6 +359,11 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_field(machine, data, "folder");
             qualify_ids(machine, data, "moved");
         }
+        "action.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+        }
         "workflow.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -438,6 +449,8 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    "action.list",
+    "action.run",
     "memory.add",
     "memory.copy",
     "memory.delete",
@@ -577,6 +590,12 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         || method.starts_with("workflow.")
     {
         inbox_reply(machine, method, reply);
+    } else if method == "action.list" {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+    } else if method == "action.run" {
+        run_detail(machine, reply);
     } else if method.starts_with("diff.") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);

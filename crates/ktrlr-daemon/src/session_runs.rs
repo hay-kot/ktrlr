@@ -234,6 +234,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         }
         let mut session = sessions::new_session(id.clone(), name, path.to_string_lossy().into_owned(), remote, owned, spec.props.clone().unwrap_or_default(), Timestamp::now());
         session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
+        session.source_item = stored_source_item(spec.source_item.as_deref());
         session.state = SessionState::Creating;
         session.launch = Launch { agent: agent.clone(), terminals: shells, commands };
         match &recyclable {
@@ -260,6 +261,11 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
     let created = publish(&mut inner.state(), &session, "session.created");
     let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout, retrying: false, prompt: spec.prompt, rules };
     Ok(Accepted { created, pipeline, handle })
+}
+
+/// The item id as the record keeps it: an item of this machine is bare, one of another machine keeps its machine (`box/i-1a2b3c4d`).
+pub(crate) fn stored_source_item(item: Option<&str>) -> Option<String> {
+    item.map(|item| item.strip_prefix("local/").unwrap_or(item).to_owned())
 }
 
 pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionCreateOut, RpcError> {

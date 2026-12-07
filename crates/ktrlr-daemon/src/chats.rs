@@ -68,6 +68,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         let name = state.sessions.claim_name(&spec.name, None).map_err(session_error)?;
         let mut session = sessions::new_session(sessions::new_id(), name, dir.to_string_lossy().into_owned(), String::new(), false, spec.props.clone().unwrap_or_default(), Timestamp::now());
         session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
+        session.source_item = crate::session_runs::stored_source_item(spec.source_item.as_deref());
         session.kind = Kind::Chat;
         session.workspace = Some(key.clone());
         session.agent_session_id = Some(agent_session_id);

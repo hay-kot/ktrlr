@@ -314,6 +314,9 @@ pub struct Session {
     /// The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.
     #[serde(default)]
     pub agent_session_id: Option<String>,
+    /// The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_item: Option<String>,
     /// SHA-256 of the session's `KTRLR_TOKEN`. It never leaves the daemon.
     #[serde(skip)]
     pub token_hash: Option<String>,

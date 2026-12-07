@@ -183,12 +183,14 @@ CREATE TABLE item_tags_next (
 INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
-"];
+",
+// The inbox item a session was started from. Rows from before have none.
+"ALTER TABLE sessions ADD COLUMN source_item TEXT;"];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, source_item";
 /// The columns a read takes: `COLUMNS` with the session's tags, in order, as a JSON array.
-const READ_COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, \
+const READ_COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, source_item, \
   (SELECT json_group_array(tag) FROM (SELECT tag FROM item_tags t WHERE t.machine = sessions.machine AND t.kind = 'session' AND t.target = sessions.id ORDER BY position))";
 
 /// The session records of one machine.
@@ -607,6 +609,7 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
         kind: Kind::Code,
         workspace: None,
         agent_session_id: None,
+        source_item: None,
         token_hash: None,
     }
 }
@@ -627,8 +630,8 @@ fn encode_props(props: &Map<String, Value>) -> String {
 
 fn insert_session(conn: &Connection, verb: &str, s: &Session) -> Result<(), SessionError> {
     conn.execute(
-        &format!("{verb} INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-        params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, s.kind.as_str(), s.workspace, s.agent_session_id, s.token_hash],
+        &format!("{verb} INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+        params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, s.kind.as_str(), s.workspace, s.agent_session_id, s.token_hash, s.source_item],
     )?;
     Ok(())
 }
@@ -716,7 +719,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let props: String = row.get(8)?;
     let launch: String = row.get(11)?;
     let kind: String = row.get(13)?;
-    let tags: String = row.get(17)?;
+    let tags: String = row.get(18)?;
     Ok(Session {
         id: row.get(0)?,
         machine: row.get(12)?,
@@ -729,14 +732,25 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         state: State::parse(&state).ok_or_else(|| bad(7, format!("unknown state {state:?}")))?,
         launch: serde_json::from_str(&launch).map_err(|e| bad(11, e.to_string()))?,
         props: serde_json::from_str(&props).map_err(|e| bad(8, e.to_string()))?,
-        tags: serde_json::from_str(&tags).map_err(|e| bad(17, e.to_string()))?,
+        tags: serde_json::from_str(&tags).map_err(|e| bad(18, e.to_string()))?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
         kind: Kind::parse(&kind).ok_or_else(|| bad(13, format!("unknown kind {kind:?}")))?,
         workspace: row.get(14)?,
         agent_session_id: row.get(15)?,
         token_hash: row.get(16)?,
+        source_item: row.get(17)?,
     })
+}
+
+
+/// The position of the one migration whose SQL contains `needle`. Tests that start from an older schema find their migration by
+/// what it does, because main adds migrations often and a count from the end goes stale on every rebase.
+#[cfg(test)]
+pub(crate) fn migration_index(needle: &str) -> usize {
+    let found: Vec<usize> = MIGRATIONS.iter().enumerate().filter(|(_, sql)| sql.contains(needle)).map(|(i, _)| i).collect();
+    assert_eq!(found.len(), 1, "{needle:?} names {} migrations", found.len());
+    found[0]
 }
 
 #[cfg(test)]
@@ -1202,10 +1216,31 @@ mod tests {
     }
 
     #[test]
+    fn the_source_item_migration_keeps_old_sessions_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = migration_index("ADD COLUMN source_item");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute_batch("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1, 'local');").unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.get("s-old").unwrap().source_item, None);
+        let mut made = new_session("s-new".into(), "New".into(), "/w2".into(), String::new(), false, Map::new(), Timestamp(2));
+        made.source_item = Some("box/i-1a2b3c4d".into());
+        store.save(&made).unwrap();
+        assert_eq!(store.get("s-new").unwrap().source_item.as_deref(), Some("box/i-1a2b3c4d"));
+    }
+
+    #[test]
     fn the_repo_tag_migration_keeps_old_tags_and_accepts_the_repo_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 3;
+        let before = migration_index("'workflow','repo')");
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1228,7 +1263,7 @@ mod tests {
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 6;
+        let before = migration_index("'inbox','folder','workflow')");
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1255,7 +1290,7 @@ mod tests {
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 7;
+        let before = migration_index("'session','terminal','inbox','folder')");
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1285,7 +1320,7 @@ mod tests {
     fn the_workspace_tag_migration_keeps_old_tags_and_accepts_workspaces_and_schedules() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 1;
+        let before = migration_index("'repo','workspace',");
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {

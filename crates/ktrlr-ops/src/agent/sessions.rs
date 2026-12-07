@@ -23,6 +23,19 @@ pub fn valid_terminal_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// An inbox item id, bare (`i-1a2b3c4d`, this machine's) or with its machine (`box/i-1a2b3c4d`).
+pub fn check_item_id(item: &str) -> Result<(), RpcError> {
+    let bare = match item.split_once('/') {
+        Some((machine, rest)) if !machine.is_empty() && !machine.contains('/') => rest,
+        Some(_) => return Err(invalid(format!("source_item {item:?} is an item id: i-1a2b3c4d or box/i-1a2b3c4d"))),
+        None => item,
+    };
+    match bare.strip_prefix("i-") {
+        Some(rest) if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) => Ok(()),
+        _ => Err(invalid(format!("source_item {item:?} is an item id: i-1a2b3c4d or box/i-1a2b3c4d"))),
+    }
+}
+
 /// One session to create: every field of a single create. Entries of `sessions` are this.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -62,11 +75,17 @@ pub struct SessionSpec {
     /// Tags for the session. They compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The inbox item the session is for, as `<machine>/<id>`, kept on the session record. It is an item of the machine that starts the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_item: Option<String>,
 }
 
 impl SessionSpec {
     pub fn validate(&self) -> Result<(), RpcError> {
         sessions::name::validate(&self.name).map_err(invalid)?;
+        if let Some(item) = &self.source_item {
+            check_item_id(item)?;
+        }
         if let Some(workspace) = &self.workspace {
             return self.validate_chat(workspace);
         }
@@ -172,6 +191,10 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "tag", value_name = "TAG")]
     pub tags: Vec<String>,
+    /// The inbox item the session is for, as `<machine>/<id>`, kept on the session record. It is an item of the machine that starts the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub source_item: Option<String>,
     /// Several sessions in one call, each with the fields above (name, remote or path, ...). Then the fields above must be absent.
     /// The answer is a batch_id and one result per entry. From the command line, give them with `--input`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,7 +214,7 @@ impl SessionCreateIn {
             Some(list) => Ok((list.clone(), true)),
             None => {
                 let name = self.name.clone().ok_or_else(|| invalid("give the session's name, or sessions to create several"))?;
-                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, workspace: self.workspace.clone(), agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone() };
+                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, workspace: self.workspace.clone(), agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone(), source_item: self.source_item.clone() };
                 Ok((vec![single], false))
             }
         }
@@ -211,6 +234,7 @@ impl SessionCreateIn {
             ("terminal", !self.terminals.is_empty()),
             ("props", self.props.is_some()),
             ("tags", !self.tags.is_empty()),
+            ("source_item", self.source_item.is_some()),
         ]
         .into_iter()
         .filter_map(|(field, given)| given.then_some(field))

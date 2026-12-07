@@ -1,0 +1,163 @@
+//! Actions: the commands and session launches of `actions.yml` in a machine's config home, run on an inbox item. Each machine reads its own file,
+//! and the app lists the file of the machine where the person clicks. Every run is a run of kind `action` (`run.*` shows it).
+
+use clap::Args;
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::core::tasks::parse_props;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "actions";
+
+/// What an action can be started from. `item` is the only target `action.run` takes so far.
+pub const TARGETS: &[&str] = &["item", "session", "statusbar"];
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+fn check_machine(machine: &Option<String>, name: &str) -> Result<(), RpcError> {
+    match machine {
+        Some(machine) if machine.trim().is_empty() => Err(invalid(format!("{name} is empty"))),
+        _ => Ok(()),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ActionListIn {
+    /// The machine whose `actions.yml` to read. Default: `local`, the daemon's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only actions with this target: `item`, `session` or `statusbar`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub target: Option<String>,
+    /// Only actions that apply to items of this kind (`pr`, `issue`, ...), compared without case. An action with no `applies_to` applies to every kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub kind: Option<String>,
+}
+
+impl Validate for ActionListIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine, "machine")?;
+        if let Some(target) = self.target.as_deref().filter(|target| !TARGETS.contains(target)) {
+            return Err(invalid(format!("target {target:?} is one of {}", TARGETS.join(", "))));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionInputRow {
+    pub name: String,
+    pub label: String,
+    /// `text`, `select` or `multiline`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The choices of a `select`; empty for the others.
+    pub options: Vec<String>,
+    pub placeholder: Option<String>,
+    pub required: bool,
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionRow {
+    pub id: String,
+    pub label: String,
+    /// `shell` or `launch-session`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `item`, `session` or `statusbar`.
+    pub targets: Vec<String>,
+    /// The item kinds it applies to, lowercase. Empty: every item.
+    pub applies_to: Vec<String>,
+    pub icon: Option<String>,
+    pub inputs: Vec<ActionInputRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionListOut {
+    pub machine: String,
+    pub actions: Vec<ActionRow>,
+    /// Why the newest edit of `actions.yml` was refused; the last good version stays in force. Null when the file is fine or missing.
+    pub error: Option<String>,
+}
+
+pub struct ActionList;
+
+impl Op for ActionList {
+    const SPEC: Spec = Spec {
+        name: "action.list",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the actions of a machine's actions.yml, filtered by target and item kind",
+        guidance: "Each machine reads its own `actions.yml` from its config home and reloads it when it changes. A file the daemon refuses keeps its last good version and shows its error here. \
+                   A missing file has no actions and no error. Filter with target (item, session or statusbar) and kind (an item's kind, such as pr).",
+    };
+    type In = ActionListIn;
+    type Out = ActionListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ActionRunIn {
+    /// The action's id, as action.list shows it.
+    #[arg(index = 1)]
+    pub action: String,
+    /// The machine that runs the action, with its `actions.yml`: where the person clicks. Default: `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The inbox item to act on, as `<machine>/<id>`. It may be on another machine than the one that runs the action: the item is read from its own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub item: Option<String>,
+    /// The values of the action's inputs, by name, as a JSON object of strings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_props)]
+    pub inputs: Option<Map<String, Value>>,
+    /// For a launch-session action: the machine that starts the session. Default: `local`. A session made from an item is started on the machine that holds the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub run_on: Option<String>,
+}
+
+impl Validate for ActionRunIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine, "machine")?;
+        check_machine(&self.run_on, "run_on")?;
+        if self.action.trim().is_empty() {
+            return Err(invalid("give the action's id"));
+        }
+        if self.item.as_deref().is_some_and(|item| item.trim().is_empty()) {
+            return Err(invalid("item is empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ActionRun;
+
+impl Op for ActionRun {
+    const SPEC: Spec = Spec {
+        name: "action.run",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Run an action of actions.yml on an inbox item, as a run",
+        guidance: "Starts a run of kind `action` titled with the action's label and answers it at once: follow it with `run.logs`. \
+                   A shell action runs `sh -c <shell>` on the machine that takes the call, in its own process group, with the item and the inputs in environment variables and never in the command text: \
+                   KTRLR_ITEM (the item's message as JSON), KTRLR_ITEM_ID_QUALIFIED, KTRLR_ITEM_<FIELD> for each top-level string, number or boolean of the message (KTRLR_ITEM_URL, KTRLR_ITEM_NUM), and KTRLR_INPUT_<NAME> for each input. \
+                   The run fails when the command exits with a code that is not 0, and when it does not finish within its timeout, which stops the whole process group. \
+                   A launch-session action renders its remote, workspace and prompt as `{{item.<field>}}` and `{{inputs.<name>}}` templates, starts a session with session.create on run_on, and keeps the item's id on the session as `source_item`. \
+                   The call is refused with invalid_params, and starts nothing, when the action does not exist for items, does not apply to the item's kind, lacks a required input, gets a select value outside its options or gets an input it does not declare.",
+    };
+    type In = ActionRunIn;
+    type Out = crate::core::runs::RunOut;
+}

@@ -4724,3 +4724,79 @@ fn an_offline_machine_lists_its_memories_from_the_cache_marked_stale() {
     let by_path = machines.local.json(&["memory", "list", "--path", "db/schema.sql", "--machine", REMOTE]);
     assert_eq!(memory_ids(&by_path), [(hazard_id.as_str(), REMOTE)], "the filters apply to cached rows: {by_path}");
 }
+
+// ---- actions -----------------------------------------------------------------
+//
+// Each machine reads its own actions.yml. Both define `show` and write what they were given to a file of their own, so a test sees which machine ran.
+
+fn actions_file(scratch: &Scratch, who: &str) -> String {
+    let out = scratch.path("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let script = format!("printf '%s|%s|%s' \"$KTRLR_ITEM_TITLE\" \"$KTRLR_ITEM_ID_QUALIFIED\" \"$KTRLR_INPUT_WHO\" > \"$OUT/{who}.txt\"");
+    json!({"actions": [
+        {"id": "show", "label": format!("Show on {who}"), "type": "shell", "applies_to": ["pr"], "command": script, "env": {"OUT": out.to_str().unwrap()},
+         "inputs": [{"name": "who", "label": "Who", "type": "text", "default": who}]},
+        {"id": format!("only-{who}"), "label": "Only here", "type": "shell", "command": "true"},
+    ]})
+    .to_string()
+}
+
+fn actions_machines() -> Machines {
+    let machines = Machines::new();
+    seed_inbox(&machines.local, "Local PR");
+    seed_inbox(&machines.remote, "Box PR");
+    machines.local.write_file("config/actions.yml", &actions_file(&machines.local, "hub"));
+    machines.remote.write_file("config/actions.yml", &actions_file(&machines.remote, "box"));
+    machines.link(json!({}));
+    wait_for("both daemons to poll once", || machines.local.gh_calls() >= 1 && machines.remote.gh_calls() >= 1);
+    machines
+}
+
+fn action_ids(listed: &Value) -> Vec<&str> {
+    listed["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn two_machines_action_list() {
+    let machines = actions_machines();
+    let here = machines.local.json(&["action", "list"]);
+    assert_eq!((here["machine"].as_str(), action_ids(&here)), (Some("local"), vec!["show", "only-hub"]), "{here}");
+    let there = machines.local.json(&["action", "list", "--machine", REMOTE]);
+    assert_eq!((there["machine"].as_str(), action_ids(&there)), (Some(REMOTE), vec!["show", "only-box"]), "{there}");
+    assert_eq!(there["actions"][0]["label"], "Show on box");
+    let own = machines.remote.json(&["action", "list"]);
+    assert_eq!((own["machine"].as_str(), action_ids(&own)), (Some("local"), vec!["show", "only-box"]), "the box lists its own file as local: {own}");
+    let filtered = machines.local.json(&["action", "list", "--machine", REMOTE, "--kind", "issue"]);
+    assert_eq!(action_ids(&filtered), ["only-box"], "{filtered}");
+    let unknown = machines.local.run(&["action", "list", "--machine", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", String::from_utf8_lossy(&unknown.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_action_run() {
+    let machines = actions_machines();
+    let hub_file = machines.local.path("out/hub.txt");
+    let box_file = machines.remote.path("out/box.txt");
+
+    // The hub's action on the box's item: the hub reads the item from the box and runs its own command with that item.
+    let hub = machines.local.json(&["action", "run", "show", "--item", "box/i-same0001"]);
+    assert_eq!(hub["run"]["machine"], "local", "{hub}");
+    wait_for("the hub's action to write its file", || hub_file.exists());
+    wait_for("the hub's run to end", || machines.local.json(&["run", "show", hub["run"]["id"].as_str().unwrap()])["run"]["status"] == "succeeded");
+    assert_eq!(std::fs::read_to_string(&hub_file).unwrap(), "Box PR|box/i-same0001|hub", "the box's item, on the hub");
+    assert!(!box_file.exists(), "the box ran nothing");
+
+    // The same action on the box, with its own item, by the box's actions.yml.
+    let there = machines.local.json(&["action", "run", "show", "--machine", REMOTE, "--item", "box/i-same0001", "--inputs", r#"{"who": "me"}"#]);
+    assert_eq!(there["run"]["machine"], REMOTE, "{there}");
+    assert!(there["run"]["id"].as_str().unwrap().starts_with("box/r-"), "{there}");
+    wait_for("the box's action to write its file", || box_file.exists());
+    assert_eq!(std::fs::read_to_string(&box_file).unwrap(), "Box PR|local/i-same0001|me", "the box's item and input, by the box");
+    assert_eq!(std::fs::read_to_string(&hub_file).unwrap(), "Box PR|box/i-same0001|hub", "the hub's file did not change");
+
+    let refused = machines.local.run(&["action", "run", "show", "--machine", REMOTE, "--item", "i-same0001"]);
+    assert_eq!(refused.status.code(), Some(2), "an item of the hub has no name on the box: {}", String::from_utf8_lossy(&refused.stderr));
+    let unknown_input = machines.local.run(&["action", "run", "only-hub", "--item", "box/i-same0001", "--inputs", r#"{"x": "1"}"#]);
+    assert_eq!(unknown_input.status.code(), Some(2), "{}", String::from_utf8_lossy(&unknown_input.stderr));
+}

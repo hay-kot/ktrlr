@@ -2,6 +2,7 @@
 //! talk JSON-RPC over a Unix socket (`ktrlr-proto`); every op is declared in
 //! `ktrlr-ops` and bound to a handler here.
 
+mod actions;
 mod agent_alerts;
 mod agent_sessions;
 mod agent_wiring;
@@ -91,6 +92,7 @@ pub fn all_handlers(router: &mut Router) {
     memories::memory_handlers(router);
     user::user_handlers(router);
     inbox::inbox_handlers(router);
+    actions::action_handlers(router);
     run_handlers(router);
     machine_handlers(router);
     forwards::port_handlers(router);
@@ -241,6 +243,7 @@ struct Inner {
     watching: AtomicBool,
     herdr_labels: herdr_labels::HerdrLabels,
     inbox: inbox::Runtime,
+    actions: actions::Runtime,
     github: github::Github,
     started_at: Timestamp,
     stopping: AtomicBool,
@@ -321,6 +324,7 @@ impl Daemon {
             watching: AtomicBool::new(false),
             herdr_labels: Default::default(),
             inbox: Default::default(),
+            actions: Default::default(),
             github: Default::default(),
             options,
             started_at: Timestamp::now(),
@@ -359,6 +363,7 @@ impl Daemon {
         drive::rewatch(&inner);
         scheduler::start(&inner);
         inbox::start(&inner);
+        actions::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call, and the herdr labels
         // follow a phone's change with no session open.
         agent_sessions::ensure_watching(&inner);

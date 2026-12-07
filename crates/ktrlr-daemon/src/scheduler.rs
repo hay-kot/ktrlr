@@ -465,6 +465,7 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
         terminals: Vec::new(),
         props: Some(props),
         tags: Vec::new(),
+        source_item: None,
     };
     let title = format!("Schedule {} in {}", schedule.display_name(), source.name);
     let created = spec.validate().and_then(|()| crate::chats::create(inner, &spec));

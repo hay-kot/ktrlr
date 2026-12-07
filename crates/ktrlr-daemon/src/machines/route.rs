@@ -86,6 +86,7 @@ const READS: &[&str] = &[
     "inbox_item.list",
     "inbox_item.show",
     "inbox_item.pr",
+    "action.list",
     // A report is best effort and repeats, so a failed call needs no retry key.
     "input.active",
 ];
@@ -125,6 +126,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         {
             inbox(inner, caller, method, params)
         }
+        "action.list" => by_machine(inner, method, params),
+        "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -294,14 +297,19 @@ fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
     if !linked(inner, &machine) {
         return Routed::Done(Err(not_connected(&machine)));
     }
-    if let Some(entries) = params.get_mut("sessions").and_then(Value::as_array_mut) {
-        entries.iter_mut().for_each(|entry| {
+    let rewritten = if let Some(entries) = params.get_mut("sessions").and_then(Value::as_array_mut) {
+        entries.iter_mut().try_for_each(|entry| {
             entry["machine"] = json!(LOCAL);
             make_workspace_local(entry);
-        });
+            make_source_item_local(&machine, entry)
+        })
     } else {
         params["machine"] = json!(LOCAL);
         make_workspace_local(&mut params);
+        make_source_item_local(&machine, &mut params)
+    };
+    if let Err(e) = rewritten {
+        return Routed::Done(Err(e));
     }
     let workspace_prefix = format!("{LOCAL}/workspace/");
     // The remote names a workspace as its own `local`; the caller knows it by the machine's name.
@@ -309,6 +317,20 @@ fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
         e.message = e.message.replace(&workspace_prefix, &format!("{machine}/workspace/"));
         e
     }))
+}
+
+/// A session started on `machine` keeps the item it came from. The remote can only name an item of its own: another machine's item has
+/// no name there that the hub could read back, so it is refused before anything is sent.
+fn make_source_item_local(machine: &str, entry: &mut Value) -> Result<(), RpcError> {
+    let Some(item) = entry["source_item"].as_str().map(str::to_owned) else { return Ok(()) };
+    match item.split_once('/') {
+        Some((named, rest)) if named == machine => {
+            entry["source_item"] = json!(format!("{LOCAL}/{rest}"));
+            Ok(())
+        }
+        _ => Err(RpcError::new(ErrorKind::Invalid, format!("source_item {item:?} is not an item of {machine}, the machine that starts the session"))
+            .hint(format!("an item of {machine} is {machine}/<id>; a session on {machine} can only point at {machine}'s items"))),
+    }
 }
 
 fn not_connected(machine: &str) -> RpcError {
@@ -326,6 +348,37 @@ fn exec(inner: &Arc<Inner>, mut params: Value) -> Routed {
     }
     params["machine"] = json!(LOCAL);
     Routed::Done(forward(inner, &machine, "run.exec", params, Duration::ZERO))
+}
+
+/// `action.run` with `machine: box` runs box's action with box's `actions.yml`. The item is read by the machine that runs the action, so it
+/// has to be one that machine can name: an item of box (`box/i-1a2b`). An item of the hub or of a third machine has no name there.
+fn action_run(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    let machine = match params["machine"].as_str() {
+        None | Some(LOCAL) => return Routed::Here(params),
+        Some(machine) => machine.to_owned(),
+    };
+    if !linked(inner, &machine) {
+        return Routed::Done(Err(not_linked(&machine)));
+    }
+    if let Some(item) = params["item"].as_str().map(str::to_owned) {
+        match item.split_once('/') {
+            Some((named, rest)) if named == machine => params["item"] = json!(format!("{LOCAL}/{rest}")),
+            _ => {
+                return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("item {item:?} is not an item of {machine}, the machine that runs the action"))
+                    .hint(format!("run the action on the machine that holds the item, or on this one with machine local, which reads {item} from its own machine"))));
+            }
+        }
+    }
+    // `run_on` names where a session starts; the remote's own machine is `local` to it.
+    match params["run_on"].as_str() {
+        Some(run_on) if run_on == machine => params["run_on"] = json!(LOCAL),
+        Some(run_on) if run_on != LOCAL => {
+            return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("run_on {run_on:?} is not {machine}, the machine that runs the action")).hint("a launch-session action started on a linked machine starts its session there")));
+        }
+        _ => {}
+    }
+    params["machine"] = json!(LOCAL);
+    Routed::Done(forward(inner, &machine, "action.run", params, Duration::ZERO))
 }
 
 /// `rules.resolve` with `machine: box` reads box's rules, which are box's own config: each daemon applies its own to the sessions it creates.

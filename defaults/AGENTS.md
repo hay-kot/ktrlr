@@ -3601,6 +3601,41 @@ whose query is `kind:inbox tag:work` and whose `sections` is `["inbox"]` opens
 into the section with only the work inboxes (`view.save` on a Code tab keeps
 both).
 
+### Actions on inbox items: `actions.yml`
+
+`actions.yml` in this folder lists the actions a person runs on an inbox item: a shell command, or a new session. Each machine reads its own file and runs its own actions, so a script that lives on one machine runs there. The daemon reads edits live: a file it refuses keeps the last good actions, writes the reason to `actions.error` and sends `config.invalid` with `file` set to `actions.yml`; a good file removes the `.error` file and sends `action.changed {machine, error}` on the `inbox` topic. A missing file means no actions and no error. Launchers are not part of this file: they live in `settings.json` under `launchers`. The window's item menu for these actions comes later; `ktrl action list` and `ktrl action run` work now.
+
+```yaml
+version: 1               # optional, 1
+actions:
+  - id: merge            # lowercase letters, digits and '-', unique
+    label: Merge
+    type: shell
+    applies_to: [pr]     # item kinds, any case; leave it out for every item
+    icon: git-merge      # optional
+    command: gh pr merge "$KTRLR_ITEM_URL" --squash
+    cwd: ~/code          # optional, absolute or ~/..., default the home folder
+    timeout: 1m          # 500ms, 5s or 1m; more than 0, at most 30m, default 1m
+    env: {GH_HOST: github.com}   # literal strings, at most 32
+  - id: work-on
+    label: Work on it
+    type: launch-session
+    remote: "git@github.com:{{item.repo}}.git"   # a template; or workspace: "local/workspace/home"
+    prompt: "Look at {{item.url}}. {{inputs.notes}}"
+    agent: claude        # optional
+    tags: [from-inbox]   # optional
+    inputs:
+      - {name: notes, label: Notes, type: multiline, placeholder: "What to do"}
+```
+
+- `targets` is a list of `item` (the default), `session` and `statusbar`. Only `item` runs through `action.run` so far; the other two are read and listed.
+- `inputs` are `text`, `select` (needs `options`; `default` must be one of them) and `multiline`, each with a `label`, and optionally `placeholder`, `required` (default false) and `default`. Input names are lowercase letters, digits and `_`, unique in the action.
+- An unknown key or type, a repeated id, a `launchers:` key, or a `shell` action with a launch-session field (or the reverse) is an error. A launch-session action takes `remote` or `workspace`, not both.
+- A shell command is never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data. Write `gh pr merge "$KTRLR_ITEM_URL" --squash`, never `{{item.url}}` inside `command`. The variables are `KTRLR_ITEM` (the item's message as JSON), `KTRLR_ITEM_ID_QUALIFIED` (`box/i-1a2b3c4d`), `KTRLR_ITEM_<FIELD>` for each top-level string, number or boolean of the message (`KTRLR_ITEM_URL`, `KTRLR_ITEM_NUM`, `KTRLR_ITEM_HTML_URL`; a character that is not a letter or digit becomes `_`), and `KTRLR_INPUT_<NAME>` for each input (an input left empty is an empty variable). A value over 100 KB is left out. The command runs with `sh -c` (`cmd /C` on Windows) in its own process group, and the timeout stops the whole group.
+- A launch-session action renders `remote`, `workspace` and `prompt` with `{{path}}` over `{item, inputs}`: `{{item.title}}`, `{{item.repo}}`, `{{inputs.notes}}`. Nothing is escaped, and a missing value is empty. It starts the session with `session.create` (named after the item's title) and keeps the item's id on the session as `source_item`, shown by `session.show` and `session.list`. A session started on a linked machine can only point at an item of that machine.
+- `ktrl action list [--machine <m>] [--target item] [--kind pr]` lists the actions with their inputs, and the file's error. `--kind` ignores case, and an action with no `applies_to` matches every kind.
+- `ktrl action run <id> --item <machine>/<item id> [--inputs '{"notes": "..."}'] [--machine <m>] [--run-on <m>]` starts a run of kind `action` titled with the label and answers it; follow it with `ktrl run logs <run> --follow`. The action runs on `--machine` (default local) with that machine's file, and the item may be on another machine: it is read from its own machine, so the hub can run its action on a box's item. An action that runs on a linked machine takes an item of that machine. A shell run fails with the exit code when it is not 0, and with "did not finish in 1m" after its timeout. A launch-session run has one step, "start session", and its log has the session id. The call fails with `invalid_params` and starts nothing when the action is not an item action, does not apply to the item's kind, lacks a required input, gets a select value outside its options, or gets an input the action does not declare.
+
 ### A remote machine: set up and troubleshoot
 
 `ktrl machine add <ssh target> --wait` is several steps, and each can stop on

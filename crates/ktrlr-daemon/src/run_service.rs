@@ -301,6 +301,25 @@ pub(crate) struct Captured {
     pub stderr: String,
 }
 
+/// What a process may do beyond `exec`'s plain run.
+#[derive(Default)]
+struct Limits<'a> {
+    hidden_env: &'a [(String, String)],
+    timeout: Option<Duration>,
+}
+
+/// `1m`, `5s` or `500ms`: the form action files use.
+fn describe(timeout: Duration) -> String {
+    let ms = timeout.as_millis();
+    if ms >= 60_000 && ms % 60_000 == 0 {
+        format!("{}m", ms / 60_000)
+    } else if ms >= 1000 && ms % 1000 == 0 {
+        format!("{}s", ms / 1000)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
 pub(crate) struct StepHandle {
     sink: Arc<Sink>,
     control: Arc<Control>,
@@ -320,18 +339,25 @@ impl StepHandle {
     /// and recorded on the step; the daemon's own variables are not recorded.
     /// Returns the exit code, or -1 when a signal ended the process.
     pub(crate) fn exec(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)]) -> Result<i32, ExecError> {
-        self.run_process(argv, cwd, env, None)
+        self.run_process(argv, cwd, env, None, &Limits::default())
+    }
+
+    /// Like `exec`, with two additions. `hidden_env` reaches the process after `env` and is not recorded on the step: it holds data that can be large
+    /// or private (an inbox item's message). A process still running after `timeout` is stopped like a cancelled one (SIGTERM to its group, SIGKILL
+    /// after `TERM_GRACE`), and the call answers `ExecError::Failed("... did not finish in ...")`.
+    pub(crate) fn exec_limited(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)], hidden_env: &[(String, String)], timeout: Duration) -> Result<i32, ExecError> {
+        self.run_process(argv, cwd, env, None, &Limits { hidden_env, timeout: Some(timeout) })
     }
 
     /// Like `exec`, and also returns what the process wrote, for callers that parse it
     /// or put its error in their own. The log gets every line as it does for `exec`.
     pub(crate) fn exec_capture(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)]) -> Result<Captured, ExecError> {
         let mut captured = Captured::default();
-        let code = self.run_process(argv, cwd, env, Some(&mut captured))?;
+        let code = self.run_process(argv, cwd, env, Some(&mut captured), &Limits::default())?;
         Ok(Captured { code, ..captured })
     }
 
-    fn run_process(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)], mut capture: Option<&mut Captured>) -> Result<i32, ExecError> {
+    fn run_process(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)], mut capture: Option<&mut Captured>, limits: &Limits<'_>) -> Result<i32, ExecError> {
         let Some((program, args)) = argv.split_first() else { return Err(ExecError::Failed("no command to run".into())) };
         let idx = {
             let mut step = lock(&self.step);
@@ -344,7 +370,7 @@ impl StepHandle {
         *lock(&self.last_stderr) = None;
 
         let mut command = Command::new(program);
-        command.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(args).envs(env.iter().chain(limits.hidden_env).map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
@@ -367,21 +393,27 @@ impl StepHandle {
             std::thread::spawn(move || copy_lines(err, Stream::Stderr, tx));
         }
         drop(tx);
-        let status = self.watch(&mut child, &rx, idx, &mut capture).map_err(|e| ExecError::Failed(e.to_string()))?;
+        let deadline = limits.timeout.map(|timeout| Instant::now() + timeout);
+        let (status, timed_out) = self.watch(&mut child, &rx, idx, &mut capture, deadline).map_err(|e| ExecError::Failed(e.to_string()))?;
 
         let cancelled = self.control.cancelled.load(Ordering::SeqCst);
         let code = status.code();
         lock(&self.step).exit_code = code;
-        let outcome = match (cancelled, code) {
-            (true, _) => "stopped because the run was cancelled".to_owned(),
-            (false, Some(code)) => format!("exited with code {code}"),
-            (false, None) => format!("ended by {}", signal_name(&status)),
+        let outcome = match (cancelled, timed_out, code) {
+            (true, _, _) => "stopped because the run was cancelled".to_owned(),
+            (false, true, _) => "stopped because it did not finish in time".to_owned(),
+            (false, false, Some(code)) => format!("exited with code {code}"),
+            (false, false, None) => format!("ended by {}", signal_name(&status)),
         };
         self.sink.push(idx, Stream::System, outcome);
         if !cancelled && code != Some(0) && capture.is_some() {
             *lock(&self.control.headline) = lock(&self.last_stderr).take();
         }
-        if cancelled { Err(ExecError::Cancelled) } else { Ok(code.unwrap_or(-1)) }
+        match (cancelled, timed_out, limits.timeout) {
+            (true, _, _) => Err(ExecError::Cancelled),
+            (false, true, Some(timeout)) => Err(ExecError::Failed(format!("the command did not finish in {} and was stopped", describe(timeout)))),
+            _ => Ok(code.unwrap_or(-1)),
+        }
     }
 
     fn record(&self, idx: u32, stream: Stream, text: String, capture: &mut Option<&mut Captured>) {
@@ -397,8 +429,10 @@ impl StepHandle {
     }
 
     /// Feeds the log until the process and both of its pipes have ended, and
-    /// stops the process group when the run is cancelled.
-    fn watch(&self, child: &mut Child, lines: &Receiver<(Stream, String)>, idx: u32, capture: &mut Option<&mut Captured>) -> std::io::Result<ExitStatus> {
+    /// stops the process group when the run is cancelled or `deadline` passes.
+    /// Answers the exit status and whether the deadline stopped the process.
+    fn watch(&self, child: &mut Child, lines: &Receiver<(Stream, String)>, idx: u32, capture: &mut Option<&mut Captured>, deadline: Option<Instant>) -> std::io::Result<(ExitStatus, bool)> {
+        let mut timed_out = false;
         let mut exited: Option<(ExitStatus, Instant)> = None;
         let mut pipes_open = true;
         let mut stop_sent: Option<Instant> = None;
@@ -415,8 +449,11 @@ impl StepHandle {
             }
             self.sink.flush_if_due();
 
-            let cancelled = self.control.cancelled.load(Ordering::SeqCst);
+            let mut cancelled = self.control.cancelled.load(Ordering::SeqCst);
             if exited.is_none() {
+                timed_out |= deadline.is_some_and(|deadline| Instant::now() >= deadline);
+                // A deadline is a stop like a cancel: the same signals, in the same order.
+                cancelled |= timed_out;
                 if cancelled {
                     match stop_sent {
                         None => {
@@ -440,13 +477,13 @@ impl StepHandle {
             }
             let Some((status, at)) = exited else { continue };
             if !pipes_open {
-                return Ok(status);
+                return Ok((status, timed_out));
             }
             if at.elapsed() >= PIPE_GRACE {
                 for (stream, text) in lines.try_iter() {
                     self.record(idx, stream, text, capture);
                 }
-                return Ok(status);
+                return Ok((status, timed_out));
             }
         }
     }

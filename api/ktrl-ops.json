@@ -3,6 +3,340 @@
   "ops": [
     {
       "effect": "read",
+      "guidance": "Each machine reads its own `actions.yml` from its config home and reloads it when it changes. A file the daemon refuses keeps its last good version and shows its error here. A missing file has no actions and no error. Filter with target (item, session or statusbar) and kind (an item's kind, such as pr).",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "kind": {
+            "description": "Only actions that apply to items of this kind (`pr`, `issue`, ...), compared without case. An action with no `applies_to` applies to every kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose `actions.yml` to read. Default: `local`, the daemon's own machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "Only actions with this target: `item`, `session` or `statusbar`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ActionListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "action.list",
+      "output_schema": {
+        "$defs": {
+          "ActionInputRow": {
+            "properties": {
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "options": {
+                "description": "The choices of a `select`; empty for the others.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "placeholder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "type": {
+                "description": "`text`, `select` or `multiline`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "type",
+              "options",
+              "required"
+            ],
+            "type": "object"
+          },
+          "ActionRow": {
+            "properties": {
+              "applies_to": {
+                "description": "The item kinds it applies to, lowercase. Empty: every item.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "icon": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "inputs": {
+                "items": {
+                  "$ref": "#/$defs/ActionInputRow"
+                },
+                "type": "array"
+              },
+              "label": {
+                "type": "string"
+              },
+              "targets": {
+                "description": "`item`, `session` or `statusbar`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": {
+                "description": "`shell` or `launch-session`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "type",
+              "targets",
+              "applies_to",
+              "inputs"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/$defs/ActionRow"
+            },
+            "type": "array"
+          },
+          "error": {
+            "description": "Why the newest edit of `actions.yml` was refused; the last good version stays in force. Null when the file is fine or missing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "actions"
+        ],
+        "title": "ActionListOut",
+        "type": "object"
+      },
+      "summary": "List the actions of a machine's actions.yml, filtered by target and item kind",
+      "toolset": "actions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Starts a run of kind `action` titled with the action's label and answers it at once: follow it with `run.logs`. A shell action runs `sh -c <shell>` on the machine that takes the call, in its own process group, with the item and the inputs in environment variables and never in the command text: KTRLR_ITEM (the item's message as JSON), KTRLR_ITEM_ID_QUALIFIED, KTRLR_ITEM_<FIELD> for each top-level string, number or boolean of the message (KTRLR_ITEM_URL, KTRLR_ITEM_NUM), and KTRLR_INPUT_<NAME> for each input. The run fails when the command exits with a code that is not 0, and when it does not finish within its timeout, which stops the whole process group. A launch-session action renders its remote, workspace and prompt as `{{item.<field>}}` and `{{inputs.<name>}}` templates, starts a session with session.create on run_on, and keeps the item's id on the session as `source_item`. The call is refused with invalid_params, and starts nothing, when the action does not exist for items, does not apply to the item's kind, lacks a required input, gets a select value outside its options or gets an input it does not declare.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "The action's id, as action.list shows it.",
+            "type": "string"
+          },
+          "inputs": {
+            "additionalProperties": true,
+            "description": "The values of the action's inputs, by name, as a JSON object of strings.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "item": {
+            "description": "The inbox item to act on, as `<machine>/<id>`. It may be on another machine than the one that runs the action: the item is read from its own machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine that runs the action, with its `actions.yml`: where the person clicks. Default: `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_on": {
+            "description": "For a launch-session action: the machine that starts the session. Default: `local`. A session made from an item is started on the machine that holds the item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ActionRunIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "action.run",
+      "output_schema": {
+        "$defs": {
+          "Links": {
+            "description": "What a run is about, for filters and for the views that open it.",
+            "properties": {
+              "batch_id": {
+                "description": "The `session.batch` run whose list create started this one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "retry_of": {
+                "description": "The run this one repeats. A retry is always a new run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Run": {
+            "properties": {
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "ended_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "error": {
+                "description": "The failure summary, set when the run failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "description": "What produced it: `command`, `session.create`, ...",
+                "type": "string"
+              },
+              "links": {
+                "$ref": "#/$defs/Links",
+                "default": {}
+              },
+              "machine": {
+                "description": "The machine the work ran on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "started_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/Status"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "kind",
+              "title",
+              "status",
+              "created_at"
+            ],
+            "type": "object"
+          },
+          "Status": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "run": {
+            "$ref": "#/$defs/Run"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "title": "RunOut",
+        "type": "object"
+      },
+      "summary": "Run an action of actions.yml on an inbox item, as a run",
+      "toolset": "actions"
+    },
+    {
+      "effect": "read",
       "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -22830,6 +23164,13 @@
                   "null"
                 ]
               },
+              "source_item": {
+                "description": "The inbox item the session is for, as `<machine>/<id>`, kept on the session record. It is an item of the machine that starts the session.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "tags": {
                 "description": "Tags for the session. They compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.",
                 "items": {
@@ -22932,6 +23273,13 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "source_item": {
+            "description": "The inbox item the session is for, as `<machine>/<id>`, kept on the session record. It is an item of the machine that starts the session.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -23477,6 +23825,13 @@
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
+              },
+              "source_item": {
+                "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/State"
@@ -24243,6 +24598,13 @@
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
               },
+              "source_item": {
+                "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "$ref": "#/$defs/State"
               },
@@ -24874,6 +25236,13 @@
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
+              },
+              "source_item": {
+                "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/State"
@@ -25671,6 +26040,13 @@
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
+          "source_item": {
+            "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
             "$ref": "#/$defs/State"
           },
@@ -26379,6 +26755,13 @@
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
+          "source_item": {
+            "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
             "$ref": "#/$defs/State"
           },
@@ -26915,6 +27298,13 @@
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
+          "source_item": {
+            "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
             "$ref": "#/$defs/State"
           },
@@ -27450,6 +27840,13 @@
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
+          },
+          "source_item": {
+            "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/$defs/State"
@@ -28023,6 +28420,13 @@
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
+          "source_item": {
+            "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "state": {
             "$ref": "#/$defs/State"
           },
@@ -28537,6 +28941,13 @@
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
+              },
+              "source_item": {
+                "description": "The inbox item the session was started from (`launch-session` actions). A bare id is an item of this machine; one of another machine names it (`box/i-1a2b3c4d`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "$ref": "#/$defs/State"

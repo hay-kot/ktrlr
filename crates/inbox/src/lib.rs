@@ -2,6 +2,7 @@
 //! This crate keeps them in SQLite, reads the workflow files, maps GitHub search answers to items and reads what an exec command prints.
 //! It starts no processes: the daemon polls the sources and writes what they return here.
 
+pub mod actions;
 pub mod classify;
 pub mod exec;
 pub mod github;

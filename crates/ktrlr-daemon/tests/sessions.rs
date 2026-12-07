@@ -7441,3 +7441,221 @@ fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
     sub.event_until(|kind, _| kind == "config.invalid");
     assert_eq!(conn.call("user.show", json!({})).unwrap()["user"], "hayden-home", "a bad edit keeps the last good user");
 }
+
+// ---- actions ---------------------------------------------------------------------
+
+fn write_actions(h: &Harness, text: &str) {
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("actions.yml"), text).unwrap();
+}
+
+/// JSON is YAML, so a test writes the file as the JSON it means and never fights quoting.
+fn write_actions_json(h: &Harness, actions: Value) {
+    write_actions(h, &json!({"version": 1, "actions": actions}).to_string());
+}
+
+fn action_ids(conn: &mut Conn, params: Value) -> Vec<String> {
+    let listed = conn.call("action.list", params).unwrap();
+    listed["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// One exec item of kind `build`, and its qualified id.
+fn build_item(h: &Harness, conn: &mut Conn, title: &str) -> String {
+    let ci = new_inbox(conn, "Builds");
+    let repo = h.dir.path().join("origin.git");
+    set_listing(h, &json!([{"id": "b1", "title": title, "url": "https://ci.example/b/1", "kind": "build", "num": 7, "repo": repo.to_str().unwrap()}]).to_string());
+    write_workflow(h, "ci", &exec_workflow(h, EXEC_LISTING, "5s", &ci));
+    wait_until("the item to arrive", || item_titles(conn, &ci).len() == 1);
+    conn.call("inbox_item.list", json!({"inbox": ci})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned()
+}
+
+fn run_logs(conn: &mut Conn, run: &str) -> String {
+    let logs = conn.call("run.logs", json!({"run": run})).unwrap();
+    logs["lines"].as_array().unwrap().iter().map(|l| format!("{}:{}", l["stream"].as_str().unwrap(), l["text"].as_str().unwrap())).collect::<Vec<_>>().join("\n")
+}
+
+fn process_is_gone(pid: &str) -> bool {
+    !Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+#[test]
+fn actions_list_filters_by_target_and_kind_and_a_missing_file_is_no_actions_and_no_error() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    assert_eq!(conn.call("action.list", json!({})).unwrap(), json!({"machine": "local", "actions": [], "error": null}));
+    write_actions_json(
+        &h,
+        json!([
+            {"id": "merge", "label": "Merge", "type": "shell", "applies_to": ["PR"], "command": "true", "icon": "git-merge",
+             "inputs": [{"name": "how", "label": "How", "type": "select", "options": ["squash", "rebase"], "default": "squash"}]},
+            {"id": "everything", "label": "Everything", "type": "shell", "command": "true"},
+            {"id": "restart", "label": "Restart", "type": "shell", "targets": ["session", "statusbar"], "command": "true"},
+        ]),
+    );
+    wait_until("the actions to load", || !action_ids(&mut conn, json!({})).is_empty());
+    assert_eq!(action_ids(&mut conn, json!({})), ["merge", "everything", "restart"]);
+    assert_eq!(action_ids(&mut conn, json!({"target": "item"})), ["merge", "everything"]);
+    assert_eq!(action_ids(&mut conn, json!({"target": "session"})), ["restart"]);
+    assert_eq!(action_ids(&mut conn, json!({"target": "item", "kind": "pr"})), ["merge", "everything"], "kinds compare without case");
+    assert_eq!(action_ids(&mut conn, json!({"target": "item", "kind": "build"})), ["everything"], "no applies_to is every kind");
+    let merge = &conn.call("action.list", json!({"kind": "Pr"})).unwrap()["actions"][0];
+    assert_eq!((merge["type"].as_str(), merge["icon"].as_str(), merge["applies_to"].clone(), merge["targets"].clone()), (Some("shell"), Some("git-merge"), json!(["pr"]), json!(["item"])));
+    assert_eq!(merge["inputs"][0], json!({"name": "how", "label": "How", "type": "select", "options": ["squash", "rebase"], "placeholder": null, "required": false, "default": "squash"}));
+    assert_eq!(kind(&conn.call("action.list", json!({"target": "menu"})).unwrap_err()), "invalid");
+
+    std::fs::remove_file(h.paths.config_home.join("actions.yml")).unwrap();
+    wait_until("the actions to go", || action_ids(&mut conn, json!({})).is_empty());
+    assert_eq!(conn.call("action.list", json!({})).unwrap()["error"], Value::Null);
+}
+
+#[test]
+fn actions_yml_edits_apply_live_and_a_bad_edit_keeps_the_last_good_actions() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config", "inbox"]})).unwrap();
+    let error_file = h.paths.config_home.join("actions.error");
+
+    write_actions_json(&h, json!([{"id": "one", "label": "One", "type": "shell", "command": "true"}]));
+    let changed = sub.event_until(|kind, _| kind == "action.changed");
+    assert_eq!((changed["machine"].as_str(), changed["error"].clone()), (Some("local"), Value::Null));
+    assert_eq!(action_ids(&mut conn, json!({})), ["one"], "applied without a restart");
+
+    write_actions(&h, "actions:\n  - {id: two, label: Two, type: run, command: x}\n");
+    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    assert_eq!(invalid["file"], "actions.yml");
+    assert!(invalid["error"].as_str().unwrap().contains("type"), "{invalid}");
+    assert!(std::fs::read_to_string(&error_file).unwrap().contains("actions.yml"));
+    assert_eq!(action_ids(&mut conn, json!({})), ["one"], "the last good actions stay");
+    assert!(conn.call("action.list", json!({})).unwrap()["error"].as_str().unwrap().contains("actions.yml"));
+
+    write_actions_json(&h, json!([{"id": "two", "label": "Two", "type": "shell", "command": "true"}]));
+    let fixed = sub.event_until(|kind, data| kind == "action.changed" && data["error"].is_null());
+    assert_eq!(fixed["error"], Value::Null);
+    assert!(!error_file.exists(), "a good file removes the error file");
+    assert_eq!(action_ids(&mut conn, json!({})), ["two"]);
+    assert_eq!(conn.call("action.list", json!({})).unwrap()["error"], Value::Null);
+}
+
+#[test]
+fn a_shell_action_gets_the_item_and_inputs_as_environment_and_its_title_is_never_run() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let item = build_item(&h, &mut conn, "fix $(touch pwned)");
+    let out = h.dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let script = "printf '%s|%s|%s|%s|%s|%s' \"$KTRLR_ITEM_URL\" \"$KTRLR_ITEM_TITLE\" \"$KTRLR_INPUT_NOTES\" \"$KTRLR_INPUT_HOW\" \"$KTRLR_ITEM_ID_QUALIFIED\" \"$KTRLR_ITEM_NUM\" > \"$OUT/env.txt\"; printf '%s' \"$KTRLR_ITEM\" > \"$OUT/item.json\"; echo hello; echo oops >&2; pwd > \"$OUT/cwd.txt\"";
+    write_actions_json(
+        &h,
+        json!([
+            {"id": "note", "label": "Note it", "type": "shell", "applies_to": ["Build"], "command": script, "cwd": out.to_str().unwrap(), "env": {"OUT": out.to_str().unwrap()},
+             "inputs": [{"name": "notes", "label": "Notes", "type": "multiline", "required": true}, {"name": "how", "label": "How", "type": "select", "options": ["a", "b"], "default": "a"}]},
+            {"id": "pr-only", "label": "PR only", "type": "shell", "applies_to": ["pr"], "command": "true"},
+            {"id": "session-only", "label": "Session", "type": "shell", "targets": ["session"], "command": "true"},
+        ]),
+    );
+    wait_until("the actions to load", || action_ids(&mut conn, json!({})).len() == 3);
+
+    let refused = |conn: &mut Conn, params: Value| {
+        let error = conn.call("action.run", params).unwrap_err();
+        (kind(&error).to_owned(), error["message"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(refused(&mut conn, json!({"action": "note", "item": item})).0, "invalid_params", "a required input is missing");
+    assert_eq!(refused(&mut conn, json!({"action": "note", "item": item, "inputs": {"notes": "  "}})).0, "invalid_params");
+    assert!(refused(&mut conn, json!({"action": "note", "item": item, "inputs": {"notes": "x", "how": "c"}})).1.contains("one of a, b"));
+    assert!(refused(&mut conn, json!({"action": "note", "item": item, "inputs": {"notes": "x", "extra": "y"}})).1.contains("no input"));
+    assert_eq!(refused(&mut conn, json!({"action": "note", "inputs": {"notes": "x"}})).0, "invalid_params", "an item action needs an item");
+    assert!(refused(&mut conn, json!({"action": "pr-only", "item": item})).1.contains("build"), "the kind does not match");
+    assert_eq!(refused(&mut conn, json!({"action": "session-only", "item": item})).0, "invalid_params", "not an item action");
+    assert_eq!(refused(&mut conn, json!({"action": "nope", "item": item})).0, "not_found");
+    assert_eq!(refused(&mut conn, json!({"action": "note", "item": "i-nothere0", "inputs": {"notes": "x"}})).0, "not_found");
+    assert_eq!(conn.call("run.list", json!({"kind": "action"})).unwrap()["runs"].as_array().unwrap().len(), 0, "a refused call starts nothing");
+
+    let started = conn.call("action.run", json!({"action": "note", "item": item, "inputs": {"notes": "line 1\nline 2"}})).unwrap();
+    let run = started["run"]["id"].as_str().unwrap().to_owned();
+    assert_eq!((started["run"]["kind"].as_str(), started["run"]["title"].as_str()), (Some("action"), Some("Note it")));
+    let ended = wait_for_run(&mut conn, &run);
+    assert_eq!(ended["run"]["status"], "succeeded", "{ended}");
+    let logs = run_logs(&mut conn, &run);
+    assert!(logs.contains("stdout:hello") && logs.contains("stderr:oops") && logs.contains("exited with code 0"), "{logs}");
+
+    let env = std::fs::read_to_string(out.join("env.txt")).unwrap();
+    assert_eq!(env, format!("https://ci.example/b/1|fix $(touch pwned)|line 1\nline 2|a|{item}|7"));
+    let message: Value = serde_json::from_str(&std::fs::read_to_string(out.join("item.json")).unwrap()).unwrap();
+    assert_eq!((message["title"].as_str(), message["num"].clone()), (Some("fix $(touch pwned)"), json!(7)));
+    assert_eq!(std::fs::read_to_string(out.join("cwd.txt")).unwrap().trim(), std::fs::canonicalize(&out).unwrap().to_str().unwrap());
+    assert!(!out.join("pwned").exists() && !Path::new("pwned").exists(), "the title is data, not a command");
+    let step_env = &ended["steps"][0]["env"];
+    assert!(step_env.get("KTRLR_ITEM").is_none() && step_env["OUT"] == out.to_str().unwrap(), "the item is not stored on the step: {step_env}");
+}
+
+#[test]
+fn a_failing_shell_action_fails_its_run_with_the_exit_code() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let item = build_item(&h, &mut conn, "Build");
+    write_actions_json(&h, json!([{"id": "boom", "label": "Boom", "type": "shell", "command": "echo nope >&2; exit 3"}]));
+    wait_until("the action to load", || action_ids(&mut conn, json!({})).len() == 1);
+    let started = conn.call("action.run", json!({"action": "boom", "item": item})).unwrap();
+    let ended = wait_for_run(&mut conn, started["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "failed");
+    assert!(ended["run"]["error"].as_str().unwrap().contains("exited with code 3"), "{ended}");
+}
+
+#[test]
+fn a_shell_action_past_its_timeout_fails_and_its_background_child_is_stopped() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let item = build_item(&h, &mut conn, "Build");
+    let pid_file = h.dir.path().join("child.pid");
+    let script = format!("sleep 300 & echo $! > '{}'; wait", pid_file.display());
+    write_actions_json(&h, json!([{"id": "slow", "label": "Slow", "type": "shell", "command": script, "timeout": "1s"}]));
+    wait_until("the action to load", || action_ids(&mut conn, json!({})).len() == 1);
+    let started = conn.call("action.run", json!({"action": "slow", "item": item})).unwrap();
+    let ended = wait_for_run(&mut conn, started["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "failed", "{ended}");
+    assert!(ended["run"]["error"].as_str().unwrap().contains("did not finish in 1s"), "{ended}");
+    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+    wait_until("the background child to end", || process_is_gone(&pid));
+}
+
+#[test]
+fn a_launch_session_action_starts_a_session_from_the_rendered_templates_and_keeps_the_item() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let origin = origin(&h);
+    let item = build_item(&h, &mut conn, "Fix the (flaky) build");
+    write_actions_json(
+        &h,
+        json!([{"id": "work-on", "label": "Work on it", "type": "launch-session", "remote": "{{item.repo}}", "agent": "codex --yolo", "tags": ["from-inbox"],
+                "prompt": "Look at {{item.url}} (#{{item.num}}). {{inputs.notes}}",
+                "inputs": [{"name": "notes", "label": "Notes", "type": "multiline"}]}]),
+    );
+    wait_until("the action to load", || action_ids(&mut conn, json!({})).len() == 1);
+    assert_eq!(origin, h.dir.path().join("origin.git").to_string_lossy());
+
+    let started = conn.call("action.run", json!({"action": "work-on", "item": item, "inputs": {"notes": "be quick"}})).unwrap();
+    let ended = wait_for_run(&mut conn, started["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "succeeded", "{ended}");
+    assert_eq!(step_titles(&ended), ["start session"]);
+    assert!(run_logs(&mut conn, started["run"]["id"].as_str().unwrap()).contains("started session s-"));
+
+    let sessions = conn.call("session.list", json!({})).unwrap();
+    let session = &sessions["sessions"].as_array().unwrap().iter().find(|s| s["name"].as_str().unwrap().starts_with("Fix the flaky build")).unwrap().clone();
+    assert_eq!(session["source_item"], item.as_str(), "the session keeps the item it came from");
+    assert_eq!(session["tags"], json!(["from-inbox"]));
+    let id = bare(session["id"].as_str().unwrap()).to_owned();
+    wait_for_state(&mut conn, &id, "active");
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["source_item"], item.as_str());
+    let terminals = h.fake.terminals();
+    let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert_eq!(agent.argv.last().map(String::as_str), Some("Look at https://ci.example/b/1 (#7). be quick"));
+
+    write_actions_json(&h, json!([{"id": "broken", "label": "Broken", "type": "launch-session", "remote": "{{item.missing}}"}]));
+    wait_until("the action to change", || action_ids(&mut conn, json!({})) == ["broken"]);
+    let failed = conn.call("action.run", json!({"action": "broken", "item": item})).unwrap();
+    let ended = wait_for_run(&mut conn, failed["run"]["id"].as_str().unwrap());
+    assert_eq!(ended["run"]["status"], "failed", "{ended}");
+    assert!(ended["run"]["error"].as_str().unwrap().contains("empty"), "{ended}");
+}

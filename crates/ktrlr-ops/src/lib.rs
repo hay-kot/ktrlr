@@ -188,6 +188,8 @@ impl Catalog {
                 info::<core::inbox::InboxItemArchive>(),
                 info::<core::inbox::InboxItemPr>(),
                 info::<core::inbox::InboxSeen>(),
+                info::<core::actions::ActionList>(),
+                info::<core::actions::ActionRun>(),
                 info::<core::workflow::WorkflowList>(),
                 info::<core::workflow::WorkflowCreate>(),
                 info::<core::workflow::WorkflowDelete>(),

@@ -58,6 +58,7 @@ pub(crate) fn normalize(method: &str, params: &mut Value) {
         "inbox_item.",
         "inbox_folder.",
         "workflow.",
+        "action.",
         "drive.",
     ]
     .iter()
