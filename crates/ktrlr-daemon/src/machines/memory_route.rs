@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
-use ktrlr_ops::core::memory::{ALL_MACHINES, MemoryFilterIn, MemoryRecallIn};
+use ktrlr_ops::core::memory::{ALL_MACHINES, MAX_LIST_LIMIT, MemoryCopyIn, MemoryFilterIn, MemoryGraphIn, MemoryGraphOut, MemoryRecallIn};
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
@@ -31,6 +31,8 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "memory.list" | "memory.search" => fan_out(inner, caller, method, params),
         "memory.add" => add(inner, caller, params),
         "memory.recall" => recall(inner, caller, params),
+        "memory.graph" => graph(inner, caller, params),
+        "memory.copy" => copy(inner, caller, params),
         _ if BY_ID.contains(&method) => by_id(inner, caller, method, params),
         _ => Routed::Here(params),
     }
@@ -357,6 +359,116 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
     answer["machines"] = json!(machines);
     answer["truncated"] = json!(truncated);
     Routed::Done(Ok(answer))
+}
+
+/// The machine and own id of a memory id named for this hub's caller, or None when no machine here holds it.
+fn place(inner: &Inner, id: &str) -> Option<(String, String)> {
+    match id.split_once('/') {
+        Some((LOCAL, rest)) if !rest.is_empty() => Some((LOCAL.to_owned(), rest.to_owned())),
+        Some((machine, rest)) if !rest.is_empty() && !is_machine_id(machine) && linked(inner, machine) => Some((machine.to_owned(), rest.to_owned())),
+        Some(_) => None,
+        None => Some((LOCAL.to_owned(), id.to_owned())),
+    }
+}
+
+/// One machine's memories by id with their links, named as this hub names records.
+fn graph_rows(inner: &Arc<Inner>, caller: Option<&Caller>, machine: &str, ids: &[String]) -> Result<Vec<Value>, String> {
+    let params = json!({ "ids": ids, "links": true, "status": "all", "limit": MAX_LIST_LIMIT, "machine": LOCAL });
+    let mut reply = if machine == LOCAL {
+        let mut own = crate::call_here(inner, caller, "memory.list", params).map_err(|e| e.message)?;
+        super::qualify::reply(LOCAL, "memory.list", &mut own);
+        own
+    } else {
+        let deadline = crate::lock(&inner.config).link.list();
+        ask(inner, machine, "memory.list", params, deadline)?
+    };
+    names_out(inner, "memory.list", &mut reply);
+    Ok(take_rows(&mut reply))
+}
+
+/// `memory.graph` across machines: each hop asks every machine its frontier names for those memories with their links.
+fn graph(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<MemoryGraphIn>(params.clone()) else { return Routed::Here(params) };
+    inner.machines.await_first_sync(Duration::from_secs(3));
+    let seeds: Vec<String> = if input.from.is_empty() {
+        let mut list = serde_json::to_value(&input.filter).expect("a filter is JSON");
+        if input.filter.status.is_none() {
+            list["status"] = json!("all");
+        }
+        let mut listed = match fan_out(inner, caller, "memory.list", list) {
+            Routed::Done(Ok(listed)) => listed,
+            Routed::Done(Err(e)) => return Routed::Done(Err(e)),
+            Routed::Here(_) => return Routed::Here(params),
+        };
+        super::qualify::reply(LOCAL, "memory.list", &mut listed);
+        take_rows(&mut listed).iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+    } else {
+        input.from.iter().map(|id| match split(inner, id) {
+            (Target::Here, own) => format!("{LOCAL}/{own}"),
+            (Target::There(machine), own) => format!("{machine}/{own}"),
+        }).collect()
+    };
+    let mut asked: Vec<String> = Vec::new();
+    let walked = crate::memories::walk(
+        seeds,
+        input.depth(),
+        &input.rels,
+        |machine, ids| {
+            if !asked.iter().any(|m| m == machine) {
+                asked.push(machine.to_owned());
+            }
+            graph_rows(inner, caller, machine, ids)
+        },
+        |id| place(inner, id),
+    );
+    let machines = asked.into_iter().map(|name| match walked.errors.get(&name) {
+        Some(error) => {
+            let state = inner.state().links.entries.get(&name).map_or(LinkState::Offline, |entry| super::view(&name, entry).link);
+            MachineStatus { name, state, as_of: None, error: Some(error.clone()), stale: false }
+        }
+        None => MachineStatus { name, state: LinkState::Connected, as_of: None, error: None, stale: false },
+    }).collect();
+    let out = MemoryGraphOut { nodes: walked.nodes, edges: walked.edges, machines, truncated: walked.truncated };
+    Routed::Done(Ok(serde_json::to_value(out).expect("a graph is JSON")))
+}
+
+/// `memory.copy`: reads the original on its machine, then adds the copy on `to` as `memory.add` does, with a `source` link back.
+fn copy(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<MemoryCopyIn>(params.clone()) else { return Routed::Here(params) };
+    let to = match input.to.as_str() {
+        LOCAL => Target::Here,
+        machine if linked(inner, machine) => Target::There(machine.to_owned()),
+        machine => return Routed::Done(Err(not_linked(machine))),
+    };
+    let (from, own) = split(inner, &input.id);
+    let own = own.to_owned();
+    if from == Target::Here && to == Target::Here {
+        let mut params = params;
+        params["id"] = json!(own);
+        return Routed::Here(params);
+    }
+    let shown = match &from {
+        Target::Here => crate::call_here(inner, caller, "memory.show", json!({ "id": own })).map(|mut shown| {
+            super::qualify::reply(LOCAL, "memory.show", &mut shown);
+            shown
+        }),
+        Target::There(machine) => forward(inner, machine, "memory.show", json!({ "id": own }), Duration::ZERO),
+    };
+    let shown = match shown {
+        Ok(shown) => shown,
+        Err(e) => return Routed::Done(Err(e)),
+    };
+    let links = shown["links"].as_array().cloned().unwrap_or_default();
+    let source = shown["memory"]["id"].as_str().unwrap_or_default().to_owned();
+    let mut add_params = crate::memories::copy_of(&shown["memory"], &links, &source);
+    add_params["machine"] = json!(input.to);
+    if let Some(author) = input.author {
+        add_params["author"] = json!(author);
+    }
+    match add(inner, caller, add_params) {
+        Routed::Here(params) => Routed::Done(crate::call_here(inner, caller, "memory.add", params)),
+        routed => routed,
+    }
 }
 
 fn take_rows(answer: &mut Value) -> Vec<Value> {

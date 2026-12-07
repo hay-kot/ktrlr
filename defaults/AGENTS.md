@@ -2473,8 +2473,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   session's terminal ranks the repo's memories against the files its branch
   changed (`--repo o/r --path src/x.rs` without a session, `--query` and
   `--tag` for more, `--machine all` for every machine); `stale: true` means a
-  quote it cites is gone, so check it and give feedback. Each memory lives on
-  one machine and its id names it (`box/mem-1a2b3c4d`); list and search merge every machine unless
+  quote it cites is gone, so check it and give feedback. `ktrl memory graph
+  --from <id> [--depth 2] [--rel see_also]` walks links across machines (tasks,
+  PRs and other records come back as leaf nodes), and `ktrl memory copy <id>
+  --to <machine>` copies a memory with a `source` link back to it. Each memory
+  lives on one machine and its id names it (`box/mem-1a2b3c4d`); list and search merge every machine unless
   `--machine` names one. A link is `REL:KIND:TARGET` with kind memory, task,
   review, session, drive (`PROJECT@PATH`), pr or url. A write that looks like it
   holds a secret is refused: describe where the secret lives instead.

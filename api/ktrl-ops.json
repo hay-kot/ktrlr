@@ -7748,6 +7748,246 @@
     },
     {
       "effect": "write",
+      "guidance": "Make a new memory on machine to with the memory's text, paths, tags, cites, links and props, and a source link back to the original. Feedback and revisions stay with the original. Answer the copy.",
+      "input_schema": {
+        "$defs": {
+          "AuthorIn": {
+            "description": "Who wrote a memory or acts on one.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "session": {
+                "description": "The session, with its machine for another machine's.",
+                "type": "string"
+              },
+              "user": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AuthorIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "description": "The memory to copy, with its machine for another machine's (`box/mem-1a2b3c4d`).",
+            "type": "string"
+          },
+          "to": {
+            "description": "The machine to copy it to: local, or a machine's name from machine.list.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to"
+        ],
+        "title": "MemoryCopyIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "memory.copy",
+      "output_schema": {
+        "$defs": {
+          "Author": {
+            "properties": {
+              "agent": {
+                "description": "The agent's name (claude, codex, pi), when an agent wrote it.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "session": {
+                "description": "The session the author worked in.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The person, or the free name a client gave.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Cite": {
+            "description": "A line of code a memory rests on. Recall checks that the quote is still in the file.",
+            "properties": {
+              "path": {
+                "description": "The file, relative to the repository root.",
+                "type": "string"
+              },
+              "quote": {
+                "description": "A short piece of the file's text.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "quote"
+            ],
+            "type": "object"
+          },
+          "Retired": {
+            "properties": {
+              "at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "by": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "author": {
+            "$ref": "#/$defs/Author"
+          },
+          "body": {
+            "type": "string"
+          },
+          "cites": {
+            "items": {
+              "$ref": "#/$defs/Cite"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the memory: `local` for the daemon's own.",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Globs relative to the repository root. Empty means the whole repository.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data, stored and returned as-is.",
+            "type": "object"
+          },
+          "repo": {
+            "description": "The repository, as owner/repo, or empty.",
+            "type": "string"
+          },
+          "retired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Retired"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "score": {
+            "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "project",
+          "repo",
+          "title",
+          "body",
+          "kind",
+          "status",
+          "paths",
+          "tags",
+          "cites",
+          "author",
+          "props",
+          "score",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Memory",
+        "type": "object"
+      },
+      "summary": "Copy a memory to another machine",
+      "toolset": "memories"
+    },
+    {
+      "effect": "write",
       "guidance": "Remove the memory for good, with its links, feedback and revisions. Use it for a mistake or a memory that leaked something; memory.retire keeps a memory that no longer holds, so evidence that names it still resolves.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8595,6 +8835,365 @@
         "type": "object"
       },
       "summary": "Say whether a memory is accurate",
+      "toolset": "memories"
+    },
+    {
+      "effect": "read",
+      "guidance": "Start from memories (from, or the memories the filters list, every status) and follow their links up to depth links away, across machines. Answer the memories as nodes with their titles, the records they link to (tasks, reviews, sessions, Drive documents, pull requests, URLs) as nodes with only their kind and id, and every link as an edge. rels follows only links with those meanings. A memory that is gone or whose machine does not answer is a node with missing true.",
+      "input_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "author_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only memories a human or an agent wrote."
+          },
+          "depth": {
+            "description": "How many links away to go, 1 to 3. Default 2.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "The memories to start from. Repeat for more. Default: the memories the filters list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ids": {
+            "description": "Only these memories. Repeat for more. Ids of another machine name it (`box/mem-1a2b3c4d`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "description": "Only memories of this kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "At most this many from each machine. Default 50, at most 500.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "links": {
+            "description": "Answer each memory's links too.",
+            "type": "boolean"
+          },
+          "machine": {
+            "description": "Only this machine's memories: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Only memories whose globs cover this file, relative to the repository root. A memory with no globs covers every file.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "Only memories of this Drive project: owner/repo, shared or workspaces/<name>.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rels": {
+            "description": "Follow only links with these meanings (replaces, see_also, ...). Repeat for more. Default: every link.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "description": "Only memories of this repository, as owner/repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "score_below": {
+            "description": "Only memories whose feedback score is below this.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "Only memories in this status, or all. Default: active.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tag": {
+            "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "MemoryGraphIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "memory.graph",
+      "output_schema": {
+        "$defs": {
+          "GraphEdge": {
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "link": {
+                "description": "The link's id on the memory it starts from.",
+                "type": "string"
+              },
+              "rel": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "rel",
+              "link"
+            ],
+            "type": "object"
+          },
+          "GraphNode": {
+            "description": "A memory, or a record a memory links to.",
+            "properties": {
+              "id": {
+                "description": "A memory's id; for any other record its link target.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/LinkKind"
+              },
+              "machine": {
+                "description": "The machine that holds it; empty for a pull request or URL.",
+                "type": "string"
+              },
+              "missing": {
+                "description": "A memory that is gone, or whose machine did not answer.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The document of a Drive link.",
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "title": {
+                "description": "A memory's title. Other records carry only kind and id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "LinkKind": {
+            "description": "What a link points at.",
+            "oneOf": [
+              {
+                "const": "memory",
+                "description": "Another memory, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "task",
+                "description": "A task or epic, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "A review of a session's diff, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "A session or chat, by its id.",
+                "type": "string"
+              },
+              {
+                "const": "drive",
+                "description": "A Drive document: the project id as target and the document as path.",
+                "type": "string"
+              },
+              {
+                "const": "pr",
+                "description": "A pull request, as owner/repo#123.",
+                "type": "string"
+              },
+              {
+                "const": "url",
+                "description": "Any URL.",
+                "type": "string"
+              }
+            ]
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/$defs/GraphEdge"
+            },
+            "type": "array"
+          },
+          "machines": {
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/$defs/GraphNode"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "Whether the walk stopped at 500 nodes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "nodes",
+          "edges",
+          "truncated"
+        ],
+        "title": "MemoryGraphOut",
+        "type": "object"
+      },
+      "summary": "Walk the links between memories",
       "toolset": "memories"
     },
     {

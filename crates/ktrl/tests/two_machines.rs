@@ -4468,3 +4468,60 @@ fn two_machines_memory_recall() {
     let unknown = machines.local.run(&["memory", "recall", "--repo", "acme/app", "--machine", "nowhere"]);
     assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
 }
+
+#[test]
+fn two_machines_memory_graph() {
+    let (machines, local_id, remote_id) = memory_machines();
+    machines.local.json(&["memory", "edit", &local_id, "--add-link", &format!("see_also:memory:{remote_id}"), "--add-link", "source:pr:acme/app#7"]);
+    machines.local.json(&["memory", "edit", &remote_id, "--add-link", &format!("contradicts:memory:{local_id}"), "--add-link", "source:memory:box/mem-gone0000"]);
+
+    let graph = machines.local.json(&["memory", "graph", "--from", &local_id]);
+    let mut nodes: Vec<(&str, &str, bool)> = graph["nodes"].as_array().unwrap().iter().map(|n| (n["id"].as_str().unwrap(), n["kind"].as_str().unwrap(), n["missing"].as_bool().unwrap_or(false))).collect();
+    nodes.sort_unstable();
+    let mut want_nodes = [(local_id.as_str(), "memory", false), ("acme/app#7", "pr", false), (remote_id.as_str(), "memory", false), ("box/mem-gone0000", "memory", true)];
+    want_nodes.sort_unstable();
+    assert_eq!(nodes, want_nodes, "{graph}");
+    let mut edges: Vec<(&str, &str, &str)> = graph["edges"].as_array().unwrap().iter().map(|e| (e["from"].as_str().unwrap(), e["to"].as_str().unwrap(), e["rel"].as_str().unwrap())).collect();
+    edges.sort_unstable();
+    let mut want = [(local_id.as_str(), remote_id.as_str(), "see_also"), (local_id.as_str(), "acme/app#7", "source"), (remote_id.as_str(), local_id.as_str(), "contradicts"), (remote_id.as_str(), "box/mem-gone0000", "source")];
+    want.sort_unstable();
+    assert_eq!(
+        edges,
+        want,
+        "the walk crosses to box and back: {graph}"
+    );
+    let remote_node = graph["nodes"].as_array().unwrap().iter().find(|n| n["id"] == remote_id.as_str()).unwrap();
+    assert_eq!((remote_node["title"].as_str(), remote_node["machine"].as_str()), (Some(MEMORY_TITLE), Some(REMOTE)), "{graph}");
+
+    let shallow = machines.local.json(&["memory", "graph", "--from", &local_id, "--depth", "1", "--rel", "see_also"]);
+    assert_eq!(shallow["edges"].as_array().unwrap().len(), 1, "{shallow}");
+    assert_eq!(shallow["nodes"].as_array().unwrap().len(), 2, "{shallow}");
+
+    let by_filter = machines.local.json(&["memory", "graph", "--repo", "acme/app", "--depth", "1"]);
+    assert_eq!(by_filter["nodes"].as_array().unwrap().iter().filter(|n| n["kind"] == "memory" && n["missing"].is_null()).count(), 2, "{by_filter}");
+}
+
+#[test]
+fn two_machines_memory_copy() {
+    let (machines, _, remote_id) = memory_machines();
+    machines.local.json(&["memory", "edit", &remote_id, "--add-tag", "ssh", "--add-link", "source:pr:acme/app#7"]);
+    machines.local.json(&["memory", "feedback", &remote_id, "accurate"]);
+
+    let copy = machines.local.json(&["memory", "copy", &remote_id, "--to", "local"]);
+    let copy_id = copy["id"].as_str().unwrap().to_owned();
+    assert!(copy_id.starts_with("local/mem-"), "{copy}");
+    assert_eq!((copy["title"].as_str(), copy["body"].as_str(), copy["tags"].clone(), copy["score"].as_i64()), (Some(MEMORY_TITLE), Some("on box"), json!(["ssh"]), Some(0)), "feedback stays with the original: {copy}");
+    let shown = machines.local.json(&["memory", "show", &copy_id]);
+    let mut links: Vec<(&str, &str)> = shown["links"].as_array().unwrap().iter().map(|l| (l["rel"].as_str().unwrap(), l["target"].as_str().unwrap())).collect();
+    links.sort_unstable();
+    assert_eq!(links, [("source", "acme/app#7"), ("source", remote_id.as_str())], "{shown}");
+
+    let back = machines.local.json(&["memory", "copy", &copy_id, "--to", REMOTE]);
+    assert!(back["id"].as_str().unwrap().starts_with("box/mem-"), "{back}");
+    let on_box = machines.remote.json(&["memory", "list"]);
+    assert_eq!(on_box["memories"].as_array().unwrap().len(), 2, "{on_box}");
+    let here = machines.local.json(&["memory", "copy", &copy_id, "--to", "local"]);
+    assert!(here["id"].as_str().unwrap().starts_with("local/mem-"), "{here}");
+    let unknown = machines.local.run(&["memory", "copy", &copy_id, "--to", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}

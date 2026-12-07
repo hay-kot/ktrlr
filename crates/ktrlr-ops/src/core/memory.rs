@@ -800,3 +800,141 @@ impl Op for MemoryRecall {
     type In = MemoryRecallIn;
     type Out = MemoryRecallOut;
 }
+
+// ---- memory.graph ----
+
+pub const DEFAULT_GRAPH_DEPTH: u32 = 2;
+pub const MAX_GRAPH_DEPTH: u32 = 3;
+pub const MAX_GRAPH_NODES: usize = 500;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryGraphIn {
+    /// The memories to start from. Repeat for more. Default: the memories the filters list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "from")]
+    pub from: Vec<String>,
+    /// Follow only links with these meanings (replaces, see_also, ...). Repeat for more. Default: every link.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "rel")]
+    pub rels: Vec<String>,
+    /// How many links away to go, 1 to 3. Default 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub depth: Option<u32>,
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub filter: MemoryFilterIn,
+}
+
+impl Validate for MemoryGraphIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.depth.is_some_and(|depth| depth == 0 || depth > MAX_GRAPH_DEPTH) {
+            return Err(invalid(format!("depth is 1 to {MAX_GRAPH_DEPTH}")));
+        }
+        self.filter.check()
+    }
+}
+
+impl MemoryGraphIn {
+    pub fn depth(&self) -> u32 {
+        self.depth.unwrap_or(DEFAULT_GRAPH_DEPTH)
+    }
+}
+
+/// A memory, or a record a memory links to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphNode {
+    /// A memory's id; for any other record its link target.
+    pub id: String,
+    pub kind: LinkKind,
+    /// The machine that holds it; empty for a pull request or URL.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    /// A memory's title. Other records carry only kind and id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    /// The document of a Drive link.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// A memory that is gone, or whose machine did not answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub rel: String,
+    /// The link's id on the memory it starts from.
+    pub link: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryGraphOut {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineStatus>,
+    /// Whether the walk stopped at 500 nodes.
+    pub truncated: bool,
+}
+
+pub struct MemoryGraph;
+
+impl Op for MemoryGraph {
+    const SPEC: Spec = Spec {
+        name: "memory.graph",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Walk the links between memories",
+        guidance: "Start from memories (from, or the memories the filters list, every status) and follow their links up to depth links away, across machines. \
+                   Answer the memories as nodes with their titles, the records they link to (tasks, reviews, sessions, Drive documents, pull requests, URLs) as nodes with only their kind and id, \
+                   and every link as an edge. rels follows only links with those meanings. A memory that is gone or whose machine does not answer is a node with missing true.",
+    };
+    type In = MemoryGraphIn;
+    type Out = MemoryGraphOut;
+}
+
+// ---- memory.copy ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryCopyIn {
+    /// The memory to copy, with its machine for another machine's (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// The machine to copy it to: local, or a machine's name from machine.list.
+    #[arg(long)]
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl Validate for MemoryCopyIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() || self.to.trim().is_empty() {
+            return Err(invalid("give the memory's id and the machine to copy it to"));
+        }
+        Ok(())
+    }
+}
+
+pub struct MemoryCopy;
+
+impl Op for MemoryCopy {
+    const SPEC: Spec = Spec {
+        name: "memory.copy",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Copy a memory to another machine",
+        guidance: "Make a new memory on machine to with the memory's text, paths, tags, cites, links and props, and a source link back to the original. \
+                   Feedback and revisions stay with the original. Answer the copy.",
+    };
+    type In = MemoryCopyIn;
+    type Out = Memory;
+}

@@ -438,9 +438,11 @@ pub(crate) fn own_event(line: &mut Value) {
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "memory.add",
+    "memory.copy",
     "memory.delete",
     "memory.edit",
     "memory.feedback",
+    "memory.graph",
     "memory.list",
     "memory.recall",
     "memory.restore",
@@ -653,7 +655,7 @@ fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
             }
         }
         "memory.delete" => qualify_field(machine, reply, "id"),
-        "memory.revisions" => {}
+        "memory.revisions" | "memory.graph" => {}
         _ => memory_row(machine, reply),
     }
 }

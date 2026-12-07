@@ -2,13 +2,14 @@
 //! memory there, made every id this machine's own and put link targets in the stored form (`machines::memory_route`).
 //! No op checks who the caller is: memories are a primitive, and a workflow builds review rules on top.
 
-use ktrlr_ops::core::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ::memories::{Author, AuthorKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::agent_sessions::{agent_name, resolve};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -225,6 +226,8 @@ pub fn memory_handlers(router: &mut Router) {
         Ok(MemoryDeleteOut { id: input.id })
     });
     router.bind::<MemoryFeedback>(feedback);
+    router.bind::<MemoryGraph>(|ctx, input| own_graph(ctx.state, &input));
+    router.bind::<MemoryCopy>(copy_here);
     router.bind_free::<MemoryRecall>(|inner, caller, input| recall(inner, caller, &input));
     router.bind::<MemoryRevisions>(|ctx, input| Ok(MemoryRevisionsOut { revisions: ctx.state.memories.revisions(&input.id).map_err(memory_error)? }));
 }
@@ -359,9 +362,181 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
     Ok(MemoryRecallOut { memories, repo: ask.repo, paths, machines: Vec::new(), truncated })
 }
 
+/// What a graph walk found. `errors` holds the machines that did not answer, by name.
+pub(crate) struct Walked {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    pub errors: BTreeMap<String, String>,
+    pub truncated: bool,
+}
+
+/// Walks links from `seeds` (memory ids as the caller names them) up to `depth` links away. `fetch` answers the rows of
+/// `memory.list {ids, links: true}` of one machine, each id and link target named for the caller. `place` splits a memory
+/// id into its machine and the machine's own id, or None when no machine here holds it.
+pub(crate) fn walk(
+    seeds: Vec<String>,
+    depth: u32,
+    rels: &[String],
+    mut fetch: impl FnMut(&str, &[String]) -> Result<Vec<Value>, String>,
+    place: impl Fn(&str) -> Option<(String, String)>,
+) -> Walked {
+    let mut walked = Walked { nodes: Vec::new(), edges: Vec::new(), errors: BTreeMap::new(), truncated: false };
+    let mut placed: BTreeSet<String> = BTreeSet::new();
+    let mut seen: BTreeSet<String> = seeds.iter().cloned().collect();
+    let mut frontier = seeds;
+    let missing = |id: &str, machine: &str| GraphNode { id: id.to_owned(), kind: LinkKind::Memory, machine: machine.to_owned(), title: String::new(), status: String::new(), path: String::new(), missing: true };
+    for hop in 0..=depth {
+        let mut by_machine: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for id in frontier.drain(..) {
+            match place(&id) {
+                Some((machine, own)) => by_machine.entry(machine).or_default().push((id, own)),
+                None => {
+                    placed.insert(id.clone());
+                    walked.nodes.push(missing(&id, ""));
+                }
+            }
+        }
+        let mut next = Vec::new();
+        for (machine, ids) in by_machine {
+            let own: Vec<String> = ids.iter().map(|(_, own)| own.clone()).collect();
+            let rows = match fetch(&machine, &own) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    walked.errors.insert(machine.clone(), error);
+                    Vec::new()
+                }
+            };
+            for row in &rows {
+                let id = row["id"].as_str().unwrap_or_default().to_owned();
+                if !placed.insert(id.clone()) {
+                    continue;
+                }
+                walked.nodes.push(GraphNode { id: id.clone(), kind: LinkKind::Memory, machine: row["machine"].as_str().unwrap_or_default().to_owned(), title: row["title"].as_str().unwrap_or_default().to_owned(), status: row["status"].as_str().unwrap_or_default().to_owned(), path: String::new(), missing: false });
+                if hop == depth {
+                    continue;
+                }
+                for link in row["links"].as_array().into_iter().flatten() {
+                    let rel = link["rel"].as_str().unwrap_or_default();
+                    if !rels.is_empty() && !rels.iter().any(|r| r == rel) {
+                        continue;
+                    }
+                    let target = link["target"].as_str().unwrap_or_default().to_owned();
+                    walked.edges.push(GraphEdge { from: id.clone(), to: target.clone(), rel: rel.to_owned(), link: link["id"].as_str().unwrap_or_default().to_owned() });
+                    let kind: LinkKind = serde_json::from_value(link["kind"].clone()).unwrap_or(LinkKind::Url);
+                    if kind == LinkKind::Memory {
+                        if seen.insert(target.clone()) {
+                            next.push(target);
+                        }
+                    } else if placed.insert(target.clone()) {
+                        let machine = if kind.is_machine_owned() { target.split_once('/').map(|(m, _)| m.to_owned()).unwrap_or_default() } else { String::new() };
+                        walked.nodes.push(GraphNode { id: target, kind, machine, title: String::new(), status: String::new(), path: link["path"].as_str().unwrap_or_default().to_owned(), missing: false });
+                    }
+                }
+            }
+            for (id, _) in ids {
+                if placed.insert(id.clone()) {
+                    walked.nodes.push(missing(&id, &machine));
+                }
+            }
+            if walked.nodes.len() >= MAX_GRAPH_NODES {
+                walked.nodes.truncate(MAX_GRAPH_NODES);
+                walked.truncated = true;
+                return walked;
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    walked
+}
+
+/// This machine's rows for a walk, named as the hub names its own records (`local/...`).
+fn own_rows(state: &State, filter: &ListFilter) -> Result<Vec<Value>, RpcError> {
+    let store = &state.memories;
+    let mut rows = Vec::new();
+    for memory in store.list(filter).map_err(memory_error)? {
+        let mut value = serde_json::to_value(row(store, memory, String::new(), true)?).expect("a memory row is JSON");
+        crate::machines::qualify::memory_row(LOCAL, &mut value);
+        rows.push(value);
+    }
+    Ok(rows)
+}
+
+/// `memory.graph` on this machine's own memories only. The hub's route walks every machine; this answers a call that reaches
+/// the handler directly.
+fn own_graph(state: &State, input: &MemoryGraphIn) -> Result<MemoryGraphOut, RpcError> {
+    let mut filter = list_filter(&input.filter);
+    if input.filter.status.is_none() {
+        filter.status = None;
+    }
+    let seeds: Vec<String> = if input.from.is_empty() {
+        own_rows(state, &filter)?.into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+    } else {
+        input.from.iter().map(|id| if id.contains('/') { id.clone() } else { format!("{LOCAL}/{id}") }).collect()
+    };
+    let place = |id: &str| id.strip_prefix("local/").map(|own| (LOCAL.to_owned(), own.to_owned()));
+    let fetch = |_: &str, ids: &[String]| own_rows(state, &ListFilter { ids: ids.to_vec(), limit: 0, ..ListFilter::default() }).map_err(|e| e.message);
+    let walked = walk(seeds, input.depth(), &input.rels, fetch, place);
+    Ok(MemoryGraphOut { nodes: walked.nodes, edges: walked.edges, machines: Vec::new(), truncated: walked.truncated })
+}
+
+/// The memory a copy makes from `original` (with its links), for the machine whose store gets it.
+pub(crate) fn copy_of(original: &Value, links: &[Value], source: &str) -> Value {
+    let mut links: Vec<Value> = links.iter().map(|link| json!({ "rel": link["rel"], "kind": link["kind"], "target": link["target"], "path": link["path"].as_str().unwrap_or_default() })).collect();
+    links.push(json!({ "rel": "source", "kind": "memory", "target": source }));
+    let mut copy = json!({ "links": links });
+    for key in ["title", "body", "kind", "status", "project", "repo", "paths", "tags", "cites", "props"] {
+        copy[key] = original[key].clone();
+    }
+    copy
+}
+
+/// `memory.copy` within this machine's own store. The hub's route makes every copy to or from another machine.
+fn copy_here(ctx: &mut Ctx, input: MemoryCopyIn) -> Result<Memory, RpcError> {
+    let id = input.id.strip_prefix("local/").unwrap_or(&input.id).to_owned();
+    let original = serde_json::to_value(ctx.state.memories.get(&id).map_err(memory_error)?).expect("a memory is JSON");
+    let links: Vec<Value> = ctx.state.memories.links(&id).map_err(memory_error)?.into_iter().map(|link| serde_json::to_value(link).expect("a link is JSON")).collect();
+    let mut add_in: MemoryAddIn = serde_json::from_value(copy_of(&original, &links, &id)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot copy the memory: {e}")))?;
+    add_in.author = input.author;
+    add(ctx, add_in)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::repo_of_project;
+    use super::{repo_of_project, walk};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_walk_stops_at_cycles_and_its_depth_and_marks_what_it_cannot_find() {
+        let rows = |ids: &[String]| -> Vec<Value> {
+            ids.iter().filter(|id| id.as_str() != "gone").map(|id| {
+                let links = match id.as_str() {
+                    "a" => json!([{"id": "l1", "rel": "see_also", "kind": "memory", "target": "local/b"}, {"id": "l2", "rel": "source", "kind": "url", "target": "https://x"}]),
+                    "b" => json!([{"id": "l3", "rel": "see_also", "kind": "memory", "target": "local/a"}, {"id": "l4", "rel": "see_also", "kind": "memory", "target": "local/c"}, {"id": "l5", "rel": "see_also", "kind": "memory", "target": "m-0123456789abcdef/z"}]),
+                    "c" => json!([{"id": "l6", "rel": "see_also", "kind": "memory", "target": "local/gone"}]),
+                    _ => json!([]),
+                };
+                json!({"id": format!("local/{id}"), "machine": "local", "title": id, "status": "active", "links": links})
+            }).collect()
+        };
+        let place = |id: &str| id.strip_prefix("local/").map(|own| ("local".to_owned(), own.to_owned()));
+        let ids = |walked: &super::Walked| walked.nodes.iter().map(|n| (n.id.clone(), n.missing)).collect::<Vec<_>>();
+
+        let walked = walk(vec!["local/a".into()], 3, &[], |_, ids| Ok(rows(ids)), place);
+        let found = ids(&walked);
+        for (id, missing) in [("local/a", false), ("https://x", false), ("local/b", false), ("local/c", false), ("m-0123456789abcdef/z", true), ("local/gone", true)] {
+            assert!(found.contains(&(id.to_owned(), missing)), "{id} {missing} in {found:?}");
+        }
+        assert_eq!(found.len(), 6, "{found:?}");
+        assert_eq!(walked.edges.len(), 6, "a cycle adds its edge once and stops");
+
+        let one = walk(vec!["local/a".into()], 1, &["see_also".into()], |_, ids| Ok(rows(ids)), place);
+        assert_eq!(ids(&one), [("local/a".to_owned(), false), ("local/b".to_owned(), false)]);
+        let down = walk(vec!["local/a".into()], 2, &[], |_, _| Err("box is offline".into()), place);
+        assert_eq!((ids(&down), down.errors.len()), (vec![("local/a".to_owned(), true)], 1));
+    }
 
     #[test]
     fn only_an_owner_repo_project_is_a_repository() {

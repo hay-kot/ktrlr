@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- [CLI only] `ktrl memory graph` walks the links between memories across machines, with tasks, pull requests and other linked records as end points, and `ktrl memory copy <id> --to <machine>` copies a memory to another machine with a link back to the original.
+
 ## [0.1.114] - 2026-12-07
 
 ### Features
