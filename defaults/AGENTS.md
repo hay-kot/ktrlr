@@ -1109,6 +1109,12 @@ The main ones:
   Delete asks first and is permanent. A person can also drag a row onto a
   folder, or onto the Files heading for the project's top, to move it there
   (`drive.move`, the same rules as Move to); the toast's Undo moves it back.
+  Files dragged in from Finder (or the desktop) onto a folder or the Files
+  heading are copied there, folders with their contents, and Cmd+V
+  (Ctrl+Shift+V off macOS) with copied files, or an image, writes them into
+  the open document's folder: each goes through `drive.upload` on the
+  project's machine, a taken name gets a number (`a 2.md`), files over 8 MB
+  and hidden files stay behind, and one file opens.
   The same actions are commands, which
   take `pane` (a Drive pane id, `page` for the Drive page; default the first
   Drive view on screen), `project` (default the one it shows) and `path`

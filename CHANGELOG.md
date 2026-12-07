@@ -4,6 +4,7 @@
 
 ### Features
 
+- Drop files or folders from Finder onto a Drive folder, or paste copied files with Cmd+V, to copy them into Drive. They go to the project's machine, so a remote project takes them too, and a taken name gets a number instead of failing.
 - Drag a document or folder in Drive's tree onto a folder, or onto the Files heading, to move it there. The toast that follows has Undo.
 
 ## [0.1.143] - 2026-12-07

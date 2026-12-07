@@ -54,7 +54,11 @@ impl DriveView {
             let width = anchors.bounds(&tracked).map(|b| b.size.width);
             cx.new(|_| DriveDrag { width, ..drag.clone() })
         });
-        if entry.kind == Kind::Dir { self.drop_target(row, project, entry.path.clone(), cx) } else { row }
+        if entry.kind != Kind::Dir {
+            return row;
+        }
+        let row = self.file_drop_target(row, entry.path.clone(), cx);
+        self.drop_target(row, project, entry.path.clone(), cx)
     }
 
     /// A folder (empty: the project's top) that takes a dragged row: a `drag` border while one it can take is over it.

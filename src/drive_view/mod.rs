@@ -18,6 +18,7 @@ pub mod memory_data;
 mod code;
 mod picture;
 mod search;
+mod upload;
 pub mod web;
 mod words;
 
@@ -1507,7 +1508,10 @@ impl DriveView {
         .group(HEADING)
         .on_mouse_down(MouseButton::Right, self.context_menu(Target::Root, cx));
         match self.project.clone() {
-            Some(project) => self.drop_target(heading, project, String::new(), cx),
+            Some(project) => {
+                let heading = self.file_drop_target(heading, String::new(), cx);
+                self.drop_target(heading, project, String::new(), cx)
+            }
             None => heading,
         }
     }
@@ -1942,7 +1946,7 @@ impl Render for DriveView {
             .on_action(cx.listener(|this, action: &ShellAction, window, cx| {
                 // An image on the clipboard becomes a file of the shown folder. Text goes on to the field that has the
                 // keyboard, which takes its own paste before this.
-                if action.id() == "terminal.paste" && this.dialog.is_none() && this.paste_image(window, cx) {
+                if action.id() == "terminal.paste" && this.dialog.is_none() && (this.paste_files(window, cx) || this.paste_image(window, cx)) {
                     return;
                 }
                 if action.id() != "tab.rename" || (this.path.is_none() && this.dialog.is_none()) {
@@ -2959,6 +2963,12 @@ mod tests {
             Ok(vec![path.to_owned()])
         }
 
+        fn upload(&self, _: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
+            self.writes.lock().unwrap().push(format!("upload {path} {}", bytes.len()));
+            self.refusal()?;
+            Ok(path.to_owned())
+        }
+
         fn move_to(&self, _: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError> {
             self.writes.lock().unwrap().push(format!("move {path} -> {to} rename={rename}"));
             self.refusal()?;
@@ -3224,6 +3234,59 @@ mod tests {
 
         drag(cx, "drive-row-plans/b.md", "drive-row-plans");
         assert!(writes(&shelf).is_empty(), "a drop on the folder it is in moves nothing");
+    }
+
+    #[gpui::test]
+    fn files_dropped_from_outside_on_a_folder_are_copied_into_it(cx: &mut gpui::TestAppContext) {
+        use gpui::{ExternalPaths, FileDropEvent, InputEvent as _};
+        let dir = crate::test_tmp().join(format!("ktrlr-drive-drop-view-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shots")).unwrap();
+        std::fs::write(dir.join("a.md"), b"# dropped").unwrap();
+        std::fs::write(dir.join("shots/s.png"), b"png").unwrap();
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/", "plans/a.md"]);
+        draw(cx);
+        let drop = |cx: &mut gpui::VisualTestContext, on: &'static str, paths: Vec<std::path::PathBuf>| {
+            let position = center_of(cx, on);
+            cx.update(|window, cx| {
+                window.dispatch_event(FileDropEvent::Entered { position, paths: ExternalPaths(paths.into()) }.to_platform_input(), cx);
+                window.draw(cx).clear(cx);
+                window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+            });
+            cx.run_until_parked();
+            std::mem::take(&mut *shelf.writes.lock().unwrap())
+        };
+
+        assert_eq!(drop(cx, "drive-row-notes", vec![dir.join("a.md")]), ["upload notes/a.md 9"]);
+        assert_eq!(view.read_with(cx, |v, _| v.path.clone()).as_deref(), Some("notes/a.md"), "one dropped file opens");
+
+        assert_eq!(drop(cx, "drive-row-plans", vec![dir.join("a.md"), dir.join("shots")]), ["mkdir plans/shots", "upload plans/a 2.md 9", "upload plans/shots/s.png 3"], "a taken name gets a number; a folder comes with its files");
+        let said = events.borrow().iter().rev().find_map(|e| match e { super::DriveEvent::Notice { title, error, .. } => Some((title.clone(), *error)), _ => None });
+        assert_eq!(said, Some(("Copied 2 files to plans".to_owned(), false)));
+
+        assert_eq!(drop(cx, "drive-files", vec![dir.join("a.md")]), ["upload a.md 9"], "the Files heading is the project's top");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn copied_files_paste_into_the_open_documents_folder(cx: &mut gpui::TestAppContext) {
+        use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
+        use ktrlr_shell::action::ShellAction;
+        let dir = crate::test_tmp().join(format!("ktrlr-drive-paste-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.md"), b"# b").unwrap();
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md"]);
+        cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-v", ShellAction::new("terminal.paste"), None)]));
+        draw(cx);
+        let row = center_of(cx, "drive-row-plans/a.md");
+        cx.simulate_click(row, gpui::Modifiers::none());
+        cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(vec![dir.join("b.md")].into()))] });
+        cx.simulate_keystrokes("cmd-v");
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["upload plans/b.md 3"]);
+        assert_eq!(view.read_with(cx, |v, _| v.path.clone()).as_deref(), Some("plans/b.md"), "the pasted file opens");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

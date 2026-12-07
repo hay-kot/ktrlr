@@ -317,6 +317,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/links.rs", "home-only: opens links on this computer; guarded for remote terminals"),
     ("src/drive_view/export.rs", "home-only: writes the Markdown bytes the daemon sent to a file the person chose in the save dialog on this computer"),
     ("src/drive_view/browser.rs", "home-only: writes a temp copy of a document the daemon sent and opens it in this computer's browser"),
+    ("src/drive_view/upload.rs", "home-only: reads the files a person dropped or pasted on this computer; each is written through drive.mkdir and drive.upload on the project's machine"),
     ("src/macos_check.rs", "home-only: the app's launchd job"),
     ("src/mod_files.rs", "app state: mods' own storage"),
     ("src/mods.rs", "app state: installs shipped mods; exec routes by `on` through core"),
