@@ -459,7 +459,7 @@ A file anywhere on a machine opens in a Drive reader tab from its link,
 app reads it through that machine's daemon. A tab that shows it already comes forward.
 
 A Drive row has a menu (right click, the "..." at its end, or More actions in the reader's top
-bar) with New folder here, Rename (F2), Move to (a folder list), Edit tags (`drive.edit {id}`, id `<project id>/<path>`; tagged items list in Code's Drive section, `{"view": "drive-panel"}`), Reveal, Copy path, Send to agent (a document) and Delete; More actions also has Copy as Markdown and Save as Markdown for a Markdown
+bar) with New folder here, Rename (F2), Move to (a folder list; a person also drags a row onto a folder, with Undo in the toast), Edit tags (`drive.edit {id}`, id `<project id>/<path>`; tagged items list in Code's Drive section, `{"view": "drive-panel"}`), Reveal, Copy path, Send to agent (a document) and Delete; More actions also has Copy as Markdown and Save as Markdown for a Markdown
 document (not commands: an agent reads the file with `ktrl drive file`). The commands do the same
 with no dialog, and each answers the daemon's reply, or `{ "error": ... }` with its text:
 `ktrlr do drive.mkdir '{"project":"local/drive/shared","path":"plans/new"}'`,

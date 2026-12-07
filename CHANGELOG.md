@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Drag a document or folder in Drive's tree onto a folder, or onto the Files heading, to move it there. The toast that follows has Undo.
+
 ## [0.1.143] - 2026-12-07
 
 ### Features

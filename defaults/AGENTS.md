@@ -1106,7 +1106,10 @@ The main ones:
   cannot act now is faded with its reason (a project on a machine that is
   offline, Reveal on another machine, a folder with something in it). Rename
   and New folder open a dialog that shows the daemon's refusal and stays open.
-  Delete asks first and is permanent. The same actions are commands, which
+  Delete asks first and is permanent. A person can also drag a row onto a
+  folder, or onto the Files heading for the project's top, to move it there
+  (`drive.move`, the same rules as Move to); the toast's Undo moves it back.
+  The same actions are commands, which
   take `pane` (a Drive pane id, `page` for the Drive page; default the first
   Drive view on screen), `project` (default the one it shows) and `path`
   (relative to the project): `drive.mkdir {path}` makes the folder and the

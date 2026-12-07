@@ -10,6 +10,7 @@ mod browser;
 mod comments;
 pub mod data;
 mod dialogs;
+mod drag;
 mod export;
 pub mod images;
 mod memories;
@@ -1499,12 +1500,16 @@ impl DriveView {
     /// The Files heading is the project's root: its menu makes a folder at the top.
     fn files_heading(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let more = div().flex_none().debug_selector(|| "drive-files-slot".into()).child(self.more_button("drive-files-more", "files-heading", Target::Root, HEADING, cx)).into_any_element();
-        section_heading("drive-files", "Files", self.files_folded, Some(more), cx.listener(|this, _, _, cx| {
+        let heading = section_heading("drive-files", "Files", self.files_folded, Some(more), cx.listener(|this, _, _, cx| {
             this.files_folded = !this.files_folded;
             cx.notify();
         }))
         .group(HEADING)
-        .on_mouse_down(MouseButton::Right, self.context_menu(Target::Root, cx))
+        .on_mouse_down(MouseButton::Right, self.context_menu(Target::Root, cx));
+        match self.project.clone() {
+            Some(project) => self.drop_target(heading, project, String::new(), cx),
+            None => heading,
+        }
     }
 
     /// The "..." button at the end of a row: it keeps its place, and shows while its row is hovered or its menu is open.
@@ -1615,6 +1620,7 @@ impl DriveView {
                     this.open_path(path.clone(), window, cx);
                 }
             }));
+        let row = self.draggable(row, entry, cx);
         if selected {
             ui::quiet_selection(row)
         } else if menu_open {
@@ -3187,6 +3193,37 @@ mod tests {
 
     fn center_of(cx: &mut gpui::VisualTestContext, selector: &'static str) -> gpui::Point<gpui::Pixels> {
         cx.debug_bounds(selector).unwrap_or_else(|| panic!("nothing drawn as {selector}")).center()
+    }
+
+    #[gpui::test]
+    fn dragging_a_row_onto_a_folder_moves_it_and_offers_undo(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/", "plans/a.md", "plans/b.md"]);
+        draw(cx);
+        let drag = |cx: &mut gpui::VisualTestContext, from: &'static str, to: &'static str| {
+            let (from, to) = (center_of(cx, from), center_of(cx, to));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(point(from.x, from.y + px(4.0)), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            draw(cx);
+            assert!(cx.debug_bounds("drive-drag").is_some(), "the row in hand is lifted");
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            draw(cx);
+        };
+        let writes = |shelf: &Shelf| std::mem::take(&mut *shelf.writes.lock().unwrap());
+
+        drag(cx, "drive-row-plans/b.md", "drive-row-notes");
+        assert_eq!(writes(&shelf), ["move plans/b.md -> notes/b.md rename=false"]);
+        let toast = toasts(&events).pop().expect("a toast");
+        assert_eq!(toast["title"], "Moved b.md to notes");
+        assert_eq!(toast["actions"], json!([{ "label": "Undo", "name": "drive.move", "args": { "project": LOCAL, "path": "notes/b.md", "to": "plans/b.md" } }]), "Undo moves it back");
+
+        drag(cx, "drive-row-plans/a.md", "drive-files");
+        assert_eq!(writes(&shelf), ["move plans/a.md -> a.md rename=false"], "the Files heading is the project's top");
+        assert_eq!(view.read_with(cx, |v, _| v.path.clone()).as_deref(), Some("a.md"), "the open document follows its move");
+
+        drag(cx, "drive-row-plans/b.md", "drive-row-plans");
+        assert!(writes(&shelf).is_empty(), "a drop on the folder it is in moves nothing");
     }
 
     #[gpui::test]
