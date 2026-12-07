@@ -3741,6 +3741,15 @@ impl Focusable for TerminalView {
 mod tests {
     use super::{ScrollTarget, pages_to_lines, past_drag_threshold, scroll_target, scroll_state_changed};
 
+    struct FullRoot(gpui::Entity<super::TerminalView>);
+
+    impl gpui::Render for FullRoot {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            gpui::div().size_full().child(self.0.clone())
+        }
+    }
+
     #[test]
     fn a_click_with_a_little_drift_is_not_a_drag() {
         let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
@@ -4009,14 +4018,8 @@ mod tests {
     fn shift_click_extends_a_mouse_selection(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        struct Root(Entity<super::TerminalView>);
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
             let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"alpha beta gamma\r\nsecond row here\r\nthird row");
             terminal
@@ -4144,15 +4147,9 @@ mod tests {
     fn find_input_does_not_type_into_terminal_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        struct Root(Entity<super::TerminalView>);
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
 
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
             let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
@@ -4472,15 +4469,9 @@ mod tests {
     fn reopening_the_find_bar_selects_the_kept_query(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        struct Root(Entity<super::TerminalView>);
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
 
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
             let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
@@ -4525,15 +4516,9 @@ mod tests {
     fn find_bar_chevrons_step_older_up_and_newer_down(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        struct Root(Entity<super::TerminalView>);
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
 
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
             let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"old alpha\r\nbetween\r\nnew alpha");
             terminal
@@ -4578,15 +4563,9 @@ mod tests {
     fn input_methods_follow_keyboard_focus_while_the_find_bar_is_open(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        struct Root(Entity<super::TerminalView>);
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
 
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
             super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
         })));
         cx.run_until_parked();
@@ -4628,15 +4607,9 @@ mod tests {
     fn typing_reaches_the_program_while_the_find_bar_is_open(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        struct Root(Entity<super::TerminalView>);
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
 
         cx.update(gpui_base::init);
-        let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
+        let (root, cx) = cx.add_window_view(|_, cx| FullRoot(cx.new(|cx| {
             super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
         })));
         cx.run_until_parked();
