@@ -474,6 +474,14 @@ Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tag
 |---|---|
 | `id` | yes |
 
+## `run.edit`
+
+Open Edit for a run (`r-1a2b3c4d`, `box/r-1a2b3c4d`): its tags. A run also counts its session's tags on a Code page. The Edit tags... entry of a row's menu in the Runs section does the same.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
 ## `schedule.edit`
 
 Open Edit for a workspace's schedule (`local/workspace/homelab#daily`): its name and its own tags in one dialog. The Edit... entry of a row's menu in the Schedules section does the same.
