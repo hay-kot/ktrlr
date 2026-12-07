@@ -7928,6 +7928,33 @@ impl AppWindow {
                 self.answer(Ok(json!({ "id": id })));
                 return;
             }
+            "view.icon" => {
+                let tabs = crate::pages::load(&crate::pages::kinds());
+                let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
+                let Some(tab) = tabs.get(&page).cloned() else { return self.fail(format!("no page {page:?}")) };
+                let Some(view) = tab.view.clone() else { return self.fail(format!("page {page:?} shows no view: save it as a view first (view.save)")) };
+                let icon = match a.get("icon") {
+                    None if person => {
+                        let current = self.person.views.get(&tab.kind, &view).and_then(|v| v.icon.clone());
+                        let icons: Vec<Value> = crate::views::ICONS.iter().map(|(icon, label)| json!([icon, label])).collect();
+                        self.open_menu("icon", json!({ "id": page, "icons": icons, "current": current }), None, window, cx);
+                        return;
+                    }
+                    None => return self.fail("view.icon needs icon (a name, or null for the page's own)"),
+                    Some(Value::Null) => None,
+                    Some(Value::String(icon)) => Some(icon.as_str()),
+                    Some(other) => return self.fail(format!("icon is a name or null, not {other}")),
+                };
+                let mut views = self.person.views.clone();
+                if let Err(e) = views.set_icon(&tab.kind, &view, icon) {
+                    return self.fail(e);
+                }
+                if let Err(e) = crate::settings::write_views(&views) {
+                    return self.fail(format!("couldn't write settings.json: {e}"));
+                }
+                self.put_views(views, tabs, window, cx);
+                return;
+            }
             "view.delete" => {
                 let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else { return self.fail("view.delete needs kind and id") };
                 let mut views = self.person.views.clone();
@@ -10674,9 +10701,13 @@ fn mod_overlay(dir: &std::path::Path) -> Value {
 }
 
 fn terminal_menu_spec(name: &str, defaults: &Value, tab: &str, target: Value) -> Value {
+    let cap = defaults.get("height").and_then(Value::as_f64).unwrap_or(260.0);
+    // The icon picker lists every view icon plus Default, more rows than the usual cap holds. The height
+    // is a cap: the popup still sizes to its rows.
+    let icon_rows = target.get("icons").and_then(Value::as_array).map(|icons| (icons.len() + 1) as f64 * f64::from(crate::ui::tokens::size::MENU_ROW) + 12.0);
     json!({ "mod": name, "kind": "popup",
         "width": defaults.get("width").and_then(Value::as_f64).unwrap_or(220.0),
-        "height": defaults.get("height").and_then(Value::as_f64).unwrap_or(260.0),
+        "height": icon_rows.map_or(cap, |rows| rows.max(cap)),
         "props": { "tab": tab, "target": target } })
 }
 
@@ -15329,6 +15360,19 @@ mod tests {
         assert_eq!(saved()["code"][0]["id"], "watched", "the other views stay");
         assert_eq!(shown(&one)["view"]["edited"], false);
         assert_eq!(shown(&two)["query"], "tag:other", "a tab someone edited keeps its own query");
+        // t-obogg7u4: a view picks the icon its tabs show, and null puts the page's own back.
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.run_as("view.icon", json!({ "id": one, "icon": "rocket" }), false, window, cx)["error"].is_string(), "only the picker's icons");
+            assert!(this.run_as("view.icon", json!({ "id": one }), false, window, cx)["error"].is_string(), "an agent names the icon");
+            assert!(this.run_as("view.icon", json!({ "id": one, "icon": "board" }), false, window, cx).get("error").is_none());
+        });
+        assert_eq!(saved()["tasks"][0]["icon"], "board", "written to settings.json");
+        assert_eq!((shown(&one)["icon"].clone(), shown(&two)["icon"].clone()), (json!("board"), json!("board")), "every tab on the view shows it");
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.run_as("view.icon", json!({ "id": one, "icon": null }), false, window, cx).get("error").is_none());
+        });
+        assert_eq!(shown(&one)["icon"], "tasks", "null puts the page's own icon back");
+        assert!(saved()["tasks"][0].get("icon").is_none());
         view.update_in(cx, |this, window, cx| {
             assert!(this.run_as("view.save", json!({ "id": two, "new": true }), false, window, cx)["error"].as_str().unwrap().contains("name"));
             let reply = this.run_as("view.save", json!({ "id": two, "new": true, "name": "Other work" }), false, window, cx);
@@ -19378,6 +19422,15 @@ export default class Probe extends View { render() { return div().child("probe")
         let partial = super::terminal_menu_spec("personal-menu", &json!({"width": 0.4}), "pane", json!({}));
         assert_eq!(partial["width"], 0.4);
         assert_eq!(partial["height"], 260.0);
+    }
+
+    #[test]
+    fn the_icon_picker_has_room_for_every_icon_and_default() {
+        use serde_json::json;
+        let icons: Vec<_> = crate::views::ICONS.iter().map(|(icon, label)| json!([icon, label])).collect();
+        let spec = super::terminal_menu_spec("menu", &json!({}), "icon", json!({ "id": "code-2", "icons": icons }));
+        let rows = (crate::views::ICONS.len() + 1) as f64 * f64::from(crate::ui::tokens::size::MENU_ROW);
+        assert!(spec["height"].as_f64().unwrap() >= rows, "{spec}");
     }
 
     #[test]

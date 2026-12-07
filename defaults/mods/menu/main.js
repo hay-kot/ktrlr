@@ -1,5 +1,5 @@
 // Context menus (Ktrlr's items). Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "page" | "view" | "global", target }.
+// props { tab: "pane" | "tab" | "space" | "page" | "view" | "icon" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, checked?].
 
 import { View, div, svg } from "gpui-kit";
@@ -68,6 +68,8 @@ function items(p) {
       return [
         ["Rename", "page-bar.rename", { id: tg.id }],
         ["Filter…", "page.filter", { id: tg.id }],
+        // The icon belongs to the tab's saved view, so a tab without one has nothing to set.
+        ...(pages().find((pg) => pg.id === tg.id)?.view ? [["Icon…", "view.icon", { id: tg.id }]] : []),
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
       ];
@@ -84,8 +86,15 @@ function items(p) {
           ? [[`Save to ${page.view.name}`, "view.save", { id: tg.id }], ["Revert", "view.revert", { id: tg.id, view: on }]]
           : []),
         ["Save as view…", "view.save", { id: tg.id, new: true }],
+        ...(on ? [["Icon…", "view.icon", { id: tg.id }]] : []),
       ];
     }
+    case "icon":
+      // The app sends the icons a view can take (views::ICONS) and the one it has.
+      return [
+        ["Default", "view.icon", { id: tg.id, icon: null }, !tg.current],
+        ...(tg.icons ?? []).map(([icon, label]) => [label, "view.icon", { id: tg.id, icon }, tg.current === icon]),
+      ];
     case "tab": {
       // A tab holding one terminal pins that terminal; a split tab has no single one to name.
       const held = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
@@ -115,7 +124,8 @@ function items(p) {
 }
 
 function menuIcon(command, args) {
-  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "view.apply" ? "search" : command === "view.save" ? (args?.new ? "plus" : "square-pen") : command === "view.revert" ? "rotate-ccw" : "terminal";
+  if (command === "view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
+  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "view.apply" ? "search" : command === "view.save" ? (args?.new ? "plus" : "square-pen") : command === "view.revert" ? "rotate-ccw" : command === "view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
   return `icons/ui/${name}.svg`;
 }
 

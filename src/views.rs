@@ -11,6 +11,22 @@ use serde::{Deserialize, Serialize};
 /// The kinds of page that have views: the ones whose tab keeps a query.
 pub const KINDS: [&str; 2] = ["code", crate::tasks_view::PAGE];
 
+/// The icons a view can show on its tabs (page-bar svgs) and their names in the picker (Hayden,
+/// t-obogg7u4: an Inbox or Chats view of the Code page wanted its own icon).
+pub const ICONS: [(&str, &str); 11] = [
+    ("code", "Code"),
+    ("chats", "Chats"),
+    ("inbox", "Inbox"),
+    ("tasks", "Tasks"),
+    ("board", "Board"),
+    ("drive", "Drive"),
+    ("terminal", "Terminal"),
+    ("runs", "Runs"),
+    ("flow", "Workflows"),
+    ("diff", "Diff"),
+    ("conversation", "Conversation"),
+];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct View {
@@ -27,6 +43,9 @@ pub struct View {
     /// others hide. None leaves the tab's sections as they are. Pane layout is not part of a view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sections: Option<Vec<String>>,
+    /// The icon its tabs show, one of `ICONS`. None: the page's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +99,9 @@ impl Views {
                 if v.sections.is_some() && kind != "code" {
                     return Some(format!("views.{kind}[{i}].sections: only a code view has sidebar sections"));
                 }
+                if let Some(icon) = v.icon.as_deref().filter(|icon| !is_icon(icon)) {
+                    return Some(format!("views.{kind}[{i}].icon: {icon:?} is not one of {}", icon_names()));
+                }
             }
         }
         None
@@ -107,8 +129,18 @@ impl Views {
         }
         let name = name.map(str::trim).filter(|n| !n.is_empty()).ok_or("a new view needs a name")?;
         let id = new_id(name, views);
-        views.push(View { id: id.clone(), name: name.to_owned(), query, mode, sections });
+        views.push(View { id: id.clone(), name: name.to_owned(), query, mode, sections, icon: None });
         Ok((id, None))
+    }
+
+    /// Sets the icon a view's tabs show; None puts the page's own back.
+    pub fn set_icon(&mut self, kind: &str, id: &str, icon: Option<&str>) -> Result<(), String> {
+        if let Some(icon) = icon.filter(|icon| !is_icon(icon)) {
+            return Err(format!("icon {icon:?} is not one of {}", icon_names()));
+        }
+        let view = self.of_mut(kind)?.iter_mut().find(|v| v.id == id).ok_or_else(|| format!("no {kind} view {id:?}"))?;
+        view.icon = icon.map(str::to_owned);
+        Ok(())
     }
 
     pub fn delete(&mut self, kind: &str, id: &str) -> Result<(), String> {
@@ -120,6 +152,14 @@ impl Views {
         }
         Ok(())
     }
+}
+
+fn is_icon(name: &str) -> bool {
+    ICONS.iter().any(|(icon, _)| *icon == name)
+}
+
+fn icon_names() -> String {
+    ICONS.map(|(icon, _)| icon).join(", ")
 }
 
 fn no_views(kind: &str) -> String {
@@ -199,6 +239,28 @@ mod tests {
         v.code[0].mode = None;
         v.tasks.push(view("", ""));
         assert!(v.problems().unwrap().contains("needs an id"));
+    }
+
+    #[test]
+    fn a_view_takes_one_of_the_picker_icons_and_keeps_it_through_a_save() {
+        let mut v = Views { code: vec![view("inbox", "kind:inbox")], tasks: vec![] };
+        v.set_icon("code", "inbox", Some("inbox")).unwrap();
+        v.save("code", Some("inbox"), Some("Work inbox"), "kind:inbox tag:work", None, None).unwrap();
+        assert_eq!(v.code[0].icon.as_deref(), Some("inbox"), "a save keeps the icon");
+        assert!(v.set_icon("code", "inbox", Some("rocket")).unwrap_err().contains("not one of"));
+        assert!(v.set_icon("code", "nope", Some("inbox")).is_err());
+        assert_eq!(v.problems(), None);
+        v.code[0].icon = Some("rocket".into());
+        assert!(v.problems().unwrap().contains("icon"), "settings.json can't name an icon the picker lacks");
+        v.set_icon("code", "inbox", None).unwrap();
+        assert_eq!(v.code[0].icon, None);
+    }
+
+    #[test]
+    fn every_picker_icon_ships_in_the_page_bar() {
+        for (icon, _) in ICONS {
+            assert_eq!(crate::features::page_icon(icon), icon, "page-bar/{icon}.svg ships");
+        }
     }
 
     #[test]

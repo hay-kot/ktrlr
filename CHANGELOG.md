@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- A saved view picks the icon its page tabs show, so an Inbox or Chats view of the Code page no longer shows the Code icon. Choose it from Icon… in the tab's right-click menu or its view switcher, or with `view.icon {id, icon}`. It is saved with the view in settings.json; Default puts the page's own icon back.
+
 ## [0.1.128] - 2026-12-07
 
 ### Fixes

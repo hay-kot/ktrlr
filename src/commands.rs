@@ -224,6 +224,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.apply", &[opt("id"), opt("view")], "Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again."),
     cmd("view.menu", &[opt("id")], "Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab."),
     cmd("view.save", &[opt("id"), opt("name"), opt("new")], "Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}."),
+    cmd("view.icon", &[opt("id"), opt("icon")], "Set the icon on the tabs of a page tab's view (default: the shown tab): one of code, chats, inbox, tasks, board, drive, terminal, runs, flow, diff, conversation; null puts the page's own back. A tab with no view saves one first. From a menu, no icon opens the picker."),
     cmd("view.delete", &[req("kind"), req("id")], "Delete a saved view. Its tabs stay open with their queries and go back to their page's own title."),
     cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
     cmd("tasks.open", &[opt("id"), opt("view"), opt("query")], "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it."),

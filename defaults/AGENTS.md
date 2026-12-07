@@ -1484,7 +1484,12 @@ What's about the user, never a look:
   which updates the view and every other tab on it that still showed the old
   query. A tab with no view saves a new one (`view.save {name}`), as does
   `view.save {name, new: true}`. `view.delete {kind, id}` leaves its tabs open
-  with their queries. The ids stay when a view is renamed.
+  with their queries. The ids stay when a view is renamed. `icon` (optional)
+  is the icon the view's tabs show in the page bar instead of the page's own:
+  one of `code`, `chats`, `inbox`, `tasks`, `board`, `drive`, `terminal`,
+  `runs`, `flow`, `diff`, `conversation`. `view.icon {id?, icon}` sets it on
+  the view a page tab shows (`null` puts the page's own back); Icon… in the
+  tab's right-click menu and in its view switcher picks one.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the
