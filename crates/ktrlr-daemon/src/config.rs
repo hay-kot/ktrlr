@@ -737,12 +737,14 @@ mod tests {
     }
 
     #[test]
-    fn invalid_json_keeps_the_previous_config_and_writes_the_reason() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "{ nope");
-        let previous = Config { log: "debug".into(), ..Config::default() };
-        assert_eq!(load(dir.path(), &previous), previous);
-        assert!(error_file(dir.path()).unwrap().contains("daemon.json"));
+    fn a_bad_file_keeps_the_previous_config_and_writes_the_reason() {
+        for (text, reason) in [("{ nope", "daemon.json"), (r#"{"logg": "debug"}"#, "logg"), (r#"{"log": "info,foo=notalevel"}"#, "invalid log filter")] {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), text);
+            let previous = Config { log: "debug".into(), ..Config::default() };
+            assert_eq!(load(dir.path(), &previous), previous, "{text}");
+            assert!(error_file(dir.path()).unwrap().contains(reason), "{text}");
+        }
     }
 
     #[test]
@@ -753,14 +755,6 @@ mod tests {
         write(dir.path(), r#"{"log": "ktrlr_daemon=debug"}"#);
         assert_eq!(load(dir.path(), &Config::default()).log, "ktrlr_daemon=debug");
         assert_eq!(error_file(dir.path()), None);
-    }
-
-    #[test]
-    fn an_unknown_key_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"logg": "debug"}"#);
-        assert_eq!(load(dir.path(), &Config::default()), Config::default());
-        assert!(error_file(dir.path()).unwrap().contains("logg"));
     }
 
     #[test]
@@ -843,14 +837,6 @@ mod tests {
             assert_eq!(load(dir.path(), &config), config, "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");
         }
-    }
-
-    #[test]
-    fn a_bad_filter_string_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"log": "info,foo=notalevel"}"#);
-        assert_eq!(load(dir.path(), &Config::default()), Config::default());
-        assert!(error_file(dir.path()).unwrap().contains("invalid log filter"));
     }
 
     #[test]
