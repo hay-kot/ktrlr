@@ -4922,7 +4922,6 @@ fn two_machines_action_run() {
     // The hub's action on the box's item: the hub reads the item from the box and runs its own command with that item.
     let hub = machines.local.json(&["action", "run", "show", "--item", "box/i-same0001"]);
     assert_eq!(hub["run"]["machine"], "local", "{hub}");
-    wait_for("the hub's action to write its file", || hub_file.exists());
     wait_for("the hub's run to end", || machines.local.json(&["run", "show", hub["run"]["id"].as_str().unwrap()])["run"]["status"] == "succeeded");
     assert_eq!(std::fs::read_to_string(&hub_file).unwrap(), "Box PR|box/i-same0001|hub", "the box's item, on the hub");
     assert!(!box_file.exists(), "the box ran nothing");
@@ -4931,7 +4930,8 @@ fn two_machines_action_run() {
     let there = machines.local.json(&["action", "run", "show", "--machine", REMOTE, "--item", "box/i-same0001", "--inputs", r#"{"who": "me"}"#]);
     assert_eq!(there["run"]["machine"], REMOTE, "{there}");
     assert!(there["run"]["id"].as_str().unwrap().starts_with("box/r-"), "{there}");
-    wait_for("the box's action to write its file", || box_file.exists());
+    // The shell's redirect makes the file before the command writes it, so wait for the run to end.
+    wait_for("the box's run to end", || machines.local.json(&["run", "show", there["run"]["id"].as_str().unwrap()])["run"]["status"] == "succeeded");
     assert_eq!(std::fs::read_to_string(&box_file).unwrap(), "Box PR|local/i-same0001|me", "the box's item and input, by the box");
     assert_eq!(std::fs::read_to_string(&hub_file).unwrap(), "Box PR|box/i-same0001|hub", "the hub's file did not change");
 
