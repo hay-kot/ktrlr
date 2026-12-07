@@ -32,7 +32,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     layoutOptions: () => ({ space_marks: "letter" }),
     shell: () => shellStub(),
     div: () => element, svg: () => element, v_flex: () => element, h_flex: () => element,
-    GROUP_HEIGHT: 30, ROW_INSET: 16, ROW_RIGHT: 12, ROW_STEP: 16, guides: () => [], quietSelection: (el: unknown) => el,
+    GROUP_HEIGHT: 30, ROW_GAP: 4, ROW_INSET: 14, ROW_RIGHT: 12, quietSelection: (el: unknown) => el,
     CHEVRON: 12, ROW_BUTTON: 22, ROW_ICON: 14,
     hc: async (args: string[]) => {
       calls.push(args);

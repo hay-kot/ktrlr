@@ -11919,7 +11919,7 @@ mod tests {
 
     /// t-ktxrnz9k: with 100 sessions the tree builds the rows in view and a
     /// viewport either side, not all 300+, and the spacers keep every row where
-    /// it would be. Every row is `tree::ROW_HEIGHT`, which the windowing assumes.
+    /// it would be. `row_window::row_height` must match the rows drawn.
     #[gpui::test]
     fn sidebar_rows_window(cx: &mut gpui::TestAppContext) {
         use gpui::{point, px};
@@ -11949,8 +11949,8 @@ mod tests {
         for pair in at_top.windows(2) {
             let (a, b) = (bounds(cx, &rows[pair[0]]).unwrap(), bounds(cx, &rows[pair[1]]).unwrap());
             let step = f32::from(b.bottom() - a.bottom());
-            let want = crate::ui::tree::ROW_HEIGHT * zoom;
-            assert!((step - want).abs() < 0.5, "row {} ({:?}) is {step} px, a tree row is {want}", pair[1], rows[pair[1]].id);
+            let want = super::row_window::row_height(&rows[pair[1]]) * zoom;
+            assert!((step - want).abs() < 0.5, "row {} ({:?}) is {step} px, row_height says {want}", pair[1], rows[pair[1]].id);
         }
 
         view.update(cx, |this, _| this.sessions_scroll.set_offset(point(px(0.), px(-1_000_000.))));

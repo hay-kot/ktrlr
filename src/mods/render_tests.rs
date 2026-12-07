@@ -2562,7 +2562,7 @@ fn settings_wsl_distinguishes_active_and_pending_distros(cx: &mut TestAppContext
     assert!(tree.contains("st-wsl-restart"), "restart must not depend on the core version check: {tree}");
 }
 
-/// hc-xl3hsx0u: Terminals rows share the Pinned rows' shape: square, full bleed, flush, the
+/// hc-xl3hsx0u: Terminals rows share the Pinned rows' shape: square, full bleed, 4 px apart, the
 /// left focus bar for the shown one, and a long parent path never hides the name.
 #[gpui::test]
 fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
@@ -2579,10 +2579,9 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
     assert!(!line("sheet-terminals").contains(".px["), "the list is full bleed: {tree}");
     for id in ["plain-p1", "plain-p2"] {
         let row = line(id);
-        for want in [".h[Number(30.0)]", ".pl[Number(16.0)]", ".pr[Number(12.0)]"] {
+        for want in [".h[Number(30.0)]", ".mt[Number(4.0)]", ".pl[Number(14.0)]", ".pr[Number(12.0)]"] {
             assert!(row.contains(want), "{id} lacks {want}: {row}");
         }
-        assert!(!row.contains(".mt["), "{id} has no gap above it: {row}");
         assert!(!row.contains(".rounded") && !row.contains(":tooltip"), "{id} is square with no tooltip: {row}");
     }
     let bar = tree.lines().skip_while(|l| !l.contains("\"plain-p1\"")).nth(1).unwrap();
@@ -2667,10 +2666,9 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
     let row = line(&tree(cx, "agents", false), "agent-");
     for (part, id) in [("agents", "sheet-agents-empty"), ("terminals", "sheet-terminals-empty")] {
         let hint = line(&tree(cx, part, true), id);
-        for name in ["pl", "pr"] {
+        for name in ["mt", "pl", "pr"] {
             assert_eq!(attr(&hint, name), attr(&row, name), "{id} .{name} matches a row: {hint} / {row}");
         }
-        assert_eq!(attr(&hint, "mt").as_deref(), Some("Number(8.0)"), "{id} starts where a first row does, 8 px under the header: {hint}");
         let px = |v: Option<String>| v.and_then(|v| v.trim_start_matches("Number(").trim_end_matches(')').trim_matches(|c| c == '"' || c == 'p' || c == 'x' || c == ')').trim_start_matches("Str(\"").parse::<f32>().ok()).unwrap_or_else(|| panic!("{hint}"));
         assert_eq!(2.0 * px(attr(&hint, "py")) + px(attr(&hint, "line_height")), px(attr(&row, "h")), "{id}: one line of it is a row tall: {hint} / {row}");
         assert!(!hint.contains(" .flex"), "{id} wraps, so it is not a flex row: {hint}");

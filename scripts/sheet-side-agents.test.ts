@@ -38,7 +38,7 @@ function load(globals: Record<string, unknown> = {}) {
     openOverlay() {}, run: (...args: unknown[]) => writes.push(args), shared: () => null, setAgentOrder() {}, setSectionEmpty() {},
     window: () => null, layoutOptions: () => ({}), shell: () => shellStub(), tint: () => "#000000",
     scopeOf: () => [],
-    GROUP_HEIGHT: 30, ROW_INSET: 16, ROW_RIGHT: 12, ROW_STEP: 16, guides: () => [], quietSelection: (el: any) => el.bg("selected"),
+    GROUP_HEIGHT: 30, ROW_GAP: 4, ROW_INSET: 14, ROW_RIGHT: 12, quietSelection: (el: any) => el.bg("selected"),
     CHEVRON: 12, ROW_BUTTON: 22, ROW_ICON: 14,
     localStorage: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) },
     ...globals,

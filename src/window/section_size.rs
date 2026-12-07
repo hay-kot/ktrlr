@@ -12,10 +12,10 @@ pub(super) const AUTO_CAP: f32 = 0.4;
 
 /// What is left under a section's last row: the scroll area's bottom padding.
 pub(super) const ROWS_PAD: f32 = 8.0;
-/// Above a section's first row: rows carry no gap of their own, so this is the whole space, the
-/// same 8 px as under the last row and one rhythm for every section (t-ax8lu2ht).
+/// Above a section's first row, on top of the row's own 4 px gap: together the
+/// same 8 px as under its last row, so every section has one rhythm (t-ax8lu2ht).
 /// Only when there are rows: an empty section's help line keeps its own spacing.
-pub(super) const ROWS_TOP: f32 = 8.0;
+pub(super) const ROWS_TOP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Height {

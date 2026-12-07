@@ -1,4 +1,4 @@
-//! The Workflows section of Code's sidebar: each machine as a label, under it one row (`ui::tree::SIDEBAR`, depth 0)
+//! The Workflows section of Code's sidebar: each machine as a label, under it one row (`ui::tree::SESSIONS`, depth 0)
 //! per workflow. The window draws the section heading, and this draws the rows under it. The panel only reads
 //! `workflow.list`; opening, creating, refreshing and deleting go through the window's commands.
 
@@ -276,7 +276,7 @@ impl WorkflowsPanel {
                 let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                 let note = workflow.note(now_ms);
                 let id = workflow.id.clone();
-                let el = ui::tree::SIDEBAR
+                let el = ui::tree::SESSIONS
                     .row(0, None, ui::icon(ui::Icon::GitBranch, ui::sidebar_icons::ROW_ICON, c("dim")), workflow.title.clone())
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())

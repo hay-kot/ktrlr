@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- The Code sidebar's sessions, chats, terminals, agents and other sections are back to the earlier look, with connector lines and a small gap between rows. Drive and other file trees keep their indent guides.
+
 ## [0.1.119] - 2026-12-07
 
 ### Features

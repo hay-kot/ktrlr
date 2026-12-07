@@ -34,6 +34,9 @@ const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
+/// The gaps between the parts of a group row and of a terminal row; a session row takes the tree's.
+const GROUP_GAP: f32 = 7.0;
+const TERMINAL_GAP: f32 = 6.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
@@ -87,7 +90,7 @@ impl Render for PinDrag {
         let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center();
         let held = match self.row.id {
             NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false),
-            _ => tree_shape(held, 0).child(label),
+            _ => held.h(z(tree::ROW_HEIGHT)).px(z(tree::SESSIONS.indent(0))).child(label),
         };
         ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
@@ -329,7 +332,7 @@ impl AppWindow {
     /// The rows of a scrolled tree to build now, from where the last frame left its scroll.
     fn rows_in_view(&self, rows: &[Row], scroll: &ScrollHandle) -> row_window::InView {
         let zoom = settings::zoom();
-        let heights = vec![tree::ROW_HEIGHT * zoom; rows.len()];
+        let heights: Vec<f32> = rows.iter().map(|r| row_window::row_height(r) * zoom).collect();
         let viewport = f32::from(scroll.bounds().size.height);
         let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * zoom };
         row_window::in_view(&heights, -f32::from(scroll.offset().y), viewport)
@@ -529,7 +532,7 @@ impl AppWindow {
         let anchor = format!("{prefix}-more-{}", entry.id);
         let (open, menu, button) = (entry.id.clone(), entry.id.clone(), entry.id.clone());
         let rows = self.tree_rows.clone();
-        ui::tree::SIDEBAR
+        ui::tree::SESSIONS
             .row(0, None, ui::icon(entry.icon, sidebar_icons::ROW_ICON, c(entry.tone)), entry.title.clone())
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -587,6 +590,7 @@ impl AppWindow {
         let tip = format!("This {kind} is not loaded. Its machine may be offline, or it may have ended.");
         let unpin_id = format!("pinned-unpin-{key}");
         tree_shape(el, 0)
+            .pr(z(8.0))
             .text_color(c("muted"))
             .opacity(tokens::fade::INACTIVE)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
@@ -1253,6 +1257,7 @@ impl AppWindow {
         let menu = matches!(row.id, NodeId::Workspace(_)).then(|| row.id.clone());
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
         tree_shape(el.group(BAND), row.depth)
+            .gap(z(GROUP_GAP))
             .flex_none()
             .text_color(c("dim"))
             .text_size(z(tokens::text::DETAIL))
@@ -1335,7 +1340,7 @@ impl AppWindow {
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
         let offline = row.offline.as_ref().map(Offline::reason);
         let dim = row.stopped || busy || offline.is_some();
-        tree_shape(el, session_level(row.depth))
+        tree_shape(el, row.depth.saturating_sub(1))
             .text_color(if dim { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
@@ -1637,7 +1642,7 @@ fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {
 }
 
 /// Working spins; blocked asks; done and idle are a check (brighter while unseen).
-/// A terminal row's guides, icon, label and status, shared by the row and its
+/// A terminal row's connector, icon, label and status, shared by the row and its
 /// drag preview so the row in hand looks like the row.
 fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool) -> E {
     let mono = settings::get().font_family.clone();
@@ -1645,37 +1650,29 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
         Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
         None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(">_").into_any_element(),
     };
-    tree_shape(el, terminal_level(row.depth))
+    // A pinned terminal stands alone: it has no session row to hang its connector from.
+    let el = if row.depth > 0 { el.child(tree::SESSIONS.stem(row.last)) } else { el };
+    el.relative()
+        .h(z(tree::SESSIONS.leaf_height()))
+        .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(2))))
+        .pr(z(tree::SESSIONS.right()))
+        .gap(z(TERMINAL_GAP))
         .child(mark)
         .child(label)
         .children(row.machine.clone().map(machine_label))
         .children(trailing_status(row.status, closes))
 }
 
-/// The box every sidebar tree row shares (`tree::SIDEBAR`): `tree::ROW_HEIGHT` tall, flush with its
-/// neighbours so the guides run unbroken, indented `depth` steps with a guide per level. It is built here
-/// rather than with `Tree::row` because the callers' rows are already a `Stateful` with their own parts.
-/// A repo, machine or folder group is a band, as in Hive's sidebar: its sessions sit at the
-/// group's own inset, not one level under it. A session outside any group is at depth 0.
-fn session_level(depth: usize) -> usize {
-    depth.saturating_sub(1)
-}
-
-/// A session's terminals sit one level under the session. A pinned terminal on its own is at depth 0.
-fn terminal_level(depth: usize) -> usize {
-    match depth {
-        0 => 0,
-        d => session_level(d - 1) + 1,
-    }
-}
-
+/// The box a group, session or missing-pin row shares (`tree::SESSIONS`): `tree::ROW_HEIGHT` tall with the
+/// tree's gap above it, indented `depth` levels. It is built here rather than with `Tree::row` because the
+/// callers' rows are already a `Stateful` with their own parts.
 fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
     el.relative()
+        .mt(z(tree::SESSIONS.gap_above()))
         .h(z(tree::ROW_HEIGHT))
-        .pl(z(tree::SIDEBAR.indent(depth)))
-        .pr(z(tree::SIDEBAR.right()))
-        .gap(z(6.0))
-        .children(tree::SIDEBAR.guides(depth))
+        .pl(z(tree::SESSIONS.indent(depth)))
+        .pr(z(tree::SESSIONS.right()))
+        .gap(z(tree::SESSIONS.part_gap()))
 }
 
 /// The status at a row's end. Where the row has a hover X, the X takes its

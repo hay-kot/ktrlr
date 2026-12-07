@@ -1,4 +1,4 @@
-//! The inbox section of Code's sidebar: each machine as a label, under it a tree (`ui::tree::SIDEBAR`) of the
+//! The inbox section of Code's sidebar: each machine as a label, under it a tree (`ui::tree::SESSIONS`) of the
 //! inboxes with no folder and the folders with their inboxes, each with its unread count. The window draws the section
 //! heading (so it looks like the others) and this draws the rows under it.
 
@@ -356,7 +356,7 @@ impl InboxPanel {
             PanelRow::Folder { name, id, tags } => {
                 let selector = format!("inbox-panel-folder-{id}");
                 let menu = id.clone();
-                ui::tree::SIDEBAR
+                ui::tree::SESSIONS
                     .row(0, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -373,7 +373,7 @@ impl InboxPanel {
             PanelRow::Inbox { id, title, unread, depth, tags } => {
                 let selected = self.selected.as_deref() == Some(id.as_str());
                 let selector = format!("inbox-panel-row-{id}");
-                let el = ui::tree::SIDEBAR
+                let el = ui::tree::SESSIONS
                     .row(depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), title)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())

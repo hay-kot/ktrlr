@@ -3,7 +3,7 @@ import { h_flex } from "gpui-base";
 import { openOverlay, panes, spaces, run, theme, shell } from "ktrlr";
 import { appIcon, mark } from "./agents.js";
 import { Rename } from "./rename.js";
-import { ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 import { ROW_BUTTON, ROW_ICON } from "./icons.js";
 import { scopeOf } from "./menus.js";
 
@@ -63,7 +63,7 @@ export class TerminalRows {
     const mine = items.filter(p => p.space === this.drag.space);
     const from = mine.findIndex(p => p.pane === this.drag.pane);
     if (from < 0) return null;
-    const to = Math.max(0, Math.min(mine.length - 1, from + Math.round(this.drag.dy / ROW)));
+    const to = Math.max(0, Math.min(mine.length - 1, from + Math.round(this.drag.dy / (ROW + ROW_GAP))));
     return { from, to, row: mine[to] };
   }
 
@@ -124,6 +124,7 @@ export class TerminalRows {
       const editing = !rail && this.rename.editing(p.pane);
       const held = this.drag?.pane === p.pane;
       const row = h_flex().id(`plain-${p.pane}`).h(ROW).flex_none().items_center().relative()
+        .when(!rail, el => el.mt(ROW_GAP))
         .when(p.focused, el => quietSelection(el, t))
         .hover(s => s.bg(t.row_step)).cursor_pointer()
         .when(rail, el => el.rounded(RADIUS.control).tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · ")))

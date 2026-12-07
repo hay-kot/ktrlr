@@ -11,7 +11,7 @@ async function load(file: string, exports: string, extra: Record<string, unknown
     View: class {}, props: () => ({}), spaces: () => [], agents: () => [], ScrollHandle: { new: () => ({}) },
     shell: () => shellStub(), checking: () => false, window: () => null, layoutOptions: () => ({}),
     div: anything, svg: anything, image: anything, h_flex: anything, v_flex: anything,
-    GROUP_HEIGHT: 30, ROW_INSET: 16, ROW_RIGHT: 12, ROW_STEP: 16, guides: anything, quietSelection: anything,
+    GROUP_HEIGHT: 30, ROW_GAP: 4, ROW_INSET: 14, ROW_RIGHT: 12, quietSelection: anything,
     CHEVRON: 12, ROW_BUTTON: 22, ROW_ICON: 14, scopeOf: () => [], allAgents: () => [], machines: () => [], panes: () => [],
     localStorage: { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) },
     ...extra,

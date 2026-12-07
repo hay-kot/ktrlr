@@ -338,9 +338,7 @@ pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -
 /// An empty sidebar list's one line, in the place and box of its first row: the session tree's sections, the
 /// sheet-side mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
 pub fn empty_hint(text: impl Into<SharedString>) -> Div {
-    // `section_size::ROWS_TOP`: where a first row would start under the header.
-    const FIRST_ROW_TOP: f32 = 8.0;
-    div().mt(z(FIRST_ROW_TOP)).py(z(6.0)).pl(z(tree::SIDEBAR.indent(0))).pr(z(tree::SIDEBAR.right()))
+    div().mt(z(tree::SESSIONS.gap_above())).py(z(6.0)).pl(z(tree::SESSIONS.indent(0))).pr(z(tree::SESSIONS.right()))
         .text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text.into())
 }
 
