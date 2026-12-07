@@ -3,7 +3,8 @@
 //! `machine:box repo:hay-kot/hive tag:watched status:active kind:session api`.
 //! `kind:` also takes `inbox`, for the inboxes of the Inbox panel (an inbox
 //! matches `tag:` on its own tags or its folder's, and name words on its title),
-//! and `workflow`, for the workflows of the Workflows panel (`tag:` on its tags, words on its title).
+//! `workflow`, for the workflows of the Workflows panel (`tag:` on its tags, words on its title),
+//! and `task`, for the Tasks section's tasks still to do (`repo:` on the task's repo, `tag:` and title words).
 //! A qualifier takes a comma list (any of them), a leading `-` negates it,
 //! and the other words match an item's name. Everything must match.
 //! `machine:local` is this computer.
@@ -48,6 +49,7 @@ pub enum Kind {
     Terminal,
     Inbox,
     Workflow,
+    Task,
 }
 
 impl Kind {
@@ -58,6 +60,7 @@ impl Kind {
             Kind::Terminal => "terminal",
             Kind::Inbox => "inbox",
             Kind::Workflow => "workflow",
+            Kind::Task => "task",
         }
     }
 }
@@ -120,6 +123,11 @@ impl Filter {
     /// Whether a workflow on `machine` passes. A workflow has no repository or status, so those qualifiers pass it.
     pub fn matches_workflow(&self, machine: &str, tags: &[String], title: &str) -> bool {
         self.passes(&Item { kind: Kind::Workflow, machine: Some(machine), repo: None, status: None, tags, name: title })
+    }
+
+    /// Whether a task on `machine` passes. Its repo is the one it names, if any; a task status is not a session's, so `status:` passes it.
+    pub fn matches_task(&self, machine: &str, repo: Option<&str>, tags: &[String], title: &str) -> bool {
+        self.passes(&Item { kind: Kind::Task, machine: Some(machine), repo: Some(repo), status: None, tags, name: title })
     }
 
     /// Whether something on `machine` (None: this computer) passes the `machine:` terms.
@@ -203,16 +211,16 @@ pub fn toggle_among(keys: &[&str], text: &str, key: &str, value: &str) -> String
     tokens.join(" ")
 }
 
-/// An inbox or a workflow as the Filter dropdown counts it: its machine and its tags (an inbox's with its folder's).
+/// An inbox, a workflow or a task as the Filter dropdown counts it: its machine and its tags (an inbox's with its folder's).
 pub struct InboxFacts {
     pub machine: String,
     pub tags: Vec<String>,
 }
 
 /// The Filter dropdown's fields over `sessions` (chats among them), the
-/// tags of each plain terminal, the inboxes and the workflows: how many have each value, and
+/// tags of each plain terminal, the inboxes, the workflows and the tasks: how many have each value, and
 /// which values `text` checks. This computer is always a machine.
-pub fn fields(sessions: &[Session], terminals: &[&[String]], inboxes: &[InboxFacts], workflows: &[InboxFacts], text: &str) -> Vec<FilterField> {
+pub fn fields(sessions: &[Session], terminals: &[&[String]], inboxes: &[InboxFacts], workflows: &[InboxFacts], tasks: &[InboxFacts], text: &str) -> Vec<FilterField> {
     let checked = |key: &str, value: &str| typed_values(text, key).iter().any(|v| v.eq_ignore_ascii_case(value));
     let field = |key: &str, label: &str, icon: Icon, counts: BTreeMap<String, usize>| {
         let mut counts = counts;
@@ -234,7 +242,7 @@ pub fn fields(sessions: &[Session], terminals: &[&[String]], inboxes: &[InboxFac
         out
     };
     let mut machines = tally(&|s| vec![s.machine.clone().unwrap_or_else(|| "local".into())]);
-    for inbox in inboxes.iter().chain(workflows) {
+    for inbox in inboxes.iter().chain(workflows).chain(tasks) {
         *machines.entry(inbox.machine.clone()).or_insert(0) += 1;
     }
     machines.entry("local".into()).or_insert(0);
@@ -243,9 +251,9 @@ pub fn fields(sessions: &[Session], terminals: &[&[String]], inboxes: &[InboxFac
         statuses.entry(s.into()).or_insert(0);
     }
     let chats = sessions.iter().filter(|s| s.chat).count();
-    let kinds = BTreeMap::from([("session".to_owned(), sessions.len() - chats), ("chat".to_owned(), chats), ("terminal".to_owned(), terminals.len()), ("inbox".to_owned(), inboxes.len()), ("workflow".to_owned(), workflows.len())]);
+    let kinds = BTreeMap::from([("session".to_owned(), sessions.len() - chats), ("chat".to_owned(), chats), ("terminal".to_owned(), terminals.len()), ("inbox".to_owned(), inboxes.len()), ("workflow".to_owned(), workflows.len()), ("task".to_owned(), tasks.len())]);
     let mut tags: BTreeMap<String, usize> = BTreeMap::new();
-    for tag in sessions.iter().flat_map(|s| s.tags.iter()).chain(terminals.iter().flat_map(|t| t.iter())).chain(inboxes.iter().chain(workflows).flat_map(|i| i.tags.iter())) {
+    for tag in sessions.iter().flat_map(|s| s.tags.iter()).chain(terminals.iter().flat_map(|t| t.iter())).chain(inboxes.iter().chain(workflows).chain(tasks).flat_map(|i| i.tags.iter())) {
         match tags.keys().find(|k| k.eq_ignore_ascii_case(tag)).cloned() {
             Some(known) => *tags.entry(known).or_insert(0) += 1,
             None => {
@@ -416,14 +424,14 @@ mod tests {
         chat.chat = true;
         let inboxes = [InboxFacts { machine: "box".into(), tags: vec!["Watched".into(), "mail".into()] }];
         let workflows = [InboxFacts { machine: "local".into(), tags: vec!["WATCHED".into(), "flow".into()] }];
-        let built = fields(&[a, b, chat], &[&["watched".to_owned()], &[], &["docker".to_owned()]], &inboxes, &workflows, "machine:box,ghost tag:watched");
+        let built = fields(&[a, b, chat], &[&["watched".to_owned()], &[], &["docker".to_owned()]], &inboxes, &workflows, &[], "machine:box,ghost tag:watched");
         let by = |key: &str| built.iter().find(|f| f.key == key).unwrap();
         let machine = |v: &str| by("machine").values.iter().find(|x| x.value == v).map(|x| (x.count, x.checked));
         assert_eq!(machine("local"), Some((3, false)), "a workflow counts for its machine");
         assert_eq!(machine("box"), Some((2, true)), "an inbox counts for its machine");
         assert_eq!(machine("ghost"), Some((0, true)), "a typed machine nobody has still shows");
         assert_eq!(by("status").values.len(), 4);
-        assert_eq!(by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(), [("chat".into(), 1), ("inbox".into(), 1), ("session".into(), 2), ("terminal".into(), 3), ("workflow".into(), 1)]);
+        assert_eq!(by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(), [("chat".into(), 1), ("inbox".into(), 1), ("session".into(), 2), ("task".into(), 0), ("terminal".into(), 3), ("workflow".into(), 1)]);
         let tags: Vec<_> = by("tag").values.iter().map(|v| (v.value.to_string(), v.count, v.checked)).collect();
         assert_eq!(tags, [("docker".into(), 1, false), ("flow".into(), 1, false), ("mail".into(), 1, false), ("watched".into(), 5, true)], "one tag spelled two ways, from sessions, chats, terminals, inboxes and workflows");
         assert_eq!(GRAMMAR.parts("machine:box nope:x").len(), 3);

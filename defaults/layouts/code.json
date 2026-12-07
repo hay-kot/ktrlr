@@ -188,6 +188,20 @@
                   }
                 },
                 {
+                  "id": "tasks",
+                  "title": "Tasks",
+                  "type": "block",
+                  "background": "section_body",
+                  "hidden": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "view": "tasks-panel"
+                  }
+                },
+                {
                   "id": "chats",
                   "title": "Chats",
                   "type": "block",

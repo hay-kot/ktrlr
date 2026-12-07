@@ -5,6 +5,11 @@
 ### Features
 
 - [CLI only] `ktrl memory graph` walks the links between memories across machines, with tasks, pull requests and other linked records as end points, and `ktrl memory copy <id> --to <machine>` copies a memory to another machine with a link back to the original.
+- Code's sidebar has a Tasks section when the Tasks feature is on: the tasks still to do, in progress first, under their machines. It follows the Code tab's filter like the other sections (`kind:task`, `tag:`, `machine:`, `repo:` on the task's repo, title words), so a project page on `tag:project/<name>` lists that project's tasks too. A click opens the task on the Tasks page, and its menu has Edit... for the title and tags. Show it from the Sections menu (right-click a section header).
+
+### Fixes
+
+- Chats use one icon everywhere: the Chats page tab, the palette and the sidebar's Chats section now draw the same two-bubble icon as the New chat dialog and the Edit dialog, instead of a single bubble.
 
 ## [0.1.114] - 2026-12-07
 
@@ -59,7 +64,6 @@
 
 ### Fixes
 
-- Chats use one icon everywhere: the Chats page tab, the palette and the sidebar's Chats section now draw the same two-bubble icon as the New chat dialog and the Edit dialog, instead of a single bubble.
 - A workspace editor tab shows one header row, the workspace's name and path, instead of a second "Workspace" row above it whose icon and title did not line up.
 
 ## [0.1.110] - 2026-12-07

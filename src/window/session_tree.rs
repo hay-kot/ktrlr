@@ -25,6 +25,8 @@ use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+/// The Code sidebar's Tasks section (`{ "view": "tasks-panel" }`), behind the Tasks feature.
+pub(super) const TASKS_SECTION_VIEW: &str = "tasks-panel";
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
@@ -132,6 +134,7 @@ enum Section {
     Pinned,
     Inbox,
     Workflows,
+    Tasks,
 }
 
 impl AppWindow {
@@ -170,6 +173,7 @@ impl AppWindow {
             "pinned" => self.render_pinned(block, cx),
             crate::inbox_view::PANEL_VIEW => self.render_inbox_panel(block, cx),
             crate::flow_view::PANEL_VIEW => self.render_workflows_panel(block, cx),
+            TASKS_SECTION_VIEW => self.render_tasks_section(block, cx),
             crate::inbox_view::VIEW => match self.inbox_views.get(block) {
                 Some((inbox, _)) => inbox.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -250,7 +254,8 @@ impl AppWindow {
         let terminals: Vec<&[String]> = terminals.iter().map(Vec::as_slice).collect();
         let inboxes = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
         let workflows = self.workflows_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
-        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &inboxes, &workflows, &self.code_filter.read(cx).text(cx));
+        let tasks = if crate::features::enabled("tasks") { crate::daemon::with_tasks(|t| crate::sidebar_list::task_facts(t.items.values())) } else { Vec::new() };
+        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &inboxes, &workflows, &tasks, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
     }
 
@@ -458,6 +463,88 @@ impl AppWindow {
             .into_any_element()
     }
 
+    /// The Tasks section: the tasks still to do that the tab's filter lets through, under their machines.
+    /// A click opens the task on the Tasks page; the menu has Open and Edit.
+    fn render_tasks_section(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        use crate::sidebar_list::{Line, lines, tasks};
+        self.sync_code_filter_fields(cx);
+        let filter = self.code_filter();
+        let (loaded, any, entries) = crate::daemon::with_tasks(|t| (t.loaded, !t.items.is_empty(), tasks(&t.items, &filter)));
+        let count = entries.len();
+        let empty = (loaded && count == 0).then_some(if any && !filter.is_empty() { "No task to do matches the filter." } else { "No tasks to do." });
+        // Tasks of a machine that does not answer come from the hub's copy: the strip says so, under the list.
+        let strip = crate::daemon::with_machines(|m| {
+            let mut seen: Vec<&str> = entries.iter().map(|e| e.machine.as_str()).filter(|n| *n != crate::daemon::LOCAL_MACHINE).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            seen.into_iter()
+                .filter_map(|name| m.items.get(name).filter(|r| r["link"] != "connected").map(|r| ui::connection_strip::line(crate::new_session::machine_label(name), r["error"].as_str().or(r["link"].as_str()).unwrap_or("offline"))))
+                .collect::<Vec<_>>()
+        });
+        let rows: Vec<AnyElement> = lines(entries)
+            .into_iter()
+            .map(|line| match line {
+                // The machine is a label over its rows, not a level of them (t-dalo9ohv).
+                Line::Machine(name) => div().flex_none().px(z(16.0)).pt(z(10.0)).pb(z(4.0)).child(ui::section_label(crate::new_session::machine_label(&name).to_owned())).into_any_element(),
+                Line::Entry(entry) => self.task_section_row(entry, cx),
+            })
+            .collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(self.tree_heading(block, count, Section::Tasks, cx))
+            .child(div().id("tasks-section-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).children(rows).when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "tasks-section-empty".into()))))
+            .children(ui::connection_strip::strip("tasks-section-error", strip))
+            .into_any_element()
+    }
+
+    fn task_section_row(&self, entry: crate::sidebar_list::Entry, cx: &mut Context<Self>) -> AnyElement {
+        const GROUP: &str = "tasks-section-row";
+        let selector = format!("tasks-section-row-{}", entry.id);
+        let anchor = format!("tasks-section-more-{}", entry.id);
+        let (open, menu, button) = (entry.id.clone(), entry.id.clone(), entry.id.clone());
+        let rows = self.tree_rows.clone();
+        ui::tree::SIDEBAR
+            .row(0, None, ui::icon(entry.icon, sidebar_icons::ROW_ICON, c(entry.tone)), entry.title.clone())
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .group(GROUP)
+            .cursor_pointer()
+            .hover(|s| s.bg(c("hover")))
+            .on_click(cx.listener(move |this, _, window, cx| this.run("tasks.open", json!({ "id": open }), window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_task_section_menu(&menu, None, window, cx);
+            }))
+            .child(hidden_on_hover_slot(crate::inbox_view::panel::tag_slot(&entry.tags), GROUP))
+            .child(hover_only(
+                div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+                    sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
+                        .child(self.tree_rows.track(anchor.clone()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_task_section_menu(&button, rows.bounds(&anchor), window, cx);
+                        })),
+                ),
+                GROUP,
+            ))
+            .into_any_element()
+    }
+
+    fn open_task_section_menu(&mut self, task: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bounds) = anchor {
+            ktrlr_shell::clicked::set(bounds);
+        }
+        let spec = items_menu(&[
+            ("Open".to_owned(), "file-text", "tasks.open", json!({ "id": task }), false),
+            ("Edit...".to_owned(), "square-pen", "task.edit", json!({ "id": task }), false),
+        ]);
+        self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+    }
+
     /// A pin whose target the app cannot find: dimmed and never hidden, so Unpin is always there.
     fn missing_pin_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let NodeId::Pin(key) = &row.id else { return el };
@@ -571,14 +658,15 @@ impl AppWindow {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
-        let (chats, pinned, inbox, workflows) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox, kind == Section::Workflows);
-        let heading_id = if pinned { "pinned-heading" } else if inbox { "inbox-heading" } else if workflows { "workflows-heading" } else { "sessions-heading" };
+        let (chats, pinned, inbox, workflows, tasks) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox, kind == Section::Workflows, kind == Section::Tasks);
+        let heading_id = if pinned { "pinned-heading" } else if inbox { "inbox-heading" } else if workflows { "workflows-heading" } else if tasks { "tasks-heading" } else { "sessions-heading" };
         let label = match kind {
             Section::Sessions => "Sessions".to_owned(),
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
             Section::Pinned => "Pinned".to_owned(),
             Section::Inbox => "Inbox".to_owned(),
             Section::Workflows => "Workflows".to_owned(),
+            Section::Tasks => "Tasks".to_owned(),
         };
         let mut actions = Vec::new();
         match kind {
@@ -614,9 +702,9 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.run("workflow.new", json!({}), window, cx)))
                     .into_any_element(),
             ),
-            Section::Pinned => {}
+            Section::Pinned | Section::Tasks => {}
         }
-        if !pinned && !inbox && !workflows {
+        if !pinned && !inbox && !workflows && !tasks {
             actions.push(
                 sidebar_icons::header_button("sessions-new", Icon::Plus)
                     .debug_selector(|| "sessions-new".to_owned())
@@ -1553,4 +1641,9 @@ fn trailing_status(status: Option<&'static str>, closes: bool) -> Option<AnyElem
 
 fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
     Some(ui::status_mark(AgentStatus::parse(status?)?, sidebar_icons::ROW_ICON))
+}
+
+/// A row's trailing marks, which give their place to the menu button while the row is hovered.
+fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {
+    ui::hidden_on_hover(div().flex_none().flex().items_center().child(slot), group)
 }

@@ -1730,12 +1730,18 @@ when the feature is on again; only closing a tab removes it.
   (`machine:local` is this computer, `-` negates, other words match an
   item's name, "" shows everything). The filter lists sessions, chats
   (`kind:chat`), plain terminals and Pinned alike, and the inboxes of the
-  Inbox section (`kind:inbox`) and the workflows of the Workflows section
-  (`kind:workflow`), and a qualifier narrows
+  Inbox section (`kind:inbox`), the workflows of the Workflows section
+  (`kind:workflow`) and the tasks of the Tasks section (`kind:task`), and a qualifier narrows
   only the kinds that have its field: `repo:` passes chats, terminals,
-  inboxes and workflows, `status:` passes terminals, inboxes and workflows, `tag:` narrows every kind
+  inboxes and workflows (a task matches on the repo it names), `status:` passes terminals, inboxes, workflows
+  and tasks, `tag:` narrows every kind
   (an inbox has its own tags and its folder's). A project page is a
-  Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
+  Code tab on `tag:project/hackathon`. With the Tasks feature on, Code's
+  sidebar has a Tasks section (hidden until you show it from the Sections
+  menu, `{"view": "tasks-panel"}` in a layout): the tasks still to do that
+  the filter lets through, in progress first, under their machines. A click
+  opens the task on the Tasks page (`tasks.open`); its menu has Open and
+  Edit... (`task.edit`). On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
   shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does,

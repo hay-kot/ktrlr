@@ -15252,21 +15252,21 @@ mod tests {
     }
 
     #[test]
-    fn a_project_page_lists_only_its_tagged_inboxes_and_workflows() {
+    fn a_project_page_lists_only_its_tagged_inboxes_workflows_and_tasks() {
         in_own_process("project_page");
     }
 
-    /// A project page is a saved Code view whose filter is `tag:project/<name>`: the Inbox and Workflows sections follow it.
+    /// A project page is a saved Code view whose filter is `tag:project/<name>`: the Inbox, Workflows and Tasks sections follow it.
     #[gpui::test]
     fn project_page(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         if !running_alone("project_page") { return; }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
-        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
-        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows"] }] } }"#).unwrap();
-        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", _ => "sessions" } } });
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "tasks": true }"#).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows", "tasks"] }] } }"#).unwrap();
+        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", "tasks" => super::session_tree::TASKS_SECTION_VIEW, _ => "sessions" } } });
         let code = json!({ "id":"root", "type":"row", "children":[
-            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true)] }
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true), block("tasks", "Tasks", true)] }
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -15279,6 +15279,12 @@ mod tests {
         let workflows = r#"{"machines": [{"name": "local", "state": "connected"}], "workflows": [
             {"id": "local/wf-tagged", "machine": "local", "title": "Tagged", "error": null, "tags": ["project/demo"]},
             {"id": "local/wf-plain", "machine": "local", "title": "Plain", "error": null, "tags": []}], "sources": []}"#;
+        crate::daemon::set_tasks_for_test(vec![
+            json!({ "id": "local/t-tagged", "machine": "local", "title": "Tagged task", "status": "open", "tags": ["project/demo"] }),
+            json!({ "id": "box/t-far", "machine": "box", "title": "Far task", "status": "in_progress", "tags": ["project/demo"] }),
+            json!({ "id": "local/t-done", "machine": "local", "title": "Done task", "status": "done", "tags": ["project/demo"] }),
+            json!({ "id": "local/t-plain", "machine": "local", "title": "Plain task", "status": "open", "tags": [] }),
+        ]);
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
@@ -15298,6 +15304,13 @@ mod tests {
         assert!(cx.debug_bounds("inbox-panel-row-local/in-other").is_none(), "an inbox with another project's tag is filtered out");
         assert!(cx.debug_bounds("workflows-panel-row-local/wf-tagged").is_some(), "a workflow with the tag");
         assert!(cx.debug_bounds("workflows-panel-row-local/wf-plain").is_none(), "an untagged workflow is filtered out");
+        assert!(cx.debug_bounds("tasks-section-row-local/t-tagged").is_some(), "a task with the tag");
+        assert!(cx.debug_bounds("tasks-section-row-box/t-far").is_some(), "another machine's task with the tag");
+        assert!(cx.debug_bounds("tasks-section-row-local/t-done").is_none(), "a done task stays on the Tasks page");
+        assert!(cx.debug_bounds("tasks-section-row-local/t-plain").is_none(), "an untagged task is filtered out");
+        let task = cx.debug_bounds("tasks-section-row-local/t-tagged").unwrap().center();
+        cx.simulate_click(task, gpui::Modifiers::default());
+        view.update(cx, |this, cx| assert_eq!(this.shown_tasks_view().read(cx).selected(), Some("local/t-tagged"), "a click opens the task on the Tasks page"));
     }
 
     #[test]
