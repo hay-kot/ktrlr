@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- `ktrl file list <path> [--machine box]` lists a folder of any machine (`file.list`). The Files panel lists folders through it, and falls back to its own shell listing where no daemon runs, such as Windows.
+
 ## [0.1.129] - 2026-12-07
 
 ### Features
@@ -11,7 +15,6 @@
 ### Improvements
 
 - The Tasks list no longer draws vertical guide lines under an open epic. Rows keep their indent and fold chevrons.
-- `ktrl file list <path> [--machine box]` lists a folder of any machine (`file.list`). The Files panel lists folders through it, and falls back to its own shell listing where no daemon runs, such as Windows.
 
 ## [0.1.128] - 2026-12-07
 
