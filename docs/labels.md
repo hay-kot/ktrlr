@@ -6,7 +6,7 @@ on one client and it stops being "done" on all of them. Pins are not labels:
 the daemon keeps them (see the end of this file).
 
 Labels live on the terminal, so this state ends with it. Every client
-already gets them: `events.subscribe` snapshots carry `labels` and `turn`,
+already gets them: herdr-core's `events.subscribe` snapshots carry `labels` and `turn`,
 and each `labels` event carries the whole map. Remote terminals
 (`mac/t7`) work the same way.
 
