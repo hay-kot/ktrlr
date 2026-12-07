@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
-// Exercise the shipped tab bar's wheel handler without a window or a core.
+// Exercise the shipped tab bar's (sheet-tabs) wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
 class Element {
   nodes: Element[] = [];
@@ -27,7 +27,7 @@ class Element {
     return proxy;
   }
 }
-const source = await readFile(new URL("../defaults/mods/tabs/main.js", import.meta.url), "utf8");
+const source = await readFile(new URL("../defaults/mods/sheet-tabs/main.js", import.meta.url), "utf8");
 const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
@@ -45,8 +45,7 @@ let now = 1_000_000;
 function wheel() {
   const view = new Tabs();
   view.init();
-  // The mod is plain JS: its handler's shape is the documented ScrollWheelEvent listener.
-  const handler = (view.render() as Element).calls.on_scroll_wheel[0] as Handler;
+  const handler: Handler = event => view.wheel(event);
   return (y: number, touch_phase = "moved", lines?: number, ms = 8) => {
     now += ms;
     setSystemTime(new Date(now));
@@ -109,7 +108,7 @@ test("each wheel notch switches one tab", () => {
   expect(commands).toEqual(["tab.next", "tab.next", "tab.prev"]);
 });
 
-const label = new Function("View", `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(class {});
+const label = new Function(...Object.keys(values), `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(...Object.values(values));
 
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
 

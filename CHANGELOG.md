@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- The old `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`, `workspace-status` and `confirm` mods no longer ship. Their replacements have shipped for a while. An unedited copy is removed on start, and an edited copy stays in `mods/` as a personal mod.
+
 ## [0.1.118] - 2026-12-07
 
 ### Features

@@ -65,7 +65,7 @@ A terminal or session does the same things wherever it shows: a sidebar row, a t
 Every dialog puts its buttons in the same order, as macOS does: Cancel (or the dismissing action) on the left, the primary action on the right. Enter takes the primary action and Esc cancels; a dialog with a text area where Enter types a newline uses Cmd/Ctrl+Enter, with the key chip on the button. Hayden's rule, hc-ikq30o6j.
 
 - Rust: `Dialog::actions(cancel, primary)` in `src/ui/dialog.rs` takes both and draws them in that order, so a dialog cannot pick its own. It also sets their widths: a form dialog's Cancel fits its label and the primary fills the rest of the footer; a `.narrow()` one fits both at the right. Callers never `.grow()` a dialog button. A destructive answer passes `.danger(true)`, which makes the primary red. Owners map keys with `dialog::key_answer(key, modifiers, enter_types)` from their keystroke interceptor (`Dialog` has no focus). See `src/confirm.rs` and `src/session_risk.rs`.
-- Mods: `defaults/mods/confirm` and `defaults/mods/prompt` add Cancel first, then the primary. Do the same in a new mod dialog.
+- Mods: `defaults/mods/prompt` adds Cancel first, then the primary. Do the same in a new mod dialog.
 
 ## Only real options
 

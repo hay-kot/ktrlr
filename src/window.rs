@@ -7245,7 +7245,7 @@ impl AppWindow {
             "sessions.sort" => {
                 use crate::sessions::tree::Order;
                 let Some(by) = Self::arg(a, "by") else {
-                    let spec = json!({ "mod": "agents", "kind": "popup", "width": 220, "height": 170, "props": { "sortMenu": "sessions" } });
+                    let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "height": 170, "props": { "sortMenu": "sessions" } });
                     self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
                     return;
                 };

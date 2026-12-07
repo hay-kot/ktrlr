@@ -129,7 +129,7 @@ fn alpha_append() -> Regex {
 /// The lines of `source` that name a status colour directly (Rust) or append alpha to a theme colour (a mod).
 fn status_strays(file: &str, source: &str) -> Vec<String> {
     let rust = file.ends_with(".rs");
-    if file == "src/status.rs" || file == "src/settings.rs" || file.ends_with("_tests.rs") || LEGACY_MODS.iter().any(|m| file.starts_with(&format!("defaults/mods/{m}/"))) {
+    if file == "src/status.rs" || file == "src/settings.rs" || file.ends_with("_tests.rs") {
         return Vec::new();
     }
     let re = if rust { status_token() } else { alpha_append() };
@@ -143,9 +143,6 @@ fn status_strays(file: &str, source: &str) -> Vec<String> {
         .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
         .collect()
 }
-
-/// The mods the shipped layouts no longer use, kept until they are deleted (design doc, Phase 7).
-const LEGACY_MODS: &[&str] = &["agents", "spaces", "tabs", "pane", "workspace-chrome", "workspace-status"];
 
 #[test]
 fn status_colours_come_from_status_rs_and_mods_tint_through_the_scale() {
@@ -221,10 +218,9 @@ fn scale_strays(file: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// A shipped mod's text sizes come from `shell().text`. The legacy mods, `confirm` (both deleted in
-/// Phase 7 of the consolidation) and the win98 look are left as they are.
+/// A shipped mod's text sizes come from `shell().text`. The win98 look is left as it is.
 fn mod_text_strays(file: &str, source: &str) -> Vec<String> {
-    let skipped = LEGACY_MODS.iter().chain(&["confirm", "win98"]).any(|m| file.starts_with(&format!("defaults/mods/{m}/")));
+    let skipped = file.starts_with("defaults/mods/win98/");
     if skipped || !file.ends_with(".js") {
         return Vec::new();
     }
@@ -235,7 +231,7 @@ fn mod_text_strays(file: &str, source: &str) -> Vec<String> {
 /// A shipped mod's corner radius that sits on the scale comes from `shell().radius`. Off-scale corners
 /// (a 2 or 3 px swatch, a 9 px setup button) stay numbers until they get a step of their own.
 fn mod_radius_strays(file: &str, source: &str) -> Vec<String> {
-    let skipped = LEGACY_MODS.iter().chain(&["confirm", "win98"]).any(|m| file.starts_with(&format!("defaults/mods/{m}/")));
+    let skipped = file.starts_with("defaults/mods/win98/");
     if skipped || !file.ends_with(".js") {
         return Vec::new();
     }
@@ -312,9 +308,9 @@ fn a_planted_size_literal_fails_the_guard() {
 
 /// Needs-you is not an error (`src/status.rs`): an agent that waits is `blocked` amber, something
 /// that failed is `danger` red. A mod line that colours an error or a failure `t.blocked` reads as
-/// "waiting on you" when nothing is waiting. The legacy mods and the win98 look are left as they are.
+/// "waiting on you" when nothing is waiting. The win98 look is left as it is.
 fn amber_errors(file: &str, source: &str) -> Vec<String> {
-    let skipped = LEGACY_MODS.iter().chain(&["win98"]).any(|m| file.starts_with(&format!("defaults/mods/{m}/")));
+    let skipped = file.starts_with("defaults/mods/win98/");
     if skipped || !file.ends_with(".js") {
         return Vec::new();
     }

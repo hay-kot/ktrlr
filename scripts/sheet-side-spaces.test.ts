@@ -1,7 +1,9 @@
 import { test, expect, spyOn } from "bun:test";
 import { readFile } from "node:fs/promises";
-const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
+import { shellStub } from "./shell-stub";
+
+const source = (await readFile(new URL("../defaults/mods/sheet-side/spaces.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 
 type Space = { id: string; name: string; folder: string; machine?: string | null; active?: boolean };
 function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], daemonCall?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
@@ -10,43 +12,48 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
-  const env = { layout: null as unknown };
-  // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
-  const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
-  const theme = () => new Proxy({}, { get: () => "#000000" });
-  const tracked: unknown[] = [];
   const labels: string[] = [];
   const element: any = new Proxy({}, { get: (_, method) => (...args: any[]) => {
     if (String(method).startsWith("on_")) handlers[String(method)] = args.at(-1);
-    if (method === "track_scroll") tracked.push(args[0]);
     if (method === "when" && args[0]) args[1](element);
     if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("inkOn", "View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "daemonCall", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
-    () => "#ffffff",
-    class {},
-    async (args: string[]) => {
+  const bindings: Record<string, unknown> = {
+    inkOn: () => "#ffffff",
+    spaces: () => snapshot,
+    machines: () => availability,
+    panes: () => [],
+    run: (name: string, args: { id: string; index: number }) => {
+      expect(name).toBe("space.move");
+      moves.push(args);
+    },
+    openOverlay() {}, setShared() {}, shared: () => null, window: () => ({ active: true }), checking: () => true,
+    layoutOptions: () => ({ space_marks: "letter" }),
+    shell: () => shellStub(),
+    div: () => element, svg: () => element, v_flex: () => element, h_flex: () => element,
+    GROUP_HEIGHT: 30, ROW_INSET: 16, ROW_RIGHT: 12, ROW_STEP: 16, guides: () => [], quietSelection: (el: unknown) => el,
+    CHEVRON: 12, ROW_BUTTON: 22, ROW_ICON: 14,
+    hc: async (args: string[]) => {
       calls.push(args);
       const reply = replies.shift();
       if (reply instanceof Error) throw reply;
       return reply ?? { code: 0, stdout: "{}", stderr: "" };
     },
-    { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
-    () => snapshot, () => [],
-    (name: string, args: { id: string; index: number }) => {
-      expect(name).toBe("space.move");
-      moves.push(args);
-    },
-    ...Array(4).fill(() => element), () => null, () => availability, daemonCall, () => ({ active: true }), watch,
-    ScrollHandle, theme, () => env.layout, () => {},
-  );
-  const view = new Spaces();
-  view.reconnecting = {};
-  view.folded = new Set(["cloud"]);
-  view.refreshMachines = () => {};
+    localStorage: { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
+    daemonCall,
+    watchFolder: watch,
+  };
+  const SpaceList = new Function(...Object.keys(bindings), `${source}; return SpaceList;`)(...Object.values(bindings));
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
-  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels };
+  const make = (stored = storage) => {
+    const list = new SpaceList(cx, true);
+    list.folded = new Set(["cloud"]);
+    list.refreshMachines = () => {};
+    return list;
+  };
+  const view = make();
+  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, labels, make };
 }
 
 const repoReply = (over: Record<string, unknown> = {}) => ({ ok: true, result: { status: "repo", top: "/work/repo", branch: "main", common_dir: "/work/repo/.git", ahead: 0, behind: 0, ...over } });
@@ -106,27 +113,26 @@ test.each(["unknown", "refused"])("a %s answer keeps worktrees nested until the 
     if (path === "/repo" && failing) return failure === "unknown" ? { ok: true, result: { status: "unknown" } } : { ok: false, error: { kind: "unavailable", message: "", hint: "", reason: null } };
     return repoReply({ top: path, common_dir: "/repo/.git" });
   });
-  h.view.init({}, h.cx);
   h.view.watch = () => {};
   const main = JSON.stringify([null, "/repo"]);
   const tree = JSON.stringify([null, "/tree"]);
   await h.view.check(main, h.cx);
   await h.view.check(tree, h.cx);
-  const nesting = () => h.view.ordered().map((r: any) => [r.w.id, r.tree]);
-  expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
+  const nesting = () => h.view.ordered(snapshot, h.availability).map((r: any) => [r.w.id, r.tree]);
+  expect(nesting()).toEqual([["main", false], ["tree", true]]);
   const cached = h.view.git[main];
 
   failing = true;
   await h.view.check(main, h.cx);
-  expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
+  expect(nesting()).toEqual([["main", false], ["tree", true]]);
   expect(h.view.git[main]).toBe(cached);
   expect(h.view.unsure.has(main)).toBe(true);
-  expect(h.view.due(Date.now() + 60001, snapshot, []).has(main)).toBe(true);
+  expect(h.view.due(Date.now() + 60001, snapshot, [], []).has(main)).toBe(true);
 
   failing = false;
   await h.view.check(main, h.cx);
   expect(h.view.unsure.has(main)).toBe(false);
-  expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
+  expect(nesting()).toEqual([["main", false], ["tree", true]]);
 });
 
 test("closing spaces forgets old git state but keeps a shown worktree", () => {
@@ -138,15 +144,15 @@ test("closing spaces forgets old git state but keeps a shown worktree", () => {
     h.view.git[key(folder)] = { repo: key(repo) };
     h.view.checked[key(folder)] = 1;
     h.view.unsure.add(key(folder));
-    h.view.due(100, [{ id: "current", folder }], []);
+    h.view.due(100, [{ id: "current", folder }], [], []);
     expect(Object.keys(h.view.git)).toEqual([key(folder)]);
     expect([...h.view.unsure]).toEqual([key(folder)]);
     expect(Object.keys(h.view.checked)).toEqual([key(folder)]);
   }
   const repo = "/repo-74/.git";
   h.view.git[key("/worktree")] = { repo: key(repo) };
-  h.view.due(100, [{ id: "tree", folder: "/worktree" }], []);
-  h.view.due(100, [], []);
+  h.view.due(100, [{ id: "tree", folder: "/worktree" }], [], []);
+  h.view.due(100, [], [], []);
   expect(h.view.git).toEqual({});
   expect(h.view.checked).toEqual({});
   expect(h.view.unsure.size).toBe(0);
@@ -175,9 +181,9 @@ test("closing 75 quiet repos cancels each watch, preserving a shown worktree and
     h.view.watch(repo, h.cx);
     h.view.watch(repo, h.cx);
     expect(pending.size).toBe(1);
-    h.view.due(100, [{ id: "tree", folder: "/worktree" }], []);
+    h.view.due(100, [{ id: "tree", folder: "/worktree" }], [], []);
     expect(pending.size).toBe(1);
-    h.view.due(100, [], []);
+    h.view.due(100, [], [], []);
     expect(pending.size).toBe(0);
   }
   // Reopen before the old cancelled continuation runs.
@@ -187,7 +193,7 @@ test("closing 75 quiet repos cancels each watch, preserving a shown worktree and
   await Promise.resolve();
   expect(h.view.watching.has(repo)).toBe(true);
   expect(pending.size).toBe(1);
-  h.view.due(100, [], []);
+  h.view.due(100, [], [], []);
   await Promise.all(h.tasks);
   expect(cancelled).toBe(76);
   expect(refreshes).toBe(0);
@@ -250,7 +256,6 @@ test("failed pairing survives a sidebar restart and retries without removal", as
   failed.view.reconnect(machine, failed.cx);
   await Promise.all(failed.tasks);
   const restarted = harness([], failed.storage);
-  restarted.view.init({}, restarted.cx);
   expect(restarted.view.reconnecting.cloud.machine).toEqual(machine);
   expect(restarted.view.reconnecting.cloud.error).toBe("core too old");
   expect(restarted.view.reconnecting.cloud.busy).toBe(false);
@@ -258,7 +263,6 @@ test("failed pairing survives a sidebar restart and retries without removal", as
   await Promise.all(restarted.tasks);
   expect(restarted.calls.map(c => c[1])).toEqual(["add"]);
   const completed = harness([], failed.storage);
-  completed.view.init({}, completed.cx);
   expect(completed.view.reconnecting).toEqual({});
 });
 
@@ -269,6 +273,8 @@ test("unexpected transport failures clear the busy state", async () => {
   expect(view.reconnecting.cloud.busy).toBe(false);
   expect(view.reconnecting.cloud.error).toBe("offline");
 });
+
+const colors = new Proxy({}, { get: () => "#000000" });
 
 function orderedHarness(ids: string[]) {
   const h = harness([], new Map(), ids.map(id => ({ id, name: id, folder: "/" + id })));
@@ -287,7 +293,7 @@ function orderedHarness(ids: string[]) {
       h.snapshot.splice(index - 1, 0, h.snapshot.splice(from, 1)[0]);
     }
   };
-  const rows = () => h.view.ordered();
+  const rows = () => h.view.ordered(h.snapshot, h.availability);
   const order = () => h.snapshot.map(s => s.id);
   return { ...h, git, flush, rows, order };
 }
@@ -344,7 +350,7 @@ test("dragging a main checkout moves the right id and its children follow", () =
   // dragged row's old index may be used to resolve the drop.
   h.view.pressed = "main";
   h.view.over = "last";
-  h.view.row(first.find((r: any) => r.w.id === "last"), {});
+  h.view.row(first.find((r: any) => r.w.id === "last"), colors, "#000000", h.snapshot.findIndex(s => s.id === "main"), h.snapshot);
   h.handlers.on_mouse_up({}, h.cx);
   expect(h.moves).toEqual([{ id: "main", index: 4 }]);
   h.flush();
@@ -415,7 +421,7 @@ test("settled retries wait for the affected machine to be ready", () => {
     h.rows();
     h.moves.splice(0);
     now.mockReturnValue(12000);
-    expect(h.view.orderingDue(Date.now())).toBe(false);
+    expect(h.view.orderingDue(Date.now(), h.availability)).toBe(false);
     h.rows();
     expect(h.moves).toEqual([]);
     h.availability[0].layout = "ready";
@@ -456,89 +462,59 @@ test("git checks run a few spaces at a time, not every space at once", async () 
 });
 
 // The list scrolls by its direct children, so the active space's place counts machine headers too.
-function scrollHarness(spaces: Space[]) {
+function placeHarness(spaces: Space[]) {
   const h = harness([], new Map(), spaces);
   Object.assign(h.view, { git: {}, checked: {}, unsure: new Set(), pending: new Set(), watching: new Map(), folded: new Set(), machines: [] });
   h.view.shown = new Set(spaces.map(s => s.id));
   h.view.born = {};
   return h;
 }
-const withHandle = (h: ReturnType<typeof harness>) => { h.view.scroll = { calls: [] as number[], scroll_to_item(i: number) { this.calls.push(i); } }; return h; };
 const spaceList = (ids: string[], active: string, remote: string[] = []): Space[] =>
   ids.map(id => ({ id, name: id, folder: "/" + id, active: id === active, ...(remote.includes(id) ? { machine: "cloud" } : {}) }));
+const activeAt = (h: ReturnType<typeof harness>, collapsed = false) => {
+  h.view.rows(colors, collapsed, h.snapshot);
+  return h.view.activeAt;
+};
 
-test("the active space is brought into view once, and left alone while it stays put", () => {
-  const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "c")));
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([2]);
-  expect(h.tracked).toEqual([h.view.scroll]); // the list is the area that handle scrolls
-  h.view.render();
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([2]);
-  h.snapshot.forEach(s => { s.active = s.id === "a"; });
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([2, 0]);
+test("the active space's place is its row's index when only this computer has spaces", () => {
+  expect(activeAt(placeHarness(spaceList(["a", "b", "c", "d"], "c")))).toBe(2);
 });
 
 test("the active space's place counts a remote machine's header and rows", () => {
-  const ids = ["a", "b", "r1", "r2"];
-  const h = withHandle(scrollHarness(spaceList(ids, "r2", ["r1", "r2"])));
-  h.view.render();
+  const h = placeHarness(spaceList(["a", "b", "r1", "r2"], "r2", ["r1", "r2"]));
   // children: this computer's header, a, b, cloud's header, r1, r2
-  expect(h.view.scroll.calls).toEqual([5]);
+  expect(activeAt(h)).toBe(5);
 });
 
 test("a folded machine's active space has no row to reveal", () => {
-  const h = withHandle(scrollHarness(spaceList(["a", "r1"], "r1", ["r1"])));
+  const h = placeHarness(spaceList(["a", "r1"], "r1", ["r1"]));
   h.view.folded = new Set(["cloud"]);
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([]);
+  expect(activeAt(h)).toBe(-1);
 });
 
-test("the narrow rail reveals the same child", () => {
-  const h = withHandle(scrollHarness(spaceList(["a", "b", "c"], "c")));
-  h.env.layout = { id: "sidebar", size: { px: 100 } };
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([2]);
+test("the narrow rail has the same place", () => {
+  expect(activeAt(placeHarness(spaceList(["a", "b", "c"], "c")), true)).toBe(2);
 });
 
-test("the list reveals the active space again when its own size changes, and only then", () => {
-  const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "d")));
-  let notified = 0;
-  h.cx.notify = () => { notified++; };
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([3]);
-  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
-  expect(h.view.scroll.calls).toEqual([3, 3]);
-  expect(notified).toBe(1);
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([3, 3]);
-});
-
-test("a size change with no active row drawn asks for nothing", () => {
-  const h = withHandle(scrollHarness(spaceList(["a", "r1"], "r1", ["r1"])));
-  h.view.folded = new Set(["cloud"]);
-  h.view.render();
-  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
-  expect(h.view.scroll.calls).toEqual([]);
-});
-
-test("the list reveals the active space again when a machine header shifts its place", () => {
-  const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "b")));
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([1]);
+test("the active space's place moves when a machine header shifts it", () => {
+  const h = placeHarness(spaceList(["a", "b", "c", "d"], "b"));
+  expect(activeAt(h)).toBe(1);
   // A machine joins: its header and rows come after this computer's, and now this computer gets a header too,
   // so the same active space sits one child further down.
   h.snapshot.push({ id: "r1", name: "r1", folder: "/r1", machine: "cloud", active: false });
   h.view.shown.add("r1");
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([1, 2]);
-  h.view.render();
-  expect(h.view.scroll.calls).toEqual([1, 2]);
+  expect(activeAt(h)).toBe(2);
 });
 
+// The avatar is the first label a compact row draws.
+function avatar(name: string) {
+  const h = harness();
+  h.labels.length = 0;
+  h.view.compact({ w: { id: "s1", name, status: "idle" } }, colors, "#000000");
+  return h.labels[0];
+}
+
 test("space avatars keep complete emoji sequences", () => {
-  const spaceAvatar = new Function("inkOn", "View", `${source}; return spaceAvatar;`)(() => "#ffffff", class {});
   const england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
   const cases = [
     ["🐼 notes", "🐼"],
@@ -560,19 +536,19 @@ test("space avatars keep complete emoji sequences", () => {
     ["plain", "P"],
     ["", "?"],
   ];
-  for (const [name, avatar] of cases) expect(spaceAvatar(name)).toBe(avatar);
+  for (const [name, expected] of cases) expect(avatar(name)).toBe(expected);
 });
 
-test("space rows keep the full label and omit matching git details after an emoji", () => {
+test("space rows show a leading emoji as the mark, not in the label, and omit matching git details after an emoji", () => {
   const h = harness();
-  const t = new Proxy({}, { get: () => "#000000" });
+  h.view.git = {};
   const g = { name: "ktrlr", branch: "topic", ahead: 2, behind: 0 };
   const rowLabels = (name: string, tree: string | null = null) => {
     h.labels.length = 0;
-    h.view.row({ w: { id: "s1", name }, i: 0, g, tree }, t);
+    h.view.row({ w: { id: "s1", name }, i: 0, g, tree }, colors, "#000000", -1, []);
     return h.labels;
   };
-  expect(rowLabels("🐼 Ktrlr")).toEqual(["🐼", "🐼 Ktrlr", "topic", "↑2"]);
-  expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "ktrlr", "↑2"]);
+  expect(rowLabels("🐼 Ktrlr")).toEqual(["🐼", "Ktrlr", "topic", "↑2"]);
+  expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "topic", "ktrlr", "↑2"]);
   expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
 });

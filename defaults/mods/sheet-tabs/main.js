@@ -10,7 +10,7 @@ const RADIUS = shell().radius;
 
 const STATUS = shell().status.agent;
 
-// Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
+// Same as the agents list in sheet-side: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
 

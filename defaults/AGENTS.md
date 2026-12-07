@@ -251,8 +251,9 @@ only when expanded. For either panel, put `bare` in the layout block's
 panel's border, rounded corners and background so the layout's surface
 shows through. It uses a 32 pt header without a line beneath it.
 
-Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
-`pane`, `workspace-chrome`, and `workspace-status` mods.
+Personal layouts can use the shipped `sheet-side` (a sidebar section,
+chosen with `"props": { "part": "spaces" }`, `"agents"` or `"terminals"`),
+`sheet-tabs` and `sheet-pane` mods.
 
 **Ktrlr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
@@ -605,7 +606,7 @@ The tab block says how each pane of the shown tab is wrapped:
 { "tab": "active",
   "pane": { "gap": 6, "radius": 6, "background": "surface",
             "border": { "width": 1, "color": "border" }, "focus": { "width": 1, "color": "accent" },
-            "header": { "content": { "mod": "pane" }, "height": 30, "position": "top", "reveal": "always" },
+            "header": { "content": { "mod": "sheet-pane" }, "height": 30, "position": "top", "reveal": "always" },
             "lone": false } }
 ```
 
@@ -706,11 +707,11 @@ A small layout using the retained sidebar and tab mods:
     { "id": "sidebar", "type": "column", "size": { "px": 240 }, "min": 40, "max": 480,
       "divider": { "width": 1, "color": "border" },
       "children": [
-        { "id": "spaces", "type": "block", "content": { "mod": "spaces" } },
-        { "id": "agents", "type": "block", "content": { "mod": "agents" } } ] },
+        { "id": "spaces", "type": "block", "content": { "mod": "sheet-side", "props": { "part": "spaces" } } },
+        { "id": "agents", "type": "block", "content": { "mod": "sheet-side", "props": { "part": "agents" } } } ] },
     { "id": "work", "type": "column",
       "children": [
-        { "id": "tabs", "type": "block", "size": { "px": 30 }, "content": { "mod": "tabs" } },
+        { "id": "tabs", "type": "block", "size": { "px": 30 }, "content": { "mod": "sheet-tabs" } },
         { "id": "main", "type": "block", "content": { "tab": "active",
           "pane": { "gap": 6, "radius": 6, "border": { "width": 1, "color": "border" },
                     "focus": { "width": 1, "color": "accent" } } } } ] } ] }
@@ -1990,9 +1991,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   config file beside its code; read it with `readTextFile`.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
   as examples of sidebar, tab and pane header mods.
-  The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
-  and `workspace-status` are available for personal layouts. Other examples
-  include `menu`, `prompt`, `confirm`, `help`, `toast` and `peek`. The
+  Other examples include `menu`, `prompt`, `help`, `toast` and `peek`. The
   default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Ktrlr's; duplicate with `mod.clone` before editing.

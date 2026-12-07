@@ -8,6 +8,7 @@ import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { sortMenu } from "./sort-menu.js";
 import { CHEVRON, CHROME_BUTTON, CHROME_ICON, HEADER_BUTTON, HEADER_ICON } from "./icons.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -20,6 +21,7 @@ const HEADER_HEIGHT = shell().row.sectionHeader;
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
+    if (options?.sortMenu) return;
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
@@ -195,7 +197,7 @@ export default class SheetSide extends View {
     const grouped = groupedBySpace();
     const sort = this.headerButton(t, "sheet-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by session" : "Priority"}`,
-      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+      () => openOverlay({ mod: "sheet-side", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     const rows = this.agents.rows(t, narrow);
     return v_flex().size_full().min_h(0).text_size(TEXT.field)
       .child(v_flex().id("sheet-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
@@ -212,6 +214,7 @@ export default class SheetSide extends View {
 
   render() {
     const t = theme();
+    if (props()?.sortMenu) return sortMenu(t);
     if (this.menu) return this.menu.render(t);
     const root = layout();
     const node = findNode(root, SIDEBAR.id);

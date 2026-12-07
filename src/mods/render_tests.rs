@@ -686,7 +686,6 @@ fn showing_spaces_never_assigns_them_a_color(cx: &mut TestAppContext) {
     for (entry, props, setup) in [
         ("frame/palette", props(), Some("this.scope = 'goto'; cx.notify();")),
         ("frame/palette", props(), None),
-        ("mods/spaces", props(), None),
         ("mods/sheet-side", json!({"part":"spaces"}), None),
     ] {
         let mut values = fixture(true, props, updates("current", "current"));
@@ -1218,55 +1217,10 @@ fn a_described_mod_leaves_no_folder_behind(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let path = staged.0.clone();
-    describe(cx, &staged, "mods/agents", true, props(), updates("current", "current"), None).unwrap();
+    describe(cx, &staged, "mods/sheet-side", true, json!({"part":"agents"}), updates("current", "current"), None).unwrap();
     drop(staged);
     cx.run_until_parked();
     assert!(!path.exists(), "left behind: {:?}", std::fs::read_dir(&path).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
-}
-
-#[gpui::test]
-fn brand_leaves_room_for_macos_traffic_lights_only_outside_full_screen(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    for (fullscreen, inset) in [(false, true), (true, false)] {
-        let mut values = fixture(true, props(), updates("current", "current"));
-        values.insert("window".into(), json!({"platform":"macos","titlebar":"none","fullscreen":fullscreen,"buttons":false}));
-        let tree = describe_with_values(cx, &staged, "mods/workspace-chrome", values, None).unwrap();
-        let root = tree.lines().next().unwrap();
-        assert_eq!(root.contains(".pl[Number(76.0)]"), inset, "fullscreen={fullscreen}: {tree}");
-    }
-}
-
-#[gpui::test]
-fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    for (platform, titlebar, fullscreen, width, lights, zoom, expected) in [
-        ("macos", "none", false, 44, true, 1.0, 32),
-        ("macos", "none", false, 44, true, 0.5, 108),
-        ("macos", "none", false, 44, true, 2.0, 10),
-        ("macos", "none", false, 60, true, 1.0, 16),
-        ("macos", "none", false, 76, true, 1.0, 10),
-        ("macos", "none", false, 268, true, 1.0, 10),
-        ("macos", "none", true, 44, true, 1.0, 10),
-        ("macos", "system", false, 44, true, 1.0, 10),
-        ("macos", "none", false, 44, false, 1.0, 10),
-        ("linux", "none", false, 44, true, 1.0, 10),
-        ("windows", "none", false, 44, true, 1.0, 10),
-    ] {
-        let mut values = fixture(true, props(), updates("current", "current"));
-        values.insert("window".into(), json!({"platform":platform,"titlebar":titlebar,"fullscreen":fullscreen,"buttons":false}));
-        values.get_mut("settings").unwrap()["zoom"] = json!(zoom);
-        let layout = values.get_mut("layout").unwrap();
-        layout["children"][0]["size"]["px"] = json!(width);
-        if !lights {
-            layout.as_object_mut().unwrap().remove("traffic_lights");
-        }
-        let tree = describe_with_values(cx, &staged, "mods/tabs", values, None).unwrap();
-        let root = tree.lines().next().unwrap();
-        assert!(root.contains(&format!(".pl[Number({expected}.0)]")), "{platform}/{titlebar}/{fullscreen}/{width}/{lights}: {tree}");
-        assert!(tree.contains("tab-tab1"), "first tab must remain visible: {tree}");
-    }
 }
 
 /// hc-e0jy8fg4: plain terminal tabs no longer all read "shell": a tab nobody named goes by its
@@ -1333,7 +1287,7 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
 fn tab_rows_leave_the_diff_to_the_status_bar(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for module in ["mods/session-tabs", "mods/sheet-tabs", "mods/tabs"] {
+    for module in ["mods/session-tabs", "mods/sheet-tabs"] {
         let mut values = fixture(true, props(), updates("current", "current"));
         values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":false,"branch":"main","active":true,"status":null,"tabs":[]}]));
         let tree = describe_with_values(cx, &staged, module, values, None).unwrap();
@@ -1377,27 +1331,6 @@ fn ktrlr_tabs_clear_the_native_traffic_lights_on_a_rail(cx: &mut TestAppContext)
         let tree = describe_with_values(cx, &staged, "mods/sheet-tabs", values, None).unwrap();
         assert!(tree.lines().next().unwrap().contains(&format!(".pl[Number({inset}.0)]")), "{tree}");
         assert!(!tree.contains("icons/ui/win-"), "{tree}");
-    }
-}
-
-#[gpui::test]
-fn windows_tab_buttons_use_matching_vector_icons(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    for platform in ["windows", "linux"] {
-        for maximized in [false, true] {
-            let mut values = fixture(true, props(), updates("current", "current"));
-            values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":maximized}));
-            let tree = describe_with_values(cx, &staged, "mods/tabs", values, None).unwrap();
-            if platform == "windows" {
-                for icon in ["win-min.svg", if maximized { "win-restore.svg" } else { "win-max.svg" }, "win-close.svg"] {
-                    assert!(tree.contains(icon), "missing {icon}: {tree}");
-                }
-            } else {
-                assert!(!tree.contains("icons/ui/win-"), "{tree}");
-                assert!(tree.contains("icons/ui/close.svg"), "{tree}");
-            }
-        }
     }
 }
 
@@ -1807,47 +1740,6 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    let mut p = props();
-    p["title"] = json!("Close space?");
-    p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
-    let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
-    let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
-}
-
-#[gpui::test]
-fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    for (position, reveal) in [("bottom", "always"), ("top", "always"), ("", "always"), ("bottom", "hover"), ("top", "hover")] {
-        let mut values = fixture(true, props(), updates("current", "current"));
-        values.insert("layout".into(), json!({
-            "id": "root", "type": "column", "children": [
-                {"id": "hidden", "type": "block", "hidden": true,
-                 "content": {"tab": "active", "pane": {"header": {"position": "bottom"}}}},
-                {"id": "stack", "type": "stack", "active": "shown", "children": [
-                    {"id": "inactive", "type": "block",
-                     "content": {"tab": "active", "pane": {"header": {"position": "bottom"}}}},
-                    {"id": "shown", "type": "block",
-                     "content": {"tab": "active", "pane": {"header": {"position": position, "reveal": reveal}}}}
-                ]}
-            ]
-        }));
-        if position.is_empty() {
-            values.get_mut("layout").unwrap()["children"][1]["children"][1]["content"]["pane"]["header"].as_object_mut().unwrap().remove("position");
-        }
-        let tree = describe_with_values(cx, &staged, "mods/pane", values, None).unwrap();
-        let head = tree.lines().find(|l| l.contains("pane-head-")).unwrap();
-        let (edge, outside) = if position == "bottom" { ("t", "b") } else { ("b", "t") };
-        assert!(head.contains(&format!(".border_{edge}[Number(1.0)]")), "{position}: {head}");
-        assert!(!head.contains(&format!(".border_{outside}[")), "{position}: {head}");
-    }
-}
-
-#[gpui::test]
 fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
@@ -1917,16 +1809,16 @@ fn long_space_names_use_the_sidebar_width(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let name = "quarterly infrastructure cost review";
-    let mut values = fixture(true, props(), updates("current", "current"));
+    let mut values = fixture(true, json!({"part":"spaces"}), updates("current", "current"));
     let spaces = values.get_mut("spaces").unwrap().as_array_mut().unwrap();
     spaces[0]["name"] = json!(name);
     // A worktree of the first space's repo, drawn nested under it.
     spaces.insert(1, json!({"id":"s3","index":2,"name":"portal rewrite","folder":"/fixture/portal","machine":null,"branch":null,"active":false,"status":"idle","tabs":[]}));
     // The remote space is on main in a repo named after it: its tail has nothing to show.
-    let git = "this.git[JSON.stringify([null, '/fixture/project'])] = { name: 'ktrlr', branch: 'feature/rate-limiting', ahead: 0, behind: 0, repo: JSON.stringify([null, '/fixture/project/.git']), linked: false };
-        this.git[JSON.stringify([null, '/fixture/portal'])] = { name: 'ktrlr', branch: 'portal-rewrite', ahead: 0, behind: 0, repo: JSON.stringify([null, '/fixture/project/.git']), linked: true };
-        this.git[JSON.stringify(['remote', '/remote/project'])] = { name: 'remote', branch: 'main', ahead: 0, behind: 0, repo: JSON.stringify(['remote', '/remote/project/.git']), linked: false };";
-    let tree = describe_with_values(cx, &staged, "mods/spaces", values, Some(git)).unwrap();
+    let git = "this.spaces.git[JSON.stringify([null, '/fixture/project'])] = { name: 'ktrlr', branch: 'feature/rate-limiting', ahead: 0, behind: 0, repo: JSON.stringify([null, '/fixture/project/.git']), linked: false };
+        this.spaces.git[JSON.stringify([null, '/fixture/portal'])] = { name: 'ktrlr', branch: 'portal-rewrite', ahead: 0, behind: 0, repo: JSON.stringify([null, '/fixture/project/.git']), linked: true };
+        this.spaces.git[JSON.stringify(['remote', '/remote/project'])] = { name: 'remote', branch: 'main', ahead: 0, behind: 0, repo: JSON.stringify(['remote', '/remote/project/.git']), linked: false };";
+    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, Some(git)).unwrap();
     let lines: Vec<&str> = tree.lines().collect();
     let text = lines.iter().position(|l| l.contains(&format!("text {name:?}"))).unwrap();
     let label = lines[text - 1];
@@ -1954,10 +1846,10 @@ fn rebuilt_machine_offers_connect_only_for_identity_mismatch(cx: &mut TestAppCon
         ("connected", "a different core answers there (\"new-id\")", false),
     ] {
         let setup = format!(
-            "this.machines = [{{name:'cloud', state:{}, why:{}, target:'host'}}]; this.folded.add('cloud');",
+            "this.spaces.machines = [{{name:'cloud', state:{}, why:{}, target:'host'}}]; this.spaces.folded.add('cloud');",
             json!(state), json!(why)
         );
-        let tree = describe(cx, &staged, "mods/spaces", false, props(), updates("current", "current"), Some(&setup)).unwrap();
+        let tree = describe(cx, &staged, "mods/sheet-side", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("machine-connect-cloud"), offered, "{state}/{why}: {tree}");
         assert_eq!(tree.contains("rebuilt ·"), offered, "{tree}");
         assert_eq!(tree.contains("This machine was rebuilt or replaced. Click to connect to the new one."), offered, "{tree}");
@@ -1976,8 +1868,8 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
         assert_eq!(tree.contains("Agents on cloud stop when you disconnect"), state == "false", "{tree}");
         assert_eq!(tree.contains("ma-logout-copy-cloud"), state == "false", "{tree}");
         if state == "false" { assert!(tree.contains("sudo loginctl enable-linger -- -alice"), "{tree}"); }
-        let setup = format!("this.machines = [{{name:'cloud', target:'host', state:'connected', keeps_running_after_logout:{state}}}];");
-        let tree = describe(cx, &staged, "mods/spaces", false, props(), updates("current", "current"), Some(&setup)).unwrap();
+        let setup = format!("this.spaces.machines = [{{name:'cloud', target:'host', state:'connected', keeps_running_after_logout:{state}}}];");
+        let tree = describe(cx, &staged, "mods/sheet-side", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("machine-logout-cloud"), state == "false", "{tree}");
     }
 }
@@ -2380,10 +2272,6 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         ("mods/menu", json!({"tab":"space","target":{"id":"s1"}})),
         ("mods/prompt", json!({"machines":true})),
         (
-            "mods/confirm",
-            json!({"title":"Close space?","command":{"name":"space.close","args":{"id":"s1"}}}),
-        ),
-        (
             "mods/toast",
             json!({"title":"Done","body":"Build complete","level":"success","action":{"name":"app.help"}}),
         ),
@@ -2541,22 +2429,6 @@ fn palette_go_to_names_sessions_and_tabs_like_the_tree(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn status_bar_shows_the_real_palette_key(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    let mut bound = fixture(true, props(), updates("current", "current"));
-    bound.insert("keys".into(), json!([{"section":"global","keys":"ctrl-p","action":"app.palette"}]));
-    let tree = describe_with_values(cx, &staged, "mods/workspace-status", bound, None).unwrap();
-    assert!(tree.contains("Ctrl P  commands"), "hint must show the real binding: {tree}");
-    assert!(!tree.contains("⇧ P"), "stale hardcoded hint: {tree}");
-
-    let mut unbound = fixture(true, props(), updates("current", "current"));
-    unbound.insert("keys".into(), json!([{"section":"global","keys":"ctrl-k","action":"app.help"}]));
-    let tree = describe_with_values(cx, &staged, "mods/workspace-status", unbound, None).unwrap();
-    assert!(tree.contains("text \"commands\""), "unbound hint still offers commands without inventing a key: {tree}");
-}
-
-#[gpui::test]
 fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
@@ -2688,25 +2560,6 @@ fn settings_wsl_distinguishes_active_and_pending_distros(cx: &mut TestAppContext
     assert!(tree.contains("WSL (Ubuntu)"), "active distro remains Ubuntu until restart: {tree}");
     assert!(tree.contains("Restart to switch to Debian"), "pending distro must be explicit even before core version arrives: {tree}");
     assert!(tree.contains("st-wsl-restart"), "restart must not depend on the core version check: {tree}");
-}
-
-#[gpui::test]
-fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppContext) {
-    cx.update(ktrlr_shell::init);
-    let staged = Staged::new();
-    let agent = |n: u32| json!({"address":format!("t{n}"),"pane":format!("p{n}"),"space":"s1","space_name":"Local","tab":"tab1","tab_index":1,"tab_name":"Build","status":"blocked","app":"pi","program":null,"title":"Build","seq":n,"focused":n==1});
-
-    let mut one = fixture(true, props(), updates("current", "current"));
-    one.insert("agents".into(), json!([agent(1)]));
-    let tree = describe_with_values(cx, &staged, "mods/workspace-status", one, None).unwrap();
-    assert!(tree.contains("1 agent") && !tree.contains("1 agents"), "one agent is singular: {tree}");
-    assert!(tree.contains("1 needs you"), "one blocked agent needs you: {tree}");
-
-    let mut two = fixture(true, props(), updates("current", "current"));
-    two.insert("agents".into(), json!([agent(1), agent(2)]));
-    let tree = describe_with_values(cx, &staged, "mods/workspace-status", two, None).unwrap();
-    assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
-    assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
 }
 
 /// hc-xl3hsx0u: Terminals rows share the Pinned rows' shape: square, full bleed, flush, the

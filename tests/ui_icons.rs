@@ -1,6 +1,6 @@
 //! The svgs that mods, frames and Rust views share live in `defaults/ui-icons/` and reach mods as
-//! `svg("icons/ui/<name>.svg")`. Nothing outside the legacy mods `workspace-chrome`, `pane` and `tabs`
-//! names an svg inside them, so they can be removed.
+//! `svg("icons/ui/<name>.svg")`. A mod's own svgs stay in its folder, and no file names an svg inside
+//! a mod that does not ship.
 
 // This guard reads files only; `test_lines` serves the other guards.
 #[allow(dead_code)]
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use source::files;
 
 const ROOTS: &[&str] = &["src", "crates", "defaults", "scripts"];
-/// The mods whose svgs moved to `defaults/ui-icons`. Other mods' svgs are still named across mods.
-const LEGACY_MODS: &[&str] = &["workspace-chrome", "pane", "tabs"];
+/// Mods that tests make in a scratch home (`probe`, `original`, `copy`) and the example mod in the API docs (`me`).
+const EXAMPLE_MODS: &[&str] = &["probe", "original", "copy", "me"];
 const EXTENSIONS: &[&str] = &["rs", "js", "ts", "md", "json"];
 
 /// Every source file that can name an icon, as (path relative to the repo, text).
@@ -45,24 +45,35 @@ fn tokens_after<'a>(text: &'a str, needle: &str) -> impl Iterator<Item = &'a str
     })
 }
 
+/// The names under `defaults/mods/`, which are the mods that ship.
+fn shipped_mods(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root.join("defaults/mods"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn no_file_takes_an_svg_from_another_mod() {
+fn no_file_names_an_svg_of_a_mod_that_does_not_ship() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let shipped = shipped_mods(root);
+    assert!(shipped.len() > 10, "the scan found the shipped mods");
     assert!(sources(root).len() > 50, "the scan found the sources");
     let mut found = Vec::new();
     for (file, text) in sources(root) {
-        for m in LEGACY_MODS {
-            if file.starts_with(&format!("defaults/mods/{m}/")) {
-                continue;
-            }
-            for token in tokens_after(&text, &format!("mods/{m}/")) {
-                if token.contains(".svg") {
-                    found.push(format!("{file}: mods/{m}/{token}"));
-                }
+        for token in tokens_after(&text, "mods/") {
+            let Some((name, rest)) = token.split_once('/') else { continue };
+            let is_mod_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if is_mod_name && rest.contains(".svg") && !EXAMPLE_MODS.contains(&name) && !shipped.iter().any(|m| m == name) {
+                found.push(format!("{file}: mods/{token}"));
             }
         }
     }
-    assert!(found.is_empty(), "move shared svgs to defaults/ui-icons and use icons/ui/<name>.svg:\n{}", found.join("\n"));
+    assert!(found.is_empty(), "these svgs belong to no shipped mod; share one through defaults/ui-icons (icons/ui/<name>.svg):\n{}", found.join("\n"));
 }
 
 /// A template such as `icons/ui/${name}.svg` is skipped: its names are not known until it runs.
