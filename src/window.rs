@@ -11841,13 +11841,15 @@ mod tests {
     }
 
     #[test]
-    fn terminal_menu_is_a_root_layout_choice_that_roundtrips() {
+    fn terminal_menu_and_toast_are_root_layout_choices_that_roundtrip() {
         let mut root = super::default_layout("main");
-        assert_eq!(root.terminal_menu, None);
-        assert!(serde_json::to_value(&root).unwrap().get("terminal_menu").is_none());
+        assert_eq!((&root.terminal_menu, &root.toast), (&None, &None));
+        let saved = serde_json::to_value(&root).unwrap();
+        assert!(saved.get("terminal_menu").is_none() && saved.get("toast").is_none(), "unset choices are left out");
         root.terminal_menu = Some("personal-menu".into());
+        root.toast = Some("system-toast".into());
         let restored: super::Node = serde_json::from_value(serde_json::to_value(&root).unwrap()).unwrap();
-        assert_eq!(restored.terminal_menu.as_deref(), Some("personal-menu"));
+        assert_eq!((restored.terminal_menu.as_deref(), restored.toast.as_deref()), (Some("personal-menu"), Some("system-toast")));
     }
 
     /// Runs `window::tests::<name>` alone in a test process of its own, on a
@@ -19358,16 +19360,6 @@ export default class Probe extends View { render() { return div().child("probe")
             this.sync(window, cx);
         });
         check_handlers(cx);
-    }
-
-    #[test]
-    fn toast_is_a_root_layout_choice_that_roundtrips() {
-        let mut root = super::default_layout("main");
-        assert_eq!(root.toast, None);
-        assert!(serde_json::to_value(&root).unwrap().get("toast").is_none());
-        root.toast = Some("system-toast".into());
-        let restored: super::Node = serde_json::from_value(serde_json::to_value(&root).unwrap()).unwrap();
-        assert_eq!(restored.toast.as_deref(), Some("system-toast"));
     }
 
     #[test]
