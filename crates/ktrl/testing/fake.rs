@@ -300,6 +300,8 @@ fn hostile_relay(args: &[String]) {
     }
     down(&control, io::BufReader::new(child_out), &mut out, &frozen, &methods);
     let _ = out.flush();
+    // On Windows the child inherited this relay's stdout, so the hub sees the link close only once both are gone.
+    let _ = child.kill();
     exit(0);
 }
 
@@ -371,7 +373,7 @@ fn down(control: &Path, child_out: impl BufRead, out: &mut io::Stdout, frozen: &
         if method.is_some() && method.as_deref() == m.get("close_on").and_then(Value::as_str) {
             let _ = out.write_all(&line[..line.len() / 2]);
             let _ = out.flush();
-            exit(0);
+            return;
         }
         if out.write_all(&line).and_then(|()| out.flush()).is_err() {
             return;

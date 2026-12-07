@@ -188,7 +188,7 @@ impl Fixture {
     fn new(here: State, there: State) -> Fixture {
         let machines = Machines::new();
         let folder = common::folder("ktrl-folder-");
-        let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+        let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
         machines.local.seed_session(SAME_ID, SAME_NAME, &path, here);
         machines.remote.seed_session(SAME_ID, SAME_NAME, &path, there);
         machines.link(json!({}));
@@ -196,7 +196,7 @@ impl Fixture {
     }
 
     fn path(&self) -> String {
-        self.folder.path().canonicalize().unwrap().to_string_lossy().into_owned()
+        common::canonical(&self.folder.path()).to_string_lossy().into_owned()
     }
 
     fn qualified() -> String {
@@ -362,7 +362,7 @@ fn two_machines_diff_locate() {
     let f = Fixture::new(State::Active, State::Active);
     std::fs::write(f.folder.path().join("a.txt"), "a\n").unwrap();
     let there = f.machines.local.json(&["diff", "locate", &Fixture::qualified(), "a.txt"]);
-    let file = format!("{}/a.txt", f.path());
+    let file = std::path::Path::new(&f.path()).join("a.txt").to_string_lossy().into_owned();
     assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["file"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some(file.as_str())), "{there}");
     let here = f.machines.local.json(&["diff", "locate", &format!("local/{SAME_ID}"), "a.txt"]);
     assert_eq!((here["machine"].as_str(), here["folder"].as_str()), (Some("local"), Some(f.path().as_str())), "{here}");
@@ -393,7 +393,7 @@ fn branch_checkout() -> (tempfile::TempDir, String) {
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     };
     let root = common::folder("ktrl-review-");
-    let base = root.path().canonicalize().unwrap();
+    let base = common::canonical(&root.path());
     let seed = base.join("seed");
     std::fs::create_dir(&seed).unwrap();
     git(&seed, &["init", "-q"]);
@@ -678,7 +678,7 @@ fn two_machines_session_create() {
     let machines = Machines::new();
     machines.link(json!({}));
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
 
     let there = machines.local.json(&["session", "create", SAME_NAME, "--path", &path, "--no-agent", "--machine", REMOTE]);
     let here = machines.local.json(&["session", "create", SAME_NAME, "--path", &path, "--no-agent"]);
@@ -797,7 +797,7 @@ impl RunFixture {
     fn new(here: runs::Status, there: runs::Status) -> RunFixture {
         let machines = Machines::new();
         let folder = common::folder("ktrl-folder-");
-        let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+        let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
         machines.local.seed_run(SAME_RUN, SAME_TITLE, &path, here, OLDER);
         machines.remote.seed_run(SAME_RUN, SAME_TITLE, &path, there, NEWER);
         machines.link(json!({}));
@@ -805,7 +805,7 @@ impl RunFixture {
     }
 
     fn path(&self) -> String {
-        self.folder.path().canonicalize().unwrap().to_string_lossy().into_owned()
+        common::canonical(&self.folder.path()).to_string_lossy().into_owned()
     }
 
     fn qualified() -> String {
@@ -861,7 +861,7 @@ fn two_machines_run_exec() {
     let machines = Machines::new();
     machines.link(json!({}));
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
 
     let there = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "--cwd", &path, "--machine", REMOTE, "sh", "-c", "pwd"]);
     let here = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "--cwd", &path, "sh", "-c", "pwd"]);
@@ -1261,7 +1261,7 @@ fn two_machines_repo_info() {
 /// A git repository with one untracked file, in a folder both machines can read.
 fn scratch_repo() -> (tempfile::TempDir, String) {
     let folder = common::folder("ktrl-repo-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@example.com"], &["config", "commit.gpgsign", "false"]] {
         assert!(std::process::Command::new("git").arg("-C").arg(&path).args(args).status().unwrap().success(), "git {args:?}");
     }
@@ -1278,7 +1278,9 @@ fn two_machines_repo_status() {
     let (_folder, path) = scratch_repo();
 
     let here = machines.local.json(&["repo", "status", &path, "--counts"]);
-    assert!(here["machine"] == "local" && here["state"] == "repo" && here["root"] == path.as_str(), "{here}");
+    // git writes the root with `/` on Windows too; Path compares by component.
+    let same_path = |reported: &Value| reported.as_str().is_some_and(|r| std::path::Path::new(r) == std::path::Path::new(&path));
+    assert!(here["machine"] == "local" && here["state"] == "repo" && same_path(&here["root"]), "{here}");
     assert_eq!((here["entries"][0]["path"].as_str(), here["entries"][0]["xy"].as_str(), here["entries"][0]["add"].as_u64()), (Some("new.txt"), Some("??"), Some(0)), "{here}");
     let there = machines.local.json(&["repo", "status", &path, "--machine", REMOTE]);
     assert!(there["machine"] == REMOTE && there["state"] == "repo" && there["entries"][0]["add"].is_null(), "the hub names the machine that answered: {there}");
@@ -1349,7 +1351,7 @@ fn a_commit_to_an_offline_machine_fails_at_once_and_changes_nothing() {
 fn two_machines_repo_list() {
     let machines = Machines::new();
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     let repos = json!([{"remote": "https://example.com/acme/same.git", "path": path}]);
     machines.remote.write_daemon_json(&json!({"repos": repos}));
     machines.local.list_machine_in_core(REMOTE);
@@ -1485,7 +1487,7 @@ fn a_subscriber_that_starts_later_still_gets_the_snapshot() {
 fn a_reconnect_sends_one_snapshot_that_holds_what_changed_while_unlinked_and_no_duplicate_events() {
     let machines = Machines::new();
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     machines.remote.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
     // A long backoff keeps the hub unlinked until `machine connect` asks.
     machines.link(json!({"backoff_ms": [600000]}));
@@ -1607,7 +1609,7 @@ fn a_machine_that_stops_answering_costs_a_list_no_more_than_the_deadline_and_edi
 fn a_hub_sees_the_machines_it_links_and_not_the_machines_they_link() {
     let (a, b, c) = (Scratch::new(), Scratch::new(), Scratch::new());
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     b.seed_session("s-onlyb001", "OnlyB", &path, State::Active);
     c.seed_session("s-onlyc001", "OnlyC", &path, State::Active);
     b.link_to("cee", &c.stdio_argv(), json!({}));
@@ -2226,7 +2228,7 @@ fn two_machines_drive_comments_sent() {
 #[test]
 fn two_machines_drive_send_comments() {
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     let machines = drive_machines_with(|m| m.local.seed_session(SAME_ID, SAME_NAME, &path, State::Stopped));
     let local = &machines.local;
     let mut events = subscribe_to(local, &["drive"]).0;
@@ -2335,7 +2337,7 @@ fn a_drive_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
 fn two_machines_drive_show() {
     let machines = drive_machines();
     let folder = common::folder("ktrl-folder-");
-    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     machines.remote.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
     machines.local.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
     let session = Fixture::qualified();
@@ -2551,6 +2553,8 @@ fn two_machines_session_create_with_a_workspace_starts_the_chat_on_that_machine_
     assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "a refused create leaves nothing");
 }
 
+// A Windows daemon starts agents in PowerShell and ignores SHELL (powershell.rs).
+#[cfg(unix)]
 #[test]
 fn an_agent_on_a_remote_machine_starts_with_that_machines_shell() {
     let machines = Machines::new();
@@ -2724,7 +2728,7 @@ fn two_machines_file_bytes() {
     machines.link(json!({}));
     let file = machines.local.json(&["file", "bytes", &path, "--machine", REMOTE]);
     assert_eq!((file["machine"].as_str(), file["mime"].as_str(), file["size"].as_u64(), file["data"].as_str()), (Some(REMOTE), Some("image/png"), Some(4), Some("AVBORw==")), "{file}");
-    let missing = machines.local.run(&["file", "bytes", "/no/such/logo.png", "--machine", REMOTE]);
+    let missing = machines.local.run(&["file", "bytes", &common::missing_path("logo.png"), "--machine", REMOTE]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 
@@ -2744,7 +2748,7 @@ fn two_machines_file_watch() {
     machines.remote.write_file("plan.md", "second\n");
     let event = events.next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "file.changed").expect("file.changed from box");
     assert_eq!(event["params"]["data"], json!({ "machine": REMOTE, "path": path }), "{event}");
-    let missing = machines.local.run(&["file", "watch", "/no/such/folder/plan.md", "--machine", REMOTE]);
+    let missing = machines.local.run(&["file", "watch", &common::missing_path("plan.md"), "--machine", REMOTE]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 
@@ -2757,7 +2761,7 @@ fn two_machines_file_read() {
     let read = machines.local.json(&["file", "read", &path, "--machine", REMOTE]);
     assert_eq!((read["machine"].as_str(), read["kind"].as_str(), read["title"].as_str(), read["body"].as_str()), (Some(REMOTE), Some("markdown"), Some("Box plan"), Some("there\n")), "{read}");
     assert_eq!(read["path"], path.as_str());
-    let missing = machines.local.run(&["file", "read", "/no/such/file.md", "--machine", REMOTE]);
+    let missing = machines.local.run(&["file", "read", &common::missing_path("file.md"), "--machine", REMOTE]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
     let unknown = machines.local.run(&["file", "read", &path, "--machine", "nowhere"]);
     assert_ne!(unknown.status.code(), Some(0), "an unknown machine must not read here");

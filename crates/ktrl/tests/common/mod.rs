@@ -72,8 +72,9 @@ impl Scratch {
         target
     }
 
+    /// `name` under the scratch folder; its `/` parts join with the OS separator, as the daemon writes its paths.
     pub fn path(&self, name: &str) -> std::path::PathBuf {
-        self.dir.path().join(name)
+        name.split('/').fold(self.dir.path().to_path_buf(), |path, part| path.join(part))
     }
 
     pub fn write_file(&self, name: &str, text: &str) {
@@ -291,6 +292,21 @@ fn scratch_base() -> std::path::PathBuf {
 /// A folder of its own for one test, removed when it drops.
 pub fn folder(prefix: &str) -> TempDir {
     tempfile::Builder::new().prefix(prefix).tempdir_in(scratch_base()).unwrap()
+}
+
+/// `path` with its links resolved, as the daemon reports it. Windows' `canonicalize` adds the `\\?\` prefix, which
+/// git cannot use and the daemon strips, so it goes here too.
+pub fn canonical(path: &std::path::Path) -> std::path::PathBuf {
+    let resolved = path.canonicalize().unwrap();
+    match resolved.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) => plain.into(),
+        None => resolved,
+    }
+}
+
+/// An absolute path on this OS that does not exist.
+pub fn missing_path(name: &str) -> String {
+    scratch_base().join("ktrlr-no-such-folder").join(name).to_string_lossy().into_owned()
 }
 
 /// An absolute folder that exists, for a record that only needs a path.

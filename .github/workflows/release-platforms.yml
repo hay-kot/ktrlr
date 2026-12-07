@@ -244,6 +244,7 @@ jobs:
       # The pinned core from herdr's release server, installed by the app's own code into a scratch home, then the
       # ktrl tests that need a real core on it.
       - name: Real core
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         env:
           KTRLR_CORE_INSTALL_ROOT: ${{ runner.temp }}\ktrlr-home\.local\share\ktrlr
@@ -254,6 +255,7 @@ jobs:
       # The app on that home and core. A hosted runner may not give it a desktop to draw on, so this step reports
       # and does not fail the job; the artifact holds its log, status and the frame it drew.
       - name: App on the real core
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 5
         env:

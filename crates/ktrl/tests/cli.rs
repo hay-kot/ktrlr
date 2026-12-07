@@ -142,10 +142,9 @@ fn daemon_status_and_stop() {
 
     s.json(&["task", "create", "Start it", "--type", "epic"]);
     let status = s.json(&["daemon", "status"]);
-    let root = s.dir.path().to_str().unwrap();
-    assert_eq!(status["socket"], json!(format!("{root}/s.sock")));
-    assert_eq!(status["data_home"], json!(format!("{root}/data")));
-    assert_eq!(status["config_home"], json!(format!("{root}/config")));
+    assert_eq!(status["socket"], json!(s.path("s.sock")));
+    assert_eq!(status["data_home"], json!(s.path("data")));
+    assert_eq!(status["config_home"], json!(s.path("config")));
 
     assert_eq!(s.json(&["daemon", "stop"]), json!({"stopped": true}));
     assert_eq!(s.run(&["daemon", "status"]).status.code(), Some(5));

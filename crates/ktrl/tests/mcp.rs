@@ -119,7 +119,7 @@ fn tools_round_trip_through_the_daemon() {
 
 /// A git checkout with one commit, for a seeded session the review tools can read.
 fn one_commit_checkout(s: &Scratch) -> String {
-    let dir = s.dir.path().canonicalize().unwrap().join("checkout");
+    let dir = common::canonical(&s.dir.path()).join("checkout");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]] {
