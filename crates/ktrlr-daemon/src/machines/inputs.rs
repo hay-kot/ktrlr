@@ -34,7 +34,7 @@ const ID_LISTS: &[&str] = &["sessions", "ids"];
 
 /// Only a plain id loses its `local/`. A rest with a slash is a session name (`local/fix/menu`), which the router's `split` reads
 /// as this machine's, and must stay that way: stripping `local/cee/s-1` would let a hub's forward reach on to machine `cee` (#165).
-fn own(id: &str) -> Option<&str> {
+pub(super) fn own(id: &str) -> Option<&str> {
     id.strip_prefix("local/").filter(|rest| !rest.is_empty() && !rest.contains('/'))
 }
 

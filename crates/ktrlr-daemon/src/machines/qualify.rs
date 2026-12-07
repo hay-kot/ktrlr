@@ -417,7 +417,7 @@ pub(crate) fn from_remote(value: &mut Value) {
 fn strip_own(field: &mut Value) {
     match field {
         Value::String(id) => {
-            if let Some(rest) = id.strip_prefix("local/").filter(|rest| !rest.is_empty() && !rest.contains('/')) {
+            if let Some(rest) = super::inputs::own(id) {
                 *id = rest.to_owned();
             }
         }
