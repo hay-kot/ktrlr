@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.110] - 2026-12-07
+
 ### Features
 
 - A task's description and comments render Hive's `hive-tree`, `hive-forge` and `hive-calls` fences and `mermaid` diagrams as Drive does, with highlighted code and a copy button on code blocks. A long file tree starts with its folders folded, and PR and issue cards take one row each.
