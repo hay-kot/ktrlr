@@ -731,7 +731,7 @@ export function shell(): {
     pr: Record<"open" | "draft" | "merged" | "closed", { token: string; label: string; tone: string }>;
     ci: Record<"passing" | "failing" | "pending", { token: string; label: string; tone: string }>;
     check: Record<"passing" | "failing" | "pending" | "skipped", { token: string; label: string }>;
-    review: Record<"approved" | "changes_requested" | "review_required" | "draft" | "commented" | "dismissed" | "requested", { label: string; tone: string }>;
+    review: Record<"approved" | "changes_requested" | "review_required" | "draft" | "commented" | "dismissed" | "requested", { token: string; label: string; tone: string }>;
     file: Record<"A" | "M" | "D" | "R", { token: string; label: string }>;
     run: Record<"queued" | "running" | "succeeded" | "failed" | "cancelled", { token: string; label: string; tone: string }>;
     link: Record<"connected" | "connecting" | "offline", { token: string; label: string }>;

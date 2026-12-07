@@ -3440,7 +3440,8 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   description, and for a GitHub pull request its reviewers with where each
   stands and every check with its state (`inbox_item.pr` of the item's
   machine, asked once the selection rests; a check with a link opens it), then
-  the item's activity.
+  the item's activity. Its top line, and a list row under the pointer or
+  selected with the keys, carry Open in browser, Copy link and Archive.
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
   `show` is `inbox` or `sessions`; without it the sidebar flips.
 - `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this

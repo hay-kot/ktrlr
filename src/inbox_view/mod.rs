@@ -3,6 +3,7 @@
 //! the selected item's detail. The daemon owns everything: both only read through `inbox.*` ops
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
 
+pub mod header;
 pub mod panel;
 pub mod pull;
 pub mod query;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 use crate::daemon;
 use crate::run_view::text;
 use crate::settings::{self, color as c, z};
-use crate::status::{CiState, PrState, Review};
+use crate::status::PrState;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, QueryEvent, QueryField, Tone, sidebar_icons, time};
 use pull::PullDetail;
@@ -294,15 +295,6 @@ fn state_tone(state: &str) -> Tone {
     PrState::parse(state, "").map_or(Tone::Neutral, PrState::tone)
 }
 
-/// The words and tone of the review field the daemon sends, or None when there is nothing to say.
-fn review_chip(review: &str) -> Option<(&'static str, Tone)> {
-    Review::parse(review).map(|r| (r.label(), r.tone()))
-}
-
-fn ci_chip(ci: &str) -> Option<(&'static str, Tone)> {
-    CiState::parse(ci).map(|s| (s.label(), s.tone()))
-}
-
 /// What the view asks the window to do: the window owns the command path and its error toasts.
 pub enum InboxViewEvent {
     Refresh,
@@ -346,6 +338,8 @@ pub struct InboxView {
     pull: Option<(String, ui::Load<PullDetail>)>,
     /// Whether the detail pane shows (`p`). Hidden, the list takes the whole tab.
     details: bool,
+    /// The selection came from the keyboard, so its row shows the hover actions.
+    keyboard: bool,
     focus: FocusHandle,
     /// Items that were unread when a read brought them. They keep their mark while the tab is open, although the dwell
     /// marks the inbox seen and the next read says they are read.
@@ -400,6 +394,7 @@ impl InboxView {
             shown: None,
             pull: None,
             details: props["details"].as_bool().unwrap_or(true),
+            keyboard: false,
             focus: cx.focus_handle(),
             fresh: HashSet::new(),
             events_seen: daemon::inbox_changes(),
@@ -534,6 +529,7 @@ impl InboxView {
         let last = ids.len().checked_sub(1)?;
         let at = self.selected.as_ref().and_then(|s| ids.iter().position(|id| id == s)).map_or(0, |p| p.saturating_add_signed(by).min(last));
         let id = ids[at].clone();
+        self.keyboard = true;
         self.select(id.clone(), cx);
         self.scroll_to = Some(id.clone());
         Some(id)
@@ -720,39 +716,60 @@ impl InboxView {
 
     fn row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
+        // The keyboard's row shows its actions as the pointer's does, so `j` then a click on Open works without a hover.
+        let actions_shown = selected && self.keyboard;
         let unread = self.unread_now(item);
         let selector = format!("inbox-row-{}", item.id);
         let meta = [item.reference(), text(&item.payload, "author").to_owned()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        let row = ui::list_row(SharedString::from(selector.clone()), ROW, tokens::size::LIST_ROW_TALL, selected).debug_selector(move || selector.clone());
+        let row = ui::list_row(SharedString::from(selector.clone()), ROW, tokens::size::LIST_ROW_TALL, selected).debug_selector(move || selector.clone()).relative();
         let id = item.id.clone();
-        row.on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_start()
-                    .gap(z(8.0))
-                    // The mark keeps its width when it is off, so a row does not shift when it reads. It sits at the first line's middle.
-                    .child(div().flex_none().mt(z((TITLE_LINE - 7.0) / 2.0)).size(z(7.0)).rounded_full().when(unread, |d| d.bg(c("accent"))))
-                    .child(div().flex_none().mt(z((TITLE_LINE - 14.0) / 2.0)).child(ui::icon(kind_icon(&item.kind), sidebar_icons::ROW_ICON, kind_tint(item))))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(z(2.0))
-                            .child(div().truncate().text_size(z(tokens::text::FIELD)).line_height(z(TITLE_LINE)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
-                            .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
-                    ),
-            )
-            .child(match item.archived() {
-                true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
-                false => ui::chip(item.state.clone(), None, state_tone(&item.state)),
-            })
-            .child(div().flex_none().w(z(28.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(time::ago(text(&item.payload, "updatedAt"))))
-            .into_any_element()
+        let status = match item.archived() {
+            true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
+            false => ui::chip(item.state.clone(), None, state_tone(&item.state)),
+        };
+        // The age and state give their place to the actions while those show, so nothing moves.
+        let fade = |d: Div| if actions_shown { d.opacity(0.0) } else { ui::hidden_on_hover(d, ROW) };
+        let line = |d: Div| d.flex().items_center().gap(z(10.0)).min_w_0();
+        let actions = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(z(10.0))
+            .flex()
+            .items_center()
+            .child(div().debug_selector(|| "inbox-row-actions".into()).p(z(2.0)).rounded(z(tokens::radius::CONTROL)).border_1().border_color(c("border")).bg(c("surface")).child(self.item_actions(item, header::Place::Row, cx)));
+        let actions = if actions_shown { actions } else { ui::hover_only(actions, ROW) };
+        row.on_click(cx.listener(move |this, _, _, cx| {
+            this.keyboard = false;
+            this.select(id.clone(), cx)
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_start()
+                .gap(z(8.0))
+                // The mark keeps its width when it is off, so a row does not shift when it reads. It sits at the first line's middle.
+                .child(div().flex_none().mt(z((TITLE_LINE - 7.0) / 2.0)).size(z(7.0)).rounded_full().when(unread, |d| d.bg(c("accent"))))
+                .child(div().flex_none().mt(z((TITLE_LINE - 14.0) / 2.0)).child(ui::icon(kind_icon(&item.kind), sidebar_icons::ROW_ICON, kind_tint(item))))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(z(3.0))
+                        .child(
+                            line(div())
+                                .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::FIELD)).line_height(z(TITLE_LINE)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
+                                .child(fade(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(time::ago(text(&item.payload, "updatedAt"))))),
+                        )
+                        .child(line(div()).child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)).child(fade(div().flex_none().child(status)))),
+                ),
+        )
+        .child(actions)
+        .into_any_element()
     }
 
     fn list(&self, scroll_to: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -881,93 +898,20 @@ impl InboxView {
                 .child(div().debug_selector(|| "inbox-detail-empty".into()).flex_1().min_h_0().child(ui::empty_state("No item selected", Some("Pick one in the list to see its details.".into()))))
                 .into_any_element();
         };
-        let payload = &item.payload;
-        let field = |label: &'static str, value: String| {
-            (!value.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .gap(z(12.0))
-                    .text_size(z(tokens::text::BODY))
-                    .child(div().flex_none().w(z(80.0)).text_color(c("dim")).child(label))
-                    .child(div().flex_1().min_w_0().child(value))
-            })
-        };
-        let lines = match (payload["additions"].as_u64(), payload["deletions"].as_u64()) {
-            (Some(a), Some(d)) if item.kind == "pr" => Some(
-                div()
-                    .flex()
-                    .gap(z(12.0))
-                    .text_size(z(tokens::text::BODY))
-                    .child(div().flex_none().w(z(80.0)).text_color(c("dim")).child("Changes"))
-                    .child(div().flex().gap(z(8.0)).child(div().text_color(c("git_added")).child(format!("+{a}"))).child(div().text_color(c("git_removed")).child(format!("-{d}")))),
-            ),
-            _ => None,
-        };
-        let labels: Vec<String> = payload["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_owned)).collect();
-        let body = text(payload, "body").trim().to_owned();
-        let url = item.url.clone();
-        let can_open = url.starts_with("https://") || url.starts_with("http://");
-        let updated = time::local_date_time(text(payload, "updatedAt"));
+        let body = text(&item.payload, "body").trim().to_owned();
         let source = self.shown.as_ref().filter(|s| s.item == item.id && !s.source.is_empty()).map(|s| s.source.clone());
         let pull = self.pull.as_ref().filter(|(id, _)| *id == item.id).map(|(_, load)| load);
         div()
             .id("inbox-detail")
             .size_full()
             .overflow_y_scroll()
-            .p(z(20.0))
+            .px(z(20.0))
+            .pt(z(18.0))
+            .pb(z(20.0))
             .flex()
             .flex_col()
-            .gap(z(12.0))
-            .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(item.title.clone()))
-            .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(item.reference()))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(z(6.0))
-                    .children(source.map(|s| ui::chip(s, None, Tone::Neutral)))
-                    .child(ui::chip(kind_label(&item.kind), None, Tone::Outline))
-                    .child(ui::chip(item.state.clone(), None, state_tone(&item.state)))
-                    .children(review_chip(text(payload, "review")).map(|(label, tone)| ui::chip(label, None, tone)))
-                    .children(ci_chip(text(payload, "ci")).map(|(label, tone)| ui::chip(label, None, tone))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(z(6.0))
-                    .children(field("Author", text(payload, "author").to_owned()))
-                    .children(field("Branch", text(payload, "branch").to_owned()))
-                    .children(lines)
-                    .children(field("Updated", updated)),
-            )
-            .when(!labels.is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(labels.into_iter().map(|l| ui::chip(l, None, Tone::Outline)))))
-            .children(pull.map(|load| pull::sections(load, |url, cx: &mut App| cx.open_url(&url))))
-            .child(
-                div()
-                    .flex()
-                    .gap(z(8.0))
-                    .child(
-                        ui::control("inbox-archive", false)
-                            .debug_selector(|| "inbox-archive".into())
-                            .child(archive_label(item.archived()))
-                            .on_click({
-                                let (id, archived) = (item.id.clone(), !item.archived());
-                                cx.listener(move |_, _, _, cx| cx.emit(InboxViewEvent::Archive { item: id.clone(), archived }))
-                            }),
-                    )
-                    .child(
-                    ui::control("inbox-open-url", false)
-                        .debug_selector(|| "inbox-open-url".into())
-                        .when(!can_open, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
-                        .child("Open in browser")
-                        .on_click(move |_, _, cx| {
-                            if can_open {
-                                cx.open_url(&url);
-                            }
-                        }),
-                    ),
-            )
+            .gap(z(16.0))
+            .child(self.header(item, source, cx))
             .when(!body.is_empty(), |d| {
                 let id = SharedString::from(format!("inbox-body-{}-{}", item.id, body.len()));
                 d.child(
@@ -980,13 +924,10 @@ impl InboxView {
                         .child(TextView::markdown(id, body.clone()).selectable(true).text_size(z(tokens::text::FIELD)).code_block_actions(ui::copy_button::for_code_block)),
                 )
             })
+            .children(pull.map(|load| pull::sections(load, |url, cx: &mut App| cx.open_url(&url))))
             .child(self.activity(&item.id))
             .into_any_element()
     }
-}
-
-fn archive_label(archived: bool) -> &'static str {
-    if archived { "Unarchive" } else { "Archive" }
 }
 
 /// Items newest first: by their last event while open, by when they were archived once archived.
@@ -1053,7 +994,7 @@ impl Render for InboxView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{Bucket, InboxView, Item, Loaded, Sort, arrange, archive_label, archived_badge, bucket, check_inbox, ci_chip, group_by_day, review_chip, timeline, unread_label};
+    use super::{Bucket, InboxView, Item, Loaded, Sort, arrange, archived_badge, bucket, check_inbox, group_by_day, timeline, unread_label};
     use serde_json::json;
 
     const DAY: i64 = 86_400_000;
@@ -1096,8 +1037,6 @@ mod tests {
         let item = Item::from_row(&row).unwrap();
         assert_eq!((item.reference().as_str(), item.unread, item.last_event_at), ("acme/app#7", true, 5));
         assert!(Item::from_row(&json!({"title": "no id"})).is_none());
-        assert_eq!(review_chip("changes_requested").map(|c| c.0), Some("Changes requested"));
-        assert!(review_chip("open").is_none() && ci_chip("none").is_none());
     }
 
     #[test]
@@ -1115,11 +1054,6 @@ mod tests {
         assert_eq!(item.archived_reason.as_deref(), Some("merged"));
         let open = Item::from_row(&json!({"id": "local/i-2", "unread": true, "archived_at": null, "payload": {}})).unwrap();
         assert!(!open.archived() && open.unread);
-    }
-
-    #[test]
-    fn the_archive_control_flips_its_label_with_the_item() {
-        assert_eq!((archive_label(false), archive_label(true)), ("Archive", "Unarchive"));
     }
 
     #[test]
@@ -1210,6 +1144,12 @@ mod tests {
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-reviewers").is_some() && visual.debug_bounds("inbox-checks").is_some());
         assert!(visual.debug_bounds("inbox-list-alone").is_none(), "the detail shows by default");
+        for part in ["inbox-header", "inbox-status-line", "inbox-open-url", "inbox-copy-link", "inbox-archive", "inbox-row-actions", "inbox-row-open-url"] {
+            assert!(visual.debug_bounds(part).is_some(), "{part} is drawn");
+        }
+        assert!(!view.read_with(visual, |v, _| v.keyboard), "a selection by click shows the row's actions only under the pointer");
+        assert_eq!(act(&view, visual, "inbox.next", json!({})), Ok(json!({"selected": "a"})));
+        assert!(view.read_with(visual, |v, _| v.keyboard), "a selection by key shows its row's actions");
 
         assert_eq!(act(&view, visual, "inbox.details", json!({})), Ok(json!({"details": false})));
         visual.update(|window, cx| window.draw(cx).clear(cx));

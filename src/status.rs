@@ -256,6 +256,14 @@ impl CiState {
             CiState::Pending => Tone::Accent,
         }
     }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            CiState::Passing => Icon::Check,
+            CiState::Failing => Icon::Close,
+            CiState::Pending => Icon::Clock,
+        }
+    }
 }
 
 /// One check of a pull request (a check run or a commit status), as `inbox_item.pr` words it.
@@ -369,6 +377,27 @@ impl Review {
             Review::Commented => "Commented",
             Review::Dismissed => "Dismissed",
             Review::Requested => "Requested",
+        }
+    }
+
+    /// The colour of its icon where a review shows without a chip.
+    pub fn token(self) -> &'static str {
+        match self {
+            Review::Approved => CiState::Passing.token(),
+            Review::ChangesRequested => "danger",
+            Review::Required | Review::Requested => "accent",
+            Review::Draft | Review::Commented | Review::Dismissed => "dim",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Review::Approved => Icon::Check,
+            Review::ChangesRequested => Icon::Alert,
+            Review::Required | Review::Requested => Icon::User,
+            Review::Draft => Icon::PullRequest,
+            Review::Commented => Icon::Chat,
+            Review::Dismissed => Icon::Ban,
         }
     }
 
@@ -551,6 +580,7 @@ pub fn tokens() -> Vec<&'static str> {
     all.extend(PrState::ALL.iter().map(|s| s.token()));
     all.extend(CiState::ALL.iter().map(|s| s.token()));
     all.extend(Check::ALL.iter().map(|s| s.token()));
+    all.extend(Review::ALL.iter().map(|s| s.token()));
     all.extend(FileChange::ALL.iter().map(|s| s.token()));
     all.extend(RunStatus::ALL.iter().map(|s| s.token()));
     all.extend(Link::ALL.iter().map(|s| s.token()));
@@ -582,7 +612,7 @@ pub fn spec() -> Value {
         "pr": table(&PrState::ALL, PrState::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "ci": table(&CiState::ALL, CiState::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "check": table(&Check::ALL, Check::as_str, |s| json!({ "token": s.token(), "label": s.label() })),
-        "review": table(&Review::ALL, Review::as_str, |s| json!({ "label": s.label(), "tone": tone_name(s.tone()) })),
+        "review": table(&Review::ALL, Review::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "file": table(&FileChange::ALL, FileChange::letter, |s| json!({ "token": s.token(), "label": s.label() })),
         "run": table(&RunStatus::ALL, RunStatus::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "link": table(&Link::ALL, Link::as_str, |s| json!({ "token": s.token(), "label": s.label() })),

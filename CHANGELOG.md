@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- An inbox item's detail opens with a header after Hive's: source, kind and repo on one line with Open in browser, Copy link and Archive, then the title, the author and age, and one line with the state, CI, review, size and branch. List rows put the age beside the title and the state under it, and show the same three buttons under the pointer or on the row the keys selected.
+
 ### Fixes
 
 - A workspace editor tab shows one header row, the workspace's name and path, instead of a second "Workspace" row above it whose icon and title did not line up.
