@@ -34,8 +34,22 @@ pub enum CommentKind {
     File,
     /// The changes as a whole: no file.
     Review,
+    /// A rectangle of an image in Drive: `region`, in the image's own pixels.
+    Region,
 }
-text_enum!(CommentKind { Lines => "lines", File => "file", Review => "review" });
+text_enum!(CommentKind { Lines => "lines", File => "file", Review => "review", Region => "region" });
+
+/// A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so
+/// the same region covers the same pixels at any zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    /// Width, at least 1.
+    pub w: u32,
+    /// Height, at least 1.
+    pub h: u32,
+}
 
 /// How much an agent's comment matters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -119,6 +133,13 @@ pub struct Comment {
     /// When the comment was written. Comments from before the column existed have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<Timestamp>,
+    /// The rectangle of a `region` comment on an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Region>,
+    /// A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute
+    /// path for programs of that machine. Not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<String>,
 }
 
 /// What a review is about.
@@ -175,6 +196,10 @@ pub struct Review {
     /// The document, for a `doc` review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<DocRef>,
+    /// For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the
+    /// comments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked: Option<String>,
 }
 
 /// One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.

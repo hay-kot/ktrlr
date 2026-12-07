@@ -3907,6 +3907,50 @@ fn drive_writes_make_move_and_delete_and_echo_the_project_as_given() {
     let emptied = conn.call("drive.delete", json!({"project": project, "path": "archive/2026"})).unwrap();
     assert_eq!((emptied["kind"].as_str(), emptied["project"].as_str()), (Some("dir"), Some(project)));
     assert!(!folder.join("archive/2026").exists() && folder.join("archive").is_dir());
+
+    let uploaded = conn.call("drive.upload", json!({"project": project, "path": "archive/shot.png", "data": "iVBORw=="})).unwrap();
+    assert_eq!(uploaded, json!({"project": project, "path": "archive/shot.png", "kind": "image", "size": 4}));
+    assert_eq!(std::fs::read(folder.join("archive/shot.png")).unwrap(), [0x89, b'P', b'N', b'G']);
+    let read = conn.call("drive.read", json!({"project": project, "path": "archive/shot.png"})).unwrap();
+    assert_eq!((read["kind"].as_str(), read["body"].as_str()), (Some("image"), Some("")));
+}
+
+#[test]
+fn a_region_comment_on_an_image_keeps_its_pixels_as_a_crop_and_a_marked_copy() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    // Every pixel a different colour, so a crop that is off by one pixel fails.
+    let source = image::RgbaImage::from_fn(40, 30, |x, y| image::Rgba([x as u8 * 6, y as u8 * 8, (x + y) as u8, 255]));
+    source.save(root.join("hay-kot/ktrlr/plans/shot.png")).unwrap();
+
+    let read = conn.call("drive.read", json!({"project": project, "path": "plans/shot.png"})).unwrap();
+    assert_eq!((read["kind"].as_str(), read["width"].as_u64(), read["height"].as_u64()), (Some("image"), Some(40), Some(30)));
+
+    let state = conn.call("drive.comment", json!({"project": project, "path": "plans/shot.png", "text": "this one", "region": {"x": 5, "y": 6, "w": 10, "h": 8}})).unwrap();
+    let comment = &state["draft"]["comments"][0];
+    assert_eq!((comment["kind"].as_str(), &comment["region"]), (Some("region"), &json!({"x": 5, "y": 6, "w": 10, "h": 8})));
+    conn.call("drive.comment", json!({"project": project, "path": "plans/shot.png", "text": "the whole thing"})).unwrap();
+
+    let read = conn.call("drive.comments", json!({"project": project, "path": "plans/shot.png"})).unwrap();
+    let crop = image::open(read["draft"]["comments"][0]["crop"].as_str().expect("a crop")).unwrap().to_rgba8();
+    assert_eq!(crop.dimensions(), (10, 8));
+    for (x, y, pixel) in crop.enumerate_pixels() {
+        assert_eq!(pixel, source.get_pixel(5 + x, 6 + y));
+    }
+    assert!(read["draft"]["comments"][1].get("crop").is_none(), "a comment on the whole image has no crop");
+    let marked = image::open(read["draft"]["marked"].as_str().expect("a marked copy")).unwrap();
+    assert_eq!((marked.width(), marked.height()), (40, 30));
+
+    let fails = |conn: &mut Conn, params: Value, text: &str| {
+        let error = conn.call("drive.comment", params.clone()).unwrap_err();
+        assert_eq!(kind(&error), "invalid", "{params}: {error}");
+        assert!(error["message"].as_str().unwrap_or_default().contains(text), "{params}: {error}");
+    };
+    fails(&mut conn, json!({"project": project, "path": "plans/shot.png", "text": "x", "region": {"x": 35, "y": 0, "w": 10, "h": 5}}), "not inside the 40x30 image");
+    fails(&mut conn, json!({"project": project, "path": "plans/shot.png", "text": "x", "quote": "words"}), "comment on a region");
+    fails(&mut conn, json!({"project": project, "path": "plans/x.md", "text": "x", "region": {"x": 0, "y": 0, "w": 1, "h": 1}}), "not a region");
+    fails(&mut conn, json!({"project": project, "path": "plans/shot.png", "text": "x", "region": {"x": 0, "y": 0, "w": 0, "h": 1}}), "at least 1 pixel");
 }
 
 #[test]
@@ -3932,6 +3976,11 @@ fn drive_writes_refuse_with_the_right_error_kind() {
     fails("drive.mkdir", json!({"project": "local/drive/nobody/none", "path": "a"}), "not_found", "");
     fails("drive.mkdir", json!({"project": "hay-kot/ktrlr", "path": "a"}), "invalid", "is not a project id");
     fails("drive.mkdir", json!({"project": "box/drive/hay-kot/ktrlr", "path": "a"}), "not_found", "box");
+
+    fails("drive.upload", json!({"project": project, "path": "full/a.md", "data": "eA=="}), "invalid", "already exists");
+    fails("drive.upload", json!({"project": project, "path": "nowhere/a.png", "data": "eA=="}), "not_found", "does not exist");
+    fails("drive.upload", json!({"project": project, "path": "full/b.png", "data": "not base64!"}), "invalid", "not base64");
+    fails("drive.upload", json!({"project": project, "path": ".b.png", "data": "eA=="}), "invalid", "");
 
     fails("drive.move", json!({"project": project, "path": "plans/x.md", "to": "full/a.md"}), "invalid", "already exists");
     fails("drive.move", json!({"project": project, "path": "plans/x.md", "to": "plans/x.html", "rename": true}), "invalid", "would change its kind");

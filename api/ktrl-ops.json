@@ -1208,8 +1208,44 @@
     },
     {
       "effect": "write",
-      "guidance": "Add a comment to the person's draft review of a Markdown document, or change a draft comment's text with id. quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. The first comment makes the draft; drive.send_comments sends it to a session's agent. An HTML document or another file cannot be commented on. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
+      "guidance": "Add a comment to the person's draft review of a Markdown document or an image, or change a draft comment's text with id. quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. An image (png, jpg, jpeg, gif, webp) takes region instead of quote: a rectangle in its own pixels, inside the width and height drive.read gives; without region the comment is on the whole image. The first comment makes the draft; drive.send_comments sends it to a session's agent. An HTML document or another file cannot be commented on. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
       "input_schema": {
+        "$defs": {
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "end_line": {
@@ -1222,7 +1258,7 @@
             ]
           },
           "id": {
-            "description": "A draft comment's id: change its text instead of adding one. quote and lines are then ignored.",
+            "description": "A draft comment's id: change its text instead of adding one. quote, lines and region are then ignored.",
             "type": [
               "string",
               "null"
@@ -1239,6 +1275,17 @@
           "quote": {
             "description": "The text the comment is on, as it reads in the document's Markdown source. Default: none, a comment on the whole document.",
             "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Region"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an image: the rectangle the comment is on, in the image's own pixels (drive.read gives its width and height). On the command line `x,y,w,h`. Default: none, a comment on the whole image."
           },
           "start_line": {
             "description": "The first line the quote covers, 1-based in the body as drive.read gives it (after any front matter). Default: the line of the quote's first occurrence.",
@@ -1322,6 +1369,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -1361,6 +1415,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -1445,6 +1510,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -1472,6 +1542,40 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
             ],
             "type": "object"
           },
@@ -1527,6 +1631,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -1721,7 +1832,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the comments a person wrote on a Drive document, kept as reviews: the unsent draft and the reviews already sent. Each review's doc names its project and path; each comment has the quoted text, the 1-based lines of the file it covers, front matter included (start_line, end_line; 0 for a comment on the whole document) and the person's text. A comment whose quote is no longer in the document is outdated: the document changed after it was written. Without path, every document review of the project, newest first: also those of documents that moved outside Drive or were deleted. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "guidance": "Answer with the comments a person wrote on a Drive document, kept as reviews: the unsent draft and the reviews already sent. Each review's doc names its project and path; each comment has the quoted text, the 1-based lines of the file it covers, front matter included (start_line, end_line; 0 for a comment on the whole document) and the person's text. A comment whose quote is no longer in the document is outdated: the document changed after it was written. On an image (kind region), a comment has region {x, y, w, h} in the image's own pixels and crop, the absolute path of a PNG of those pixels on the document's machine, cut when the comment was written; a review with regions has marked, a PNG of the whole image with each region outlined and numbered in the comments' order. Read the image, the marked copy and each crop with the note to see what the person means. Without path, every document review of the project, newest first: also those of documents that moved outside Drive or were deleted. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
         "$defs": {
           "StatusFilter": {
@@ -1838,6 +1949,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -1877,6 +1995,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -1961,6 +2090,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -1988,6 +2122,40 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
             ],
             "type": "object"
           },
@@ -2043,6 +2211,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -2319,6 +2494,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -2358,6 +2540,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -2442,6 +2635,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -2469,6 +2667,40 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
             ],
             "type": "object"
           },
@@ -2524,6 +2756,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -2743,13 +2982,22 @@
       "output_schema": {
         "$defs": {
           "EntryKind": {
-            "enum": [
-              "dir",
-              "markdown",
-              "html",
-              "other"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2992,13 +3240,22 @@
             "type": "object"
           },
           "EntryKind": {
-            "enum": [
-              "dir",
-              "markdown",
-              "html",
-              "other"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3114,13 +3371,22 @@
       "output_schema": {
         "$defs": {
           "EntryKind": {
-            "enum": [
-              "dir",
-              "markdown",
-              "html",
-              "other"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3414,7 +3680,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the document's text. A Markdown file's front matter comes apart from its body; a block that does not parse stays in the body and front_matter is absent. A file over 2 MiB is too large, and a file that is not UTF-8 text is invalid. The path is relative to the project, and a path that leaves it or goes through a symlink is invalid. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "guidance": "Answer with the document's text. A Markdown file's front matter comes apart from its body; a block that does not parse stays in the body and front_matter is absent. A file over 2 MiB is too large, and a file that is not UTF-8 text is invalid. An image (png, jpg, jpeg, gif, webp) answers kind image with an empty body and its width and height in pixels; drive.file gives its bytes. The path is relative to the project, and a path that leaves it or goes through a symlink is invalid. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -3439,23 +3705,41 @@
       "output_schema": {
         "$defs": {
           "EntryKind": {
-            "enum": [
-              "dir",
-              "markdown",
-              "html",
-              "other"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "body": {
-            "description": "The text after the front matter, or the whole text when there is none.",
+            "description": "The text after the front matter, or the whole text when there is none. Empty for an image.",
             "type": "string"
           },
           "front_matter": {
             "description": "The YAML block between a leading `---` line and the next `---` line, as JSON. None when the file has no valid block."
+          },
+          "height": {
+            "description": "An image's height in its own pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "kind": {
             "$ref": "#/$defs/EntryKind"
@@ -3473,6 +3757,15 @@
           "title": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "An image's width in its own pixels: the space drive.comment regions count in. Absent for other kinds.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           }
@@ -3690,13 +3983,22 @@
             "type": "object"
           },
           "EntryKind": {
-            "enum": [
-              "dir",
-              "markdown",
-              "html",
-              "other"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
           },
           "LinkState": {
             "description": "The state of the daemon's link to a machine.",
@@ -4048,6 +4350,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -4087,6 +4396,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -4171,6 +4491,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -4198,6 +4523,40 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
             ],
             "type": "object"
           },
@@ -4253,6 +4612,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -4446,6 +4812,88 @@
       "toolset": "drive"
     },
     {
+      "effect": "write",
+      "guidance": "Write the bytes in data (base64) as a new file at path, for a screenshot pasted into Drive or any other file. The file's folder must exist (not_found otherwise; drive.mkdir makes one). A file or folder already at path is invalid: upload never replaces anything. A file over 8 MiB is too large, and an empty, absolute, `..`, dot or hidden segment is invalid. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "The file's bytes, base64 (standard alphabet, padded).",
+            "type": "string"
+          },
+          "path": {
+            "description": "The new file's path relative to the project, including its name. Its folder must exist.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "data"
+        ],
+        "title": "DriveUploadIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.upload",
+      "output_schema": {
+        "$defs": {
+          "EntryKind": {
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/EntryKind",
+            "description": "From the file's extension: image for png, jpg, jpeg, gif and webp."
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "description": "As given.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes written.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "kind",
+          "size"
+        ],
+        "title": "DriveUploadOut",
+        "type": "object"
+      },
+      "summary": "Write a new file into a Drive project",
+      "toolset": "drive"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the file's bytes as base64 and a MIME type from its extension, as drive.file answers. The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. A folder, a relative path and a file over 8 MiB are invalid; a missing file is not_found. file.read is the call for a text file; this one is for images and other files a page beside it uses. machine picks the machine (default local); the hub reads the file there.",
       "input_schema": {
@@ -4539,13 +4987,22 @@
       "output_schema": {
         "$defs": {
           "EntryKind": {
-            "enum": [
-              "dir",
-              "markdown",
-              "html",
-              "other"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "dir",
+                  "markdown",
+                  "html",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "image",
+                "description": "png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4559,7 +5016,7 @@
           },
           "kind": {
             "$ref": "#/$defs/EntryKind",
-            "description": "markdown, html or other, from the file's extension."
+            "description": "markdown, html, image or other, from the file's extension."
           },
           "machine": {
             "description": "The machine that holds the file.",
@@ -13817,6 +14274,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -13856,6 +14320,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -13940,6 +14415,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -13970,6 +14450,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -13995,6 +14509,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -14035,6 +14556,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -14157,6 +14689,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -14472,6 +15011,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -14511,6 +15057,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -14595,6 +15152,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -14625,6 +15187,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -14650,6 +15246,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -14690,6 +15293,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -14812,6 +15426,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -15178,6 +15799,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -15217,6 +15845,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -15300,6 +15939,11 @@
               {
                 "const": "review",
                 "description": "The changes as a whole: no file.",
+                "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
                 "type": "string"
               }
             ]
@@ -15415,6 +16059,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Review": {
             "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
@@ -15467,6 +16145,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -15724,6 +16409,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -15858,6 +16548,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -15897,6 +16594,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -15981,6 +16689,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -16008,6 +16721,40 @@
             "required": [
               "project",
               "path"
+            ],
+            "type": "object"
+          },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
             ],
             "type": "object"
           },
@@ -16163,6 +16910,13 @@
             "description": "The machine whose session this reviews.",
             "type": "string"
           },
+          "marked": {
+            "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "repo": {
             "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
             "type": "string"
@@ -16303,6 +17057,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -16342,6 +17103,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -16426,6 +17198,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -16456,6 +17233,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -16481,6 +17292,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -16521,6 +17339,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -16643,6 +17472,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -16944,6 +17780,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -16983,6 +17826,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -17067,6 +17921,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -17097,6 +17956,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -17122,6 +18015,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -17162,6 +18062,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -17284,6 +18195,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -17662,6 +18580,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -17701,6 +18626,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -17785,6 +18721,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -17815,6 +18756,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -17840,6 +18815,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -17880,6 +18862,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -18002,6 +18995,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -18308,6 +19308,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -18347,6 +19354,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -18431,6 +19449,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -18461,6 +19484,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -18486,6 +19543,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -18526,6 +19590,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -18648,6 +19723,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
@@ -18964,6 +20046,13 @@
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
               },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "end_line": {
                 "format": "uint32",
                 "minimum": 0,
@@ -19003,6 +20092,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -19087,6 +20187,11 @@
                 "const": "review",
                 "description": "The changes as a whole: no file.",
                 "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
               }
             ]
           },
@@ -19117,6 +20222,40 @@
             ],
             "type": "object"
           },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
           "Reply": {
             "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
             "properties": {
@@ -19142,6 +20281,13 @@
                   }
                 ],
                 "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "end_line": {
                 "format": "uint32",
@@ -19182,6 +20328,17 @@
               "quote": {
                 "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
                 "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
               },
               "review": {
                 "description": "The review it belongs to.",
@@ -19304,6 +20461,13 @@
               "machine": {
                 "description": "The machine whose session this reviews.",
                 "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "repo": {
                 "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",

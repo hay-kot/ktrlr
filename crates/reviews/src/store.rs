@@ -51,10 +51,14 @@ CREATE UNIQUE INDEX reviews_one_doc_draft ON reviews(machine, project, doc_path)
 CREATE INDEX reviews_doc ON reviews(machine, project, doc_path, status, created_at);
 ", "
 ALTER TABLE review_comments ADD COLUMN created_at INTEGER;
+", "
+ALTER TABLE review_comments ADD COLUMN region TEXT;
 "];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
 pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at";
+/// What `row_to_comment` reads: the inserted columns and `region`, which only a Drive image's comment writes.
+pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
 
@@ -164,7 +168,7 @@ impl Store {
     }
 
     fn comments(&self, review_id: &str) -> Result<Vec<Comment>, ReviewError> {
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT {COMMENT_COLUMNS} FROM review_comments WHERE review_id = ? ORDER BY seq ASC"))?;
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT {COMMENT_SELECT} FROM review_comments WHERE review_id = ? ORDER BY seq ASC"))?;
         let rows = stmt.query_map(params![review_id], row_to_comment)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -218,7 +222,7 @@ impl Store {
     /// The answers under the open comments of `open`, oldest first. The person's unsent replies are left out: they are in the draft.
     fn replies_under(&self, open: &[Review]) -> Result<Vec<Reply>, ReviewError> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE parent_id = ? AND status IN ('open', 'sent') AND review_id IN (SELECT id FROM reviews WHERE status != 'draft')"
+            "SELECT {COMMENT_SELECT} FROM review_comments WHERE parent_id = ? AND status IN ('open', 'sent') AND review_id IN (SELECT id FROM reviews WHERE status != 'draft')"
         ))?;
         let mut replies = Vec::new();
         for root in open.iter().flat_map(|review| &review.comments).filter(|c| c.parent.is_none() && c.status == CommentStatus::Open) {
@@ -315,7 +319,7 @@ impl Store {
         let root = tx
             .query_row(
                 &format!(
-                    "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?1
+                    "SELECT {COMMENT_SELECT} FROM review_comments WHERE id = ?1
                        AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND subject = 'diff' AND author_kind = 'agent')"
                 ),
                 params![parent, LOCAL_MACHINE, session],
@@ -353,7 +357,7 @@ impl Store {
         )?;
         tx.execute("UPDATE review_comments SET status = 'open' WHERE id = ?", params![root.id])?;
         tx.execute("UPDATE reviews SET status = 'open' WHERE id = ?", params![root.review])?;
-        let reply = tx.query_row(&format!("SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?"), params![comment_id], row_to_comment)?;
+        let reply = tx.query_row(&format!("SELECT {COMMENT_SELECT} FROM review_comments WHERE id = ?"), params![comment_id], row_to_comment)?;
         tx.commit()?;
         Ok(reply)
     }
@@ -538,7 +542,7 @@ fn open_agent_comment(tx: &rusqlite::Transaction<'_>, session: &str, id: &str) -
     let found = tx
         .query_row(
             &format!(
-                "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?1
+                "SELECT {COMMENT_SELECT} FROM review_comments WHERE id = ?1
                    AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND subject = 'diff' AND author_kind = 'agent')"
             ),
             params![id, LOCAL_MACHINE, session],
@@ -638,6 +642,7 @@ pub(crate) fn row_to_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<Review>
             (Some(project), Some(path)) => Some(DocRef { project, path }),
             _ => None,
         },
+        marked: None,
     })
 }
 
@@ -665,6 +670,8 @@ pub(crate) fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Commen
         status: CommentStatus::parse(&status).ok_or_else(|| bad(13, format!("unknown status {status:?}")))?,
         target: target.as_deref().map(|t| serde_json::from_str(t).map_err(|e| bad(14, format!("unreadable target: {e}")))).transpose()?,
         created_at: row.get::<_, Option<i64>>(15)?.map(Timestamp),
+        region: row.get::<_, Option<String>>(16)?.map(|r| serde_json::from_str(&r).map_err(|e| bad(16, format!("unreadable region: {e}")))).transpose()?,
+        crop: None,
     })
 }
 

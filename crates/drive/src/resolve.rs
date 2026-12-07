@@ -50,7 +50,7 @@ impl Root {
                 found.files.push(walked.rel.clone());
                 found.documents.push(walked.rel.clone());
             }
-            EntryKind::Other => found.files.push(walked.rel.clone()),
+            EntryKind::Image | EntryKind::Other => found.files.push(walked.rel.clone()),
         })?;
         Ok(found)
     }

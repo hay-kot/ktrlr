@@ -1,7 +1,7 @@
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
-use reviews::{DocState, Review};
+use reviews::{DocState, Region, Review};
 use serde::{Deserialize, Serialize};
 
 use super::reviews::StatusFilter;
@@ -245,6 +245,8 @@ impl Op for DriveComments {
         guidance: "Answer with the comments a person wrote on a Drive document, kept as reviews: the unsent draft and the reviews already sent. \
                    Each review's doc names its project and path; each comment has the quoted text, the 1-based lines of the file it covers, front matter included (start_line, end_line; 0 for a comment on the whole document) and the person's text. \
                    A comment whose quote is no longer in the document is outdated: the document changed after it was written. \
+                   On an image (kind region), a comment has region {x, y, w, h} in the image's own pixels and crop, the absolute path of a PNG of those pixels on the document's machine, cut when the comment was written; \
+                   a review with regions has marked, a PNG of the whole image with each region outlined and numbered in the comments' order. Read the image, the marked copy and each crop with the note to see what the person means. \
                    Without path, every document review of the project, newest first: also those of documents that moved outside Drive or were deleted. \
                    project is the id drive.projects gave, which names the machine; the call runs on that machine.",
     };
@@ -275,10 +277,22 @@ pub struct DriveCommentIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub end_line: Option<u32>,
-    /// A draft comment's id: change its text instead of adding one. quote and lines are then ignored.
+    /// A draft comment's id: change its text instead of adding one. quote, lines and region are then ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub id: Option<String>,
+    /// For an image: the rectangle the comment is on, in the image's own pixels (drive.read gives its width and height). On the command line `x,y,w,h`. Default: none, a comment on the whole image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_parser = parse_region)]
+    pub region: Option<Region>,
+}
+
+fn parse_region(text: &str) -> Result<Region, String> {
+    let numbers: Vec<u32> = text.split(',').map(|n| n.trim().parse::<u32>()).collect::<Result<_, _>>().map_err(|_| format!("{text:?} is not x,y,w,h in whole pixels"))?;
+    match numbers[..] {
+        [x, y, w, h] => Ok(Region { x, y, w, h }),
+        _ => Err(format!("{text:?} is not x,y,w,h: give four numbers")),
+    }
 }
 
 impl Validate for DriveCommentIn {
@@ -297,6 +311,14 @@ impl Validate for DriveCommentIn {
         if self.quote.is_empty() && (self.start_line.is_some() || self.end_line.is_some()) {
             return Err(RpcError::new(ErrorKind::Invalid, "lines need the quote they cover"));
         }
+        if let Some(region) = self.region {
+            if region.w == 0 || region.h == 0 {
+                return Err(RpcError::new(ErrorKind::Invalid, "a region is at least 1 pixel wide and high"));
+            }
+            if !self.quote.is_empty() {
+                return Err(RpcError::new(ErrorKind::Invalid, "a comment is on a quote or on a region, not both"));
+            }
+        }
         Ok(())
     }
 }
@@ -310,9 +332,10 @@ impl Op for DriveComment {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Comment on a Drive document",
-        guidance: "Add a comment to the person's draft review of a Markdown document, or change a draft comment's text with id. \
+        guidance: "Add a comment to the person's draft review of a Markdown document or an image, or change a draft comment's text with id. \
                    quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. \
                    Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. \
+                   An image (png, jpg, jpeg, gif, webp) takes region instead of quote: a rectangle in its own pixels, inside the width and height drive.read gives; without region the comment is on the whole image. \
                    The first comment makes the draft; drive.send_comments sends it to a session's agent. \
                    An HTML document or another file cannot be commented on. \
                    project is the id drive.projects gave, which names the machine; the call runs on that machine. \

@@ -20,6 +20,9 @@ pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 /// Largest file `file` returns. Base64 of it plus the reply envelope stays under `ktrlr_proto::MAX_LINE`.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The extensions of `EntryKind::Image`, lowercase: the formats the reader decodes.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+
 /// How much of a file a listing reads to find its title.
 const TITLE_PEEK_BYTES: u64 = 64 * 1024;
 
@@ -64,6 +67,8 @@ pub enum EntryKind {
     Dir,
     Markdown,
     Html,
+    /// A picture the reader shows and takes region comments on: `IMAGE_EXTENSIONS`.
+    Image,
     Other,
 }
 
@@ -100,6 +105,8 @@ pub struct Document {
     /// How many lines of the file come before `body`: the front matter's. A line of the body is this many more in the file.
     pub body_offset: u32,
     pub modified: String,
+    /// An image's width and height in its own pixels; None for any other kind, or an image whose header does not read.
+    pub pixels: Option<(u32, u32)>,
 }
 
 /// One file as bytes, for a web view's images, styles and scripts.
@@ -303,12 +310,17 @@ pub fn file_bytes(full: &Path) -> Result<File, DriveError> {
 
 /// `shown` names the file in errors: the path as the caller gave it.
 fn document(full: &Path, shown: &str, meta: &fs::Metadata) -> Result<Document, DriveError> {
+    let kind = kind_of(full);
+    // An image has no text: its reader asks for the bytes (`file`), which have a larger limit.
+    if kind == EntryKind::Image {
+        let pixels = picture::size(full).ok();
+        return Ok(Document { kind, title: None, front_matter: None, body: String::new(), body_offset: 0, modified: modified_of(meta), pixels });
+    }
     if meta.len() > MAX_READ_BYTES {
         return Err(DriveError::TooLarge { path: shown.into(), size: meta.len(), limit: MAX_READ_BYTES });
     }
     let bytes = fs::read(full).map_err(|e| io_error(full, e))?;
     let text = String::from_utf8(bytes).map_err(|_| DriveError::Invalid(format!("{shown} is not UTF-8 text")))?;
-    let kind = kind_of(full);
     let (front_matter, body) = if kind == EntryKind::Markdown { split_front_matter(&text) } else { (None, text.as_str()) };
     let title = match kind {
         EntryKind::Markdown => title_of(front_matter.as_ref(), body, full),
@@ -316,7 +328,7 @@ fn document(full: &Path, shown: &str, meta: &fs::Metadata) -> Result<Document, D
         _ => None,
     };
     let body_offset = text[..text.len() - body.len()].matches('\n').count() as u32;
-    Ok(Document { kind, title, front_matter, body: body.to_owned(), body_offset, modified: modified_of(meta) })
+    Ok(Document { kind, title, front_matter, body: body.to_owned(), body_offset, modified: modified_of(meta), pixels: None })
 }
 
 /// Where a changed path, relative to the root, belongs.
@@ -480,6 +492,7 @@ fn kind_of(path: &Path) -> EntryKind {
     match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("md") => EntryKind::Markdown,
         Some("html") => EntryKind::Html,
+        Some(e) if IMAGE_EXTENSIONS.contains(&e) => EntryKind::Image,
         _ => EntryKind::Other,
     }
 }
@@ -563,6 +576,7 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
 
 mod index;
 mod link;
+pub mod picture;
 mod resolve;
 mod write;
 pub use index::{Hit, Index, Synced};

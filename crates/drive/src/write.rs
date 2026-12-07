@@ -98,6 +98,35 @@ impl Root {
         Ok(Moved { from: path.into(), to, kind, moved: true })
     }
 
+    /// Writes `bytes` as a new file at `project/path` and returns its kind. Its folder must exist, and a file or folder
+    /// already at `path` is never replaced. The bytes land under a hidden name first and are renamed into place, so a
+    /// watcher never reads half a file.
+    pub fn put(&self, project: &str, path: &str, bytes: &[u8]) -> Result<EntryKind, DriveError> {
+        let parts = segments(path)?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(DriveError::TooLarge { path: path.into(), size: bytes.len() as u64, limit: MAX_FILE_BYTES });
+        }
+        let (existing, missing) = self.resolve_parent(project, path)?;
+        let parent = parts[..parts.len() - 1].join("/");
+        match missing.len() {
+            0 => return Err(already_exists(path, &project_name(project))),
+            1 if existing.is_dir() => {}
+            1 => return Err(DriveError::Invalid(format!("{parent:?} is not a folder"))),
+            _ => return Err(DriveError::NotFound(format!("folder {parent:?} does not exist in {}", project_name(project)))),
+        }
+        let target = existing.join(missing[0]);
+        let partial = existing.join(format!(".{}.partial", missing[0]));
+        fs::write(&partial, bytes).map_err(|e| io_error(&partial, e))?;
+        // A hard link fails when the name is taken, so a file written since the check above is never replaced.
+        let placed = fs::hard_link(&partial, &target);
+        let _ = fs::remove_file(&partial);
+        placed.map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => already_exists(path, &project_name(project)),
+            _ => io_error(&target, e),
+        })?;
+        Ok(kind_of(&target))
+    }
+
     /// Removes a document, or a folder that holds nothing but a `.DS_Store`. Permanent.
     pub fn delete(&self, project: &str, path: &str) -> Result<Deleted, DriveError> {
         if path.is_empty() {
@@ -157,7 +186,7 @@ fn document_extension(kind: EntryKind) -> Option<&'static str> {
     match kind {
         EntryKind::Markdown => Some("md"),
         EntryKind::Html => Some("html"),
-        EntryKind::Dir | EntryKind::Other => None,
+        EntryKind::Dir | EntryKind::Image | EntryKind::Other => None,
     }
 }
 

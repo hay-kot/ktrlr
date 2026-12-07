@@ -4511,6 +4511,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "getrandom 0.3.4",
+ "image",
  "jiff",
  "ktrlr-core-client",
  "ktrlr-drive",
@@ -4545,6 +4546,7 @@ dependencies = [
 name = "ktrlr-drive"
 version = "0.1.0"
 dependencies = [
+ "image",
  "rusqlite",
  "serde",
  "serde_json",

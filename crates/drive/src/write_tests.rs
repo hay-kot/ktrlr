@@ -364,7 +364,7 @@ fn delete_removes_a_document() {
     let deleted = root.delete(REPO, "plans/x.md").unwrap();
     assert_eq!(deleted, Deleted { path: "plans/x.md".into(), kind: EntryKind::Markdown });
     assert!(!dir.path().join("hay-kot/ktrlr/plans/x.md").exists());
-    assert_eq!(root.delete(REPO, "image.png").unwrap().kind, EntryKind::Other);
+    assert_eq!(root.delete(REPO, "image.png").unwrap().kind, EntryKind::Image);
 }
 
 #[test]
@@ -501,4 +501,22 @@ fn is_same_file_follows_the_file_not_the_spelling() {
     assert!(is_same_file(&dir.path().join("a.txt"), &dir.path().join("a.txt")));
     assert!(!is_same_file(&dir.path().join("a.txt"), &dir.path().join("b.txt")));
     assert!(!is_same_file(&dir.path().join("a.txt"), &dir.path().join("none.txt")));
+}
+
+#[test]
+fn put_writes_a_new_file_and_never_replaces_one() {
+    let (dir, root) = vault();
+    assert_eq!(root.put(REPO, "plans/shot.png", b"\x89PNG").unwrap(), EntryKind::Image);
+    assert_eq!(fs::read(dir.path().join("hay-kot/ktrlr/plans/shot.png")).unwrap(), b"\x89PNG");
+    assert!(invalid(root.put(REPO, "plans/shot.png", b"again")).contains("already exists"));
+    assert!(invalid(root.put(REPO, "plans", b"x")).contains("already exists"));
+    assert!(matches!(root.put(REPO, "gone/shot.png", b"x"), Err(DriveError::NotFound(_))));
+    assert!(invalid(root.put(REPO, "notes.txt/shot.png", b"x")).contains("not a folder"));
+    for bad in ["../x.png", "/x.png", ".x.png", "plans/.x.png", ""] {
+        invalid(root.put(REPO, bad, b"x"));
+    }
+    let big = vec![0u8; MAX_FILE_BYTES as usize + 1];
+    assert!(matches!(root.put(REPO, "big.png", &big), Err(DriveError::TooLarge { .. })));
+    let names: Vec<_> = fs::read_dir(dir.path().join("hay-kot/ktrlr/plans")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(!names.iter().any(|n| n.ends_with(".partial")), "{names:?}");
 }

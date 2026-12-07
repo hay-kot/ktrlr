@@ -82,6 +82,8 @@ pub enum EntryKind {
     Dir,
     Markdown,
     Html,
+    /// png, jpg, jpeg, gif or webp: drive.read gives no body, drive.file gives the bytes, and drive.comment takes a region.
+    Image,
     Other,
 }
 
@@ -155,10 +157,16 @@ pub struct DriveReadOut {
     /// The YAML block between a leading `---` line and the next `---` line, as JSON. None when the file has no valid block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_matter: Option<serde_json::Value>,
-    /// The text after the front matter, or the whole text when there is none.
+    /// The text after the front matter, or the whole text when there is none. Empty for an image.
     pub body: String,
     /// RFC 3339, UTC.
     pub modified: String,
+    /// An image's width in its own pixels: the space drive.comment regions count in. Absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// An image's height in its own pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 pub struct DriveRead;
@@ -172,6 +180,7 @@ impl Op for DriveRead {
         summary: "Read one document of a Drive project",
         guidance: "Answer with the document's text. A Markdown file's front matter comes apart from its body; a block that does not parse stays in the body and front_matter is absent. \
                    A file over 2 MiB is too large, and a file that is not UTF-8 text is invalid. \
+                   An image (png, jpg, jpeg, gif, webp) answers kind image with an empty body and its width and height in pixels; drive.file gives its bytes. \
                    The path is relative to the project, and a path that leaves it or goes through a symlink is invalid. \
                    project is the id drive.projects gave, which names the machine; the call runs on that machine.",
     };
@@ -211,7 +220,7 @@ pub struct FileReadOut {
     /// The machine that holds the file.
     pub machine: String,
     pub path: String,
-    /// markdown, html or other, from the file's extension.
+    /// markdown, html, image or other, from the file's extension.
     pub kind: EntryKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -380,6 +389,58 @@ impl Op for DriveFile {
     };
     type In = DriveFileIn;
     type Out = DriveFileOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveUploadIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The new file's path relative to the project, including its name. Its folder must exist.
+    #[arg(index = 2)]
+    pub path: String,
+    /// The file's bytes, base64 (standard alphabet, padded).
+    #[arg(long)]
+    pub data: String,
+}
+
+impl Validate for DriveUploadIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.path.trim().trim_matches('/').is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "path is empty").hint("name the file to write, relative to the project"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveUploadOut {
+    /// As given.
+    pub project: String,
+    pub path: String,
+    /// From the file's extension: image for png, jpg, jpeg, gif and webp.
+    pub kind: EntryKind,
+    /// Bytes written.
+    pub size: u64,
+}
+
+pub struct DriveUpload;
+
+impl Op for DriveUpload {
+    const SPEC: Spec = Spec {
+        name: "drive.upload",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Write a new file into a Drive project",
+        guidance: "Write the bytes in data (base64) as a new file at path, for a screenshot pasted into Drive or any other file. \
+                   The file's folder must exist (not_found otherwise; drive.mkdir makes one). A file or folder already at path is invalid: upload never replaces anything. \
+                   A file over 8 MiB is too large, and an empty, absolute, `..`, dot or hidden segment is invalid. \
+                   project is the id drive.projects gave, which names the machine; the call runs on that machine. \
+                   It sends drive.changed.",
+    };
+    type In = DriveUploadIn;
+    type Out = DriveUploadOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

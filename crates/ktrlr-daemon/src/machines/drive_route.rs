@@ -22,7 +22,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "drive.projects" => projects(inner, caller, params),
         "drive.search" => search(inner, caller, params),
-        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.comments" | "drive.comment" | "drive.uncomment" | "drive.comments_sent" | "drive.resolve" => by_project(inner, method, params),
+        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.comments" | "drive.comment" | "drive.uncomment" | "drive.comments_sent" | "drive.resolve" => by_project(inner, method, params),
         _ => Routed::Here(params),
     }
 }
@@ -99,17 +99,33 @@ pub(crate) fn send_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
     if draft.is_none() && note.is_empty() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("there is nothing to send: {path} has no draft comments")));
     }
-    let comments: Vec<FeedbackComment> = draft
+    let mut comments: Vec<FeedbackComment> = draft
         .iter()
         .flat_map(|d| &d.comments)
         .filter(|c| c.status == CommentStatus::Open)
-        .map(|c| FeedbackComment { kind: c.kind, path: path.clone(), start_line: c.start_line, end_line: c.end_line, quote: c.quote.clone(), text: c.text.trim().to_owned(), ..FeedbackComment::default() })
+        .map(|c| FeedbackComment {
+            kind: c.kind,
+            path: path.clone(),
+            start_line: c.start_line,
+            end_line: c.end_line,
+            quote: c.quote.clone(),
+            text: c.text.trim().to_owned(),
+            region: c.region,
+            crop: c.crop.clone(),
+            ..FeedbackComment::default()
+        })
         .collect();
     let session = crate::call(inner, caller, "session.show", json!({ "session": input.session }))?;
     let session_id = session["id"].as_str().unwrap_or(&input.session).to_owned();
     let session_machine = session["machine"].as_str().unwrap_or(LOCAL).to_owned();
+    // Crops and the marked image are files of the document's machine: an agent elsewhere gets the regions alone.
+    let same_machine = split(&input.project).is_some_and(|(machine, _)| machine == session_machine);
+    if !same_machine {
+        comments.iter_mut().for_each(|c| c.crop = None);
+    }
+    let marked = draft.as_ref().and_then(|d| d.marked.as_deref()).filter(|_| same_machine);
     let document = document_name(inner, caller, &input.project, &path, &session_machine);
-    let text = doc_feedback(&document, note, &comments);
+    let text = doc_feedback(&document, marked, note, &comments);
     let undelivered = |e: RpcError| e.detail(json!({ "text": text }));
     crate::call(inner, caller, "session.send", json!({ "session": session_id, "text": text })).map_err(undelivered)?;
     if let Some(draft) = &draft {

@@ -16,7 +16,7 @@ use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
-use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveUpload, DriveUploadOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -356,6 +356,7 @@ fn entry_kind(kind: ktrlr_drive::EntryKind) -> EntryKind {
         ktrlr_drive::EntryKind::Dir => EntryKind::Dir,
         ktrlr_drive::EntryKind::Markdown => EntryKind::Markdown,
         ktrlr_drive::EntryKind::Html => EntryKind::Html,
+        ktrlr_drive::EntryKind::Image => EntryKind::Image,
         ktrlr_drive::EntryKind::Other => EntryKind::Other,
     }
 }
@@ -514,7 +515,8 @@ pub fn drive_handlers(router: &mut Router) {
 
     router.bind_free::<DriveRead>(|inner, _, input| {
         let doc = root(inner).read(local_project(&input.project)?, &input.path).map_err(error)?;
-        Ok(DriveReadOut { project: input.project, path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
+        let (width, height) = doc.pixels.unzip();
+        Ok(DriveReadOut { project: input.project, path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified, width, height })
     });
 
     router.bind_free::<FileRead>(|_, _, input| {
@@ -530,6 +532,15 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveFile>(|inner, _, input| {
         let file = root(inner).file(local_project(&input.project)?, &input.path).map_err(error)?;
         Ok(DriveFileOut { project: input.project, path: input.path, mime: file.mime.to_owned(), size: file.bytes.len() as u64, modified: file.modified, data: BASE64.encode(&file.bytes) })
+    });
+
+    router.bind_free::<DriveUpload>(|inner, _, input| {
+        let project = local_project(&input.project)?;
+        let bytes = BASE64.decode(input.data.trim()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("data is not base64: {e}")))?;
+        let path = input.path.trim().trim_matches('/').to_owned();
+        let kind = root(inner).put(project, &path, &bytes).map_err(error)?;
+        publish_with(inner, Some(project_id(project)), vec![path.clone()], &[]);
+        Ok(DriveUploadOut { project: input.project, path, kind: entry_kind(kind), size: bytes.len() as u64 })
     });
 
     router.bind_free::<DriveMkdir>(|inner, _, input| {
@@ -552,7 +563,7 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveDelete>(|inner, _, input| {
         let project = local_project(&input.project)?;
         let deleted = root(inner).delete(project, &input.path).map_err(error)?;
-        if deleted.kind == ktrlr_drive::EntryKind::Markdown {
+        if matches!(deleted.kind, ktrlr_drive::EntryKind::Markdown | ktrlr_drive::EntryKind::Image) {
             crate::drive_comments::follow_delete(inner, project, &deleted.path);
         }
         publish_with(inner, Some(project_id(project)), vec![deleted.path.clone()], &[]);

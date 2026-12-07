@@ -140,7 +140,7 @@ impl Validate for ReviewPutIn {
                 say("a comment needs text".to_owned());
             } else if comment.text.len() > MAX_TEXT {
                 say(format!("text is longer than {MAX_TEXT} characters"));
-            } else if comment.kind == CommentKind::Review {
+            } else if matches!(comment.kind, CommentKind::Review | CommentKind::Region) {
                 say("kind is lines or file: a comment on the whole review is the person's".to_owned());
             } else if let Some(((_, start), (_, end))) = comment.span
                 && (start < 1 || end < 1)

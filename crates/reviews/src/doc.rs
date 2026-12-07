@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AuthorKind, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, Review, ReviewError, ReviewStatus};
+use crate::model::{AuthorKind, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, Region, Review, ReviewError, ReviewStatus};
 use crate::store::{COMMENT_COLUMNS, COMMENT_PREFIX, PERSON, REVIEW_COLUMNS, REVIEW_PREFIX, Store, drop_empty_drafts, row_to_review};
 
 /// How many sent reviews of a document `doc_state` returns.
@@ -31,7 +31,7 @@ pub struct DocComment {
     pub id: Option<String>,
     /// The comment this one replies to.
     pub parent: Option<String>,
-    /// `Lines` for a selection, `Review` for the document as a whole.
+    /// `Lines` for a selection, `Region` for a rectangle of an image, `Review` for the document as a whole.
     pub kind: CommentKind,
     /// The first and last source line of the selection, 1-based. Required for `Lines`.
     pub lines: Option<(u32, u32)>,
@@ -40,6 +40,8 @@ pub struct DocComment {
     /// The content hash of the document when the comment was written.
     pub version: String,
     pub text: String,
+    /// The rectangle, in the image's own pixels. Required for `Region`.
+    pub region: Option<Region>,
 }
 
 impl Store {
@@ -95,11 +97,13 @@ impl Store {
         let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM review_comments WHERE review_id = ?", params![draft], |row| row.get(0))?;
         let (path, start, end) = match (input.kind, input.lines) {
             (CommentKind::Lines, Some((start, end))) => (Some(doc.path.as_str()), start, end),
+            (CommentKind::Region, _) => (Some(doc.path.as_str()), 0, 0),
             _ => (None, 0, 0),
         };
+        let region = input.region.filter(|_| input.kind == CommentKind::Region).map(|r| serde_json::to_string(&r).expect("a region serializes"));
         tx.execute(
-            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)"),
-            params![comment_id, draft, input.parent, input.kind.as_str(), path, start, end, input.quote, input.version, input.text, CommentStatus::Open.as_str(), now.0, seq],
+            &format!("INSERT INTO review_comments ({COMMENT_COLUMNS}, seq, region) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)"),
+            params![comment_id, draft, input.parent, input.kind.as_str(), path, start, end, input.quote, input.version, input.text, CommentStatus::Open.as_str(), now.0, seq, region],
         )?;
         tx.commit()?;
         Ok(comment_id)
@@ -231,6 +235,10 @@ fn validate(input: &DocComment) -> Result<(), ReviewError> {
     match input.kind {
         CommentKind::File => Err(ReviewError::Invalid("a document has no file comments".to_owned())),
         CommentKind::Review => Ok(()),
+        CommentKind::Region => match input.region {
+            Some(r) if r.w > 0 && r.h > 0 => Ok(()),
+            _ => Err(ReviewError::Invalid("a region comment needs a region at least 1 pixel wide and high".to_owned())),
+        },
         CommentKind::Lines => match input.lines {
             Some((start, end)) if start >= 1 && start <= end && !input.quote.trim().is_empty() => Ok(()),
             _ => Err(ReviewError::Invalid("a line comment needs lines 1 <= start <= end and the quoted text".to_owned())),
@@ -265,7 +273,29 @@ mod tests {
     }
 
     fn on_lines(start: u32, end: u32, text: &str) -> DocComment {
-        DocComment { id: None, parent: None, kind: CommentKind::Lines, lines: Some((start, end)), quote: "some text".into(), version: "h1".into(), text: text.into() }
+        DocComment { id: None, parent: None, kind: CommentKind::Lines, lines: Some((start, end)), quote: "some text".into(), version: "h1".into(), text: text.into(), region: None }
+    }
+
+    fn on_region(x: u32, y: u32, w: u32, h: u32, text: &str) -> DocComment {
+        DocComment { kind: CommentKind::Region, lines: None, quote: String::new(), region: Some(Region { x, y, w, h }), ..on_lines(1, 1, text) }
+    }
+
+    #[test]
+    fn a_region_comment_keeps_its_rectangle_and_the_image_s_path() {
+        let (mut store, _) = store();
+        let shot = doc("shots/a.png");
+        store.upsert_doc_comment(&shot, on_region(10, 20, 30, 40, "this button")).unwrap();
+        let c = &store.doc_state(&shot).unwrap().draft.unwrap().comments[0];
+        assert_eq!((c.kind, c.region, c.path.as_deref(), c.start_line), (CommentKind::Region, Some(Region { x: 10, y: 20, w: 30, h: 40 }), Some("shots/a.png"), 0));
+        store.move_docs("hay-kot/ktrlr", "shots", "old").unwrap();
+        let moved = &store.doc_state(&doc("old/a.png")).unwrap().draft.unwrap().comments[0];
+        assert_eq!((moved.path.as_deref(), moved.region), (Some("old/a.png"), c.region));
+        for bad in [on_region(0, 0, 0, 5, "x"), DocComment { region: None, ..on_region(0, 0, 1, 1, "x") }] {
+            assert!(matches!(store.upsert_doc_comment(&shot, bad), Err(ReviewError::Invalid(_))));
+        }
+        let text = DocComment { region: Some(Region { x: 1, y: 1, w: 1, h: 1 }), ..on_lines(1, 1, "a line") };
+        store.upsert_doc_comment(&doc("b.md"), text).unwrap();
+        assert_eq!(store.doc_state(&doc("b.md")).unwrap().draft.unwrap().comments[0].region, None, "only a region comment keeps one");
     }
 
     fn whole(text: &str) -> DocComment {

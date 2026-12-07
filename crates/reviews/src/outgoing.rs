@@ -66,6 +66,7 @@ fn from_comment(comment: &Comment, text: String, target: Option<&Target>) -> Fee
         text,
         commit,
         staged: target.is_some_and(|t| t.base == Base::Staged),
+        ..FeedbackComment::default()
     }
 }
 
@@ -93,6 +94,8 @@ mod tests {
             status,
             target: None,
             created_at: None,
+            region: None,
+            crop: None,
         }
     }
 
@@ -115,6 +118,7 @@ mod tests {
             comments,
             subject: Default::default(),
             doc: None,
+            marked: None,
         }
     }
 

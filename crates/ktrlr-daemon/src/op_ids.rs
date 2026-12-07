@@ -37,7 +37,7 @@ const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 /// workspace delete says `not_found`, a workspace create says its folder exists, a schedule's Run now says `conflict`.
 pub fn takes_key(method: &str) -> bool {
     static WRITES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.mkdir", "drive.move", "drive.delete"].contains(name)).collect());
+    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete"].contains(name)).collect());
     writes.contains(method)
 }
 
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn writes_of_sessions_runs_and_tasks_take_keys_and_reads_do_not() {
-        assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec") && takes_key("repo.commit") && takes_key("review.put") && takes_key("drive.mkdir") && takes_key("drive.move") && takes_key("drive.delete"));
+        assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec") && takes_key("repo.commit") && takes_key("review.put") && takes_key("drive.upload") && takes_key("drive.mkdir") && takes_key("drive.move") && takes_key("drive.delete"));
         assert!(["workspace.create", "workspace.update", "workspace.delete", "workspace.add"].into_iter().all(takes_key));
         assert!(!takes_key("workspace.show") && !takes_key("workspace.list"));
         assert!(["schedule.pause", "schedule.resume", "schedule.own", "schedule.run"].into_iter().all(takes_key) && !takes_key("schedule.list"));

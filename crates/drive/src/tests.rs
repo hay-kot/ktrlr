@@ -51,7 +51,7 @@ fn list_is_recursive_with_titles_and_folders_first() {
         summary,
         [
             ("plans", EntryKind::Dir, None),
-            ("image.png", EntryKind::Other, None),
+            ("image.png", EntryKind::Image, None),
             ("plans/page.html", EntryKind::Html, Some("A page")),
             ("plans/x.md", EntryKind::Markdown, Some("The plan")),
         ]
@@ -300,6 +300,17 @@ fn read_file_reads_any_absolute_path_like_a_document() {
     assert_eq!((page.kind, page.title.as_deref()), (EntryKind::Html, Some("Page")));
     let log = read_file(&dir.path().join("notes/log.txt")).unwrap();
     assert_eq!((log.kind, log.body.as_str()), (EntryKind::Other, "plain"));
+}
+
+#[test]
+fn an_image_reads_as_its_kind_with_no_text() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("notes")).unwrap();
+    fs::write(dir.path().join("notes/Shot.JPG"), [0xff, 0xd8, 0xff, 0x00]).unwrap();
+    let shot = read_file(&dir.path().join("notes/Shot.JPG")).unwrap();
+    assert_eq!((shot.kind, shot.title, shot.body.as_str(), shot.body_offset, shot.pixels), (EntryKind::Image, None, "", 0, None));
+    image::RgbaImage::new(7, 3).save(dir.path().join("notes/real.png")).unwrap();
+    assert_eq!(read_file(&dir.path().join("notes/real.png")).unwrap().pixels, Some((7, 3)));
 }
 
 #[test]

@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use gitdiff::Side;
 
-use crate::model::CommentKind;
+use crate::model::{CommentKind, Region};
 
 /// A quote longer than this is cut. The agent has the file: the quote only has to identify the lines.
 const MAX_QUOTED_LINES: usize = 30;
@@ -24,6 +24,10 @@ pub struct FeedbackComment {
     pub commit: String,
     /// The diff showed the index.
     pub staged: bool,
+    /// A `region` comment's rectangle of an image, in its own pixels.
+    pub region: Option<Region>,
+    /// A `region` comment's crop, as a path the agent can open. None when the agent runs on another machine.
+    pub crop: Option<String>,
 }
 
 /// Formats comments on a session's changes as the text its agent reads, by path and line. Returns "" with no comments.
@@ -106,14 +110,26 @@ pub fn feedback(comments: &[FeedbackComment]) -> String {
 /// ## 2. (lines <start>-<end>) Feedback on: "<quote>"
 /// > <comment>
 /// ~~~
-pub fn doc_feedback(document: &str, note: &str, comments: &[FeedbackComment]) -> String {
+///
+/// An image's comments are on regions, numbered as `marked` (the image with each region drawn) shows them, after a
+/// `Marked image: <marked>` line under the document:
+///
+/// ~~~text
+/// ## 2. (region 1: <w>x<h> px at <x>,<y>) Crop: <crop>
+/// > <comment>
+/// ~~~
+pub fn doc_feedback(document: &str, marked: Option<&str>, note: &str, comments: &[FeedbackComment]) -> String {
     let note = drop_control(&strip_ansi(note), true);
     let note = note.trim();
     let count = comments.len() + usize::from(!note.is_empty());
     if count == 0 {
         return String::new();
     }
-    let mut out = format!("# Document Feedback\n\nDocument: {}\n\n", drop_control(document, false));
+    let mut out = format!("# Document Feedback\n\nDocument: {}\n", drop_control(document, false));
+    if let Some(marked) = marked {
+        let _ = writeln!(out, "Marked image: {} (each region outlined and numbered)", drop_control(marked, false));
+    }
+    out.push('\n');
     if count == 1 {
         out.push_str("I've reviewed this document and have 1 piece of feedback:\n");
     } else {
@@ -130,8 +146,18 @@ pub fn doc_feedback(document: &str, note: &str, comments: &[FeedbackComment]) ->
         write_quoted(&mut out, note);
     }
     let (overall, mut lines): (Vec<&FeedbackComment>, Vec<&FeedbackComment>) = comments.iter().partition(|c| c.kind != CommentKind::Lines);
+    let (regions, overall): (Vec<&FeedbackComment>, Vec<&FeedbackComment>) = overall.into_iter().partition(|c| c.kind == CommentKind::Region && c.region.is_some());
     for comment in overall {
         entry(&mut out, "General feedback");
+        write_quoted(&mut out, drop_control(&strip_ansi(&comment.text), true).trim());
+    }
+    for (number, comment) in regions.iter().enumerate() {
+        let Some(r) = comment.region else { continue };
+        let mut heading = format!("(region {}: {}x{} px at {},{})", number + 1, r.w, r.h, r.x, r.y);
+        if let Some(crop) = &comment.crop {
+            let _ = write!(heading, " Crop: {}", drop_control(crop, false));
+        }
+        entry(&mut out, &heading);
         write_quoted(&mut out, drop_control(&strip_ansi(&comment.text), true).trim());
     }
     lines.sort_by_key(|c| c.start_line);
@@ -348,20 +374,20 @@ mod tests {
 
     #[test]
     fn doc_feedback_with_nothing_is_empty() {
-        assert_eq!(doc_feedback("plans/test.md", "  ", &[]), "");
+        assert_eq!(doc_feedback("plans/test.md", None, "  ", &[]), "");
     }
 
     #[test]
     fn doc_feedback_single_comment() {
         assert_eq!(
-            doc_feedback("plans/test.md", "", &[doc_comment(5, 5, "proposal", "Call it an RFC")]),
+            doc_feedback("plans/test.md", None, "", &[doc_comment(5, 5, "proposal", "Call it an RFC")]),
             format!("{DOC_HEADER}I've reviewed this document and have 1 piece of feedback:\n\n## 1. (line 5) Feedback on: \"proposal\"\n> Call it an RFC\n")
         );
     }
 
     #[test]
     fn doc_feedback_goes_by_line_with_the_note_first() {
-        let got = doc_feedback("plans/test.md", "Overall fine", &[doc_comment(15, 17, "Second", "Second feedback"), doc_comment(5, 5, "First", "First feedback")]);
+        let got = doc_feedback("plans/test.md", None, "Overall fine", &[doc_comment(15, 17, "Second", "Second feedback"), doc_comment(5, 5, "First", "First feedback")]);
         assert_eq!(
             got,
             format!(
@@ -372,13 +398,13 @@ mod tests {
 
     #[test]
     fn doc_feedback_escapes_a_multi_line_quote_and_keeps_blank_lines_of_the_comment() {
-        let got = doc_feedback("plans/test.md", "", &[doc_comment(10, 12, "Line 1\nLine 2", "Check\n\nthese")]);
+        let got = doc_feedback("plans/test.md", None, "", &[doc_comment(10, 12, "Line 1\nLine 2", "Check\n\nthese")]);
         assert!(got.ends_with("## 1. (lines 10-12) Feedback on: \"Line 1\\nLine 2\"\n> Check\n>\n> these\n"), "{got}");
     }
 
     #[test]
     fn doc_feedback_strips_ansi_and_skips_an_empty_quote() {
-        let got = doc_feedback("plans/test.md", "", &[doc_comment(1, 1, "\x1b[1mbold\x1b[0m", "ok"), doc_comment(2, 3, "", "no quote")]);
+        let got = doc_feedback("plans/test.md", None, "", &[doc_comment(1, 1, "\x1b[1mbold\x1b[0m", "ok"), doc_comment(2, 3, "", "no quote")]);
         assert!(got.contains("## 1. (line 1) Feedback on: \"bold\"\n> ok\n"), "{got}");
         assert!(got.contains("## 2. (lines 2-3)\n> no quote\n"), "{got}");
     }
@@ -386,14 +412,30 @@ mod tests {
     #[test]
     fn doc_feedback_note_only_and_whole_document_comments_are_general() {
         let whole = FeedbackComment { kind: CommentKind::Review, text: "Rethink".into(), ..Default::default() };
-        let got = doc_feedback("plans/test.md", "Rethink the approach", &[whole]);
+        let got = doc_feedback("plans/test.md", None, "Rethink the approach", &[whole]);
         assert_eq!(got, format!("{DOC_HEADER}I've reviewed this document and have 2 pieces of feedback:\n\n## 1. General feedback\n> Rethink the approach\n\n## 2. General feedback\n> Rethink\n"));
+    }
+
+    #[test]
+    fn doc_feedback_numbers_an_image_s_regions_as_its_marked_copy_does() {
+        let region = |x, text: &str, crop: Option<&str>| FeedbackComment {
+            kind: CommentKind::Region,
+            region: Some(Region { x, y: 20, w: 30, h: 40 }),
+            crop: crop.map(Into::into),
+            text: text.into(),
+            ..Default::default()
+        };
+        let got = doc_feedback("shots/a.png", Some("/data/rv-1-ab.png"), "", &[region(90, "first drawn", Some("/data/rc-1.png")), region(10, "second", None)]);
+        assert_eq!(
+            got,
+            "# Document Feedback\n\nDocument: shots/a.png\nMarked image: /data/rv-1-ab.png (each region outlined and numbered)\n\nI've reviewed this document and have 2 pieces of feedback:\n\n## 1. (region 1: 30x40 px at 90,20) Crop: /data/rc-1.png\n> first drawn\n\n## 2. (region 2: 30x40 px at 10,20)\n> second\n"
+        );
     }
 
     #[test]
     fn doc_feedback_cuts_long_quotes_and_drops_control_characters() {
         let quote = (0..MAX_QUOTED_LINES + 2).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
-        let got = doc_feedback("a\x1b.md", "", &[doc_comment(1, 40, &quote, "why\x1b[201~")]);
+        let got = doc_feedback("a\x1b.md", None, "", &[doc_comment(1, 40, &quote, "why\x1b[201~")]);
         assert!(got.contains("Document: a.md\n"), "{got:?}");
         assert!(got.contains("l29\\n... (2 more lines)\""), "{got:?}");
         assert!(got.contains("> why[201~"), "{got:?}");
