@@ -8,7 +8,8 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 use serde_json::Value;
 
-use crate::new_session::{LOCAL, machine_items};
+use crate::daemon::LOCAL_MACHINE;
+use crate::new_session::machine_items;
 use crate::ui::form::{error_band, form_field, text_field};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem};
 
@@ -65,7 +66,7 @@ impl CreateDialog {
                 let mut select = Select::new("name-dialog-machine", window, cx);
                 select.set_leading_icon(Some(Icon::Terminal));
                 select.set_items(spec.machines.clone(), cx);
-                select.set_selected(spec.machines.iter().find(|m| m.value == LOCAL).cloned(), cx);
+                select.set_selected(spec.machines.iter().find(|m| m.value == LOCAL_MACHINE).cloned(), cx);
                 select
             })
         });
@@ -95,7 +96,7 @@ impl CreateDialog {
             icon: spec.icon,
             name,
             picker,
-            machine: LOCAL.to_owned(),
+            machine: LOCAL_MACHINE.to_owned(),
             error: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,

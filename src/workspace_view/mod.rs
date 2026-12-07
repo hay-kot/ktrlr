@@ -24,7 +24,8 @@ const KEY_PARAM: &str = "op_id";
 
 pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule, ScheduleSpec};
 
-use crate::new_session::{Failure, LOCAL, machine_items, slugify};
+use crate::daemon::LOCAL_MACHINE;
+use crate::new_session::{Failure, machine_items, slugify};
 use crate::settings::{self, color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
 use crate::ui::form_section::{self, Columns, Section};
@@ -222,8 +223,8 @@ impl WorkspaceView {
             }
         }));
         let (mode, id, machine) = match target {
-            Target::Edit(id) => (Mode::Edit, Some(id), LOCAL.to_owned()),
-            Target::Create { machine, existing } => (if existing { Mode::Add } else { Mode::Create }, None, machine.unwrap_or_else(|| LOCAL.to_owned())),
+            Target::Edit(id) => (Mode::Edit, Some(id), LOCAL_MACHINE.to_owned()),
+            Target::Create { machine, existing } => (if existing { Mode::Add } else { Mode::Create }, None, machine.unwrap_or_else(|| LOCAL_MACHINE.to_owned())),
         };
         let mut view = WorkspaceView {
             backend,
@@ -266,7 +267,7 @@ impl WorkspaceView {
             view.sync_machines(cx);
             // A machine that cannot take a workspace is no default: the form opens on this computer.
             if view.machine_items.iter().any(|i| i.value == view.machine && i.disabled) {
-                view.machine = LOCAL.to_owned();
+                view.machine = LOCAL_MACHINE.to_owned();
                 view.sync_machines_selection(cx);
             }
             view.load_library(window, cx);

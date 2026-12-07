@@ -8,8 +8,8 @@ use gpui::SharedString;
 use serde_json::Value;
 
 use super::query::{Field, Query};
-use super::{LOCAL, STATUS_LABELS, machine_label, text};
-use crate::daemon::machine_of;
+use super::{STATUS_LABELS, machine_label, text};
+use crate::daemon::{LOCAL_MACHINE, machine_of};
 use crate::ui::{FilterField, FilterValue, Icon};
 
 fn status_icon(status: &str) -> Icon {
@@ -39,8 +39,8 @@ fn listed(counts: BTreeMap<String, usize>, query: &Query, field: Field) -> Vec<F
 
 /// The machines the Filter menu lists, this computer first. Machines the query names that nobody has still show, with a count of zero.
 fn machine_values(items: &BTreeMap<String, Value>, linked: &[String], query: &Query) -> Vec<FilterValue> {
-    let mut names: Vec<String> = vec![LOCAL.to_owned()];
-    let mut others: Vec<String> = linked.iter().cloned().chain(items.values().map(|i| machine_of(i).to_owned())).chain(query.machine.iter().cloned()).filter(|m| !m.eq_ignore_ascii_case(LOCAL)).collect();
+    let mut names: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
+    let mut others: Vec<String> = linked.iter().cloned().chain(items.values().map(|i| machine_of(i).to_owned())).chain(query.machine.iter().cloned()).filter(|m| !m.eq_ignore_ascii_case(LOCAL_MACHINE)).collect();
     others.sort_by_key(|m| m.to_lowercase());
     others.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     names.extend(others);
@@ -71,7 +71,7 @@ pub(super) fn fields(items: &BTreeMap<String, Value>, linked: &[String], query: 
             *tag_counts.entry(tag.to_owned()).or_insert(0) += 1;
         }
     }
-    let many_machines = !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL);
+    let many_machines = !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL_MACHINE);
     let mut fields = vec![
         field(Field::Status, "Status", Icon::StatusInProgress, STATUS_LABELS.iter().map(|(s, l)| fixed(Field::Status, s, l, Some(status_icon(s)), count(&|i| text(i, "status") == *s))).collect()),
         field(Field::Type, "Type", Icon::Layers, vec![fixed(Field::Type, "epic", "Epic", None, count(&|i| text(i, "type") == "epic")), fixed(Field::Type, "task", "Task", None, count(&|i| text(i, "type") == "task"))]),

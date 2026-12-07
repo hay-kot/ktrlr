@@ -3,6 +3,7 @@
 //! segment starts a chat instead: a workspace, a name and a prompt. The window
 //! owns the entity and closes it on `NewSessionEvent`.
 
+use crate::daemon::LOCAL_MACHINE;
 use crate::ui::tokens;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +19,6 @@ use crate::ui::form::{error_band, form_field, text_area_field, text_field};
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem};
 
 /// The machine every repository without another `machine` is on.
-pub const LOCAL: &str = "local";
 const NAME_MAX: usize = 60;
 const PASTED: &str = "use:";
 
@@ -68,7 +68,7 @@ impl Repo {
     }
 
     pub fn pasted(text: &str) -> Repo {
-        Repo { machine: LOCAL.into(), name: text.into(), remote: text.into(), path: None, pasted: true }
+        Repo { machine: LOCAL_MACHINE.into(), name: text.into(), remote: text.into(), path: None, pasted: true }
     }
 
     fn key(&self) -> String {
@@ -221,7 +221,7 @@ impl Backend for DaemonBackend {
     }
 
     fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
-        let on = (machine != LOCAL).then(|| machine.to_owned());
+        let on = (machine != LOCAL_MACHINE).then(|| machine.to_owned());
         let known = crate::mods::known_agents(on, crate::programs::startable())?;
         Ok(known
             .as_array()
@@ -446,12 +446,12 @@ fn make_chat(backend: &dyn Backend, made: Option<String>, create: Value, pin: bo
 }
 
 pub fn machine_label(machine: &str) -> &str {
-    if machine == LOCAL { "This computer" } else { machine }
+    if machine == LOCAL_MACHINE { "This computer" } else { machine }
 }
 
 /// The machine picker's rows: this computer, then each linked machine by name. One whose link is not `connected` stays listed, faded, with why.
 pub(crate) fn machine_items(linked: &[Value]) -> Vec<SelectItem> {
-    let local = SelectItem::new(LOCAL, machine_label(LOCAL)).icon(Icon::Terminal);
+    let local = SelectItem::new(LOCAL_MACHINE, machine_label(LOCAL_MACHINE)).icon(Icon::Terminal);
     let others = linked.iter().filter(|m| m["temporary"] != true).filter_map(|m| {
         let name = m["name"].as_str().filter(|n| !n.is_empty())?;
         let item = SelectItem::new(name.to_owned(), name.to_owned()).icon(Icon::Terminal);
@@ -581,7 +581,7 @@ impl NewSession {
             repos_load: Load::Loading,
             sessions: None,
             agents_load: Load::Loading,
-            machine: machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL.into()),
+            machine: machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL_MACHINE.into()),
             machine_items: Vec::new(),
             chosen: None,
             mode: Mode::Code,
@@ -607,7 +607,7 @@ impl NewSession {
         dialog.sync_machines(cx);
         // A machine that cannot take a session is no default: the dialog opens on this computer.
         if dialog.machine_items.iter().any(|i| i.value == dialog.machine && i.disabled) {
-            dialog.machine = LOCAL.into();
+            dialog.machine = LOCAL_MACHINE.into();
             dialog.sync_machines_selection(cx);
         }
         dialog.load_all(window, cx);

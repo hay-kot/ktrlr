@@ -49,7 +49,7 @@ fn text_arg(a: &Value, key: &str) -> Option<String> {
 
 /// The machine part of `<machine>/<id>`, for the words of a confirm.
 fn machine_of(id: &str) -> &str {
-    id.split_once('/').map_or(crate::new_session::LOCAL, |(machine, _)| machine)
+    id.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine)
 }
 
 /// Rows for the machine picker, or none while this computer is the only machine.

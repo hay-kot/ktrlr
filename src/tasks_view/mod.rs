@@ -19,8 +19,8 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
-use crate::daemon::{self, machine_of};
-use crate::new_session::{LOCAL, machine_label};
+use crate::daemon::{self, LOCAL_MACHINE, machine_of};
+use crate::new_session::machine_label;
 use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
 use crate::status::{AgentStatus, Link};
@@ -190,7 +190,7 @@ fn linked_machines() -> Vec<Value> {
 
 /// Whether the app knows more than one machine. With one, no machine shows anywhere: it could never tell tasks apart.
 pub(crate) fn many_machines(items: &BTreeMap<String, Value>, linked: &[Value]) -> bool {
-    !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL)
+    !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL_MACHINE)
 }
 
 /// The machine to name beside a task, when the app knows more than one.
@@ -219,7 +219,7 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
         return None;
     }
     let link_of = |name: &str| linked.iter().find(|m| m["name"] == name).map(|m| m["link"].as_str().unwrap_or_default().to_owned());
-    let mut names: Vec<String> = vec![LOCAL.to_owned()];
+    let mut names: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
     for name in linked.iter().filter_map(|m| m["name"].as_str()).chain(items.values().map(machine_of)) {
         if !names.iter().any(|n| n == name) {
             names.push(name.to_owned());
@@ -231,7 +231,7 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
         .map(|name| {
             let item = SelectItem::new(name.clone(), machine_label(name).to_owned()).icon(Icon::Terminal);
             let why = match link_of(name) {
-                _ if name == LOCAL => None,
+                _ if name == LOCAL_MACHINE => None,
                 Some(link) if link == "connected" => None,
                 Some(link) => Some(link.replace('_', " ")),
                 None => Some("not linked".to_owned()),
@@ -247,7 +247,7 @@ fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Opt
         let selected = pick(machine_of(parent)).unwrap_or_else(|| SelectItem::new(machine_of(parent).to_owned(), machine_label(machine_of(parent)).to_owned()));
         return Some(MachineSelect { items: entries, selected, locked: Some("A sub-task goes on its parent's machine") });
     }
-    let selected = pick(chosen).filter(|i| !i.disabled).or_else(|| pick(LOCAL)).expect("this computer is always listed");
+    let selected = pick(chosen).filter(|i| !i.disabled).or_else(|| pick(LOCAL_MACHINE)).expect("this computer is always listed");
     Some(MachineSelect { items: entries, selected, locked: None })
 }
 
@@ -279,7 +279,7 @@ fn new_task(text: &str) -> NewTask {
 /// or an epic, which names its machine only when that is not this computer. A parent of an offline machine is an error with the reason.
 /// The machine of a session as the app keys it: `box/s-1` is box's, a bare id is this computer's.
 fn session_machine(session: &str) -> &str {
-    session.split_once('/').map_or(LOCAL, |(machine, _)| machine)
+    session.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
 }
 
 /// The repo is the typed one, else the parent's, else `scope_repo`: the one repo the search narrows to.
@@ -292,10 +292,10 @@ fn create_params(field: &str, items: &BTreeMap<String, Value>, linked: &[Value],
     if let Some(why) = parent_item.and_then(offline_reason) {
         return Err(why);
     }
-    let machine = machine_select(linked, items, parent_item, chosen).map_or_else(|| LOCAL.to_owned(), |m| m.selected.value.to_string());
+    let machine = machine_select(linked, items, parent_item, chosen).map_or_else(|| LOCAL_MACHINE.to_owned(), |m| m.selected.value.to_string());
     let mut params = match parent {
         Some(parent) => json!({ "title": typed.title, "parent_id": parent }),
-        None if machine == LOCAL => json!({ "title": typed.title, "type": "epic" }),
+        None if machine == LOCAL_MACHINE => json!({ "title": typed.title, "type": "epic" }),
         None => json!({ "title": typed.title, "type": "epic", "machine": machine }),
     };
     let parent_repo = parent_item.map(|p| text(p, "repo")).filter(|r| !r.is_empty());
@@ -402,7 +402,7 @@ impl TasksView {
             anchors: ui::Anchors::default(),
             new_title,
             machine,
-            machine_chosen: LOCAL.to_owned(),
+            machine_chosen: LOCAL_MACHINE.to_owned(),
             machine_shown: None,
             new_comment,
             error: None,
@@ -771,7 +771,7 @@ impl TasksView {
             entries.push(MenuEntry::Separator);
             entries.push(MenuEntry::Label("Assign".into()));
             let sessions = daemon::with_sessions(|d| d.items.clone());
-            for (id, name) in assignable(&sessions, item.map_or("", |i| text(i, "repo")), item.map_or(LOCAL, machine_of)) {
+            for (id, name) in assignable(&sessions, item.map_or("", |i| text(i, "repo")), item.map_or(LOCAL_MACHINE, machine_of)) {
                 let on = id == assigned;
                 entries.push(write(format!("assign:{id}"), name, Some(Icon::Terminal), on));
             }
@@ -1086,7 +1086,7 @@ mod tests {
 
     #[test]
     fn a_session_names_its_machine_in_its_key() {
-        assert_eq!((crate::tasks_view::session_machine("box/c-1"), crate::tasks_view::session_machine("c-1")), ("box", crate::new_session::LOCAL));
+        assert_eq!((crate::tasks_view::session_machine("box/c-1"), crate::tasks_view::session_machine("c-1")), ("box", crate::daemon::LOCAL_MACHINE));
     }
 
     #[test]

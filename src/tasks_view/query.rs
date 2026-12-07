@@ -144,7 +144,7 @@ pub fn assigned_session(item: &Value) -> Option<String> {
         return None;
     }
     let machine = machine_of(item);
-    let on = (machine != crate::new_session::LOCAL).then_some(machine);
+    let on = (machine != crate::daemon::LOCAL_MACHINE).then_some(machine);
     Some(crate::mirror::qualify(crate::mirror::local(id, on), on))
 }
 

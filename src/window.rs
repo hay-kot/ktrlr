@@ -2133,7 +2133,7 @@ impl AppWindow {
         let workflow = crate::flow_view::normalize_workflow(workflow)?;
         if person && !confirmed {
             let name = self.workflows_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&workflow)).unwrap_or_else(|| workflow.clone());
-            let machine = workflow.split('/').next().unwrap_or(crate::new_session::LOCAL);
+            let machine = workflow.split('/').next().unwrap_or(crate::daemon::LOCAL_MACHINE);
             let detail = format!("{name} is removed from {}. The items it delivered stay in their inboxes.", crate::new_session::machine_label(machine));
             self.ask("Delete workflow?", &detail, "Delete workflow", "workflow.delete", json!({ "workflow": workflow, "confirmed": true }), window, cx);
             return Ok(json!({ "asked": true }));
@@ -2599,7 +2599,7 @@ impl AppWindow {
                 let row = w.items.get(&id);
                 (
                     row.and_then(|r| r["name"].as_str()).unwrap_or(&id).to_owned(),
-                    row.and_then(|r| r["machine"].as_str()).unwrap_or(crate::new_session::LOCAL).to_owned(),
+                    row.and_then(|r| r["machine"].as_str()).unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(),
                     row.is_some_and(|r| r["external"] == true),
                     row.and_then(|r| r["chats"].as_u64()).unwrap_or(0),
                 )
