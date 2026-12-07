@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 pub use model::*;
 pub use patch::{parse_patch, span_quote};
-pub use run::GIT_ENV;
+pub use run::{Git, GitOutput, GIT_ENV};
 use run::{nul_fields, run_git, strs, DIFF_FLAGS};
 
 /// Changed lines (additions plus deletions) one file may have. Rendering is virtualized, so lines cost little.

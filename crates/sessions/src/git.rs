@@ -2,7 +2,8 @@
 //! credentials and config apply. Hive's `platform/git` and recycler do the same.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+
+use gitdiff::Git;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -55,12 +56,9 @@ pub const SYSTEM: SystemGit = SystemGit;
 
 impl GitRunner for SystemGit {
     fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
-        let argv = git_argv(dir, args);
-        let out = spawn::output(
-            Command::new(&argv[0]).args(&argv[1..]).envs(GIT_ENV).stdin(Stdio::null()),
-        )
-            .map_err(|e| SessionError::Git(format!("cannot run git: {e}")))?;
-        if !out.status.success() {
+        let git = dir.map_or_else(Git::new, |dir| Git::new().dir(dir));
+        let out = git.run(args).map_err(|e| SessionError::Git(e.to_string()))?;
+        if !out.success {
             return Err(git_failure(args, &String::from_utf8_lossy(&out.stderr)));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -151,17 +149,12 @@ pub fn status(path: &Path) -> Option<GitStatus> {
 /// the index (stage and unstage), and each changed file's size and mtime (an edit that keeps
 /// the entry and its line counts).
 pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
-    let out = spawn::output(
-        Command::new("git")
-            .args(["-C"])
-            .arg(path)
-            .args(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"])
-            .envs(GIT_ENV)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .stdin(Stdio::null()),
-    )
-    .ok()?;
-    let porcelain = out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
+    let out = Git::new()
+        .dir(path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"])
+        .ok()?;
+    let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let mut status = parse_status(&porcelain);
     let counted = counts_and_base(path);
     if let Some(((additions, deletions), _)) = &counted {
@@ -225,18 +218,13 @@ fn counts_and_base(path: &Path) -> Option<((u32, u32), String)> {
     let branch = repo.default_branch().unwrap_or_else(|| "main".into());
     let base = repo.merge_base(&branch).unwrap_or_else(|| "HEAD".into());
     let stat = gitdiff::with_scratch_index(path, |index| {
-        let out = spawn::output(
-            Command::new("git")
-                .arg("-C")
-                .arg(path)
-                .args(["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", "--end-of-options", &base, "--"])
-                .envs(GIT_ENV)
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .env("GIT_INDEX_FILE", index)
-                .stdin(Stdio::null()),
-        )
-        .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        let out = Git::new()
+            .dir(path)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_INDEX_FILE", index)
+            .run(&["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", "--end-of-options", &base, "--"])
+            .ok()?;
+        out.success.then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     })
     .ok()??;
     Some((parse_shortstat(&stat), base))
@@ -313,6 +301,8 @@ pub fn risk(path: &Path) -> Risk {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]

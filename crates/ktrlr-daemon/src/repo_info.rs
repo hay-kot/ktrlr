@@ -1,13 +1,11 @@
 //! `repo.info`: which git repository and branch a folder on this machine is in.
 
-use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
+use gitdiff::Git;
 use ktrlr_ops::agent::repos::{FolderStatus, RepoInfoIn, RepoInfoOut};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::RpcError;
-use sessions::git::GIT_ENV;
 
 
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,10 +25,8 @@ pub(crate) fn git_within(path: &str, args: &[&str], timeout: Duration) -> Option
 
 /// Like `git_within`, keeping only the first `max_stdout` bytes of what git prints.
 pub(crate) fn git_capped(path: &str, args: &[&str], timeout: Duration, max_stdout: usize) -> Option<(bool, String, String)> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(Path::new(path)).args(args).envs(GIT_ENV);
-    let output = crate::machines::capture_command_capped(command, None, timeout, max_stdout).ok()?;
-    Some((output.code == 0, String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned()))
+    let output = Git::new().dir(path).timeout(timeout).stdout_cap(max_stdout).run(args).ok()?;
+    Some((output.success, String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned()))
 }
 
 /// git prints one path and a trailing newline. A folder name may hold a
@@ -68,6 +64,9 @@ fn inspect(path: &str) -> RepoInfoOut {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {
