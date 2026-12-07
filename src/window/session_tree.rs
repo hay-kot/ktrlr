@@ -1535,6 +1535,7 @@ impl AppWindow {
             .when_some(age_badge(row), |d, badge| d.child(if closes { ui::hidden_on_hover(badge, ROW) } else { badge }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
             .when(row.stopped, |d| d.child(ui::hover_only(div().flex_none().child(self.start_button(&row.id, offline, cx)), ROW)))
+            .when(row.stopped, |d| d.child(asleep_mark(row)))
     }
 
     /// A stopped session's Start, in the row's trailing slot. It sits left of
@@ -1834,6 +1835,24 @@ fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
         .pl(z(tree::SESSIONS.indent(depth)))
         .pr(z(tree::SESSIONS.right()))
         .gap(z(tree::SESSIONS.part_gap()))
+}
+
+/// A stopped session's or chat's zzz in the status column, dim like its row, with "Stopped" on hover.
+/// It sits at the row's end, after Start's kept slot, and fades while the row is hovered, when Start and
+/// the row buttons show (Hayden, t-bcij0t47).
+fn asleep_mark(row: &Row) -> AnyElement {
+    let mark = div()
+        .id(SharedString::from(format!("sessions-asleep-{}", row.id.key())))
+        .debug_selector({
+            let key = row.id.key();
+            move || format!("sessions-asleep-{key}")
+        })
+        .flex_none()
+        .flex()
+        .items_center()
+        .tooltip(|_, cx| cx.new(|_| Tip("Stopped".into())).into())
+        .child(icon(Icon::Sleeping, sidebar_icons::ROW_ICON, c("dim")));
+    ui::hidden_on_hover(mark, ROW).into_any_element()
 }
 
 /// The status at a row's end. Where the row has a hover X, the X takes its

@@ -281,6 +281,12 @@ pub fn apply_stored_colors(rows: &mut [Row], stored: &dyn Fn(Option<&str>, &str)
     }
 }
 
+/// Running sessions first, then stopped ones, each part A-Z (Hayden, t-bcij0t47: "can we put idle
+/// session at the bottom of a section?").
+fn running_first(a: &Session, b: &Session) -> std::cmp::Ordering {
+    a.stopped.cmp(&b.stopped).then_with(|| natural(&a.name, &b.name))
+}
+
 /// A machine or workspace heading over `members`.
 fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], open: bool, offline: Option<Offline>) -> Row {
     Row {
@@ -354,7 +360,7 @@ impl TreeState {
             Order::Repo => self.repo_rows(sessions),
             Order::Priority => {
                 let mut list: Vec<&Session> = sessions.iter().collect();
-                list.sort_by(|a, b| crate::model::priority(b.status()).cmp(&crate::model::priority(a.status())).then_with(|| natural(&a.name, &b.name)));
+                list.sort_by(|a, b| a.stopped.cmp(&b.stopped).then_with(|| crate::model::priority(b.status()).cmp(&crate::model::priority(a.status()))).then_with(|| natural(&a.name, &b.name)));
                 let mut rows = Vec::new();
                 for s in list {
                     self.session_rows(s, 0, &mut rows);
@@ -428,7 +434,7 @@ impl TreeState {
             let mut groups: Vec<_> = groups.into_iter().collect();
             groups.sort_by(|(_, a), (_, b)| natural(&a.label, &b.label));
             for (id, mut group) in groups {
-                group.chats.sort_by(|a, b| natural(&a.name, &b.name));
+                group.chats.sort_by(|a, b| running_first(a, b));
                 let (recent, older): (Vec<&Session>, Vec<&Session>) = group.chats.iter().partition(|s| !s.stopped || s.updated_at.is_none_or(|at| now - at <= RECENT_SECS));
                 let older_id = NodeId::Group(format!("older\0{id}"));
                 let id = NodeId::Workspace(id);
@@ -460,7 +466,7 @@ impl TreeState {
     fn grouped(&self, groups: Vec<(NodeId, String, Vec<&Session>)>) -> Vec<Row> {
         let mut rows = Vec::new();
         for (id, label, mut list) in groups {
-            list.sort_by(|a, b| natural(&a.name, &b.name));
+            list.sort_by(|a, b| running_first(a, b));
             let open = self.is_expanded(&id);
             rows.push(Row {
                 label,
@@ -537,7 +543,7 @@ impl TreeState {
             let (other, mut repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(r, _)| r.is_none());
             repos.sort_by(|(a, _), (b, _)| natural(&a.as_ref().unwrap().1, &b.as_ref().unwrap().1));
             for (repo, mut list) in repos.into_iter().chain(other) {
-                list.sort_by(|a, b| natural(&a.name, &b.name));
+                list.sort_by(|a, b| running_first(a, b));
                 let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
                 let open = self.is_expanded(&id);
                 rows.push(Row {
@@ -808,14 +814,14 @@ mod tests {
         let mut state = TreeState::folded();
         state.toggle(&state.workspace_rows(&chats, &workspaces, NOW)[0]);
         let rows = state.workspace_rows(&chats, &workspaces, NOW);
-        assert_eq!(outline(&rows), ["v w [idle]", "  > edge [idle]", "  > fresh [idle]", "  > running-old [idle]", "  > 2 older"]);
+        assert_eq!(outline(&rows), ["v w [idle]", "  > running-old [idle]", "  > edge [idle]", "  > fresh [idle]", "  > 2 older"], "running chats first, then the stopped recent ones");
         let older = rows.last().unwrap();
         assert_eq!(older.id, NodeId::Group(format!("older\0{w}")));
         assert_eq!(older.count, 2);
 
         assert_eq!(state.click(older), None);
         let rows = state.workspace_rows(&chats, &workspaces, NOW);
-        assert_eq!(outline(&rows), ["v w [idle]", "  > edge [idle]", "  > fresh [idle]", "  > running-old [idle]", "  v 2 older", "    > old-a [idle]", "    > old-b [idle]"]);
+        assert_eq!(outline(&rows), ["v w [idle]", "  > running-old [idle]", "  > edge [idle]", "  > fresh [idle]", "  v 2 older", "    > old-a [idle]", "    > old-b [idle]"]);
 
         state.click(&rows[4]);
         assert_eq!(state.workspace_rows(&chats, &workspaces, NOW).len(), 5, "a second click folds it again");
@@ -992,6 +998,32 @@ mod tests {
         assert_eq!(workspace_place("local/workspace/homelab"), Some((None, "homelab")));
         assert_eq!(workspace_place("box/workspace/homelab"), Some((Some("box"), "homelab")));
         assert_eq!(workspace_place("homelab"), None);
+    }
+
+    /// t-bcij0t47: within each group, running sessions come first and stopped ones last, each part A-Z,
+    /// in every order of the Sessions section and in Chats.
+    #[test]
+    fn stopped_sessions_and_chats_sort_to_the_bottom_of_their_group() {
+        let stopped = |s: Session| Session { stopped: true, ..s };
+        let sessions = [
+            stopped(session("a-general", None, Some("orc"), vec![])),
+            session("c-recipinned", None, Some("orc"), vec![]),
+            session("b-ktrlr", None, Some("orc"), vec![]),
+            stopped(session("a-old", None, Some("orc"), vec![])),
+        ];
+        let names = |rows: Vec<Row>| rows.into_iter().filter(|r| matches!(r.id, NodeId::Session(_))).map(|r| r.label).collect::<Vec<_>>();
+        let wanted = ["b-ktrlr", "c-recipinned", "a-general", "a-old"];
+        for order in Order::ALL {
+            let state = TreeState { order, ..TreeState::default() };
+            assert_eq!(names(state.rows(&sessions)), wanted, "{order:?}");
+        }
+        let ws = [workspace("local/workspace/orc", "Orchestrator", None)];
+        let chats = [
+            Session { updated_at: Some(NOW), ..stopped(chat("general-manager", None, "local/workspace/orc")) },
+            chat("ktrlr-manager", None, "local/workspace/orc"),
+            chat("recipinned-orc", None, "local/workspace/orc"),
+        ];
+        assert_eq!(names(TreeState::default().workspace_rows(&chats, &ws, NOW)), ["ktrlr-manager", "recipinned-orc", "general-manager"]);
     }
 
     #[test]

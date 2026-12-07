@@ -14955,6 +14955,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_session_row_shows_zzz() {
+        in_own_process("stopped_rows_sleep");
+    }
+
+    /// t-bcij0t47: a stopped session's row carries the zzz mark in its status column; a running one does not.
+    #[gpui::test]
+    fn stopped_rows_sleep(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("stopped_rows_sleep") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "asleep", "state": "stopped", "path": "/r/a", "repo": "a/app", "terminals": []}),
+            json!({"id": "s-2", "name": "awake", "state": "active", "path": "/r/b", "repo": "a/app", "terminals": []}),
+        ]);
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sessions-asleep-s\0s-1").is_some(), "the stopped session sleeps");
+        assert!(cx.debug_bounds("sessions-asleep-s\0s-2").is_none(), "the running one does not");
+        let (asleep, awake) = (cx.debug_bounds("sessions-row-s\0s-1").expect("row"), cx.debug_bounds("sessions-row-s\0s-2").expect("row"));
+        assert!(awake.origin.y < asleep.origin.y, "the stopped session sorts below the running one");
+    }
+
+    #[test]
     fn recycle_and_delete_feel_instant() {
         in_own_process("session_lifecycle_is_optimistic");
     }
