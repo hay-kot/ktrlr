@@ -2862,3 +2862,36 @@ fn machine_update_lists_each_outdated_machine_with_its_version_and_the_hubs(cx: 
     assert!(order.windows(2).all(|w| w[0] < w[1]), "Later before the primary Update all: {tree}");
     assert!(tree.contains("\"Update all\"") && tree.contains("\"Later\""), "buttons carry their labels: {tree}");
 }
+
+#[gpui::test]
+fn a_mod_markdown_code_block_gets_the_apps_copy_button(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::hash::{Hash, Hasher};
+
+    cx.update(ktrlr_shell::init);
+    cx.update(|cx| ktrlr_shell::set_markdown_host(cx, crate::markdown::body::for_mods));
+    let staged = Staged::new();
+    std::fs::write(staged.0.join("main.js"), r##"
+import { View, div } from "gpui-kit";
+import { TextView } from "gpui-base";
+export default class Demo extends View {
+  render() {
+    return div().w(400).child(TextView.markdown("text", "Run:\n\n```sh\nktrl task list\n```\n"));
+  }
+}
+"##).unwrap();
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|window, cx| {
+        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
+    });
+    let mut context = VisualTestContext::from_window(window.into(), cx);
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let selector = |code: &str| {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        code.hash(&mut hash);
+        format!("copy-{:x}", hash.finish())
+    };
+    let found = ["ktrl task list", "ktrl task list\n"].iter().any(|code| context.debug_bounds(selector(code).leak()).is_some());
+    assert!(found, "the code block has the app's copy button");
+}

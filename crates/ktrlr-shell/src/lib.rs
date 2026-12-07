@@ -270,6 +270,20 @@ pub fn set_development_mode(enabled: bool) {
     engine::set_development_mode(enabled);
 }
 
+/// How the host finishes a mod's Markdown `TextView`; see [`set_markdown_host`].
+pub type MarkdownHostFn = std::rc::Rc<dyn Fn(gpui_base::TextView, &mut App) -> gpui_base::TextView>;
+
+pub(crate) struct MarkdownHost(pub(crate) MarkdownHostFn);
+
+impl gpui::Global for MarkdownHost {}
+
+/// Runs `finish` on every Markdown `TextView` a mod builds, before the mod's own options, so a
+/// mod's Markdown renders as the host's does (its fences, highlighted code, copy buttons).
+/// Without it a mod gets Base's plain Markdown.
+pub fn set_markdown_host(cx: &mut App, finish: impl Fn(gpui_base::TextView, &mut App) -> gpui_base::TextView + 'static) {
+    cx.set_global(MarkdownHost(std::rc::Rc::new(finish)));
+}
+
 /// Initializes the base layer and style reflection table.
 ///
 /// Must be called once at application startup, before any script runs. This is

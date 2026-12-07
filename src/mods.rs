@@ -2071,6 +2071,7 @@ fn chip_tone(name: &str) -> crate::ui::Tone {
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
     ktrlr_shell::init(cx);
+    ktrlr_shell::set_markdown_host(cx, crate::markdown::body::for_mods);
     apply_theme(cx);
 }
 

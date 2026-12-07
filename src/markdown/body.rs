@@ -86,6 +86,17 @@ impl RenderOnce for Body {
     }
 }
 
+/// Finishes a mod's Markdown `TextView` as a compact body: fences, diagrams, highlighted code and
+/// copy buttons. The mod lays the view out itself, so nothing here measures its width, and a
+/// diagram takes the first width a body has.
+pub fn for_mods(view: TextView, _: &mut App) -> TextView {
+    let column = ColumnWidth::default();
+    column.set(px(FIRST_WIDTH));
+    view.markdown_extensions(fences::extensions(column, None, Density::Compact))
+        .shared_code_block_highlighter(super::highlight::fences())
+        .code_block_actions(ui::copy_button::for_code_block)
+}
+
 /// Markdown joins single newlines into one paragraph. A comment keeps the lines it was typed with,
 /// so each line break outside a code fence becomes a hard break.
 pub fn hard_breaks(text: &str) -> String {

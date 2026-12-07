@@ -1233,7 +1233,13 @@ fn materialize_text_view(
     let source_text = spec.text.clone();
     let mut view = match spec.format {
         crate::spec::TextViewFormat::Html => TextView::html(spec.id, spec.text),
-        crate::spec::TextViewFormat::Markdown => TextView::markdown(spec.id, spec.text),
+        crate::spec::TextViewFormat::Markdown => {
+            let view = TextView::markdown(spec.id, spec.text);
+            match cx.try_global::<crate::MarkdownHost>().map(|host| host.0.clone()) {
+                Some(finish) => finish(view, cx),
+                None => view,
+            }
+        }
     }
     .style(TextViewStyle::from_theme(&Theme::global(cx)));
     if let Some(selectable) = behavior.selectable {

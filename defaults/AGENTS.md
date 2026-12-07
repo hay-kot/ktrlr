@@ -2191,7 +2191,9 @@ that reports no left button.
 them. Text states (`InputState`, `TextareaState`, `EditorState`) take the
 keyboard with `focus()` and give it back with `blur()`. Ktrlr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
-the state. Text: `TextView.markdown(id, text)` renders Markdown.
+the state. Text: `TextView.markdown(id, text)` renders Markdown as task
+comments do: highlighted code blocks with a copy button, `[[wikilinks]]`,
+`mermaid` diagrams and the `hive-tree`, `hive-forge` and `hive-calls` fences.
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled
