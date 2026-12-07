@@ -18,6 +18,13 @@ use crate::ui::{self, Button, ButtonKind, Icon, mono, sidebar_icons, tokens};
 
 pub const VIEW: &str = "conversation";
 
+/// What the view asks the window to do: the window owns the pane, so it switches it back to the terminal.
+pub enum ConversationViewEvent {
+    ToTerminal,
+}
+
+impl EventEmitter<ConversationViewEvent> for ConversationView {}
+
 /// Tool output lines drawn when a row is open. The daemon keeps 16 KiB of it.
 const OUTPUT_LINES: usize = 40;
 
@@ -240,6 +247,8 @@ impl ConversationView {
             .child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON))).child(words))
             .child(div().flex_1())
             .child(Button::new("conversation-interrupt", "Interrupt", ButtonKind::Secondary).compact().disabled(!(in_conversation && working)).on_click(cx.listener(|this, _, _, cx| this.call("conversation.interrupt", json!({}), cx))))
+            // Always enabled: the way back must work even when the agent's status is stuck; the window asks before it cuts a turn off.
+            .child(ui::icon_button("conversation-to-terminal", Icon::Terminal, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Terminal View".into())).into()).on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal))))
     }
 }
 

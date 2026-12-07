@@ -787,7 +787,7 @@ pub struct AppWindow {
     /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
     /// The conversation view of each conversation pane, by pane id.
-    conversation_views: HashMap<String, Entity<crate::conversation_view::ConversationView>>,
+    conversation_views: HashMap<String, (Entity<crate::conversation_view::ConversationView>, Subscription)>,
     diff_views: HashMap<String, (Entity<crate::diff_view::DiffView>, Subscription)>,
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
@@ -1893,7 +1893,11 @@ impl AppWindow {
         for (pane, props) in conversations {
             if !self.conversation_views.contains_key(&pane) {
                 let view = cx.new(|cx| crate::conversation_view::ConversationView::from_props(&props, window, cx));
-                self.conversation_views.insert(pane, view);
+                let at = pane.clone();
+                let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
+                    crate::conversation_view::ConversationViewEvent::ToTerminal => this.run("conversation.switch", json!({ "pane": at, "view": "terminal" }), window, cx),
+                });
+                self.conversation_views.insert(pane, (view, subscription));
             }
         }
         let diffs = self.view_blocks(crate::diff_view::VIEW);
@@ -2792,10 +2796,11 @@ impl AppWindow {
                 self.returning_to_terminal.insert(session.clone());
             }
         }
+        let force = args["force"].as_bool().unwrap_or(false);
         let calls = self.session_calls.clone();
-        let params = json!({ "session": session, "view": view });
+        let params = json!({ "session": session, "view": view, "force": force });
         cx.spawn_in(window, {
-            let (pane, session) = (pane.clone(), session.clone());
+            let (pane, session, view) = (pane.clone(), session.clone(), view.clone());
             async move |this, cx| {
                 let reply = cx.background_executor().spawn(async move { calls.lifecycle("conversation.switch", params) }).await;
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -2809,7 +2814,13 @@ impl AppWindow {
                         Ok(reply) => crate::daemon::set_conversation(&session, reply),
                         Err(e) => {
                             this.returning_to_terminal.remove(&session);
-                            this.error_notice("Couldn't switch the view", &e.message, window, cx);
+                            // A status that never left `working` (a hung process, a lost turn end) must not trap the pane.
+                            if !force && agent_is_working(&e) {
+                                let detail = "Switching now stops its turn. The conversation stays.";
+                                this.ask("The agent is still working", detail, "Switch anyway", "conversation.switch", json!({ "pane": pane, "view": view, "force": true }), window, cx);
+                            } else {
+                                this.error_notice("Couldn't switch the view", &e.message, window, cx);
+                            }
                         }
                     }
                     this.sync(window, cx);
@@ -10998,6 +11009,11 @@ fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pendin
 }
 
 /// The agent terminals of `verified` whose session is in `returning` go into that session's conversation pane; the rest come back.
+/// Whether the daemon refused a view switch only because the agent runs a turn, which `force` overrides.
+fn agent_is_working(error: &ktrlr_proto::RpcError) -> bool {
+    error.kind() == ktrlr_proto::ErrorKind::Conflict && error.message.ends_with("is working")
+}
+
 fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<String>, verified: Vec<Adoption>, is_agent: impl Fn(&str) -> bool) -> Vec<Adoption> {
     let mut rest = Vec::new();
     for (addr, space, tab) in verified {
@@ -19978,17 +19994,29 @@ export default class Probe extends View { render() { return div().child("probe")
         assert!(matches!(content(&view, cx), Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-1"), "the pane changes content before the daemon closes the terminal");
         assert!(view.update(cx, |this, _| this.changing_terminals.contains("t1")), "adoption leaves the closing terminal alone");
         cx.run_until_parked();
-        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "conversation" }))]);
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "conversation", "force": false }))]);
         assert!(view.update(cx, |this, _| this.changing_terminals.is_empty() && this.model.tab_of("pa").is_some()), "the pane is still there");
 
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
         fake.calls.lock().unwrap().clear();
-        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Conflict, "the agent is working"));
+        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Conflict, "session s-1 is not active; start it first"));
         let toasts = view.update(cx, |this, _| this.overlays.len());
         view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
         cx.run_until_parked();
         assert!(matches!(content(&view, cx), Some(super::Content::Terminal { terminal }) if terminal == "t1"), "a refusal puts the terminal back in the same pane");
         assert_eq!(view.update(cx, |this, _| this.overlays.len()), toasts + 1, "one toast says why");
-        assert!(view.update(cx, |this, _| this.changing_terminals.is_empty()));
+        assert!(view.update(cx, |this, _| this.changing_terminals.is_empty() && this.question.is_none()));
+
+        // A turn that never ended must not trap the pane: the app asks, and the answer forces the switch.
+        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Conflict, "the agent of session s-1 is working"));
+        view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.overlays.len()), toasts + 1, "no toast, a question");
+        assert!(view.update(cx, |this, _| this.question.is_some()), "the app asks before it stops the turn");
+        fake.calls.lock().unwrap().clear();
+        *fake.fail.lock().unwrap() = None;
+        view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa", "force": true }), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "conversation", "force": true }))]);
     }
 }

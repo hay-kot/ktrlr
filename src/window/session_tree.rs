@@ -243,7 +243,7 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             crate::conversation_view::VIEW => match self.conversation_views.get(block) {
-                Some(conversation) => conversation.clone().into_any_element(),
+                Some((conversation, _)) => conversation.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             crate::run_view::VIEW => match self.run_views.get(block) {

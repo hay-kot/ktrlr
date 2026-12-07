@@ -203,13 +203,14 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 
 ## `conversation.switch`
 
-Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent is refused.
+Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent is refused unless force is true, which stops its turn; from the pane's Terminal View button the app asks first.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
 | `session` | no |
 | `view` | no |
+| `force` | no |
 
 ## `file.edit`
 

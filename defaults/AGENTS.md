@@ -1643,12 +1643,15 @@ Decline, and an extension's dialogs are cancelled. Only one of the two runs at
 a time.
 
 - The pane that shows the session's agent offers "Conversation View" in its
-  right-click menu, and the conversation pane offers "Terminal View". Either
-  switches the same pane in place; the resumed agent terminal goes into it.
-- `conversation.switch {pane?, session?, view?}` does the same from a key or
+  right-click menu, and the conversation pane offers "Terminal View" there and
+  as a button in its header. Either switches the same pane in place; the
+  resumed agent terminal goes into it. If the agent is still working, the app
+  asks before it stops the turn and switches.
+- `conversation.switch {pane?, session?, view?, force?}` does the same from a key or
   the palette: `view` conversation (the default) or `terminal`. Without `pane`
   it takes the session's conversation pane, else its agent pane (default: the
-  shown space's session). A working agent is refused.
+  shown space's session). A working agent is refused unless `force` is true,
+  which stops its turn.
 - The composer sends with Cmd+Enter (Ctrl+Enter off macOS); Interrupt stops
   the turn.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt` (see
