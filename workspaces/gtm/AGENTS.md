@@ -21,7 +21,7 @@ Read these before you write about the product. Do not claim a feature the repo d
 
 - `docs/messaging.md`: positioning and messaging, the working draft. One-liner, audience, problems we solve, differentiators, proof points, words we use and words we avoid.
 - `docs/why-fork.md`: the "why we forked herdr" story, with the facts from `UPSTREAM.md` and an honest account of what ktrlr adds.
-- `docs/decisions/`: short records of decisions (site tool, domain, naming), one file each.
+- `docs/decisions/`: short records of decisions (site tool, hosting), one file each.
 - `docs/open-questions.md`: what we have not settled yet.
 - `../../site/`: the website and docs. It is a placeholder while the message is still moving.
 
@@ -33,9 +33,3 @@ Read these before you write about the product. Do not claim a feature the repo d
 - Write plainly: short sentences, active voice, no hype words, no emojis. Follow the voice of the README.
 - Use ktrl tasks (the `ktrl` MCP) to track work that spans chats.
 - Use the `playwright` MCP to look at the site when it runs locally.
-
-## First jobs
-
-1. Evaluate a docs site tool and record the choice in `docs/decisions/site-tool.md`. The candidates are Zensical (the Rust-based successor to MkDocs Material), mdBook, Astro Starlight and plain static HTML. Judge them on: Markdown that agents and people can both edit, a good landing page in addition to the docs, build speed and toolchain weight (we already use Rust and bun), search, theming that can match ktrlr, how mature it is and who maintains it, and hosting on GitHub Pages. Note that package installs must pass the 3-day minimum release age.
-2. Draft `docs/messaging.md` and `docs/why-fork.md` from the sources above, and list what is still unsettled in `docs/open-questions.md`.
-3. Put a placeholder site in `../../site/` with the chosen tool: a landing page with the current one-liner, plus docs pages that point at the README and `docs/`.

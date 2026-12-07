@@ -1,6 +1,6 @@
 //! A session's tags as the app handles them: text and lists to tags, the
 //! change one save makes, and the row's tag glyph. The Edit dialog
-//! (`session_edit.rs`) and `session.tags` use them.
+//! (`item_edit.rs`) and `session.tags` use them.
 
 /// What saving changes: the tags to add, then the tags to remove.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
