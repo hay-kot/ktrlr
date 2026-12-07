@@ -1167,6 +1167,12 @@ The main ones:
   `{project, path, session, sent}`; a person's call with no `session` opens the
   dialog, an agent's call without it fails, and so does an empty draft. When the
   text cannot be typed a toast offers Copy comments and the draft stays.
+  A sent review leaves the reader (its cards and image boxes go) but is kept
+  unchanged: `ktrl drive comments` still lists it. The clock left of Send, or
+  the Sent reviews switch at the column's foot, shows sent reviews again,
+  read-only. `drive.discard_comments {path?}` is the column's Clear draft: it
+  discards the whole unsent draft, kept as a dismissed review, and answers
+  `{project, path, discarded}`; a person's call asks first.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, machine?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message; machine without space: that machine's
@@ -3181,7 +3187,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Feedback` message and marks it sent; when it cannot be typed nothing is
   marked and the error's `detail.text` holds the text. `ktrl drive
   comments_sent <id> <path> <review>` marks the draft sent without typing it,
-  for text you delivered yourself. Comments follow `drive move`; a deleted
+  for text you delivered yourself. `ktrl drive discard_comments <id> <path>`
+  discards the unsent draft: it is kept as a `dismissed` review, nothing is
+  deleted, and a document with no draft is left as it is. Sent reviews stay in
+  the database too (`drive comments` returns them) though the reader hides
+  them. Comments follow `drive move`; a deleted
   document's draft is dismissed. Each write sends `drive.comments_changed`
   with `machine`, `project` and `path` on the `drive` topic.
 - `ktrl file read <path> [--machine box]` prints any text file of a machine by

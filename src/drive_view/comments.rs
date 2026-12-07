@@ -157,6 +157,8 @@ pub(super) struct Comments {
     seen: u64,
     /// The last read of the comments failed: the next daemon news reads them again.
     pub(super) failed: bool,
+    /// Sent reviews show, read-only, under the draft. Off for each document opened: once sent, a review is history.
+    pub(super) history: bool,
     /// The marks must be set again even for the text they were set for.
     dirty: bool,
     /// The rendered text the marks were last set for.
@@ -178,6 +180,7 @@ impl Comments {
             active: None,
             seen: 0,
             failed: false,
+            history: false,
             dirty: true,
             painted: None,
             scroll: ScrollHandle::new(),
@@ -190,6 +193,7 @@ impl Comments {
     fn reset(&mut self, key: Option<(String, String)>) {
         self.key = key;
         self.failed = false;
+        self.history = false;
         self.data = DocComments::default();
         self.composer = None;
         self.pick = None;
@@ -202,7 +206,12 @@ impl Comments {
     }
 
     fn visible(&self) -> bool {
-        self.key.is_some() && self.data.all().next().is_some()
+        self.key.is_some() && self.shown().next().is_some()
+    }
+
+    /// The comments the reader shows: the draft, and the sent ones while the history is on.
+    pub(super) fn shown(&self) -> impl Iterator<Item = &DocComment> {
+        self.data.draft.iter().chain(self.data.sent.iter().filter(|_| self.history))
     }
 }
 
@@ -219,6 +228,7 @@ pub(super) struct Pick {
 enum Call {
     Add(NewComment),
     Remove(String),
+    Discard,
 }
 
 impl DriveView {
@@ -292,6 +302,7 @@ impl DriveView {
             move |b| match call {
                 Call::Add(comment) => b.comment(&project, &path, &comment),
                 Call::Remove(id) => b.uncomment(&project, &path, &id),
+                Call::Discard => b.discard_comments(&project, &path),
             },
             move |this, result, window, cx| {
                 if this.comments.key.as_ref() == Some(&asked)
@@ -451,7 +462,7 @@ impl DriveView {
         if let Some(Load::Ready(doc)) = &self.document
             && let (Kind::Image, Some(pixels)) = (doc.kind, doc.pixels)
         {
-            let Some(region) = self.comments.data.all().find(|c| c.id == id).map(|c| c.region) else { return };
+            let Some(region) = self.comments.shown().find(|c| c.id == id).map(|c| c.region) else { return };
             self.comments.active = Some(id.to_owned());
             if let Some(region) = region {
                 self.reveal_region(region, pixels);
@@ -460,10 +471,10 @@ impl DriveView {
             return;
         }
         let (Some(state), Some(Load::Ready(doc))) = (self.markdown.clone(), &self.document) else { return };
-        let Some(comment) = self.comments.data.all().find(|c| c.id == id) else { return };
+        let Some(comment) = self.comments.shown().find(|c| c.id == id).cloned() else { return };
         self.comments.active = Some(id.to_owned());
         self.comments.dirty = true;
-        if let Some(Place::At(at)) = arrange(&[comment], &doc.body).pop().map(|p| p.place) {
+        if let Some(Place::At(at)) = arrange(&[&comment], &doc.body).pop().map(|p| p.place) {
             let prefix = reader::with_header(&header(doc), "").len();
             let rendered = state.read(cx).rendered_text();
             if let Some(range) = rendered.range_for_source(prefix + at.start..prefix + at.end) {
@@ -698,6 +709,46 @@ impl DriveView {
         });
     }
 
+    /// `drive.discard_comments` on the open document: its draft goes, kept by the daemon as dismissed. The window asks
+    /// a person first.
+    pub fn discard_comments_command(&mut self, project: String, path: Option<String>, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (project, path) = match self.commentable("drive.discard_comments", &project, path.as_deref()) {
+            Ok(shown) => shown,
+            Err(e) => return done(Err(e)),
+        };
+        let discarded = self.comments.data.draft.len();
+        if discarded == 0 {
+            return done(Err("drive.discard_comments needs comments: the draft has none".to_owned()));
+        }
+        self.run_comment(Call::Discard, window, cx, move |this, result, _, cx| match result {
+            Ok(_) => done(Ok(json!({ "project": project, "path": path, "discarded": discarded }))),
+            Err(e) => {
+                if toast {
+                    this.notice("Couldn't clear the draft", &e.message, true, cx);
+                }
+                done(Err(e.message));
+            }
+        });
+    }
+
+    /// How many comments the open document's draft has.
+    pub fn draft_len(&self) -> usize {
+        self.comments.data.draft.len()
+    }
+
+    /// The Clear link: the window confirms, then runs `drive.discard_comments`.
+    fn ask_discard(&mut self, cx: &mut Context<Self>) {
+        let Some((project, path)) = self.comments.key.clone() else { return };
+        cx.emit(DriveEvent::Run { name: "drive.discard_comments", args: json!({ "project": project, "path": path }) });
+    }
+
+    pub(super) fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.comments.history = !self.comments.history;
+        self.comments.dirty = true;
+        self.paint_marks(cx);
+        cx.notify();
+    }
+
     /// Send for the reader's top bar, drawn as the diff view's: an accent pill with the draft's count. It keeps its
     /// place for any document and fades, with the reason as a tooltip, when there is nothing to send.
     pub(super) fn render_comment_controls(&self, doc: &super::Document, cx: &mut Context<Self>) -> AnyElement {
@@ -716,7 +767,7 @@ impl DriveView {
         };
         let accent = c("accent");
         let tint = |a: f32| Hsla { a, ..accent };
-        div()
+        let send = div()
             .id("drive-send-comments")
             .debug_selector(|| "drive-send-comments".into())
             .flex()
@@ -737,6 +788,39 @@ impl DriveView {
             .child(drafts.to_string())
             .when(can_send, |d| d.cursor_pointer().hover(move |s| s.bg(tint(0.24))).on_click(cx.listener(|this, _, window, cx| this.open_send_comments(window, cx))))
             .when(!can_send, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into());
+        div().flex().flex_none().items_center().gap(z(6.0)).child(self.render_history_button(commentable, cx)).child(send).into_any_element()
+    }
+
+    /// Sent reviews leave the reader; this shows them again, read-only. It keeps its place and fades when the document
+    /// has none.
+    fn render_history_button(&self, commentable: bool, cx: &mut Context<Self>) -> AnyElement {
+        let reviews = self.comments.data.sent_reviews;
+        let on = self.comments.history;
+        let can = commentable && reviews > 0;
+        let tip: SharedString = if !commentable {
+            NOT_COMMENTABLE.into()
+        } else if reviews == 0 {
+            "No sent reviews: a review leaves the reader once it is sent".into()
+        } else if on {
+            "Hide sent reviews".into()
+        } else {
+            format!("Show sent reviews ({reviews})").into()
+        };
+        let color = if on { c("foreground") } else { c("dim") };
+        div()
+            .id("drive-sent-reviews")
+            .debug_selector(|| "drive-sent-reviews".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(z(28.0))
+            .rounded(z(tokens::radius::CONTROL))
+            .when(on, |d| d.bg(c("hover")))
+            .child(ui::icon(Icon::Clock, 14.0, color))
+            .when(can, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))))
+            .when(!can, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
             .into_any_element()
     }
@@ -875,22 +959,20 @@ impl DriveView {
         self.comments.visible()
     }
 
-    /// The column at the reader's right edge: a card per comment in document order, then the outdated ones under
-    /// their own label.
+    /// The column at the reader's right edge: a card per draft comment in document order, then the outdated ones
+    /// under their own label; with the history on, the sent comments the same way under "Sent reviews". Clear and
+    /// the history switch sit at its foot.
     pub(super) fn render_comments_column(&self, body: &str, cx: &mut Context<Self>) -> AnyElement {
         if let Some(composer) = &self.comments.composer {
             composer.input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         }
-        let all: Vec<&DocComment> = self.comments.data.all().collect();
-        let placed = arrange(&all, body);
         let mut cards: Vec<AnyElement> = Vec::new();
-        let mut outdated_label = false;
-        for (ix, p) in placed.iter().enumerate() {
-            if p.place == Place::Outdated && !outdated_label {
-                outdated_label = true;
-                cards.push(div().debug_selector(|| "drive-comments-outdated".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Outdated")).into_any_element());
-            }
-            cards.push(self.render_comment(ix, p, body, cx));
+        let draft: Vec<&DocComment> = self.comments.data.draft.iter().collect();
+        self.push_cards(&mut cards, &draft, 0, "drive-comments-outdated", body, cx);
+        if self.comments.history && !self.comments.data.sent.is_empty() {
+            cards.push(div().debug_selector(|| "drive-comments-sent".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Sent reviews")).into_any_element());
+            let sent: Vec<&DocComment> = self.comments.data.sent.iter().collect();
+            self.push_cards(&mut cards, &sent, draft.len(), "drive-comments-sent-outdated", body, cx);
         }
         self.comments
             .width
@@ -899,6 +981,71 @@ impl DriveView {
             .flex()
             .flex_col()
             .child(div().id("drive-comments-list").flex().flex_col().flex_1().min_h_0().gap(z(8.0)).px(z(12.0)).py(z(10.0)).overflow_y_scroll().track_scroll(&self.comments.scroll).children(cards))
+            .child(self.render_column_foot(cx))
+            .into_any_element()
+    }
+
+    /// One group of cards, numbered from 1; `first` keeps their element ids apart from an earlier group's.
+    fn push_cards(&self, cards: &mut Vec<AnyElement>, comments: &[&DocComment], first: usize, outdated_id: &'static str, body: &str, cx: &mut Context<Self>) {
+        let mut outdated_label = false;
+        for (n, p) in arrange(comments, body).iter().enumerate() {
+            if p.place == Place::Outdated && !outdated_label {
+                outdated_label = true;
+                cards.push(div().debug_selector(move || outdated_id.into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Outdated")).into_any_element());
+            }
+            cards.push(self.render_comment(first + n, n + 1, p, body, cx));
+        }
+    }
+
+    /// Clear on the left, which discards the draft after the window's confirm, and the sent reviews switch on the
+    /// right. Both keep their place: Clear fades with no draft, the switch with no sent review.
+    fn render_column_foot(&self, cx: &mut Context<Self>) -> AnyElement {
+        let drafts = self.comments.data.draft.len();
+        let reviews = self.comments.data.sent_reviews;
+        let clear_tip: SharedString = if drafts == 0 { "Nothing to clear: the draft is empty".into() } else { format!("Discard the draft's {}", crate::confirm::count(drafts, "comment")).into() };
+        let clear = div()
+            .id("drive-comments-clear")
+            .debug_selector(|| "drive-comments-clear".into())
+            .px(z(6.0))
+            .py(z(2.0))
+            .mx(z(-6.0))
+            .rounded(z(tokens::radius::SM))
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("muted"))
+            .child("Clear draft")
+            .when(drafts > 0, |d| d.cursor_pointer().hover(|s| s.bg(c("hover")).text_color(ui::danger())).on_click(cx.listener(|this, _, _, cx| this.ask_discard(cx))))
+            .when(drafts == 0, |d| d.opacity(tokens::fade::DISABLED))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(clear_tip.clone())).into());
+        let label: SharedString = format!("Sent reviews ({reviews})").into();
+        let this = cx.weak_entity();
+        let history = ui::Switch::new("drive-comments-history", self.comments.history)
+            .disabled(reviews == 0)
+            .label(label.clone())
+            .on_change(move |_, _, cx| {
+                this.update(cx, |this, cx| this.toggle_history(cx)).ok();
+            });
+        div()
+            .debug_selector(|| "drive-comments-foot".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(z(tokens::size::LIST_ROW))
+            .px(z(12.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .child(clear)
+            .child(
+                div()
+                    .debug_selector(|| "drive-comments-history".into())
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .text_size(z(tokens::text::DETAIL))
+                    .text_color(c("muted"))
+                    .child(div().when(reviews == 0, |d| d.opacity(tokens::fade::DISABLED)).child(label))
+                    .child(history),
+            )
             .into_any_element()
     }
 
@@ -933,7 +1080,7 @@ impl DriveView {
 
     /// A comment's card, as Hive's: the badge, You and the lines it covers, a one-line excerpt of its quote, the text,
     /// then Edit and Delete. A click on it scrolls the reader to its text.
-    fn render_comment(&self, ix: usize, placed: &Placed, body: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_comment(&self, ix: usize, number: usize, placed: &Placed, body: &str, cx: &mut Context<Self>) -> AnyElement {
         let comment = placed.comment;
         let editor = self.comments.composer.as_ref().filter(|c| c.editing.as_deref() == Some(comment.id.as_str()));
         let active = self.comments.active.as_deref() == Some(comment.id.as_str());
@@ -951,7 +1098,7 @@ impl DriveView {
             .text_size(z(tokens::text::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ui::button::ink_on(accent))
-            .child((ix + 1).to_string());
+            .child(number.to_string());
         let lines = comment.lines.or_else(|| match &placed.place {
             Place::At(at) => Some(body_lines(body, at.clone())),
             _ => None,

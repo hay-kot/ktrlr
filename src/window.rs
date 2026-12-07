@@ -2466,6 +2466,19 @@ impl AppWindow {
                 }
                 view.update(cx, |view, cx| view.send_comments_command(project, path, Self::owned(args, "session"), Self::owned(args, "note"), person, done, toast, window, cx));
             }
+            "drive.discard_comments" => {
+                if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) && shows {
+                    let drafts = view.read(cx).draft_len();
+                    if drafts > 0 {
+                        let name = open_path.as_deref().map_or("the document", |p| p.rsplit('/').next().unwrap_or(p));
+                        let detail = format!("Discard {} on {name}? They are not sent. ktrlr keeps them as a dismissed review.", crate::confirm::count(drafts, "draft comment"));
+                        let again = json!({ "pane": self.drive_pane_id(&view), "project": project, "path": open_path, "confirmed": true });
+                        self.ask("Clear draft", &detail, "Clear draft", "drive.discard_comments", again, window, cx);
+                        return done(Ok(json!({ "asked": "confirm" })));
+                    }
+                }
+                view.update(cx, |view, cx| view.discard_comments_command(project, path, done, toast, window, cx));
+            }
             "drive.delete" => {
                 let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.delete needs path: no document is open".to_owned())) };
                 if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
@@ -7105,7 +7118,7 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" | "drive.send_comments" => {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" | "drive.send_comments" | "drive.discard_comments" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();
@@ -10514,7 +10527,7 @@ fn asks_name_first(name: &str) -> bool {
 }
 
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
+const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "drive.discard_comments", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
 fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {
@@ -13949,6 +13962,10 @@ mod tests {
         view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open() && this.question.is_none()));
         let toasts = view.read_with(cx, |this, _| this.overlays.len());
         assert!(toasts > 0, "a refused write also raises a toast: nobody reads the reply of a key");
+
+        command(cx, "drive.discard_comments", json!({ "pane": pane }), true);
+        assert_eq!(last(), Err("drive.discard_comments needs a Markdown document open in the pane".to_owned()), "no draft to clear: a person is not asked");
+        view.read_with(cx, |this, _| assert!(this.question.is_none()));
 
         command(cx, "drive.delete", json!({ "pane": pane, "path": "plans/x.md" }), false);
         assert_eq!(last(), Err("no daemon".to_owned()), "an agent deletes at once");

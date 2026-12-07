@@ -339,6 +339,8 @@ fn lines_of(v: &Value) -> Option<(u32, u32)> {
 pub struct DocComments {
     pub draft: Vec<DocComment>,
     pub sent: Vec<DocComment>,
+    /// How many reviews `sent` comes from.
+    pub sent_reviews: usize,
 }
 
 impl DocComments {
@@ -347,12 +349,9 @@ impl DocComments {
         let comments = |review: &Value, sent: bool| -> Vec<DocComment> { review["comments"].as_array().into_iter().flatten().filter_map(|c| DocComment::from_json(c, sent)).collect() };
         let draft = v.get("draft").filter(|d| !d.is_null()).map(|d| comments(d, false)).unwrap_or_default();
         let reviews = v.get("sent").or_else(|| v.get("reviews"));
-        let sent = reviews.and_then(Value::as_array).into_iter().flatten().filter(|r| r["status"].as_str().is_none_or(|s| s == "sent")).flat_map(|r| comments(r, true)).collect();
-        DocComments { draft, sent }
-    }
-
-    pub fn all(&self) -> impl Iterator<Item = &DocComment> {
-        self.draft.iter().chain(&self.sent)
+        let sent_reviews: Vec<&Value> = reviews.and_then(Value::as_array).into_iter().flatten().filter(|r| r["status"].as_str().is_none_or(|s| s == "sent")).collect();
+        let sent = sent_reviews.iter().flat_map(|r| comments(r, true)).collect();
+        DocComments { draft, sent, sent_reviews: sent_reviews.len() }
     }
 }
 
@@ -480,6 +479,12 @@ pub trait Backend: Send + Sync + 'static {
     /// Deletes a draft comment (`drive.uncomment`). Answers the document's comments.
     fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
         let _ = (project, path, id);
+        Err(no_daemon())
+    }
+    /// Discards the document's unsent draft (`drive.discard_comments`): the daemon keeps it as dismissed. Answers the
+    /// document's comments.
+    fn discard_comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
+        let _ = (project, path);
         Err(no_daemon())
     }
     /// Types the document's draft comments into the agent of `session`, on any machine (`drive.send_comments`), after
@@ -625,6 +630,10 @@ impl Backend for DaemonBackend {
 
     fn uncomment(&self, project: &str, path: &str, id: &str) -> Result<DocComments, WriteError> {
         write("drive.uncomment", uncomment_params(project, path, id)).map(|v| DocComments::from_json(&v))
+    }
+
+    fn discard_comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
+        write("drive.discard_comments", json!({ "project": project, "path": path })).map(|v| DocComments::from_json(&v))
     }
 
     fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {

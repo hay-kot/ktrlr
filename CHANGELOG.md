@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Sent reviews leave Drive's comment column and image boxes once they are sent. They stay in the database, and the clock next to Send or the Sent reviews switch at the column's foot shows them again, read-only. Clear draft at the column's foot discards the whole unsent draft after a confirm, and keeps it as a dismissed review (`ktrl drive discard_comments`).
+
 ## [0.1.137] - 2026-12-07
 
 ### Features

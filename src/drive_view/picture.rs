@@ -105,7 +105,7 @@ impl DriveView {
         // Pinned to the corner: an absolute element with no inset sits where it would flow, under the image, and the
         // bounds it records would put every pointer above the image.
         let record = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
-        let all: Vec<&DocComment> = if self.can_comment() { self.comments.data.all().collect() } else { Vec::new() };
+        let all: Vec<&DocComment> = if self.can_comment() { self.comments.shown().collect() } else { Vec::new() };
         let marks: Vec<AnyElement> = arrange(&all, "")
             .iter()
             .enumerate()
@@ -205,7 +205,7 @@ impl DriveView {
 
     /// The comment whose box is under `at` (shown coordinates), the smallest when boxes overlap.
     fn box_at(&self, at: (f32, f32), pixels: (u32, u32), shown: (f32, f32)) -> Option<String> {
-        let all: Vec<&DocComment> = self.comments.data.all().collect();
+        let all: Vec<&DocComment> = self.comments.shown().collect();
         arrange(&all, "")
             .into_iter()
             .filter_map(|p| match p.place {
