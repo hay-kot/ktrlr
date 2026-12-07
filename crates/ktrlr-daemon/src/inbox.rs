@@ -51,7 +51,7 @@ use serde_json::{Value, json};
 
 use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
-use crate::agent_sessions::session_error;
+use crate::errors::session_error;
 use crate::machines::capture_command_group;
 use crate::{Ctx, Inner, Router, State, lock};
 
@@ -1919,7 +1919,7 @@ fn fetch_exec(exec: &Exec) -> Result<Vec<Value>, String> {
     let mut command = shell_command(&exec.command);
     command.envs(&exec.env);
     if let Some(cwd) = &exec.cwd {
-        command.current_dir(crate::agent_sessions::expand_home(cwd));
+        command.current_dir(crate::paths::expand_home(cwd));
     }
     let with_stderr = |detail: String, stderr: &[u8]| match ::inbox::exec::stderr_excerpt(stderr) {
         excerpt if excerpt.is_empty() => detail,

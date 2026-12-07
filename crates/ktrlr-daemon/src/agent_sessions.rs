@@ -24,11 +24,13 @@ use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
-use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
+use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, State as SessionState, discover, git, worktree};
 
 use ::inbox::github_client::BranchRef;
 
+use crate::errors::session_error;
 use crate::forge::Forge;
+use crate::paths::expand_home;
 use crate::{chats, pins};
 use crate::terminals::{DEFAULT_LINES, send_text, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
@@ -56,20 +58,6 @@ pub struct LiveSessions {
     pub(crate) pr: BTreeMap<String, sessions::pr::PullRequest>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
-}
-
-pub(crate) fn session_error(error: SessionError) -> RpcError {
-    match error {
-        SessionError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
-        SessionError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        SessionError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
-        SessionError::Git(message) => RpcError::new(ErrorKind::Unavailable, message),
-        SessionError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
-        SessionError::Db(cause) => {
-            tracing::error!(error = %cause, "session store failed");
-            RpcError::new(ErrorKind::Internal, "internal error")
-        }
-    }
 }
 
 /// The session a terminal belongs to: an explicit `ktrlr.session` wins, else its `ktrlr.space`
@@ -1136,14 +1124,6 @@ pub(crate) fn wants(filter: StateFilter, state: SessionState) -> bool {
         StateFilter::Corrupted => state == SessionState::Corrupted,
         StateFilter::Creating => state == SessionState::Creating,
         StateFilter::Failed => state == SessionState::Failed,
-    }
-}
-
-pub(crate) fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix('~') {
-        Some("") => std::env::home_dir().unwrap_or_else(|| "/".into()),
-        Some(rest) if rest.starts_with('/') => std::env::home_dir().unwrap_or_else(|| "/".into()).join(rest.trim_start_matches('/')),
-        _ => PathBuf::from(path),
     }
 }
 

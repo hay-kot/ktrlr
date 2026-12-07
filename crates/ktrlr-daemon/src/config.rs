@@ -483,7 +483,7 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         ktrlr_ops::core::user::check_user(user).map_err(|reason| format!("{}: user: {reason}", path.display()))?;
     }
     if let Some(root) = &config.drive.root
-        && !crate::agent_workspaces::expand_home(root).is_absolute()
+        && !crate::paths::expand_home(root).is_absolute()
     {
         return Err(format!("{}: drive.root {root:?} must be an absolute path or start with ~", path.display()));
     }
@@ -503,7 +503,7 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
 
 fn validate_agent_workspaces(settings: &AgentWorkspacesConfig) -> Result<(), String> {
     if let Some(root) = &settings.root
-        && !crate::agent_workspaces::expand_home(root).is_absolute()
+        && !crate::paths::expand_home(root).is_absolute()
     {
         return Err(format!("agent_workspaces.root {root:?} must be an absolute path or start with ~"));
     }

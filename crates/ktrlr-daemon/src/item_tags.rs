@@ -15,7 +15,8 @@ use sessions::{ItemKind, LOCAL_MACHINE, TagChanges};
 
 use ktrlr_tasks::ItemUpdate;
 
-use crate::agent_sessions::{publish, session_error};
+use crate::agent_sessions::publish;
+use crate::errors::session_error;
 use crate::tasks::{publish_changes, task_error};
 use crate::{Caller, Ctx, Inner, Router, State};
 

@@ -12,7 +12,7 @@ use ktrlr_tasks::Timestamp;
 use serde_json::json;
 use sessions::{NewNotification, Notification, NotificationKind, ReadWhich};
 
-use crate::agent_sessions::session_error;
+use crate::errors::session_error;
 use crate::{Caller, Ctx, Inner, Router, State};
 use ktrlr_ops::core::machines::LinkState;
 

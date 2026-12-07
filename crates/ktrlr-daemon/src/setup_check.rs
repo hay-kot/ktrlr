@@ -166,7 +166,7 @@ fn repos(folders: &[String]) -> Check {
 
 fn drive(root: Option<&str>) -> Check {
     let Some(root) = root else { return check("drive", "Drive folder", CheckState::Skip, "default folder in the data home") };
-    let path = crate::agent_workspaces::expand_home(root);
+    let path = crate::paths::expand_home(root);
     if !path.is_dir() {
         return check("drive", "Drive folder", CheckState::Fail, format!("{root} is not a folder here"));
     }

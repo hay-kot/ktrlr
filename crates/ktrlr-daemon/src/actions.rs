@@ -372,7 +372,7 @@ fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell
         Subject::Session(session) if !session.path.is_empty() => session.path.as_str(),
         _ => "~",
     };
-    let cwd = crate::agent_sessions::expand_home(shell.cwd.as_deref().unwrap_or(folder));
+    let cwd = crate::paths::expand_home(shell.cwd.as_deref().unwrap_or(folder));
     let recorded: Vec<(String, String)> = shell.env.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
     // After the action's own variables, so a `KTRLR_*` name in `env` cannot hide the item.
     let hidden: Vec<(String, String)> = subject.env().into_iter().chain(file::input_env(inputs)).collect();

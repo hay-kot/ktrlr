@@ -5,7 +5,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::discover;
 
-use crate::agent_sessions::expand_home;
+use crate::paths::expand_home;
 use crate::{Inner, Router, config, lock};
 
 /// Where people keep their checkouts, most common first.

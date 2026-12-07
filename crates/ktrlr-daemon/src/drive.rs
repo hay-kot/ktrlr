@@ -21,7 +21,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::agent_sessions::resolve;
-use crate::agent_workspaces::expand_home;
+use crate::paths::expand_home;
 use crate::{Caller, Inner, Router, lock};
 
 /// Editors write a document in several steps; one event covers them.

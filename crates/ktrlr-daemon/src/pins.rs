@@ -14,7 +14,7 @@ use ktrlr_tasks::Timestamp;
 use serde_json::{Value, json};
 use sessions::{LOCAL_MACHINE, Pin, PinKind};
 
-use crate::agent_sessions::session_error;
+use crate::errors::session_error;
 use crate::{Ctx, Inner, Router, State};
 
 /// The core label that kept pins before the daemon did.

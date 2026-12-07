@@ -30,18 +30,11 @@ use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::config::{AgentWorkspacesConfig, ExternalOverride};
+use crate::paths::expand_home;
 use crate::{Inner, Router, State, lock};
 
 /// A save is several writes; one reload after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(200);
-
-pub(crate) fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix('~') {
-        Some("") => std::env::home_dir().unwrap_or_else(|| "/".into()),
-        Some(rest) if rest.starts_with('/') => std::env::home_dir().unwrap_or_else(|| "/".into()).join(rest.trim_start_matches('/')),
-        _ => PathBuf::from(path),
-    }
-}
 
 /// The folder that holds the agent workspaces: `agent_workspaces.root`, else `workspaces` in the config home.
 pub(crate) fn workspaces_root(config: &AgentWorkspacesConfig, config_home: &Path) -> PathBuf {
@@ -753,9 +746,9 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
 fn forget_tags(inner: &Arc<Inner>, key: &str) -> Result<(), RpcError> {
     let mut state = inner.state();
     let schedules: Vec<String> = tags_of_kind(&state, ItemKind::Schedule).into_keys().filter(|target| target.strip_prefix(key).is_some_and(|rest| rest.starts_with('#'))).collect();
-    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, key), &[]).map_err(crate::agent_sessions::session_error)?;
+    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, key), &[]).map_err(crate::errors::session_error)?;
     for target in schedules {
-        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Schedule, &target), &[]).map_err(crate::agent_sessions::session_error)?;
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Schedule, &target), &[]).map_err(crate::errors::session_error)?;
     }
     Ok(())
 }

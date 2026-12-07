@@ -27,7 +27,8 @@ use crate::chats;
 use crate::rules::{self, BranchParts};
 use crate::rules_copy::copy_matching;
 use crate::session_setup;
-use crate::agent_sessions::{self, DEFAULT_SHELL, added_worktree, main_folder, agent_name as agent_name_of, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree, resolve, session_error, spawn_terminals, update_record, worktree_branch, wrong_state};
+use crate::errors::session_error;
+use crate::agent_sessions::{self, DEFAULT_SHELL, added_worktree, main_folder, agent_name as agent_name_of, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree, resolve, spawn_terminals, update_record, worktree_branch, wrong_state};
 use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
 use crate::{Inner, lock};
 

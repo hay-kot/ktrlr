@@ -5,7 +5,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::git::{self, SYSTEM};
 
-use crate::agent_sessions::expand_home;
+use crate::paths::expand_home;
 use crate::{Inner, Router, lock, rules};
 
 fn resolve(inner: &Inner, input: &RulesResolveIn) -> Result<RulesResolveOut, RpcError> {

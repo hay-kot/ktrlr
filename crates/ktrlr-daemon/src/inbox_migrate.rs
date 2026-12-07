@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::Inner;
-use crate::agent_sessions::session_error;
+use crate::errors::session_error;
 use crate::inbox::{DIR, now_ms};
 
 const OLD_DIR: &str = "inbox";
