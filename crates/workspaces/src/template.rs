@@ -91,9 +91,11 @@ fn syntax(what: impl std::fmt::Display) -> Error {
     Error::invalid(format!("command template: {what}"))
 }
 
-/// POSIX single quoting, as Hive's `shq`: each `'` becomes `'\''`.
+/// POSIX single quoting, as Hive's `shq`: each `'` becomes `'\''`. On Windows the daemon runs the line in PowerShell,
+/// which reads a single-quoted string the same way except that a `'` inside is doubled.
 pub fn shq(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let escaped = if cfg!(windows) { "''" } else { r"'\''" };
+    format!("'{}'", text.replace('\'', escaped))
 }
 
 /// Go's `isSpace` for template delimiters.
@@ -588,9 +590,10 @@ mod tests {
 
     #[test]
     fn single_quotes_in_a_prompt_are_closed_escaped_and_reopened() {
+        let prompt = if cfg!(windows) { "'it''s a ''test'''" } else { "'it'\\''s a '\\''test'\\'''" };
         assert_eq!(
             render(HAYDEN, false, "it's a 'test'"),
-            "claude --dangerously-skip-permissions --strict-mcp-config --mcp-config '/w/home lab/.mcp.json' --session-id abc-123 -- 'it'\\''s a '\\''test'\\'''"
+            format!("claude --dangerously-skip-permissions --strict-mcp-config --mcp-config '/w/home lab/.mcp.json' --session-id abc-123 -- {prompt}")
         );
         assert_eq!(shq(""), "''");
     }
