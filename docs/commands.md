@@ -1524,7 +1524,7 @@ Open Settings (default: setup). Sections are setup, look, features, machines, al
 
 ## `feature.set`
 
-Turn a feature (sessions, chats, tasks, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.
+Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or off in features.json. What it adds shows or goes at once.
 
 | Argument | Required |
 |---|---|

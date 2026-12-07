@@ -368,7 +368,7 @@ those files or the generated guide. The app rewrites them on start.
 - Pages are the top tabs: each is a whole layout with its own sidebar.
   The bar shows only opened pages: a new window has Code; + lists every
   kind. Every tab closes (the last leaves Code) and drags to reorder. Runs
-  and Inbox are single (one tab); Code, Tasks and layouts of your own (root
+  and Drive are single (one tab); Code, Tasks and layouts of your own (root
   `"page": {"title", "icon"}`) open several at once: `page.open {kind}` (shows an open tab of the kind;
   `new: true` adds one),
   `page.select {id}`, `page.move {id, index}`, `page.close {id}`,
