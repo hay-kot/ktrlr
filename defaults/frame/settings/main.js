@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, SwitchFace, shell } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, SwitchFace, SectionLabel, shell } from "ktrlr";
 import { SideWidth } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -18,22 +18,39 @@ const BELOW = { below: true };
 
 const I = (name) => `frame/settings/${name}.svg`;
 
-const SECTIONS = [
-  { id: "setup", title: "Setup", icon: "check" },
-  { id: "look", title: "Look", icon: "palette" },
-  { id: "features", title: "Features", icon: "layers" },
-  { id: "drive", title: "Drive", icon: "drive" },
-  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
-  { id: "machines", title: "Machines", icon: "server" },
-  { id: "alerts", title: "Alerts", icon: "bell" },
-  { id: "updates", title: "Updates", icon: "refresh" },
-  { id: "privacy", title: "Privacy", icon: "shield" },
+// The nav's headings, in order. Pages keep adding up (t-hm4bt0my), so each page names its group.
+const GROUPS = [
+  { id: "general", title: "General" },
+  { id: "features", title: "Features" },
+  { id: "machines", title: "Machines" },
+  { id: "notifications", title: "Notifications" },
+  { id: "system", title: "System" },
 ];
 
-// A section a feature adds shows only while that feature is on.
+const SECTIONS = [
+  { id: "setup", title: "Setup", icon: "check", group: "general" },
+  { id: "look", title: "Look", icon: "palette", group: "general" },
+  ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard", group: "general" }] : []),
+  { id: "features", title: "Features", icon: "layers", group: "features" },
+  { id: "drive", title: "Drive", icon: "drive", group: "features" },
+  { id: "machines", title: "Machines", icon: "server", group: "machines" },
+  { id: "alerts", title: "Alerts", icon: "bell", group: "notifications" },
+  { id: "updates", title: "Updates", icon: "refresh", group: "system" },
+  { id: "privacy", title: "Privacy", icon: "shield", group: "system" },
+];
+
+// A section a feature adds shows only while that feature is on. In nav order, group by group, so Up and Down
+// walk the list as it reads.
 const shownSections = () => {
   const off = features().filter((f) => !f.enabled).flatMap((f) => f.adds.settings);
-  return SECTIONS.filter((s) => !off.includes(s.id));
+  const shown = SECTIONS.filter((s) => !off.includes(s.id));
+  return GROUPS.flatMap((g) => shown.filter((s) => s.group === g.id));
+};
+
+// The groups with a shown page, each with its pages. A group whose pages are all off goes, heading and all.
+const shownGroups = () => {
+  const shown = shownSections();
+  return GROUPS.map((g) => ({ ...g, sections: shown.filter((s) => s.group === g.id) })).filter((g) => g.sections.length);
 };
 
 // settings.json drive.reader: the defaults and ranges match `Reader` in src/settings.rs.
@@ -1498,20 +1515,37 @@ export default class Settings extends View {
 
   // ----------------------------------------------------------------------
 
-  render(cx) {
-    const t = theme();
-    const u = updates();
-    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
-    const viewport = globalThis.window.viewport_size();
-    const zoom = settings().zoom;
-    const compact = viewport.width / zoom < 700;
-    const nav = v_flex()
+  open(id, cx) {
+    this.section = id;
+    this.picking = null;
+    this.machineEdit = null;
+    this.handle.focus();
+    if (id === "setup") this.runSetupChecks(cx);
+    if (id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
+    cx.notify();
+  }
+
+  // Up and Down walk every shown page across the groups, stopping at the ends, while no field has the keyboard.
+  step(by, cx) {
+    const ids = shownSections().map((s) => s.id);
+    const at = ids.indexOf(this.section);
+    const next = ids[Math.min(ids.length - 1, Math.max(0, (at < 0 ? 0 : at) + by))];
+    if (next && next !== this.section) this.open(next, cx);
+    cx.stop_propagation();
+  }
+
+  // The page list: a heading per group, then its pages.
+  navList(t, waiting) {
+    return v_flex()
       .min_h_full()
       .py(10)
       .gap(2)
       .child(div().px(20).pt(6).pb(12).text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Settings"))
-      .children(
-        shownSections().map((s) => {
+      .children(shownGroups().map((g) => v_flex()
+        .id(`st-g-${g.id}`)
+        .gap(2)
+        .child(div().px(20).pt(10).pb(4).child(SectionLabel.new(`st-gh-${g.id}`, { text: g.title })))
+        .children(g.sections.map((s) => {
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)
@@ -1524,20 +1558,21 @@ export default class Settings extends View {
             // ui::quiet_selection, as every tree: the focus bar, the row_step surface and focus text.
             .when(on, (el) => el.bg(t.row_step).child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.focus)))
             .hover((st) => st.bg(t.row_step))
-            .on_click((_e, cx) => {
-              this.section = s.id;
-              this.picking = null;
-              this.machineEdit = null;
-              this.handle.focus();
-              if (s.id === "setup") this.runSetupChecks(cx);
-              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
-              cx.notify();
-            })
+            .on_click((_e, cx) => this.open(s.id, cx))
             .child(svg(I(s.icon)).size(15).text_color(on ? t.focus : t.dim))
             .child(div().flex_1().text_size(TEXT.field).text_color(on ? t.focus : t.muted).child(s.title))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(RADIUS.sm).bg(t.accent)));
-        }),
-      );
+        }))));
+  }
+
+  render(cx) {
+    const t = theme();
+    const u = updates();
+    const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const viewport = globalThis.window.viewport_size();
+    const zoom = settings().zoom;
+    const compact = viewport.width / zoom < 700;
+    const nav = this.navList(t, waiting);
     return h_flex()
       .id("settings")
       // The theme's own page colour under Settings, its bars' colour under the list of sections, and the
@@ -1572,6 +1607,8 @@ export default class Settings extends View {
           if (this.picking) this.picking = null;
           else return this.close();
           this.handle.focus();
+        } else if ((k === "up" || k === "down") && !this.picking && this.handle.is_focused()) {
+          return this.step(k === "down" ? 1 : -1, cx);
         } else return;
         cx.stop_propagation();
         cx.notify();

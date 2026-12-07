@@ -101,6 +101,7 @@ const values: Record<string, any> = {
   Popup: { new: makeElement },
   Switch: { new: (id: string) => makeElement().id(id) },
   SwitchFace: { new: makeElement },
+  SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
   updates: () => ({ core: { version: "0.1.22" } }),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
@@ -161,6 +162,40 @@ async function change(raw: string | null, edit: (q: Record<string, any>) => void
 }
 
 let featureList: any[] = [];
+
+test("the nav groups its pages under headings, and a group with no shown page goes", () => {
+  record = true;
+  featureList = [{ id: "drive", enabled: false, adds: { settings: ["drive"] } }];
+  try {
+    const view = new Settings();
+    const tree = view.navList({}, false);
+    const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
+    const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
+    expect(groups.map((g) => g.id)).toEqual(["st-g-general", "st-g-features", "st-g-machines", "st-g-notifications", "st-g-system"]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look"], ["st-s-features"], ["st-s-machines"], ["st-s-alerts"], ["st-s-updates", "st-s-privacy"]]);
+    expect([...renderedItems(control(tree, "st-gh-system")!)]).toContain("System");
+    featureList = [];
+    const all = view.navList({}, false);
+    expect(pagesOf(control(all, "st-g-features")!)).toEqual(["st-s-features", "st-s-drive"]);
+  } finally {
+    record = false;
+    featureList = [];
+  }
+});
+
+test("Up and Down walk every page across the groups and stop at the ends", () => {
+  const view = new Settings();
+  view.handle = { is_focused: () => true, focus: () => {} };
+  view.setup = {};
+  const cx = { notify: () => {}, stop_propagation: () => {}, spawn: () => {} };
+  const walk = (by: number, times: number) => { for (let i = 0; i < times; i++) view.step(by, cx); return view.section; };
+  view.section = "look";
+  expect(walk(1, 1)).toBe("features");
+  expect(walk(1, 1)).toBe("drive");
+  expect(walk(1, 10)).toBe("privacy");
+  expect(walk(-1, 3)).toBe("machines");
+  expect(walk(-1, 10)).toBe("setup");
+});
 
 test("an experimental feature wears its badge in Settings > Features, and the others do not", () => {
   record = true;
