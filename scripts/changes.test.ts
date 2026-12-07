@@ -34,16 +34,14 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
     () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
-    async (command: string) => {
-      expect(command).toBe("sh");
-      return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
-    },
+    async () => { throw new Error("the folder listing goes through the daemon"); },
     async (path: string) => {
       const answer = reads[path]?.shift() ?? { text: "text\n" };
       await answer.wait;
       return answer.text;
     },
     async (method: string, params: { path: string, file?: string }) => {
+      if (method === "file.list") return { ok: true, result: { entries: [...directoryEntries].map(name => ({ name, dir: false })), truncated: false } };
       const repo = /^\/repo-[ab]/.exec(params.path)?.[0];
       if (method === "repo.status") {
         calls.push([method, params]);

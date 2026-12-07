@@ -2911,6 +2911,22 @@ fn two_machines_file_watch() {
 }
 
 #[test]
+fn two_machines_file_list() {
+    let machines = Machines::new();
+    machines.remote.write_file("plan.md", "there\n");
+    let folder = machines.remote.path("").to_string_lossy().into_owned();
+    machines.link(json!({}));
+    let listed = machines.local.json(&["file", "list", &folder, "--machine", REMOTE]);
+    assert_eq!(listed["machine"].as_str(), Some(REMOTE), "{listed}");
+    let names: Vec<&str> = listed["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"plan.md"), "{listed}");
+    let missing = machines.local.run(&["file", "list", &common::missing_path("folder"), "--machine", REMOTE]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+    let unknown = machines.local.run(&["file", "list", &folder, "--machine", "nowhere"]);
+    assert_ne!(unknown.status.code(), Some(0), "an unknown machine must not list here");
+}
+
+#[test]
 fn two_machines_file_read() {
     let machines = Machines::new();
     machines.remote.write_file("plan.md", "---\ntitle: Box plan\n---\nthere\n");

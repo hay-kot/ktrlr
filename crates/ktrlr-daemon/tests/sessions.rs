@@ -7921,3 +7921,40 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
     assert!(agent.argv.iter().any(|a| a.contains("pi --session-id conv1")), "{:?}", agent.argv);
 }
+
+#[test]
+fn file_list_names_a_folders_entries_and_leaves_out_git() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.dir.path().join("listed");
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join(".env"), "x").unwrap();
+    std::fs::write(folder.join("a.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(folder.join("src"), folder.join("src-link")).unwrap();
+    std::os::unix::fs::symlink(folder.join("gone"), folder.join("dangling")).unwrap();
+
+    let listed = conn.call("file.list", json!({"path": folder.to_str().unwrap()})).unwrap();
+    assert_eq!((listed["machine"].as_str(), listed["truncated"].as_bool()), (Some("local"), Some(false)), "{listed}");
+    let mut entries: Vec<(String, bool)> = listed["entries"].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().to_owned(), e["dir"].as_bool().unwrap())).collect();
+    entries.sort();
+    let want = [(".env", false), ("a.txt", false), ("dangling", false), ("src", true), ("src-link", true)].map(|(name, dir)| (name.to_owned(), dir));
+    assert_eq!(entries, want);
+
+    let big = h.dir.path().join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    for n in 0..501 {
+        std::fs::write(big.join(format!("f{n}")), "").unwrap();
+    }
+    let capped = conn.call("file.list", json!({"path": big.to_str().unwrap()})).unwrap();
+    assert_eq!((capped["entries"].as_array().unwrap().len(), capped["truncated"].as_bool()), (500, Some(true)));
+    std::fs::remove_file(big.join("f0")).unwrap();
+    let exact = conn.call("file.list", json!({"path": big.to_str().unwrap()})).unwrap();
+    assert_eq!((exact["entries"].as_array().unwrap().len(), exact["truncated"].as_bool()), (500, Some(false)));
+
+    let missing = conn.call("file.list", json!({"path": folder.join("nope").to_str().unwrap()})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found");
+    let file = conn.call("file.list", json!({"path": folder.join("a.txt").to_str().unwrap()})).unwrap_err();
+    assert_eq!(kind(&file), "invalid");
+    assert_eq!(kind(&conn.call("file.list", json!({"path": "relative"})).unwrap_err()), "invalid");
+}

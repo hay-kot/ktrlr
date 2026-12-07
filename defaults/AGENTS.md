@@ -3148,7 +3148,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `machine`; symlinks are followed. A relative path, a folder, a file over 2 MiB
   or one that is not UTF-8 is refused. `ktrl file bytes <path> [--machine box]`
   prints any file, images too, as `drive file` does: `mime`, `size` and its
-  bytes as base64 in `data`, up to 8 MiB. `ktrl file watch <path> [--machine box]`
+  bytes as base64 in `data`, up to 8 MiB. `ktrl file list <path> [--machine box]`
+  prints a folder's `entries` (`name`, `dir`; symlinks to folders count as
+  folders, `.git` is left out), at most 500, with `truncated` when there were
+  more. `ktrl file watch <path> [--machine box]`
   sends `file.changed` with `machine` and `path` on the `drive` topic each time
   the file changes, for `lease_secs` (10 minutes); call it again to keep it.
 - A file link, `ktrlr://file/<machine>/<absolute path>` (each segment

@@ -259,6 +259,62 @@ impl Op for FileRead {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct FileListIn {
+    /// The folder's absolute path on that machine.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The machine that holds the folder: local, or a machine's name from machine.list. Default: local.
+    #[serde(default = "local_machine")]
+    #[arg(long, default_value = crate::core::machines::LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for FileListIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        FileReadIn { path: self.path.clone(), machine: self.machine.clone() }.validate()
+    }
+}
+
+/// The most entries file.list answers for one folder.
+pub const FILE_LIST_LIMIT: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileListEntry {
+    pub name: String,
+    /// True for a folder, or a symlink that points at one.
+    pub dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileListOut {
+    /// The machine that holds the folder.
+    pub machine: String,
+    pub path: String,
+    /// At most 500 entries, in no set order.
+    pub entries: Vec<FileListEntry>,
+    /// True when the folder holds more entries than the answer lists.
+    pub truncated: bool,
+}
+
+pub struct FileList;
+
+impl Op for FileList {
+    const SPEC: Spec = Spec {
+        name: "file.list",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the entries of one folder of a machine by its absolute path",
+        guidance: "Answer with the folder's entries, each a name and whether it is a folder; a symlink counts as a folder when it points at one, and a dangling symlink is a file. \
+                   Dotfiles are listed and the .git entry is left out. The answer holds at most 500 entries in no set order, and truncated says there were more. \
+                   The path is absolute on the machine that holds the folder. A relative path or a file is invalid; a missing path is not_found. \
+                   machine picks the machine (default local); the hub lists the folder there.",
+    };
+    type In = FileListIn;
+    type Out = FileListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct FileBytesIn {
     /// The file's absolute path on that machine.
     #[arg(index = 1)]

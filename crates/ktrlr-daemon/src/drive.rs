@@ -16,7 +16,7 @@ use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
-use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveUpload, DriveUploadOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileList, FileListEntry, FileListOut, FILE_LIST_LIMIT, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveUpload, DriveUploadOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -276,6 +276,35 @@ fn file_error(e: DriveError) -> RpcError {
     }
 }
 
+/// The entries of the folder at `full`, at most `FILE_LIST_LIMIT`, and whether there were more.
+/// `.git` is left out, and a symlink is a folder when its target is, as the files panel always showed it.
+fn list_folder(full: &Path) -> Result<(Vec<FileListEntry>, bool), RpcError> {
+    if !full.is_absolute() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not an absolute path", full.display())));
+    }
+    let io_error = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => RpcError::new(ErrorKind::NotFound, format!("{} does not exist", full.display())),
+        _ => RpcError::new(ErrorKind::Invalid, format!("{}: {e}", full.display())),
+    };
+    if !std::fs::metadata(full).map_err(io_error)?.is_dir() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a folder", full.display())));
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(full).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" {
+            continue;
+        }
+        if entries.len() == FILE_LIST_LIMIT {
+            return Ok((entries, true));
+        }
+        let dir = std::fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir());
+        entries.push(FileListEntry { name, dir });
+    }
+    Ok((entries, false))
+}
+
 fn only_local(machine: &str) -> Result<(), RpcError> {
     if machine == LOCAL {
         return Ok(());
@@ -527,6 +556,11 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<FileRead>(|_, _, input| {
         let doc = ktrlr_drive::read_file(Path::new(&input.path)).map_err(file_error)?;
         Ok(FileReadOut { machine: LOCAL.to_owned(), path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
+    });
+
+    router.bind_free::<FileList>(|_, _, input| {
+        let (entries, truncated) = list_folder(Path::new(&input.path))?;
+        Ok(FileListOut { machine: LOCAL.to_owned(), path: input.path, entries, truncated })
     });
 
     router.bind_free::<FileBytes>(|_, _, input| {

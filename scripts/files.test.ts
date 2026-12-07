@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const source = await readFile(new URL("../defaults/mods/files/main.js", import.meta.url), "utf8");
-const directorySource = source.slice(source.indexOf("async function directory("), source.indexOf("\nexport default class"));
-const loadDirectory = (exec: Function, platform: string, settings = {}) => new Function("exec", "window", "settings", `${directorySource}; return directory;`)(exec, () => ({ platform }), () => settings);
+const directorySource = source.slice(source.indexOf("async function windowsDirectory("), source.indexOf("\nexport default class"));
+const unavailable = async () => ({ ok: false, error: { kind: "unavailable", message: "no daemon" } });
+const loadDirectory = (exec: Function, platform: string, settings = {}, daemonCall: Function = unavailable) => new Function("exec", "window", "settings", "daemonCall", `${directorySource}; return directory;`)(exec, () => ({ platform }), () => settings, daemonCall);
 const directory = loadDirectory(
   async (command: string, args: string[]) => {
     // Hidden like the app's spawns: a visible console would give PowerShell UTF-8 and hide code page bugs.
@@ -166,4 +167,45 @@ test("Files uses guest shell only for WSL or remote folders on Windows", async (
       expect(calls[0][2]).toEqual({ on });
     }
   }
+});
+
+test("Files lists through the daemon and never runs a command", async () => {
+  const asked: unknown[] = [];
+  const list = loadDirectory(async () => { throw new Error("exec must not run"); }, "linux", {}, async (method: string, input: unknown) => {
+    asked.push([method, input]);
+    return { ok: true, result: { entries: [{ name: "a", dir: true }, { name: "b", dir: false }], truncated: false } };
+  });
+  expect(await list("/folder", null)).toEqual([{ name: "a", dir: true }, { name: "b", dir: false }]);
+  expect(await list("/folder", "box")).toHaveLength(2);
+  expect(asked).toEqual([["file.list", { machine: "local", path: "/folder" }], ["file.list", { machine: "box", path: "/folder" }]]);
+});
+
+test("Files reports a truncated daemon listing as more than PER_FOLDER entries", async () => {
+  const entries = Array.from({ length: 500 }, (_, i) => ({ name: `f${i}`, dir: false }));
+  const list = loadDirectory(async () => { throw new Error("exec must not run"); }, "linux", {}, async () => ({ ok: true, result: { entries, truncated: true } }));
+  expect(await list("/folder", null)).toHaveLength(501);
+});
+
+test("Files throws a real daemon error instead of falling back", async () => {
+  for (const error of [{ kind: "not_found", message: "/folder does not exist" }, { kind: "invalid", message: "/folder is not a folder" }]) {
+    const list = loadDirectory(async () => { throw new Error("exec must not run"); }, "linux", {}, async () => ({ ok: false, error }));
+    await expect(list("/folder", "box")).rejects.toThrow(error.message);
+  }
+});
+
+test("Files falls back to sh when the daemon or the op is missing", async () => {
+  for (const error of [{ kind: "unavailable", message: "x" }, { kind: "unknown_method", message: "unknown method file.list" }, { kind: "not_found", message: 'no machine "box" in core\'s list' }]) {
+    const calls: string[] = [];
+    const list = loadDirectory(async (command: string) => {
+      calls.push(command);
+      return { code: 0, stdout: "f\0note.txt\0", stderr: "" };
+    }, "linux", {}, async () => ({ ok: false, error }));
+    expect(await list("/folder", "box")).toEqual([{ name: "note.txt", dir: false }]);
+    expect(calls).toEqual(["sh"]);
+  }
+});
+
+test("Files skips the daemon for a local Windows folder", async () => {
+  const list = loadDirectory(async (command: string) => ({ code: 0, stdout: command === "sh" ? "f\0n\0" : '[{"name":"n","dir":false}]', stderr: "" }), "windows", {}, async () => { throw new Error("daemon must not be asked"); });
+  expect(await list("C:/x", null)).toEqual([{ name: "n", dir: false }]);
 });

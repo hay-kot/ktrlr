@@ -6504,6 +6504,82 @@
     },
     {
       "effect": "read",
+      "guidance": "Answer with the folder's entries, each a name and whether it is a folder; a symlink counts as a folder when it points at one, and a dangling symlink is a file. Dotfiles are listed and the .git entry is left out. The answer holds at most 500 entries in no set order, and truncated says there were more. The path is absolute on the machine that holds the folder. A relative path or a file is invalid; a missing path is not_found. machine picks the machine (default local); the hub lists the folder there.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the folder: local, or a machine's name from machine.list. Default: local.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The folder's absolute path on that machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "file.list",
+      "output_schema": {
+        "$defs": {
+          "FileListEntry": {
+            "properties": {
+              "dir": {
+                "description": "True for a folder, or a symlink that points at one.",
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "dir"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "entries": {
+            "description": "At most 500 entries, in no set order.",
+            "items": {
+              "$ref": "#/$defs/FileListEntry"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "description": "The machine that holds the folder.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True when the folder holds more entries than the answer lists.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "entries",
+          "truncated"
+        ],
+        "title": "FileListOut",
+        "type": "object"
+      },
+      "summary": "List the entries of one folder of a machine by its absolute path",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer with the file's text, as drive.read answers a document: a Markdown file's front matter comes apart from its body, and an HTML file's title is its <title>. The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. A folder, a relative path, a file over 2 MiB and a file that is not UTF-8 text are invalid; a missing file is not_found. machine picks the machine (default local); the hub reads the file there. A ktrlr://file/<machine>/<path> link opens the same file in the app.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
