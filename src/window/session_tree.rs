@@ -863,7 +863,7 @@ impl AppWindow {
     }
 
     /// What a session or terminal row shares with its tab (ui-design skill,
-    /// "Rows and tabs act alike"): a double-click renames it in place, and an
+    /// "Inline rename and row actions"): a double-click renames it in place, and an
     /// X on hover closes it.
     fn row_actions(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let renamed = row.clone();
