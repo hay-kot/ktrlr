@@ -1433,7 +1433,7 @@ impl PluginManager {
     pub fn new(directories: Vec<PathBuf>) -> Self {
         Self {
             directories,
-            data_home: default_data_home(),
+            data_home: crate::runtime::data_home(),
             catalog: Vec::new(),
             discovered: false,
             loaded: BTreeMap::new(),
@@ -1635,33 +1635,6 @@ fn plugin_roots(directory: &Path) -> Vec<PathBuf> {
     // itself between runs is a bug report waiting to happen.
     roots.sort();
     roots
-}
-
-/// The platform's per-user data directory.
-///
-/// Kept local here rather than shared: this
-/// module owns no file but itself. It belongs in `runtime.rs` so the binary and
-/// the plugin manager cannot disagree about where a user's data is — see the
-/// report accompanying this module.
-fn default_data_home() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("XDG_DATA_HOME").filter(|it| !it.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-
-    if cfg!(target_os = "macos") {
-        home.join("Library").join("Application Support")
-    } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
-    } else {
-        home.join(".local").join("share")
-    }
 }
 
 #[cfg(test)]
