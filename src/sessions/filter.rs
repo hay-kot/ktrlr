@@ -148,7 +148,7 @@ impl Filter {
         self.passes(&Item { kind: Kind::Run, machine: Some(machine), repo: None, status: Some(status), tags, name: title })
     }
 
-    /// Whether a Drive document or folder on `machine` passes. `repo` is its project's repository, None for `shared` and a workspace's project.
+    /// Whether a Drive document or folder on `machine` passes. `repo` is its project's repository, None for `shared`, `personal` and a workspace's project.
     pub fn matches_drive(&self, machine: &str, repo: Option<&str>, tags: &[String], name: &str) -> bool {
         self.passes(&Item { kind: Kind::Drive, machine: Some(machine), repo: Some(repo), status: None, tags, name })
     }
@@ -348,6 +348,16 @@ fn typed_values(text: &str, key: &str) -> Vec<String> {
 mod tests {
     use super::super::{Note, Repo};
     use super::*;
+
+    /// t-oik7nr6v: page.filter's help listed only two kinds. It names every kind and session status the filter takes.
+    #[test]
+    fn page_filter_help_names_every_kind_and_status() {
+        let help = crate::commands::COMMANDS.iter().find(|c| c.name == "page.filter").expect("page.filter").about;
+        let kinds = [Kind::Session, Kind::Chat, Kind::Terminal, Kind::Inbox, Kind::Workflow, Kind::Task, Kind::Schedule, Kind::Run, Kind::Drive];
+        for word in kinds.iter().map(|k| k.name()).chain(STATUSES).chain(KEYS) {
+            assert!(help.contains(word), "page.filter's help lacks {word:?}: {help}");
+        }
+    }
 
     fn session(name: &str, machine: Option<&str>, repo: &str, tags: &[&str]) -> Session {
         Session {

@@ -1588,7 +1588,7 @@ Rename a page tab (default: the shown one). An empty name gives it back its page
 
 ## `page.filter`
 
-Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (active, stopped, creating, failed), kind: (session, terminal), - to negate, other words match a session's name. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard.
+Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (a session's active, stopped, creating, failed; a run's running, failed), kind: (session, chat, terminal, inbox, workflow, task, schedule, run, drive), - to negate, other words match an item's name. A qualifier an item's kind lacks (a chat's repo:, an inbox's status:) lets it through. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard.
 
 | Argument | Required |
 |---|---|
