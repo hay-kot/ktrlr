@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.137] - 2026-12-07
+
 ### Features
 
 - The Conversation view shows images: a pasted screenshot, an image file you named, and an image a tool read or returned appear as thumbnails with their file name, and a click opens one full size. An image that is gone shows "Image not available" with its path on hover.
