@@ -14,19 +14,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::mermaid::card::{ColumnWidth, OpenFullScreen};
-use crate::settings::{MarkdownSizes, Reader, color as c, z};
+use crate::settings::{Conversation, MarkdownSizes, Reader, color as c, z};
 use crate::ui::{self, Icon};
 
 // settings.json's `drive.reader` and `markdown`, for every view that renders Markdown, which must
 // not read the file on each render.
-static SETTINGS: Mutex<Option<(Reader, MarkdownSizes)>> = Mutex::new(None);
+static SETTINGS: Mutex<Option<(Reader, MarkdownSizes, Conversation)>> = Mutex::new(None);
 
-pub fn publish(reader: Reader, sizes: MarkdownSizes) {
-    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some((reader, sizes));
+pub fn publish(reader: Reader, sizes: MarkdownSizes, conversation: Conversation) {
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some((reader, sizes, conversation));
 }
 
-fn published() -> (Reader, MarkdownSizes) {
+fn published() -> (Reader, MarkdownSizes, Conversation) {
     SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default()
+}
+
+/// The conversation view's settings (`conversation` in settings.json).
+pub fn conversation_settings() -> Conversation {
+    published().2
 }
 
 /// The Drive reader's settings.
@@ -45,7 +50,7 @@ pub enum Surface {
 
 /// The reader settings for `surface`: the Drive reader's, at the surface's text size.
 pub fn settings_for(surface: Surface) -> Reader {
-    let (reader, sizes) = published();
+    let (reader, sizes, _) = published();
     let text_size = match surface {
         Surface::Inbox => sizes.inbox,
         Surface::Memories => sizes.memories,

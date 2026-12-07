@@ -44,6 +44,11 @@ const DRIVE_READER = [
   { key: "width", title: "Line length", about: "The widest a line of text gets, in points.", def: 680, min: 400, max: 1600, step: 20, show: (v) => `${Math.round(v)}` },
 ];
 
+// settings.json conversation: the default and range match `Conversation` in src/settings.rs.
+const CONVERSATION = [
+  { key: "width", title: "Line length", about: "The widest the conversation's column gets, in points.", def: 760, min: 400, max: 1600, step: 20, show: (v) => `${Math.round(v)}` },
+];
+
 // settings.json markdown.<view>: the defaults match `MarkdownSizes` in src/settings.rs. Drive's row is
 // drive.reader.text_size, the same number as Settings > Drive's Text size. A view shows while its feature is on.
 const MARKDOWN_SIZES = [
@@ -705,7 +710,9 @@ export default class Settings extends View {
       ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme."))
       .child(this.group(t, "Size and fonts", typography))
       .when(markdownRows.length > 0, (el) =>
-        el.child(this.group(t, "Markdown text size", markdownRows, "The body text of each view; headings and code follow it. The reader's spacing and line length are in Settings > Drive.")));
+        el.child(this.group(t, "Markdown text size", markdownRows, "The body text of each view; headings and code follow it. The reader's spacing and line length are in Settings > Drive.")))
+      .when(features().some((f) => f.id === "conversation" && f.enabled), (el) =>
+        el.child(this.group(t, "Conversation", CONVERSATION.map((spec) => this.stepperRow(t, "st-conversation", ["conversation"], spec)), "The conversation view's column. A narrow pane uses its whole width.")));
   }
 
   // One row per view that renders Markdown, its sample line drawn at the size it will read at.
@@ -737,23 +744,27 @@ export default class Settings extends View {
     });
   }
 
+  // One stepper row for the number at `path` + spec.key in settings.json; the default deletes the key and
+  // every object it leaves empty, so the file keeps only what the person changed.
+  stepperRow(t, id, path, { key, title, about, def, min, max, step, show }) {
+    const now = path.reduce((o, k) => o?.[k], this.person)?.[key] ?? def;
+    const by = (d) => (_e, cx) =>
+      this.change((q) => {
+        const parents = [q];
+        for (const k of path) parents.push((parents[parents.length - 1][k] ??= {}));
+        const parent = parents[parents.length - 1];
+        const next = Math.round(Math.max(min, Math.min(max, (parent[key] ?? def) + d)) * 100) / 100;
+        if (Math.abs(next - def) < 1e-6) delete parent[key];
+        else parent[key] = next;
+        for (let i = path.length; i > 0; i--) if (Object.keys(parents[i]).length === 0) delete parents[i - 1][path[i - 1]];
+      }, cx);
+    return this.row(t, title, about, this.stepper(t, `${id}-${key}`, show(now), by(-step), by(step)), COLUMN);
+  }
+
   // drive.reader in settings.json. Open readers redraw when the file changes, so the document is the preview.
   drive(t) {
     const reader = this.person.drive?.reader ?? {};
-    const rows = DRIVE_READER.map(({ key, title, about, def, min, max, step, show }) => {
-      const now = reader[key] ?? def;
-      const by = (d) => (_e, cx) =>
-        this.change((q) => {
-          q.drive ??= {};
-          q.drive.reader ??= {};
-          const next = Math.round(Math.max(min, Math.min(max, (q.drive.reader[key] ?? def) + d)) * 100) / 100;
-          if (Math.abs(next - def) < 1e-6) delete q.drive.reader[key];
-          else q.drive.reader[key] = next;
-          if (Object.keys(q.drive.reader).length === 0) delete q.drive.reader;
-          if (Object.keys(q.drive).length === 0) delete q.drive;
-        }, cx);
-      return this.row(t, title, about, this.stepper(t, `st-drive-${key}`, show(now), by(-step), by(step)), COLUMN);
-    });
+    const rows = DRIVE_READER.map((spec) => this.stepperRow(t, "st-drive", ["drive", "reader"], spec));
     const changed = DRIVE_READER.some(({ key }) => reader[key] !== undefined);
     return v_flex()
       .w_full()

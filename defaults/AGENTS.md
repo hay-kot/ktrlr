@@ -1473,6 +1473,11 @@ What's about the user, never a look:
   line length) is `drive.reader`'s. Settings > Look > Markdown text size steps
   every view's size, Drive's `drive.reader.text_size` included, with a sample
   line at each size. An edit shows at once.
+- `conversation`: `{ "width": 760 }`, the widest the Conversation view's
+  centred column gets, in points (400 to 1600). The person's messages, the
+  agent's answers, the live line and the composer all sit in it; a pane
+  narrower than the column uses its whole width. Settings > Look >
+  Conversation steps it. An edit shows at once.
 - `views`: saved views, named queries for Code and Tasks tabs. The page
   bar's + menu lists them under their page and opens one as its own tab
   (`view.open`), titled after the view:
@@ -1663,8 +1668,10 @@ a time.
   it takes the session's conversation pane, else its agent pane (default: the
   shown space's session). A working agent is refused unless `force` is true,
   which stops its turn.
-- The composer sends with Cmd+Enter (Ctrl+Enter off macOS). The header's stop
-  button, or Esc in the composer, interrupts a working turn.
+- The composer sends with Enter; Shift+Enter is a new line, and Enter while an
+  input method composes only commits the composition. The header's stop
+  button, or Esc in the composer, interrupts a working turn. End or Cmd+Down
+  (Ctrl+End off macOS) in an empty composer jumps to the latest message.
 - While a turn runs, a line under the transcript says what the agent does now
   ("Thinking", "Running cargo test", "Writing lib.rs") with the turn's elapsed
   time and Stop; `conversation.show` answers the same words as `activity` and

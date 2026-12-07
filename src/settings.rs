@@ -697,6 +697,9 @@ pub struct Person {
     /// The Markdown text size of each view other than the Drive reader.
     #[serde(skip_serializing_if = "MarkdownSizes::is_default")]
     pub markdown: MarkdownSizes,
+    /// The conversation view's column width.
+    #[serde(skip_serializing_if = "Conversation::is_default")]
+    pub conversation: Conversation,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -766,6 +769,30 @@ impl MarkdownSizes {
     fn problem(&self) -> Option<String> {
         let sizes = [("inbox", self.inbox), ("memories", self.memories), ("conversation", self.conversation), ("tasks", self.tasks)];
         sizes.into_iter().find(|(_, v)| !(10.0..=24.0).contains(v)).map(|(k, v)| format!("markdown.{k} {v} is outside 10..24"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Conversation {
+    /// The widest the conversation's column gets, in points, 400..1600.
+    pub width: f32,
+}
+
+// About T3 Code's 46rem lane at the app's zoom (v2 design, Target layout > Lane).
+impl Default for Conversation {
+    fn default() -> Self {
+        Conversation { width: 760.0 }
+    }
+}
+
+impl Conversation {
+    fn is_default(&self) -> bool {
+        *self == Conversation::default()
+    }
+
+    fn problem(&self) -> Option<String> {
+        (!(400.0..=1600.0).contains(&self.width)).then(|| format!("conversation.width {} is outside 400..1600", self.width))
     }
 }
 
@@ -841,6 +868,7 @@ impl Default for Person {
             views: crate::views::Views::default(),
             drive: Drive::default(),
             markdown: MarkdownSizes::default(),
+            conversation: Conversation::default(),
         }
     }
 }
@@ -1232,6 +1260,9 @@ fn parse_person(text: &str) -> Result<Person, String> {
         return Err(problem);
     }
     if let Some(problem) = person.markdown.problem() {
+        return Err(problem);
+    }
+    if let Some(problem) = person.conversation.problem() {
         return Err(problem);
     }
     Ok(person)
@@ -1891,6 +1922,14 @@ mod tests {
         assert_eq!(person.markdown, MarkdownSizes { memories: 12.0, ..MarkdownSizes::default() }, "unset views keep their defaults");
         assert!(super::parse_person(r#"{"markdown":{"conversation":9}}"#).unwrap_err().contains("markdown.conversation"));
         assert!(super::parse_person(r#"{"markdown":{"drive":15}}"#).is_err(), "Drive's size is drive.reader.text_size");
+    }
+
+    #[test]
+    fn conversation_width_defaults_and_refuses_values_out_of_range() {
+        assert_eq!(super::parse_person("{}").unwrap().conversation.width, 760.0);
+        assert_eq!(super::parse_person(r#"{"conversation":{"width":900}}"#).unwrap().conversation.width, 900.0);
+        assert_eq!(super::parse_person(r#"{"conversation":{"width":90}}"#).unwrap_err(), "conversation.width 90 is outside 400..1600");
+        assert!(serde_json::to_value(Person::default()).unwrap().get("conversation").is_none(), "the default is not written out");
     }
 
     #[test]

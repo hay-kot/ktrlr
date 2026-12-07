@@ -8,6 +8,8 @@
 
 - The Conversation view shows images: a pasted screenshot, an image file you named, and an image a tool read or returned appear as thumbnails with their file name, and a click opens one full size. An image that is gone shows "Image not available" with its path on hover.
 - Markdown draws GitHub alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) as GitHub does, with the kind's icon and colour, also when the text follows the marker on the same line as in renovate's PR bodies. Inline `<kbd>` and `<code>` draw as code. This applies to inbox items, Drive, memories and the conversation.
+- The Conversation view reads in a centred column, like the Drive reader. Settings > Look > Conversation sets its width (`conversation.width`, default 760). Your messages use the same text size as the agent's answers, and each of your messages starts with more space above it, so turns are easy to tell apart.
+- In the Conversation view, Enter sends and Shift+Enter starts a new line. End or Cmd+Down in an empty composer jumps to the latest message.
 
 ### Fixes
 

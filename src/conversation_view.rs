@@ -32,6 +32,12 @@ const OUTPUT_LINES: usize = 40;
 /// A thumbnail's box, in design px: every image takes the same room, so a row never moves while its images load.
 const THUMB_WIDTH: f32 = 160.0;
 const THUMB_HEIGHT: f32 = 104.0;
+/// The least room either side of the column, in design px: a pane narrower than the column uses its whole width.
+const LANE_MARGIN: f32 = 20.0;
+/// Space between items of one turn, and the larger space above each of the person's messages, which is what marks
+/// where a turn starts.
+const ITEM_GAP: f32 = 12.0;
+const TURN_GAP: f32 = 32.0;
 
 pub struct ConversationView {
     session: String,
@@ -57,6 +63,10 @@ pub struct ConversationView {
     error: Option<String>,
     /// Thumbnails by image id, asked for the first time each is drawn.
     images: std::collections::HashMap<String, crate::conversation_image::Loaded>,
+    /// The pane's width from the last frame, for the column's side padding.
+    pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The padding the list's rows were measured with: a width setting change remeasures them.
+    seen_padding: Pixels,
     _watch: Task<()>,
     _composer: Subscription,
     _keys: Subscription,
@@ -79,10 +89,11 @@ pub fn tool_summary(input: &Value) -> String {
 impl ConversationView {
     pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = props["session"].as_str().unwrap_or_default().to_owned();
-        let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write to the agent").auto_grow(2, 10));
-        // Enter is a newline; Cmd+Enter (Ctrl+Enter off macOS) sends.
+        // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
+        // first, so Enter commits the composition and never sends.
+        let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Ask anything").auto_grow(3, 10).submit_on_enter(true));
         let subscription = cx.subscribe(&composer, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
+            if let InputEvent::PressEnter { secondary: false, shift: false } = event {
                 this.pending_send = true;
                 cx.notify();
             }
@@ -104,6 +115,11 @@ impl ConversationView {
                     return;
                 }
                 let Some(this) = this.upgrade() else { return };
+                if jumps_on(&event.keystroke) && this.read(cx).composer.read(cx).value().is_empty() {
+                    this.update(cx, |this, cx| this.jump_to_latest(cx));
+                    cx.stop_propagation();
+                    return;
+                }
                 let session = this.read(cx).session.clone();
                 if daemon::with_conversation(&session, |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view))) {
                     this.update(cx, |this, cx| this.interrupt(cx));
@@ -125,7 +141,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -167,7 +183,23 @@ impl ConversationView {
     /// The list's item at `ix`, read from the held conversation: one item, not the whole conversation, per draw.
     fn render_item_at(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.get(ix).cloned())) else { return div().into_any_element() };
-        div().px(z(20.0)).pb(z(12.0)).when(ix == 0, |d| d.pt(z(16.0))).child(self.render_item(&item, cx)).into_any_element()
+        let top = match (ix, item["kind"].as_str()) {
+            (0, _) => 16.0,
+            (_, Some("user")) => TURN_GAP - ITEM_GAP,
+            _ => 0.0,
+        };
+        div().px(self.lane_padding()).pb(z(ITEM_GAP)).pt(z(top)).child(self.render_item(&item, cx)).into_any_element()
+    }
+
+    /// The space either side of the conversation's centred column (settings.json `conversation.width`).
+    fn lane_padding(&self) -> Pixels {
+        crate::markdown::reader::side_padding(self.pane_width.get(), z(crate::markdown::reader::conversation_settings().width), z(LANE_MARGIN))
+    }
+
+    fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.unseen = 0;
+        cx.notify();
     }
 
     /// A failed first read tries again on the next news.
@@ -298,7 +330,9 @@ impl ConversationView {
                 }
             })
             .collect();
-        div().flex().flex_col().gap(z(6.0)).max_w(relative(0.85)).px(z(12.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).bg(c("row_step")).text_size(z(tokens::text::FIELD)).children(parts)
+        // The agent's reply size and line height, so both sides of the conversation read alike.
+        let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
+        div().flex().flex_col().gap(z(6.0)).max_w(relative(0.8)).px(z(14.0)).py(z(8.0)).rounded(z(tokens::radius::XL)).bg(c("row_step")).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).children(parts)
     }
 
     /// A message the agent's harness wrote (a background task's end, hook feedback, a compaction): one dim line
@@ -540,7 +574,7 @@ impl ConversationView {
     /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
     /// height when no turn runs, so the transcript never jumps when one starts or ends.
     fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
-        let line = div().id("conversation-live").flex_none().h(z(tokens::size::LIST_ROW)).px(z(20.0)).flex().items_center().gap(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        let line = div().id("conversation-live").flex_none().h(z(tokens::size::LIST_ROW)).px(self.lane_padding() + z(8.0)).flex().items_center().gap(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         let Some(words) = view["activity"].as_str().map(str::to_owned) else { return line };
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
         line.child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
@@ -592,11 +626,7 @@ impl ConversationView {
                     .tooltip(ui::tip("Jump to the latest"))
                     .child(ui::icon(Icon::ArrowDown, sidebar_icons::HEADER_ICON, c("foreground")))
                     .when(self.unseen > 0, |d| d.child(div().absolute().top(z(-2.0)).right(z(-2.0)).size(z(8.0)).rounded_full().bg(c("accent"))))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.list.set_follow_mode(FollowMode::Tail);
-                        this.unseen = 0;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx))),
             ),
         )
     }
@@ -689,6 +719,17 @@ fn interruptible(view: &Value) -> bool {
     view["view"] == "conversation" && matches!(view["status"].as_str(), Some("working" | "starting" | "blocked"))
 }
 
+/// End, or Cmd+Down (Ctrl+End off macOS), in an empty composer jumps to the latest message: there the keys would move
+/// nothing.
+fn jumps_on(keystroke: &Keystroke) -> bool {
+    let m = &keystroke.modifiers;
+    match keystroke.key.as_str() {
+        "end" => !m.modified() || (m.control && !m.alt && !m.shift && !m.platform),
+        "down" => m.platform && !m.alt && !m.shift && !m.control,
+        _ => false,
+    }
+}
+
 /// Esc in the composer interrupts a working agent, as it does in the agent's own terminal.
 fn interrupts_on(keystroke: &Keystroke, view: &Value) -> bool {
     keystroke.key == "escape" && !keystroke.modifiers.modified() && interruptible(view)
@@ -701,6 +742,23 @@ impl Render for ConversationView {
         }
         self.composer.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         self.sync_list();
+        let padding = self.lane_padding();
+        if padding != self.seen_padding {
+            self.seen_padding = padding;
+            self.list.remeasure();
+        }
+        let pane_width = std::rc::Rc::clone(&self.pane_width);
+        let measure = canvas(
+            move |bounds, window, _| {
+                if pane_width.replace(bounds.size.width) != bounds.size.width {
+                    // A refresh asked for while the frame draws is dropped (`Window::refresh`).
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let Some(view) = daemon::with_conversation(&self.session, |c| c.map(|c| c.view.clone())) else {
             let note = ui::load_note("conversation-load", &self.load, |_| false, "", ui::Place::Pane);
             return div().id("conversation-view").size_full().children(note).into_any_element();
@@ -727,22 +785,24 @@ impl Render for ConversationView {
         let can_write = view["view"] == "conversation" && !agent.is_empty();
         div()
             .id("conversation-view")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(c("surface"))
+            .child(measure)
             .child(self.header(&view, cx))
             .child(body)
             .child(self.live_line(&view, cx))
-            .when_some(error, |d, error| d.child(div().flex_none().px(z(20.0)).py(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
+            .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
             .child(
                 div()
                     .flex_none()
-                    .px(z(20.0))
+                    .px(padding)
                     .pb(z(16.0))
                     .pt(z(8.0))
                     .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
-                    .child(ui::text_area(&self.composer, if cfg!(target_os = "macos") { "Cmd+Enter to send" } else { "Ctrl+Enter to send" })),
+                    .child(ui::text_area(&self.composer, "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL))),
             )
             .into_any_element()
     }
@@ -751,7 +811,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Segment, bubble_segments, interrupts_on, tool_summary};
+    use super::{Segment, bubble_segments, interrupts_on, jumps_on, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -764,6 +824,13 @@ mod tests {
         assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"})));
+    }
+
+    #[test]
+    fn end_and_cmd_down_jump_to_the_latest() {
+        let jumps = |k: &'static str| jumps_on(&Keystroke::parse(k).unwrap());
+        assert!(jumps("end") && jumps("ctrl-end") && jumps("cmd-down"));
+        assert!(!jumps("down") && !jumps("shift-end") && !jumps("cmd-shift-down") && !jumps("home"));
     }
 
     #[test]

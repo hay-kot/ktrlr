@@ -1628,7 +1628,7 @@ impl AppWindow {
                     self.option_projection_dirty = true;
                     crate::launchers::publish(&p.launchers);
                     crate::views::publish(&p.views);
-                    crate::markdown::reader::publish(p.drive.reader, p.markdown);
+                    crate::markdown::reader::publish(p.drive.reader, p.markdown, p.conversation);
                     self.person = p;
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
