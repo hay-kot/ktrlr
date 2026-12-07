@@ -4428,6 +4428,7 @@ impl AppWindow {
         let m = &self.model;
         let home = home();
         let view_kinds = crate::features::views();
+        let conversation_agents = self.conversation_agents();
         let sessions: HashMap<String, crate::sessions::Session> = self.sessions().into_iter().map(|s| (s.id.clone(), s)).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         let space_colors = daemon_sessions.as_ref().map_or_else(|| mods::shared(crate::sessions::SPACE_COLORS), drop_daemon_session_colors).unwrap_or_default();
@@ -4445,14 +4446,25 @@ impl AppWindow {
                 let session = sessions.get(&p.id);
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone()).or_else(|| session.and_then(|s| s.branch.clone()));
                 let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
-                // A tab that is one view pane says which, so a tab bar can show its title and icon.
+                // A tab that is one view pane says which, so a tab bar can show its title and icon. A conversation
+                // pane whose agent is known is not a view here: its tab goes by the agent, as its terminal's did.
+                let mut conversation_statuses = Vec::new();
                 for (tab, out) in p.tabs.iter().zip(json["tabs"].as_array_mut().into_iter().flatten()) {
                     let only = tab.root.panes();
+                    let statuses: Vec<_> = only.iter().filter_map(|n| conversation_agents.get(&n.id)).map(|a| a.status).collect();
+                    if !statuses.is_empty() {
+                        out["status"] = json!(crate::sessions::rollup(statuses.iter().copied().chain([crate::sessions::static_status(out["status"].as_str())])));
+                        conversation_statuses.extend(statuses);
+                    }
                     if let [pane] = only.as_slice()
+                        && !conversation_agents.contains_key(&pane.id)
                         && let Some(kind) = pane.content().and_then(|c| crate::features::view_kind_of(&view_kinds, c))
                     {
                         out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
                     }
+                }
+                if !conversation_statuses.is_empty() {
+                    json["status"] = json!(crate::sessions::rollup(conversation_statuses.into_iter().chain([crate::sessions::static_status(json["status"].as_str())])));
                 }
                 // What the tab bar's + makes here when it is neither a terminal nor the new-tab menu.
                 json["new"] = crate::features::new_in_space(&view_kinds, &p.id)
@@ -4499,6 +4511,18 @@ impl AppWindow {
                         continue;
                     }
                     // A view pane: its kind's title and icon, so a pane header names it as a tab does.
+                    if let Some(agent) = conversation_agents.get(&p.id) {
+                        let program_name = agent.program["name"].as_str().unwrap_or(&agent.name);
+                        let renamed = p.title.clone().or_else(|| (ctx.root.panes().len() == 1).then(|| ctx.name.clone()));
+                        let display = crate::terminal_name::display_name(&crate::terminal_name::Facts { renamed: renamed.as_deref(), program: Some(program_name), cwd: None }, &home);
+                        panes.push(json!({
+                            "pane": p.id, "terminal": null, "view": crate::conversation_view::VIEW, "tab": ctx.id,
+                            "title": program_name, "name": p.title, "display": display, "program": agent.program, "status": agent.status,
+                            "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
+                            "conversation": "conversation",
+                        }));
+                        continue;
+                    }
                     if let Some(Content::View { view, .. }) = p.content() {
                         let kind = view_kinds.iter().find(|k| &k.kind == view);
                         panes.push(json!({
@@ -20464,5 +20488,50 @@ export default class Probe extends View { render() { return div().child("probe")
         let panes = crate::mods::panes_for_test();
         let offered = panes.as_array().unwrap().iter().find(|p| p["pane"] == "pa").unwrap();
         assert_eq!(offered["conversation"], serde_json::Value::Null, "the pane menu does not offer Conversation View");
+    }
+
+    #[test]
+    fn a_conversation_tab_goes_by_its_agent() {
+        in_own_process("conversation_tab_label");
+    }
+
+    /// t-fltmbiog: a tab in the conversation view shows the agent's name, icon and status, as it did as a terminal.
+    #[gpui::test]
+    fn conversation_tab_label(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("conversation_tab_label") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({ "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws", "terminals": [] })]);
+        let published = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, cx| this.publish_model(cx));
+            let spaces = crate::mods::spaces_for_test();
+            let tab = spaces.as_array().unwrap().iter().find(|s| s["id"] == "s-1").unwrap()["tabs"][0].clone();
+            let pane = crate::mods::panes_for_test().as_array().unwrap().iter().find(|p| p["pane"] == "pa").cloned().unwrap();
+            (tab, pane)
+        };
+        view.update(cx, |this, _| {
+            this.model.add_space("s-1", "app", "/ws", crate::model::Tab::new("tb", "", "pa", "t1"));
+            this.set_pane_content("pa", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1" }) });
+        });
+
+        let (tab, _) = published(&view, cx);
+        assert_eq!(tab["view"]["title"], "Conversation", "before the conversation loads its agent is not known: {tab}");
+
+        crate::daemon::set_conversation("s-1", json!({ "session": "s-1", "view": "conversation", "agent": "claude", "status": "working", "items": [] }));
+        let (tab, pane) = published(&view, cx);
+        assert_eq!(tab["view"], serde_json::Value::Null, "no view title or icon over the agent's: {tab}");
+        assert_eq!(tab["label"], "Claude", "{tab}");
+        assert_eq!(tab["status"], "working", "{tab}");
+        assert_eq!(pane["program"]["icon"], "icons/claude.svg", "the tab bar takes its icon from the lead pane's program: {pane}");
+        assert_eq!(pane["program"]["agent"], true, "{pane}");
+        assert_eq!(pane["conversation"], "conversation", "the pane menu still offers Terminal View");
+
+        view.update(cx, |this, _| this.model.space_mut("s-1").unwrap().tabs[0].name = "reviewer".into());
+        crate::daemon::set_conversation("s-1", json!({ "session": "s-1", "view": "conversation", "agent": "claude", "status": "idle", "items": [] }));
+        let (tab, _) = published(&view, cx);
+        assert_eq!((tab["label"].as_str(), tab["status"].as_str()), (Some("reviewer"), Some("idle")), "a name given in the window wins: {tab}");
     }
 }

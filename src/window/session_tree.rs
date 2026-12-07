@@ -178,6 +178,21 @@ impl Section {
 }
 
 impl AppWindow {
+    /// The agent each conversation-view pane shows, by pane id, once its conversation has loaded.
+    pub(super) fn conversation_agents(&self) -> HashMap<String, crate::sessions::PaneAgent> {
+        let panes = self.model.spaces.iter().flat_map(|s| &s.tabs).flat_map(|t| t.root.panes());
+        panes
+            .filter_map(|n| match n.content() {
+                Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => Some((n.id.clone(), props["session"].as_str()?.to_owned())),
+                _ => None,
+            })
+            .filter_map(|(pane, session)| {
+                let agent = crate::daemon::with_conversation(&session, |c| c.and_then(|c| crate::sessions::PaneAgent::of(c.view["agent"].as_str(), c.view["status"].as_str())))?;
+                Some((pane, agent))
+            })
+            .collect()
+    }
+
     pub(super) fn sessions(&self) -> Vec<Session> {
         let m = &self.model;
         let mut facts = HashMap::new();
@@ -189,10 +204,12 @@ impl AppWindow {
             }
         }
         let focused = m.focused_pane();
+        // Read before the sessions: both sit behind the daemon state's one lock.
+        let agents = self.conversation_agents();
         // Only the daemon's sessions: terminals of any other space are listed under Terminals.
         let mut sessions = crate::daemon::with_sessions_and_runs(|d, runs| {
             let mut sessions = DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions();
-            crate::sessions::add_view_panes(&mut sessions, m, &crate::features::views(), focused.as_deref());
+            crate::sessions::add_view_panes(&mut sessions, m, &crate::features::views(), &agents, focused.as_deref());
             crate::sessions::run_notes(&mut sessions, &d.items, runs);
             crate::sessions::pending::apply(sessions, &self.pending, &self.failures, |id| d.items.get(id).and_then(|s| s["run_id"].as_str()).map(str::to_owned))
         });

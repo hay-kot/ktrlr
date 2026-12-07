@@ -337,11 +337,42 @@ impl SessionSource for DaemonSessions<'_> {
     }
 }
 
+/// The agent a conversation-view pane shows, so its row and tab name the agent as its terminal did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneAgent {
+    /// The program's key (`claude`), as the daemon names the agent terminal.
+    pub name: String,
+    /// `programs::of` for it: name, icon, tint.
+    pub program: serde_json::Value,
+    pub status: Option<&'static str>,
+}
+
+impl PaneAgent {
+    /// From the conversation's `agent` and `status` (`conversation.show`); None while the agent is not known.
+    pub fn of(agent: Option<&str>, status: Option<&str>) -> Option<Self> {
+        let name = agent.filter(|a| !a.is_empty())?.to_owned();
+        let program = crate::programs::of(Some(&name), &[]);
+        let status = match status {
+            Some("starting" | "working") => Some("working"),
+            Some("idle") => Some("idle"),
+            Some("blocked") => Some("blocked"),
+            _ => None,
+        };
+        Some(PaneAgent { name, program, status })
+    }
+
+    pub fn icon(&self) -> Option<(String, bool)> {
+        let tint = self.program.get("tint").and_then(serde_json::Value::as_bool).unwrap_or(true);
+        self.program.get("icon").and_then(serde_json::Value::as_str).map(|i| (i.to_owned(), tint))
+    }
+}
+
 /// Adds each session's view panes (Tasks, Drive, a mod's view) to its
 /// terminals, so the tree lists every pane of the session, in the order
 /// its tabs and splits hold them. A view pane has no terminal: its row goes
 /// by its pane, with its kind's title and icon unless the window named it.
-pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::features::SessionView], focused_pane: Option<&str>) {
+/// A conversation pane in `agents` (by pane id) goes by its agent instead, as its terminal did.
+pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::features::SessionView], agents: &HashMap<String, PaneAgent>, focused_pane: Option<&str>) {
     for session in sessions {
         let Some(space) = m.space(&session.id) else { continue };
         let active = m.active.as_deref() == Some(session.id.as_str());
@@ -351,14 +382,15 @@ pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::featu
                 let Some(kind) = crate::features::view_kind_of(kinds, content) else { continue };
                 let alone = !tab.name.trim().is_empty() && tab.root.panes().len() == 1;
                 let named = node.title.clone().or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+                let agent = agents.get(&node.id);
                 session.terminals.push(SessionTerminal {
                     address: String::new(),
                     pane: node.id.clone(),
-                    label: named.unwrap_or_else(|| kind.title.clone()),
-                    status: None,
+                    label: named.or_else(|| agent.map(|a| a.name.clone())).unwrap_or_else(|| kind.title.clone()),
+                    status: agent.and_then(|a| a.status),
                     focused: active && focused_pane == Some(node.id.as_str()),
-                    agent: false,
-                    icon: Some((format!("mods/page-bar/{}.svg", kind.icon), true)),
+                    agent: agent.is_some(),
+                    icon: agent.and_then(PaneAgent::icon).or_else(|| Some((format!("mods/page-bar/{}.svg", kind.icon), true))),
                 });
             }
         }
@@ -550,11 +582,45 @@ mod tests {
         let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks" })).unwrap()];
         let facts = HashMap::new();
         let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("ps") }.sessions();
-        add_view_panes(&mut sessions, &m, &kinds, Some("ps"));
+        add_view_panes(&mut sessions, &m, &kinds, &HashMap::new(), Some("ps"));
         let rows: Vec<_> = sessions[0].terminals.iter().map(|t| (t.pane.as_str(), t.label.as_str(), t.address.as_str(), t.focused)).collect();
         assert_eq!(rows, [("pv", "Tasks", "", false), ("p1", "shell", "t1", false), ("ps", "Tasks", "", true), ("pn", "backlog", "", false)], "tab order, then split order; a named tab names its lone view");
         assert_eq!(sessions[0].terminals[0].icon, Some(("mods/page-bar/tasks.svg".into(), true)));
         assert!(sessions[1].terminals.is_empty(), "a session with no space has no panes to add");
+    }
+
+    /// t-fltmbiog: a pane in the conversation view names its agent as its terminal did, with the agent's icon and status.
+    #[test]
+    fn a_conversation_pane_goes_by_its_agent() {
+        let mut m = Model::default();
+        let conversation = |id: &str| Node::block(id, Content::View { view: "conversation".into(), props: serde_json::json!({ "session": "s-1" }) });
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", conversation("pc")));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-b", "reviewer", conversation("pn")));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-c", "", conversation("pu")));
+        let items = std::collections::BTreeMap::from([("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": []}))]);
+        let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation" })).unwrap()];
+        let claude = PaneAgent::of(Some("claude"), Some("working")).unwrap();
+        let agents = HashMap::from([("pc".to_owned(), claude.clone()), ("pn".to_owned(), claude)]);
+        let facts = HashMap::new();
+        let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        add_view_panes(&mut sessions, &m, &kinds, &agents, None);
+        let rows: Vec<_> = sessions[0].terminals.iter().map(|t| (t.label.as_str(), t.status, t.icon.clone())).collect();
+        let icon = Some(("icons/claude.svg".to_owned(), false));
+        assert_eq!(rows, [
+            ("claude", Some("working"), icon.clone()),
+            ("reviewer", Some("working"), icon),
+            ("Conversation", None, Some(("mods/page-bar/conversation.svg".to_owned(), true))),
+        ], "the agent's name, icon and status; a name given in the window wins; an agent not known yet keeps the view's");
+        assert_eq!(sessions[0].status(), Some("working"), "the session rolls up its conversation's status");
+    }
+
+    #[test]
+    fn pane_agent_maps_conversation_statuses_to_terminal_words() {
+        let status = |s: &str| PaneAgent::of(Some("codex"), Some(s)).unwrap().status;
+        assert_eq!([status("starting"), status("working"), status("idle"), status("blocked"), status("stopped")], [Some("working"), Some("working"), Some("idle"), Some("blocked"), None]);
+        assert_eq!(PaneAgent::of(None, Some("idle")), None);
+        assert_eq!(PaneAgent::of(Some(""), Some("idle")), None);
+        assert_eq!(PaneAgent::of(Some("pi"), None).unwrap().icon(), Some(("icons/pi.svg".to_owned(), true)));
     }
 
     #[test]
