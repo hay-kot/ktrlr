@@ -11603,7 +11603,7 @@ impl Render for AppWindow {
                 this.finish_divider_drag(window, cx);
             }))
             .child(tree)
-            .children(overlays)
+            .child(crate::ui::layer::overlays(overlays.into_iter().chain([divider_drag, pane_drag, section_drag])))
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
@@ -11614,9 +11614,6 @@ impl Render for AppWindow {
             .children(self.drive_dialog(cx))
             .children(tracker)
             .children(win_tracker)
-            .child(divider_drag)
-            .child(pane_drag)
-            .child(section_drag)
             .child(crate::bench::frame_end())
     }
 }

@@ -247,6 +247,45 @@ mod tests {
         assert_eq!(other.widths().0, Some(400.0), "a drag in progress is not overwritten");
     }
 
+    struct Probe {
+        side: SideWidth,
+        covered: bool,
+    }
+
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::prelude::*;
+            let page = gpui::div().size_full().flex().child(self.side.panel("probe-edge", |p: &mut Probe| &mut p.side, cx)).child(gpui::div().flex_1());
+            let dialog = gpui::div().absolute().inset_0().occlude().into_any_element();
+            gpui::div()
+                .size_full()
+                .relative()
+                .child(page)
+                .when(self.covered, |d| d.child(crate::ui::layer::overlays([dialog])))
+                .when(self.side.resizing(), |d| d.child(SideWidth::drag_listener(|p: &mut Probe| &mut p.side, cx)))
+        }
+    }
+
+    /// Hayden (t-5240dsz3): the sidebar's resize line showed through Settings. A side panel's edge
+    /// is deferred, so it paints over the rows beside it; the window's overlay layer must still
+    /// cover it, and a press there must not start a drag.
+    #[gpui::test]
+    fn an_overlay_over_a_side_panels_edge_hides_it_from_the_pointer(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        crate::mods::install_check_policy();
+        let spec = Spec { key: "test.covered", side: Side::Left, default: Size::Px(200.0), min: 120.0, max_share: 0.6 };
+        for covered in [false, true] {
+            let (probe, cx) = cx.add_window_view(|_, _| Probe { side: SideWidth::load(spec), covered });
+            cx.run_until_parked();
+            let edge = cx.debug_bounds("probe-edge").expect("the panel draws its edge").center();
+            cx.simulate_mouse_move(edge, None, Modifiers::default());
+            cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+            let (hovered, held) = probe.read_with(cx, |p, _| (p.side.hovered, p.side.resizing()));
+            assert_eq!((hovered, held), (!covered, !covered), "covered: {covered}");
+            cx.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
+        }
+    }
+
     #[test]
     fn dragging_away_from_the_panels_side_widens_it_and_it_never_goes_under_the_minimum() {
         assert_eq!(dragged(Side::Left, px(260.0), px(260.0), px(300.0), 1.0, 180.0), 300.0);
