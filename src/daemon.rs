@@ -740,6 +740,9 @@ struct Shared {
     /// The conversation view's state by the app's session id, for the sessions a view read with `conversation.show`.
     /// `conversation.item` and `conversation.changed` events keep them current; other sessions' events are dropped.
     conversations: HashMap<String, Conversation>,
+    /// Rises when a held conversation's agent or status changes, so the window publishes the rows and tabs that show them again.
+    /// Items do not move it: they stream, and a publish is not cheap.
+    conversation_heads: u64,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
@@ -783,9 +786,13 @@ impl Conversation {
         }
     }
 
-    fn set_view(&mut self, view: Value) {
+    /// Answers whether the agent or the status changed.
+    fn set_view(&mut self, view: Value) -> bool {
+        let head = |v: &Value| (v["agent"].clone(), v["status"].clone());
+        let moved = head(&self.view) != head(&view);
         self.view = view;
         self.revision = next_conversation_revision();
+        moved
     }
 }
 
@@ -797,7 +804,7 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -858,7 +865,11 @@ impl Shared {
             let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(session)) else { return false };
             match kind.as_str() {
                 "conversation.item" => conversation.put(data["item"].take()),
-                _ => conversation.set_view(data),
+                _ => {
+                    if conversation.set_view(data) {
+                        self.conversation_heads += 1;
+                    }
+                }
             }
         } else if kind.starts_with("run.") {
             self.runs.apply(&machine, seq, &kind, data);
@@ -1312,14 +1323,22 @@ pub fn with_conversation<T>(session: &str, f: impl FnOnce(Option<&Conversation>)
 
 /// Holds a session's conversation from a `conversation.show` answer, so its events apply from now on.
 pub fn set_conversation(session: &str, reply: Value) {
-    change(|s| drop(s.conversations.insert(session.to_owned(), Conversation::from_reply(reply))));
+    change(|s| {
+        s.conversations.insert(session.to_owned(), Conversation::from_reply(reply));
+        s.conversation_heads += 1;
+    });
+}
+
+/// `Shared::conversation_heads`.
+pub fn conversation_heads() -> u64 {
+    shared().conversation_heads
 }
 
 /// Changes the view part of a held conversation from an answer without items (`conversation.send`, `.answer`, `.switch`).
 pub fn update_conversation_view(session: &str, view: Value) {
     change(|s| {
-        if let Some(conversation) = s.conversations.get_mut(session) {
-            conversation.set_view(view);
+        if s.conversations.get_mut(session).is_some_and(|conversation| conversation.set_view(view)) {
+            s.conversation_heads += 1;
         }
     });
 }
@@ -1853,6 +1872,21 @@ mod tests {
         assert!(first < streamed && streamed < held.revision, "only the streamed item's revision moved, and the view's change moved the conversation's");
         assert_eq!(held.view["status"], "working");
         assert!(held.view.get("items").is_none());
+    }
+
+    /// t-fltmbiog: the sidebar row and the tab show a conversation's agent and status, so a change to either publishes again; a streamed item does not.
+    #[test]
+    fn conversation_heads_move_with_the_agent_or_status_only() {
+        let mut shared = Shared::new();
+        shared.conversations.insert("s-1".into(), Conversation::from_reply(json!({ "session": "s-1", "agent": "claude", "status": "idle", "items": [] })));
+        let changed = |seq, status: &str| Event { seq, machine: "local".into(), kind: "conversation.changed".into(), data: json!({ "machine": "local", "session": "local/s-1", "agent": "claude", "status": status }) };
+        let item = Event { seq: 1, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": "m:0", "kind": "assistant", "text": "Hel" } }) };
+        shared.apply_event(item);
+        assert_eq!(shared.conversation_heads, 0, "an item");
+        shared.apply_event(changed(2, "idle"));
+        assert_eq!(shared.conversation_heads, 0, "the same status");
+        shared.apply_event(changed(3, "working"));
+        assert_eq!(shared.conversation_heads, 1);
     }
 
     #[test]

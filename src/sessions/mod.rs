@@ -383,6 +383,8 @@ pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::featu
                 let alone = !tab.name.trim().is_empty() && tab.root.panes().len() == 1;
                 let named = node.title.clone().or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
                 let agent = agents.get(&node.id);
+                // The first conversation view opened its own tab named after the kind; that name is no one's choice.
+                let named = named.filter(|n| agent.is_none() || *n != kind.title);
                 session.terminals.push(SessionTerminal {
                     address: String::new(),
                     pane: node.id.clone(),
@@ -597,10 +599,11 @@ mod tests {
         m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", conversation("pc")));
         m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-b", "reviewer", conversation("pn")));
         m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-c", "", conversation("pu")));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-d", "Conversation", conversation("pv")));
         let items = std::collections::BTreeMap::from([("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": []}))]);
         let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation" })).unwrap()];
         let claude = PaneAgent::of(Some("claude"), Some("working")).unwrap();
-        let agents = HashMap::from([("pc".to_owned(), claude.clone()), ("pn".to_owned(), claude)]);
+        let agents = HashMap::from([("pc".to_owned(), claude.clone()), ("pn".to_owned(), claude.clone()), ("pv".to_owned(), claude)]);
         let facts = HashMap::new();
         let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
         add_view_panes(&mut sessions, &m, &kinds, &agents, None);
@@ -608,9 +611,10 @@ mod tests {
         let icon = Some(("icons/claude.svg".to_owned(), false));
         assert_eq!(rows, [
             ("claude", Some("working"), icon.clone()),
-            ("reviewer", Some("working"), icon),
+            ("reviewer", Some("working"), icon.clone()),
             ("Conversation", None, Some(("mods/page-bar/conversation.svg".to_owned(), true))),
-        ], "the agent's name, icon and status; a name given in the window wins; an agent not known yet keeps the view's");
+            ("claude", Some("working"), icon),
+        ], "the agent's name, icon and status; a name given in the window wins; an agent not known yet keeps the view's; a tab named after the view is not named");
         assert_eq!(sessions[0].status(), Some("working"), "the session rolls up its conversation's status");
     }
 

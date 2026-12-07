@@ -614,8 +614,8 @@ fn row_address(row: &Value) -> Option<String> {
 }
 
 /// What of the daemon's state the published model is built from: the sessions' change count and the pins' seq.
-fn published_daemon_state() -> (u64, u64) {
-    (crate::daemon::with_sessions(|d| d.changes), crate::daemon::with_pins(|p| p.seq))
+fn published_daemon_state() -> (u64, u64, u64) {
+    (crate::daemon::with_sessions(|d| d.changes), crate::daemon::with_pins(|p| p.seq), crate::daemon::conversation_heads())
 }
 
 pub struct AppWindow {
@@ -846,7 +846,7 @@ pub struct AppWindow {
     gone_sessions: HashSet<String>,
     /// The daemon's sessions and pins as of the last published model. The spaces and panes mods read carry
     /// session props (notify, color, state) and pins, so a change to either publishes again.
-    sessions_published: (u64, u64),
+    sessions_published: (u64, u64, u64),
     session_calls: std::sync::Arc<dyn crate::sessions::calls::SessionCalls>,
     /// A space to show once it exists: a created session's terminals reach
     /// the app later than session.create answers, and adoption makes its space.
@@ -1072,7 +1072,7 @@ impl AppWindow {
             pending: HashMap::new(),
             failures: HashMap::new(),
             gone_sessions: HashSet::new(),
-            sessions_published: (0, 0),
+            sessions_published: (0, 0, 0),
             session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
             pending_space: None,
             returning_to_terminal: HashSet::new(),
@@ -4455,6 +4455,10 @@ impl AppWindow {
                     if !statuses.is_empty() {
                         out["status"] = json!(crate::sessions::rollup(statuses.iter().copied().chain([crate::sessions::static_status(out["status"].as_str())])));
                         conversation_statuses.extend(statuses);
+                        // The first conversation view opened its own tab named after the kind; that name is no one's choice.
+                        if view_kinds.iter().any(|k| k.kind == crate::conversation_view::VIEW && k.title == tab.name.trim()) {
+                            out["named"] = json!(false);
+                        }
                     }
                     if let [pane] = only.as_slice()
                         && !conversation_agents.contains_key(&pane.id)
@@ -4513,7 +4517,8 @@ impl AppWindow {
                     // A view pane: its kind's title and icon, so a pane header names it as a tab does.
                     if let Some(agent) = conversation_agents.get(&p.id) {
                         let program_name = agent.program["name"].as_str().unwrap_or(&agent.name);
-                        let renamed = p.title.clone().or_else(|| (ctx.root.panes().len() == 1).then(|| ctx.name.clone()));
+                        let kind_title = view_kinds.iter().find(|k| k.kind == crate::conversation_view::VIEW).map(|k| k.title.as_str());
+                        let renamed = p.title.clone().or_else(|| (ctx.root.panes().len() == 1).then(|| ctx.name.clone())).filter(|n| Some(n.trim()) != kind_title);
                         let display = crate::terminal_name::display_name(&crate::terminal_name::Facts { renamed: renamed.as_deref(), program: Some(program_name), cwd: None }, &home);
                         panes.push(json!({
                             "pane": p.id, "terminal": null, "view": crate::conversation_view::VIEW, "tab": ctx.id,
@@ -20530,5 +20535,9 @@ export default class Probe extends View { render() { return div().child("probe")
         crate::daemon::set_conversation("s-1", json!({ "session": "s-1", "view": "conversation", "agent": "claude", "status": "idle", "items": [] }));
         let (tab, _) = published(&view, cx);
         assert_eq!((tab["label"].as_str(), tab["status"].as_str()), (Some("reviewer"), Some("idle")), "a name given in the window wins: {tab}");
+
+        view.update(cx, |this, _| this.model.space_mut("s-1").unwrap().tabs[0].name = "Conversation".into());
+        let (tab, _) = published(&view, cx);
+        assert_eq!(tab["label"], "Claude", "the first conversation view's own tab name is not a given name: {tab}");
     }
 }
