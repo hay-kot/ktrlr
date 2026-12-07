@@ -14,6 +14,7 @@ pub mod form_section;
 pub mod icons;
 pub mod list_nav;
 pub mod load;
+pub mod menu;
 pub mod popover;
 pub mod query_field;
 pub mod select;
@@ -27,8 +28,6 @@ pub mod time;
 pub mod tokens;
 pub mod tree;
 
-use std::rc::Rc;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputState, Textarea, TextareaState};
@@ -40,6 +39,7 @@ pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
 pub use popover::{Anchors, MenuAt};
 pub use load::{Load, Place, failed_note, load_note};
+pub use menu::{MenuEntry, MenuKey, MenuList, menu};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use status_mark::status_mark;
@@ -421,99 +421,4 @@ fn left_bar(row: Stateful<Div>, bar: Hsla, tint: Hsla) -> Stateful<Div> {
 /// space either way, so the row does not shift.
 pub fn hover_only<E: InteractiveElement + Styled>(element: E, group: &'static str) -> E {
     element.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
-}
-
-/// One line of a popover menu.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MenuEntry {
-    Label(SharedString),
-    Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool, hint: Option<SharedString> },
-    /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
-    Disabled { label: SharedString, icon: Option<Icon>, why: SharedString },
-    Separator,
-}
-
-impl MenuEntry {
-    pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
-        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None }
-    }
-
-    /// A quiet note after the label, such as the key that does the same.
-    pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
-        if let MenuEntry::Item { hint, .. } = &mut self {
-            *hint = Some(text.into());
-        }
-        self
-    }
-
-    pub fn disabled(label: impl Into<SharedString>, icon: Option<Icon>, why: impl Into<SharedString>) -> Self {
-        MenuEntry::Disabled { label: label.into(), icon, why: why.into() }
-    }
-}
-
-/// A popover menu at a window position. Picking an item calls `on_select`
-/// with its id; a click outside calls `on_dismiss`. The menu stays open after
-/// a pick (checkable filters want that): close it in `on_select` when not.
-pub fn menu(
-    id: impl Into<ElementId>,
-    at: MenuAt,
-    entries: Vec<MenuEntry>,
-    on_select: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
-    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let on_select = Rc::new(on_select);
-    let body = div()
-        .id(id.into())
-        .occlude()
-        .flex()
-        .flex_col()
-        .min_w(z(180.0))
-        .max_h(z(420.0))
-        .overflow_y_scroll()
-        .p(z(4.0))
-        .rounded(z(tokens::radius::LG))
-        .border_1()
-        .border_color(c("border"))
-        .bg(c("popover"))
-        .shadow_lg()
-        .text_size(z(tokens::text::BODY))
-        .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
-        .children(entries.into_iter().enumerate().map(|(n, entry)| match entry {
-            MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text).into_any_element(),
-            MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
-            MenuEntry::Disabled { label, icon: kind, why } => div()
-                .id(("menu-item", n))
-                .flex()
-                .items_center()
-                .gap(z(8.0))
-                .h(z(28.0))
-                .px(z(8.0))
-                .opacity(tokens::fade::DISABLED)
-                .text_color(c("foreground"))
-                .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
-                .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
-                .child(div().flex_1().whitespace_nowrap().child(label))
-                .into_any_element(),
-            MenuEntry::Item { id, label, icon: kind, checked, hint } => {
-                let on_select = on_select.clone();
-                div()
-                    .id(("menu-item", n))
-                    .flex()
-                    .items_center()
-                    .gap(z(8.0))
-                    .h(z(28.0))
-                    .px(z(8.0))
-                    .rounded(z(tokens::radius::CONTROL_SM))
-                    .cursor_pointer()
-                    .text_color(c("foreground"))
-                    .hover(|s| s.bg(c("hover")))
-                    .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
-                    .child(div().flex_1().whitespace_nowrap().child(label))
-                    .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
-                    .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
-                    .on_click(move |_, window, cx| on_select(&id, window, cx))
-                    .into_any_element()
-            }
-        }));
-    deferred(popover::place(at).child(body)).with_priority(2)
 }

@@ -86,7 +86,7 @@ impl TasksView {
                 ui::icon_button("tasks-detail-more", Icon::More, false)
                     .relative()
                     .child(self.anchors.track("detail-more"))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Actions(id.clone()), "detail-more", event.position(), cx)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.open_menu(MenuFor::Actions(id.clone()), "detail-more", event.position(), window, cx)))
             })
             .child(ui::icon_button("tasks-detail-close", Icon::Close, false).on_click(cx.listener(|this, _, _, cx| this.deselect(cx))));
 
@@ -101,7 +101,7 @@ impl TasksView {
                 .child(ui::icon(Icon::ChevronDown, 12.0, c("dim")));
             match &offline {
                 Some(why) => control.cursor_default().opacity(tokens::fade::DISABLED).tooltip(tip(why.clone())),
-                None => control.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Status(id.clone()), "detail-status", event.position(), cx))),
+                None => control.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.open_menu(MenuFor::Status(id.clone()), "detail-status", event.position(), window, cx))),
             }
         };
         let facts = div()

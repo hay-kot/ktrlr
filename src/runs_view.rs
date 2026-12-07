@@ -43,6 +43,7 @@ enum Filter {
 struct OpenMenu {
     filter: Filter,
     at: MenuAt,
+    list: ui::MenuList,
 }
 
 pub struct RunsView {
@@ -53,6 +54,8 @@ pub struct RunsView {
     selected: Option<String>,
     detail: Option<(Entity<RunView>, Subscription)>,
     menu: Option<OpenMenu>,
+    /// Takes the keys of an open menu, which has no focus of its own.
+    focus: FocusHandle,
     anchors: ui::Anchors,
     scroll: ScrollHandle,
     list_width: SideWidth,
@@ -97,7 +100,7 @@ impl RunsView {
             }
             cx.notify();
         });
-        let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading }, _watch: watch };
+        let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, focus: cx.focus_handle(), anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading }, _watch: watch };
         view.refresh(cx);
         view
     }
@@ -189,9 +192,12 @@ impl RunsView {
         cx.notify();
     }
 
-    fn open_menu(&mut self, filter: Filter, anchor: &str, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, filter: Filter, anchor: &str, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.anchors.below(anchor, pointer);
-        self.menu = if self.menu.as_ref().is_some_and(|m| m.filter == filter) { None } else { Some(OpenMenu { filter, at }) };
+        self.menu = if self.menu.as_ref().is_some_and(|m| m.filter == filter) { None } else { Some(OpenMenu { filter, at, list: ui::MenuList::default() }) };
+        if self.menu.is_some() {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -215,12 +221,15 @@ impl RunsView {
             .child(div().text_color(if active { c("foreground") } else { c("muted") }).child(label))
             .child(ui::icon(Icon::ChevronDown, 11.0, c("dim")))
             .debug_selector(move || id.into())
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(filter, id, event.position(), cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.open_menu(filter, id, event.position(), window, cx)))
     }
 
-    fn render_menu(&self, statuses: &[String], kinds: &[String], cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.menu.as_ref()?;
-        let (all, field, values, current): (&str, &str, Vec<(String, String)>, Option<&String>) = match open.filter {
+    fn menu_entries(&self, filter: Filter) -> Vec<MenuEntry> {
+        let all: Vec<Value> = daemon::with_runs(|r| r.newest_first().into_iter().cloned().collect());
+        let refs: Vec<&Value> = all.iter().collect();
+        // Options come from the runs the session filter leaves: a status nobody there has is not offered.
+        let (statuses, kinds) = options(&visible(&refs, None, None, self.session.as_deref()));
+        let (all, field, values, current): (&str, &str, Vec<(String, String)>, Option<&String>) = match filter {
             Filter::Status => ("All statuses", "status", statuses.iter().map(|s| (s.clone(), status_label(s).to_owned())).collect(), self.status.as_ref()),
             Filter::Kind => ("All kinds", "kind", kinds.iter().map(|k| (k.clone(), k.clone())).collect(), self.kind.as_ref()),
         };
@@ -229,12 +238,32 @@ impl RunsView {
             let checked = current == Some(&value);
             MenuEntry::item(format!("{field}:{value}"), label, None, checked)
         }));
+        entries
+    }
+
+    /// A key press while a filter menu is open. Answers whether the menu took it.
+    fn menu_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.menu else { return false };
+        let entries = self.menu_entries(open.filter);
+        let Some(open) = &mut self.menu else { return false };
+        match open.list.handle_key(keystroke, &entries) {
+            ui::MenuKey::Pick(id) => self.pick(&id, cx),
+            ui::MenuKey::Dismiss => self.menu = None,
+            ui::MenuKey::Handled => {}
+            ui::MenuKey::Ignored => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.menu.as_ref()?;
         let dismiss = cx.listener(|this, _: &(), _, cx| {
             this.menu = None;
             cx.notify();
         });
         Some(
-            ui::menu("runs-filter-menu", open.at, entries, cx.listener(|this, id: &SharedString, _, cx| this.pick(id, cx)), move |window, cx| dismiss(&(), window, cx))
+            ui::menu("runs-filter-menu", open.at, &open.list, self.menu_entries(open.filter), cx.listener(|this, id: &SharedString, _, cx| this.pick(id, cx)), move |window, cx| dismiss(&(), window, cx))
                 .into_any_element(),
         )
     }
@@ -274,9 +303,6 @@ impl Render for RunsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all: Vec<Value> = daemon::with_runs(|r| r.newest_first().into_iter().cloned().collect());
         let refs: Vec<&Value> = all.iter().collect();
-        // Options come from the runs the session filter leaves: a status nobody there has is not offered.
-        let in_scope = visible(&refs, None, None, self.session.as_deref());
-        let (statuses, kinds) = options(&in_scope);
         let shown = visible(&refs, self.status.as_deref(), self.kind.as_deref(), self.session.as_deref());
 
         // A closed filter names its field, not "All statuses": the row has to fit the sidebar width on one line.
@@ -357,6 +383,12 @@ impl Render for RunsView {
 
         div()
             .id("runs-view")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.menu_key(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .bg(c("surface"))
@@ -365,7 +397,7 @@ impl Render for RunsView {
             .child(self.list_width.panel("runs-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(filters).child(list))
             .child(div().flex_1().min_w_0().h_full().child(right))
             .when(self.list_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.list_width, cx)))
-            .children(self.render_menu(&statuses, &kinds, cx))
+            .children(self.render_menu(cx))
     }
 }
 
@@ -416,6 +448,30 @@ mod tests {
         }
         assert_eq!(super::session_name("s-5cc5w7z3"), "fix the login race");
         assert_eq!(super::session_name("s-gone"), "s-gone", "an unknown session keeps its id");
+    }
+
+    #[gpui::test]
+    fn the_filter_menu_takes_arrows_enter_and_escape(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Modifiers};
+        cx.update(ktrlr_shell::init);
+        crate::daemon::set_runs_for_test(vec![json!({"run": run("r-1", "command", "failed", "")}), json!({"run": run("r-2", "command", "succeeded", "")})]);
+        let (view, cx) = cx.add_window_view(|_, cx| super::RunsView::new(cx));
+        cx.run_until_parked();
+        let open = |cx: &mut gpui::VisualTestContext| {
+            let button = cx.debug_bounds("runs-status-filter").expect("the status filter is drawn");
+            cx.simulate_click(button.center(), Modifiers::none());
+        };
+        open(cx);
+        assert!(cx.read(|cx| view.read(cx).menu.is_some()), "the click opens the menu");
+        cx.simulate_keystrokes("down down down enter");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.status.as_deref(), Some("succeeded"), "All statuses, Failed, Succeeded: the third item");
+            assert!(v.menu.is_none(), "a pick closes the menu");
+        });
+        open(cx);
+        cx.simulate_keystrokes("escape");
+        cx.read(|cx| assert!(view.read(cx).menu.is_none(), "Esc closes the menu"));
     }
 
     fn run(id: &str, kind: &str, status: &str, session: &str) -> Value {

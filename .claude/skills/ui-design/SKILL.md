@@ -49,6 +49,7 @@ A menu or popover opened from a button sits below that button, left edges aligne
 - Rust views: `ui::menu` takes a `ui::MenuAt`. Track the button with `ui::Anchors::track(key)` (the button must be `relative()`) and open with `anchors.below(key, pointer)`. See the Filter and status buttons in `src/tasks_view/`.
 - Mods: `openOverlay({ kind: "popup" })` without `at` from a click handler hangs from the clicked element on its own (`ktrlr_shell::clicked`, `position_popup` in `src/window.rs`, which calls `popover::place`). Pass `at` only for a right-click menu or a fixed place.
 - One placement: `ui::popover::place(MenuAt)` hangs a Rust popover from its button (gap `popover::GAP`, window margin `popover::MARGIN`), and `popover::room` caps a list to the room on the side it opens. `ui::menu`, `FilterMenu`, `QueryField` completion and `ui::Select` all go through it, so a new popover calls it and keeps no gap, margin or flip rule of its own. `position_popup` for mods is `place` too.
+- Rust menus are `ui::menu` plus a `ui::MenuList` the owner keeps beside its menu state (fresh on every open) and feeds from its key handler while the menu is open, giving the view the focus when it opens the menu. Keys: Up and Down wrap, Home and End, Enter picks, Esc closes, a letter jumps to the next item that starts with it. Rows are `tokens::size::MENU_ROW` (28 px), the keyboard cursor wears `selected`, hover `hover`, and a pick (click or Enter) runs `on_select` then closes the menu, so a caller adds no close of its own. See `src/ui/menu.rs`.
 
 ## Rows and tabs act alike
 

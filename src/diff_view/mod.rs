@@ -208,6 +208,8 @@ pub struct DiffView {
     /// How many comments the last send typed into the agent.
     last_sent: Option<u32>,
     send_menu: bool,
+    /// The keyboard cursor of whichever of the two menus is open.
+    menu_list: ui::MenuList,
     /// The open menu of one file's header.
     file_menu: Option<FileMenu>,
     note: Option<NoteBox>,
@@ -341,6 +343,10 @@ impl DiffView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.update(cx, |v, cx| v.menu_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 for picker in pickers {
                     if picker.read(cx).has_focus(window, cx) && picker.update(cx, |s, cx| s.handle_key(&event.keystroke, window, cx)) {
                         cx.stop_propagation();
@@ -396,6 +402,7 @@ impl DiffView {
             sending: false,
             last_sent: None,
             send_menu: false,
+            menu_list: ui::MenuList::default(),
             file_menu: None,
             note: None,
             anchors: ui::Anchors::default(),
@@ -1655,6 +1662,7 @@ impl DiffView {
         match args["open"].as_str() {
             Some("menu") => {
                 self.send_menu = self.send_count() > 0 && !self.sending;
+                self.menu_list = ui::MenuList::default();
                 cx.notify();
                 return if self.send_menu { Ok(()) } else { Err("nothing to send: write a comment, or wait for an agent's review".into()) };
             }
@@ -2383,8 +2391,28 @@ impl DiffView {
         self.header_action(f, button)
     }
 
+    /// A key press while the Send or file menu is open, unless a field has the keyboard. Answers whether the menu took it.
+    fn menu_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let entries = match self.file_menu {
+            _ if self.typing(window, cx) => return false,
+            Some(open) => self.file_menu_entries(open.file),
+            None if self.send_menu => self.send_menu_entries(&self.source.send_targets(&self.session)),
+            None => return false,
+        };
+        match self.menu_list.handle_key(keystroke, &entries) {
+            ui::MenuKey::Pick(id) if self.file_menu.is_some() => self.pick_file_menu(&id, window, cx),
+            ui::MenuKey::Pick(id) => self.pick_send(&id, window, cx),
+            ui::MenuKey::Dismiss => (self.send_menu, self.file_menu) = (false, None),
+            ui::MenuKey::Handled => {}
+            ui::MenuKey::Ignored => return false,
+        }
+        cx.notify();
+        true
+    }
+
     fn open_file_menu(&mut self, f: usize, at: ui::MenuAt, cx: &mut Context<Self>) {
         self.send_menu = false;
+        self.menu_list = ui::MenuList::default();
         self.file_menu = Some(FileMenu { file: f, at });
         cx.notify();
     }
@@ -2607,6 +2635,7 @@ impl DiffView {
             .when(can_pick, |d| {
                 d.cursor_pointer().hover(move |s| s.bg(tint(0.12))).on_click(cx.listener(|this, _, _, cx| {
                     this.send_menu = true;
+                    this.menu_list = ui::MenuList::default();
                     cx.notify();
                 }))
             });
@@ -2982,6 +3011,7 @@ impl Render for DiffView {
             ui::menu(
                 "diff-send-menu",
                 self.anchors.below("send-more", Point::default()),
+                &self.menu_list,
                 self.send_menu_entries(&self.source.send_targets(&self.session)),
                 cx.listener(|this, id: &SharedString, window, cx| this.pick_send(id, window, cx)),
                 move |_, cx| {
@@ -2998,6 +3028,7 @@ impl Render for DiffView {
             ui::menu(
                 "diff-file-menu",
                 m.at,
+                &self.menu_list,
                 self.file_menu_entries(m.file),
                 cx.listener(|this, id: &SharedString, window, cx| this.pick_file_menu(id, window, cx)),
                 move |_, cx| {
@@ -3899,6 +3930,19 @@ mod tests {
         type_into_composer(&view, cx, "this file is still imported");
         save_composer(&view, cx);
         assert_eq!(spare.comments.lock().unwrap()[0].1, CommentWrite::New { kind: CommentKind::File, path: Some("src/f0001.rs".into()), start: None, end: None, version: None, text: "this file is still imported".into() });
+    }
+
+    #[gpui::test]
+    fn the_file_menu_takes_arrows_and_enter(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        let button = cx.debug_bounds("diff-file-menu-0").expect("the header has a menu button");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.simulate_keystrokes("down enter");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.file_menu.is_none(), "a pick closes the menu");
+            assert!(matches!(v.composer.as_ref().map(|c| &c.purpose), Some(super::Purpose::File { path, .. }) if path == "src/f0000.rs"), "Down then Enter picks the first item, Comment on file");
+        });
     }
 
     #[gpui::test]

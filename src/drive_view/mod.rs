@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::settings::{color as c, z};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
+use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
 use actions::{Action, Facts, Target};
@@ -155,6 +155,7 @@ struct OpenMenu {
     at: ui::MenuAt,
     /// The reader's More actions menu, which has the Markdown items and shows their confirmation in place.
     top_bar: bool,
+    list: ui::MenuList,
 }
 
 /// What a name dialog is for, and the project it acts on.
@@ -574,13 +575,17 @@ impl DriveView {
         self.project_record(id).map_or_else(|| id.rsplit_once("/drive/").map_or(id, |(_, name)| name).to_owned(), |p| p.name.clone())
     }
 
-    fn open_menu(&mut self, target: Target, at: ui::MenuAt, cx: &mut Context<Self>) {
-        self.menu = Some(OpenMenu { target, at, top_bar: false });
+    fn open_menu(&mut self, target: Target, at: ui::MenuAt, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = Some(OpenMenu { target, at, top_bar: false, list: ui::MenuList::default() });
+        // The menu's keys come through this view's key handler.
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
-    fn open_top_bar_menu(&mut self, target: Target, at: ui::MenuAt, cx: &mut Context<Self>) {
-        self.open_menu(target, at, cx);
+    fn open_top_bar_menu(&mut self, target: Target, at: ui::MenuAt, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu(target, at, window, cx);
         if let Some(open) = &mut self.menu {
             open.top_bar = true;
         }
@@ -588,42 +593,67 @@ impl DriveView {
 
     /// A right click: the target's menu at the pointer, and not the page's.
     fn context_menu(&self, target: Target, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
-            this.open_menu(target.clone(), ui::MenuAt::Pointer(event.position), cx);
+            this.open_menu(target.clone(), ui::MenuAt::Pointer(event.position), window, cx);
         })
+    }
+
+    fn menu_entries(&self, open: &OpenMenu) -> Option<Vec<MenuEntry>> {
+        let facts = self.target_facts(&open.target)?;
+        let entries = actions::entries(&open.target, &facts, open.top_bar);
+        Some(match self.flash.filter(|_| open.top_bar) {
+            Some(done) => actions::flashed(entries, done),
+            None => entries,
+        })
+    }
+
+    /// What picking a row of the open menu does, by click or by Enter.
+    fn pick_menu(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.menu.as_ref().map(|m| m.target.clone()) else { return };
+        if let Some(action) = actions::parse(id) {
+            self.run_action(action, &target, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the menu after a pick. The top bar's Markdown items stay on screen to say Copied or Saved.
+    fn close_after_pick(&mut self, cx: &mut Context<Self>) {
+        if self.flash.is_none() {
+            self.menu = None;
+            cx.notify();
+        }
+    }
+
+    /// A key press while a menu is open. Answers whether the menu took it.
+    fn menu_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(entries) = self.menu.as_ref().and_then(|open| self.menu_entries(open)) else { return false };
+        let Some(open) = &mut self.menu else { return false };
+        match open.list.handle_key(keystroke, &entries) {
+            ui::MenuKey::Pick(id) => {
+                self.pick_menu(&id, window, cx);
+                self.close_after_pick(cx);
+            }
+            ui::MenuKey::Dismiss => self.menu = None,
+            ui::MenuKey::Handled => {}
+            ui::MenuKey::Ignored => return false,
+        }
+        cx.notify();
+        true
     }
 
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.menu.as_ref()?;
-        let facts = self.target_facts(&open.target)?;
-        let target = open.target.clone();
-        let top_bar = open.top_bar;
-        let mut entries = actions::entries(&open.target, &facts, top_bar);
-        if let Some(done) = self.flash.filter(|_| top_bar) {
-            entries = actions::flashed(entries, done);
-        }
-        let dismiss = cx.listener(|this, _: &(), _, cx| {
-            this.menu = None;
-            cx.notify();
-        });
+        let entries = self.menu_entries(open)?;
+        let after_pick = cx.listener(|this, _: &(), _, cx| this.close_after_pick(cx));
         Some(
             ui::menu(
                 "drive-menu",
                 open.at,
+                &open.list,
                 entries,
-                cx.listener(move |this, id: &SharedString, window, cx| {
-                    let action = actions::parse(id);
-                    // The top bar's Markdown items stay on screen to say Copied or Saved.
-                    if !(top_bar && action.is_some_and(|a| actions::flash_label(a).is_some())) {
-                        this.menu = None;
-                    }
-                    if let Some(action) = action {
-                        this.run_action(action, &target, window, cx);
-                    }
-                    cx.notify();
-                }),
-                move |window, cx| dismiss(&(), window, cx),
+                cx.listener(|this, id: &SharedString, window, cx| this.pick_menu(id, window, cx)),
+                move |window, cx| after_pick(&(), window, cx),
             )
             .into_any_element(),
         )
@@ -1396,9 +1426,9 @@ impl DriveView {
             .child(self.anchors.track(key.clone()))
             .tooltip(|_, cx| cx.new(|_| ui::Tip("More actions".into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_menu(target.clone(), at.below(&key, event.position()), cx);
+                this.open_menu(target.clone(), at.below(&key, event.position()), window, cx);
             }));
         if open { button } else { ui::hover_only(button, group) }.into_any_element()
     }
@@ -1538,9 +1568,9 @@ impl DriveView {
             .relative()
             .child(self.anchors.track("reader-more"))
             .tooltip(|_, cx| cx.new(|_| ui::Tip("More actions".into())).into())
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let at = this.anchors.below("reader-more", event.position());
-                this.open_top_bar_menu(target.clone(), at, cx);
+                this.open_top_bar_menu(target.clone(), at, window, cx);
             }));
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => match &self.web {
@@ -1785,10 +1815,9 @@ impl Render for DriveView {
                     window.focus(&this.focus, cx);
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.menu.take().is_some() {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.menu_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             // The window binds F2 to tab.rename, and a key binding is dispatched before any key listener, so a key
@@ -2835,6 +2864,26 @@ mod tests {
             view.update(cx, |v, _| v.menu = None);
             draw(cx);
         }
+    }
+
+    #[gpui::test]
+    fn a_context_menu_takes_arrows_enter_and_escape(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md", "plans/b.md"]);
+        draw(cx);
+        let at = center_of(cx, "drive-files");
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |v, _| assert!(v.menu.is_none(), "Esc closes the menu"));
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        draw(cx);
+        cx.simulate_keystrokes("down enter");
+        view.update(cx, |v, _| {
+            assert!(v.menu.is_none(), "a pick closes the menu");
+            assert!(v.dialog.is_some(), "the root's first item, New folder, opens its name dialog");
+        });
     }
 
     #[gpui::test]

@@ -99,9 +99,9 @@ impl TasksView {
             let button = div().id(SharedString::from(format!("tasks-status-{id}"))).relative().flex_none().child(status_icon(&status, 15.0)).child(self.anchors.track(anchor.clone()));
             match &offline {
                 Some(why) => button.tooltip(tip(why.clone())),
-                None => button.cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                None => button.cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(MenuFor::Status(id.clone()), &anchor, event.position(), cx);
+                    this.open_menu(MenuFor::Status(id.clone()), &anchor, event.position(), window, cx);
                 })),
             }
         };
@@ -119,9 +119,9 @@ impl TasksView {
         let more_button = {
             let id = id.clone();
             let anchor = format!("more-{id}");
-            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), cx);
+                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
             }))
         };
         let finished = tree::finished(&status);

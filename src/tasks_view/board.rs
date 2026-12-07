@@ -107,9 +107,9 @@ impl TasksView {
         let more_button = {
             let id = id.clone();
             let anchor = format!("card-more-{id}");
-            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-card-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), CARD).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-card-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), CARD).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), cx);
+                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
             }))
         };
         div()

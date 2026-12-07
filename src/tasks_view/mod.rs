@@ -54,6 +54,7 @@ enum MenuFor {
 struct OpenMenu {
     kind: MenuFor,
     at: ui::MenuAt,
+    list: ui::MenuList,
 }
 
 struct Detail {
@@ -623,18 +624,26 @@ impl TasksView {
     }
 
     /// Opens a menu below the button that `anchor` tracks.
-    fn open_menu(&mut self, kind: MenuFor, anchor: &str, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, kind: MenuFor, anchor: &str, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.anchors.below(anchor, pointer);
-        self.menu = Some(OpenMenu { kind, at });
+        self.menu = Some(OpenMenu { kind, at, list: ui::MenuList::default() });
+        self.focus_for_menu_keys(window, cx);
+    }
+
+    /// A menu takes its keys through this view's key handler, so the view needs the focus; a field that has it keeps it.
+    fn focus_for_menu_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
     /// A right-click on a row or card: the task's menu at the pointer, and not the pane's.
     fn task_context_menu(&self, id: String, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
-            this.menu = Some(OpenMenu { kind: MenuFor::Actions(id.clone()), at: ui::MenuAt::Pointer(event.position) });
-            cx.notify();
+            this.menu = Some(OpenMenu { kind: MenuFor::Actions(id.clone()), at: ui::MenuAt::Pointer(event.position), list: ui::MenuList::default() });
+            this.focus_for_menu_keys(window, cx);
         })
     }
 
@@ -682,82 +691,110 @@ impl TasksView {
         self.machine_shown = wanted;
     }
 
+    /// The rows of the open menu: the status picker, or the full actions menu of a task.
+    fn menu_entries(&self, kind: &MenuFor, items: &BTreeMap<String, Value>) -> Vec<MenuEntry> {
+        let (MenuFor::Status(task) | MenuFor::Actions(task)) = kind;
+        let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
+        let why = items.get(task).and_then(offline_reason);
+        // A write on a task of an offline machine stays in the menu, faded, with the reason.
+        let write = |id: String, label: String, icon: Option<Icon>, checked: bool| match &why {
+            Some(why) => MenuEntry::disabled(label, icon, why.clone()),
+            None => MenuEntry::item(id, label, icon, checked),
+        };
+        let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| write(format!("status:{s}"), (*l).to_owned(), None, *s == current)).collect();
+        if matches!(kind, MenuFor::Actions(_)) {
+            let item = items.get(task);
+            let assigned = item.map(|i| text(i, "session_id").to_owned()).unwrap_or_default();
+            entries.insert(0, MenuEntry::Label("Status".into()));
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::Label("Assign".into()));
+            let sessions = daemon::with_sessions(|d| d.items.clone());
+            for (id, name) in assignable(&sessions, item.map_or("", |i| text(i, "repo")), item.map_or(LOCAL, machine_of)) {
+                let on = id == assigned;
+                entries.push(write(format!("assign:{id}"), name, Some(Icon::Terminal), on));
+            }
+            if !assigned.is_empty() {
+                entries.push(write("unassign".into(), "Unassign".into(), None, false));
+            }
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::item("open", "Open", None, false));
+            entries.push(write("edit".into(), "Edit\u{2026}".into(), None, false));
+            entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
+            // Finished work archives; anything archived comes back. An unfinished task offers neither.
+            if item.is_some_and(query::is_archived) {
+                entries.push(write("restore".into(), "Restore".into(), None, false));
+            } else if tree::finished(&current) {
+                entries.push(write("archive".into(), "Archive".into(), None, false));
+            }
+            entries.push(write("delete".into(), "Delete\u{2026}".into(), None, false));
+        }
+        entries
+    }
+
+    /// What picking a row of the open menu does, by click or by Enter.
+    fn pick_menu(&mut self, id: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(OpenMenu { kind: MenuFor::Status(task) | MenuFor::Actions(task), .. }) = &self.menu else { return };
+        let task = task.clone();
+        if let Some(status) = id.strip_prefix("status:") {
+            self.set_status(task, status, window, cx);
+        } else if id == "copy-id" {
+            cx.write_to_clipboard(ClipboardItem::new_string(task));
+        } else if id == "edit" {
+            cx.emit(TasksEvent::Run("task.edit", json!({ "id": task })));
+        } else if id == "open" {
+            self.select(task, cx);
+        } else if let Some(session) = id.strip_prefix("assign:") {
+            self.send("task.update", json!({ "id": task, "assign_session": session }), |_, _, _, _| {}, window, cx);
+        } else if id == "unassign" {
+            self.send("task.update", json!({ "id": task, "unassign": true }), |_, _, _, _| {}, window, cx);
+        } else if id == "archive" || id == "restore" {
+            let method = if id == "archive" { "task.archive" } else { "task.restore" };
+            self.send(method, json!({ "id": task }), |_, _, _, _| {}, window, cx);
+        } else if id == "delete" {
+            cx.emit(TasksEvent::Run("tasks.delete", json!({ "id": task })));
+        }
+        cx.notify();
+    }
+
+    fn menu_items() -> BTreeMap<String, Value> {
+        daemon::with_tasks(|t| t.items.clone())
+    }
+
+    /// A key press while a menu is open. Answers whether the menu took it.
+    fn menu_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.menu else { return false };
+        let entries = self.menu_entries(&open.kind, &Self::menu_items());
+        let Some(open) = &mut self.menu else { return false };
+        match open.list.handle_key(keystroke, &entries) {
+            ui::MenuKey::Pick(id) => {
+                self.pick_menu(&id, window, cx);
+                self.menu = None;
+            }
+            ui::MenuKey::Dismiss => self.menu = None,
+            ui::MenuKey::Handled => {}
+            ui::MenuKey::Ignored => return false,
+        }
+        cx.notify();
+        true
+    }
+
     fn render_menu(&self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.menu.as_ref()?;
         let dismiss = cx.listener(|this, _: &(), _, cx| {
             this.menu = None;
             cx.notify();
         });
-        let dismiss = move |window: &mut Window, cx: &mut App| dismiss(&(), window, cx);
-        let element = match &open.kind {
-            MenuFor::Status(task) | MenuFor::Actions(task) => {
-                let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
-                let why = items.get(task).and_then(offline_reason);
-                // A write on a task of an offline machine stays in the menu, faded, with the reason.
-                let write = |id: String, label: String, icon: Option<Icon>, checked: bool| match &why {
-                    Some(why) => MenuEntry::disabled(label, icon, why.clone()),
-                    None => MenuEntry::item(id, label, icon, checked),
-                };
-                let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| write(format!("status:{s}"), (*l).to_owned(), None, *s == current)).collect();
-                if matches!(open.kind, MenuFor::Actions(_)) {
-                    let item = items.get(task);
-                    let assigned = item.map(|i| text(i, "session_id").to_owned()).unwrap_or_default();
-                    entries.insert(0, MenuEntry::Label("Status".into()));
-                    entries.push(MenuEntry::Separator);
-                    entries.push(MenuEntry::Label("Assign".into()));
-                    let sessions = daemon::with_sessions(|d| d.items.clone());
-                    for (id, name) in assignable(&sessions, item.map_or("", |i| text(i, "repo")), item.map_or(LOCAL, machine_of)) {
-                        let on = id == assigned;
-                        entries.push(write(format!("assign:{id}"), name, Some(Icon::Terminal), on));
-                    }
-                    if !assigned.is_empty() {
-                        entries.push(write("unassign".into(), "Unassign".into(), None, false));
-                    }
-                    entries.push(MenuEntry::Separator);
-                    entries.push(MenuEntry::item("open", "Open", None, false));
-                    entries.push(write("edit".into(), "Edit\u{2026}".into(), None, false));
-                    entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
-                    // Finished work archives; anything archived comes back. An unfinished task offers neither.
-                    if item.is_some_and(query::is_archived) {
-                        entries.push(write("restore".into(), "Restore".into(), None, false));
-                    } else if tree::finished(&current) {
-                        entries.push(write("archive".into(), "Archive".into(), None, false));
-                    }
-                    entries.push(write("delete".into(), "Delete\u{2026}".into(), None, false));
-                }
-                let task = task.clone();
-                ui::menu(
-                    "tasks-task-menu",
-                    open.at,
-                    entries,
-                    cx.listener(move |this, id: &SharedString, window, cx| {
-                        this.menu = None;
-                        if let Some(status) = id.strip_prefix("status:") {
-                            this.set_status(task.clone(), status, window, cx);
-                        } else if id == "copy-id" {
-                            cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
-                        } else if id == "edit" {
-                            cx.emit(TasksEvent::Run("task.edit", json!({ "id": task })));
-                        } else if id == "open" {
-                            this.select(task.clone(), cx);
-                        } else if let Some(session) = id.strip_prefix("assign:") {
-                            this.send("task.update", json!({ "id": task, "assign_session": session }), |_, _, _, _| {}, window, cx);
-                        } else if id == "unassign" {
-                            this.send("task.update", json!({ "id": task, "unassign": true }), |_, _, _, _| {}, window, cx);
-                        } else if id == "archive" || id == "restore" {
-                            let method = if id == "archive" { "task.archive" } else { "task.restore" };
-                            this.send(method, json!({ "id": task }), |_, _, _, _| {}, window, cx);
-                        } else if id == "delete" {
-                            cx.emit(TasksEvent::Run("tasks.delete", json!({ "id": task })));
-                        }
-                        cx.notify();
-                    }),
-                    dismiss,
-                )
-                .into_any_element()
-            }
-        };
-        Some(element)
+        Some(
+            ui::menu(
+                "tasks-task-menu",
+                open.at,
+                &open.list,
+                self.menu_entries(&open.kind, items),
+                cx.listener(|this, id: &SharedString, window, cx| this.pick_menu(id, window, cx)),
+                move |window, cx| dismiss(&(), window, cx),
+            )
+            .into_any_element(),
+        )
     }
 
     fn toolbar(&self, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
@@ -833,7 +870,9 @@ impl Render for TasksView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.escape(cx) {
+                if this.menu_key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.escape(cx) {
                     cx.stop_propagation();
                 } else if opens_filter(&event.keystroke, this.typing(window, cx)) {
                     this.toggle_filter_menu(window, cx);
