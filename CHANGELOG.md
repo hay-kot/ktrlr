@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.142] - 2026-12-07
+
 ### Fixes
 
 - A session in the Conversation view keeps its agent's icon, name and status in its sidebar row and its tab, as it has in the terminal, instead of "Conversation" with a speech-bubble icon.
