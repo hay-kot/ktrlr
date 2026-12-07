@@ -988,18 +988,25 @@ mod tests {
         assert_eq!((kept.name.as_str(), kept.tags.clone(), kept.updated_at), ("Alpha", vec!["Bug".to_string()], Timestamp(3)));
     }
 
-    #[test]
-    fn a_version_three_database_upgrades_with_no_tags() {
+    fn database_before(before: usize, seed: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..3] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 3).unwrap();
-            conn.execute("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)", []).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..before] {
+            conn.execute_batch(migration).unwrap();
         }
+        conn.pragma_update(None, "user_version", before as u32).unwrap();
+        conn.execute_batch(seed).unwrap();
+        (dir, path)
+    }
+
+    fn refuses(path: &std::path::Path, sql: &str) -> bool {
+        Connection::open(path).unwrap().execute(sql, []).is_err()
+    }
+
+    #[test]
+    fn a_version_three_database_upgrades_with_no_tags() {
+        let (_dir, path) = database_before(3, "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)");
         let mut store = SessionStore::open(&path).unwrap();
         assert!(store.get("s-old").unwrap().tags.is_empty());
         let mut old = store.get("s-old").unwrap();
@@ -1010,16 +1017,7 @@ mod tests {
 
     #[test]
     fn a_version_seven_database_upgrades_with_code_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..7] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 7).unwrap();
-            conn.execute("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)", []).unwrap();
-        }
+        let (_dir, path) = database_before(7, "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)");
         let mut store = SessionStore::open(&path).unwrap();
         let old = store.get("s-old").unwrap();
         assert_eq!((old.kind, old.workspace.clone(), old.agent_session_id.clone(), old.token_hash.clone()), (Kind::Code, None, None, None));
@@ -1072,25 +1070,13 @@ mod tests {
 
     #[test]
     fn the_pin_migration_keeps_terminal_pins_in_age_order_and_pins_in_code_chats_after_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..9] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", 9).unwrap();
-            conn.execute_batch(
-                "INSERT INTO pins (machine, terminal, pinned_at) VALUES ('local', 't2', 20), ('box', 't7', 10), ('local', 't1', 20);
+        let (_dir, path) = database_before(9, "INSERT INTO pins (machine, terminal, pinned_at) VALUES ('local', 't2', 20), ('box', 't7', 10), ('local', 't1', 20);
                  INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, kind, in_code, machine) VALUES
                    ('s-late', 'Late', 'late', '/w/1', 'active', 50, 50, 'chat', 1, 'local'),
                    ('s-early', 'Early', 'early', '/w/2', 'active', 30, 30, 'chat', 1, 'local'),
                    ('s-hidden', 'Hidden', 'hidden', '/w/3', 'active', 31, 31, 'chat', 0, 'local'),
                    ('s-remote', 'Remote', 'remote', '/w/4', 'active', 32, 32, 'chat', 1, 'box'),
-                   ('s-code', 'Code', 'code', '/w/5', 'active', 33, 33, 'code', 1, 'local');",
-            )
-            .unwrap();
-        }
+                   ('s-code', 'Code', 'code', '/w/5', 'active', 33, 33, 'code', 1, 'local');");
         let store = SessionStore::open(&path).unwrap();
         assert_eq!(
             keys(&store),
@@ -1108,22 +1094,10 @@ mod tests {
 
     #[test]
     fn the_tag_migration_moves_session_tags_into_item_tags_in_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
         let before = 10;
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..before] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", before as u32).unwrap();
-            conn.execute_batch(
-                r#"INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, tags) VALUES
+        let (_dir, path) = database_before(before, r#"INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, tags) VALUES
                    ('s-a', 'A', 'a', '/w/1', 'active', 1, 1, 'local', '["Bug","ui"]'),
-                   ('s-b', 'B', 'b', '/w/2', 'stopped', 2, 2, 'local', '[]');"#,
-            )
-            .unwrap();
-        }
+                   ('s-b', 'B', 'b', '/w/2', 'stopped', 2, 2, 'local', '[]');"#);
         let store = SessionStore::open(&path).unwrap();
         assert_eq!(store.get("s-a").unwrap().tags, ["Bug", "ui"]);
         assert!(store.get("s-b").unwrap().tags.is_empty());
@@ -1203,17 +1177,8 @@ mod tests {
 
     #[test]
     fn the_source_item_migration_keeps_old_sessions_without_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
         let before = migration_index("ADD COLUMN source_item");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..before] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", before as u32).unwrap();
-            conn.execute_batch("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1, 'local');").unwrap();
-        }
+        let (_dir, path) = database_before(before, "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1, 'local');");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.get("s-old").unwrap().source_item, None);
         let mut made = new_session("s-new".into(), "New".into(), "/w2".into(), String::new(), false, Map::new(), Timestamp(2));
@@ -1224,18 +1189,9 @@ mod tests {
 
     #[test]
     fn the_repo_tag_migration_keeps_old_tags_and_accepts_the_repo_kind() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
         let before = migration_index("'workflow','repo')");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..before] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", before as u32).unwrap();
-            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'work', 0), ('local', 'session', 's-1', 'ui', 0);").unwrap();
-            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'repo', 'o/r', 'x', 0)", []).is_err(), "the old table refuses the repo kind");
-        }
+        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'work', 0), ('local', 'session', 's-1', 'ui', 0);");
+        assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'repo', 'o/r', 'x', 0)"), "the old table refuses the repo kind");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Workflow, "wf-1")).unwrap(), ["work"]);
         let repo = ("local", ItemKind::Repo, "acme/app");
@@ -1247,18 +1203,9 @@ mod tests {
 
     #[test]
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
         let before = migration_index("'inbox','folder','workflow')");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..before] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", before as u32).unwrap();
-            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'docker', 0), ('local', 'inbox', 'w/mine', 'ci', 1), ('box', 'folder', 'fo-1', 'ui', 0);").unwrap();
-            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'x', 0)", []).is_err(), "the old table refuses the workflow kind");
-        }
+        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'docker', 0), ('local', 'inbox', 'w/mine', 'ci', 1), ('box', 'folder', 'fo-1', 'ui', 0);");
+        assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'x', 0)"), "the old table refuses the workflow kind");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Inbox, "w/mine")).unwrap(), ["docker", "ci"], "old rows keep their order");
         assert_eq!(store.item_tags(("box", ItemKind::Folder, "fo-1")).unwrap(), ["ui"]);
@@ -1274,18 +1221,9 @@ mod tests {
 
     #[test]
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
         let before = migration_index("'session','terminal','inbox','folder')");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..before] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", before as u32).unwrap();
-            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'terminal', 't7', 'docker', 0), ('local', 'terminal', 't7', 'ci', 1), ('box', 'session', 's-a', 'ui', 0);").unwrap();
-            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'x', 0)", []).is_err(), "the old table refuses the new kinds");
-        }
+        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'terminal', 't7', 'docker', 0), ('local', 'terminal', 't7', 'ci', 1), ('box', 'session', 's-a', 'ui', 0);");
+        assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'x', 0)"), "the old table refuses the new kinds");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Terminal, "t7")).unwrap(), ["docker", "ci"], "old rows keep their order");
         assert_eq!(store.item_tags(("box", ItemKind::Session, "s-a")).unwrap(), ["ui"]);
@@ -1304,18 +1242,9 @@ mod tests {
 
     #[test]
     fn the_workspace_tag_migration_keeps_old_tags_and_accepts_workspaces_and_schedules() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sessions.db");
         let before = migration_index("'repo','workspace',");
-        {
-            let conn = Connection::open(&path).unwrap();
-            for migration in &MIGRATIONS[..before] {
-                conn.execute_batch(migration).unwrap();
-            }
-            conn.pragma_update(None, "user_version", before as u32).unwrap();
-            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'ci', 0), ('local', 'inbox', 'w/mine', 'docker', 0);").unwrap();
-            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workspace', 'home', 'x', 0)", []).is_err(), "the old table refuses the workspace kind");
-        }
+        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'ci', 0), ('local', 'inbox', 'w/mine', 'docker', 0);");
+        assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workspace', 'home', 'x', 0)"), "the old table refuses the workspace kind");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Workflow, "wf-1")).unwrap(), ["ci"], "old rows stay");
         let workspace = ("local", ItemKind::Workspace, "/srv/gtm");
