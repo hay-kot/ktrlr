@@ -101,6 +101,18 @@ pub(crate) struct Fold {
 impl Fold {
     /// Applies one record. Answers the ids of the items it changed and what the runtime has to do.
     pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal) {
+        let (changed, signal) = self.apply_record(items, record);
+        if let Some(parent) = record["parent_tool_use_id"].as_str() {
+            for id in &changed {
+                if let Some(item) = items.get_mut(id).filter(|i| i.id != parent) {
+                    item.parent = Some(parent.to_owned());
+                }
+            }
+        }
+        (changed, signal)
+    }
+
+    fn apply_record(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal) {
         match record["type"].as_str().unwrap_or_default() {
             "system" if record["subtype"] == "init" => (Vec::new(), record["session_id"].as_str().map_or(Signal::None, |id| Signal::SessionId(id.to_owned()))),
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
@@ -115,7 +127,7 @@ impl Fold {
                 let request = &record["request"];
                 let Some(request_id) = record["request_id"].as_str() else { return (Vec::new(), Signal::None) };
                 let tool_id = request["tool_use_id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ask-{request_id}"));
-                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                 if let Some(tool) = item.tool.as_mut() {
                     tool.status = ToolStatus::Asking;
                     tool.request = Some(request_id.to_owned());
@@ -141,7 +153,7 @@ impl Fold {
             ("content_block_start", "tool_use") => {
                 let (Some(block_id), Some(id)) = (self.stream_block_id(event), block["id"].as_str()) else { return Vec::new() };
                 let tool = ToolCall { name: block["name"].as_str().unwrap_or_default().to_owned(), input: Value::Null, ..ToolCall::default() };
-                items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(tool), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(tool), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                 self.tool_blocks.insert(block_id, id.to_owned());
                 vec![id.to_owned()]
             }
@@ -152,7 +164,7 @@ impl Fold {
                 let raw = self.partial_input.entry(id.clone()).or_default();
                 raw.push_str(event["delta"]["partial_json"].as_str().unwrap_or_default());
                 let input = partial_fields(raw);
-                let Some(tool) = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() }).tool.as_mut() else { return Vec::new() };
+                let Some(tool) = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }).tool.as_mut() else { return Vec::new() };
                 if tool.input != input {
                     tool.input = input;
                     return vec![id];
@@ -163,7 +175,7 @@ impl Fold {
                 let Some(block_id) = self.stream_block_id(event) else { return Vec::new() };
                 if let Some(id) = self.tool_blocks.remove(&block_id) {
                     let raw = self.partial_input.remove(&id).unwrap_or_default();
-                    let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                    let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                     item.streaming = false;
                     if let (Some(tool), Ok(input)) = (item.tool.as_mut(), serde_json::from_str::<Value>(if raw.trim().is_empty() { "{}" } else { &raw })) {
                         tool.input = input;
@@ -186,7 +198,7 @@ impl Fold {
     /// Opens or grows the streaming text or thought of the event's block.
     fn grow(&self, items: &mut Transcript, event: &Value, kind: ItemKind, delta: &str) -> Vec<String> {
         let Some(id) = self.stream_block_id(event) else { return Vec::new() };
-        let item = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
+        let item = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
         item.text.push_str(delta);
         vec![id]
     }
@@ -206,7 +218,7 @@ impl Fold {
             match block["type"].as_str().unwrap_or_default() {
                 "text" => {
                     let text = block["text"].as_str().unwrap_or_default().to_owned();
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                     item.text = text;
                     item.streaming = false;
                     changed.push(block_id);
@@ -216,7 +228,7 @@ impl Fold {
                     if text.trim().is_empty() && items.get(&block_id).is_none() {
                         continue;
                     }
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                     if !text.trim().is_empty() {
                         item.text = text.to_owned();
                     }
@@ -225,7 +237,7 @@ impl Fold {
                 }
                 "tool_use" => {
                     let Some(id) = block["id"].as_str() else { continue };
-                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                     let tool = item.tool.get_or_insert_with(ToolCall::default);
                     tool.name = block["name"].as_str().unwrap_or_default().to_owned();
                     tool.input = block["input"].clone();
@@ -256,7 +268,7 @@ fn user(items: &mut Transcript, record: &Value) -> Vec<String> {
                     "tool_result" => {
                         let Some(id) = block["tool_use_id"].as_str() else { continue };
                         let shown: Vec<ImageRef> = block["content"].as_array().into_iter().flatten().filter_map(|b| items.images.block(b, "Image".to_owned())).collect();
-                        let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                        let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None });
                         for image in shown {
                             if !item.images.iter().any(|i| i.id == image.id) {
                                 item.images.push(image);
@@ -335,13 +347,13 @@ fn meta(items: &mut Transcript, record: &Value, content: &Value) -> Vec<String> 
 /// own markers when the record has no origin).
 fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut images: Vec<ImageRef>) -> Vec<String> {
     if let Some(event) = harness_event(origin, text) {
-        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: text.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(event), images });
+        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: text.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(event), images, parent: None });
         return vec![id.to_owned()];
     }
     let words = without_reminders(text);
     let trimmed = words.trim_start();
     if trimmed.starts_with("[Request interrupted") {
-        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: trimmed.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }), images: Vec::new() });
+        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: trimmed.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }), images: Vec::new(), parent: None });
         return vec![id.to_owned()];
     }
     if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:")) {
@@ -354,7 +366,7 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
         images.push(items.images.file(&path));
     }
     let words = words.trim().to_owned();
-    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: words, tool: None, streaming: false, started_at: None, ended_at: None, event: None, images });
+    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: words, tool: None, streaming: false, started_at: None, ended_at: None, event: None, images, parent: None });
     vec![id.to_owned()]
 }
 
@@ -599,6 +611,17 @@ mod tests {
     fn harness_fixture() -> Transcript {
         let records: Vec<Value> = include_str!("fixtures/claude-harness.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         fold(&records).0
+    }
+
+    #[test]
+    fn a_subagents_records_name_the_call_that_started_it() {
+        let (items, _) = fold(&[
+            json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "task1", "name": "Task", "input": {"description": "Find the limiter", "prompt": "..."}}]}}),
+            json!({"type": "assistant", "parent_tool_use_id": "task1", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "g1", "name": "Grep", "input": {"pattern": "rateLimit"}}]}}),
+            json!({"type": "user", "parent_tool_use_id": "task1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": "src/a.ts"}]}}),
+        ]);
+        assert_eq!(items.get("task1").unwrap().parent, None);
+        assert_eq!(items.get("g1").unwrap().parent.as_deref(), Some("task1"));
     }
 
     #[test]

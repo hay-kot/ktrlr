@@ -1697,6 +1697,9 @@ a time.
   `{"Which database?": ["Postgres"]}`. pi has no question tool; its extension
   prompts are still declined. An interrupted turn ends with an "Interrupted"
   divider (an `event` item of kind `interrupted`).
+- A claude subagent (Task or Agent tool) is one card in its run; its own
+  records carry `parent` (the call's id) and show under that card when it is
+  open. While subagents work, the run line reads "Waiting on N subagents".
 - Messages the agent's harness wrote (a background task's end, hook feedback,
   a compaction summary, a message from another session, a `!` command) are
   `event` items: one dim line that opens to the raw message, never the

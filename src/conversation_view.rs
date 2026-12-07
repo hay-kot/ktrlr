@@ -139,6 +139,8 @@ enum ToolKind {
     Glob,
     Web,
     Todo,
+    /// A subagent: claude's Task or Agent tool.
+    Agent,
     Other,
 }
 
@@ -151,6 +153,7 @@ impl ToolKind {
             ToolKind::Grep | ToolKind::Glob => Icon::Search,
             ToolKind::Web => Icon::ExternalLink,
             ToolKind::Todo => Icon::List,
+            ToolKind::Agent => Icon::User,
             ToolKind::Other => Icon::Code,
         }
     }
@@ -166,6 +169,7 @@ fn tool_kind(name: &str) -> ToolKind {
         "glob" => ToolKind::Glob,
         "webfetch" | "websearch" => ToolKind::Web,
         "todowrite" => ToolKind::Todo,
+        "task" | "agent" => ToolKind::Agent,
         _ => ToolKind::Other,
     }
 }
@@ -211,6 +215,7 @@ fn tool_header(name: &str, input: &Value) -> (ToolKind, String, String) {
         ToolKind::Glob => (format!("Glob  {}", s("pattern")), String::new()),
         ToolKind::Web => (format!("{name}  {}", Some(s("url")).filter(|u| !u.is_empty()).unwrap_or(s("query"))), String::new()),
         ToolKind::Todo => ("Todos".to_owned(), String::new()),
+        ToolKind::Agent => (format!("Subagent  {}", first_line(s("description"))), s("subagent_type").to_owned()),
         ToolKind::Other => (name.to_owned(), tool_summary(input)),
     };
     (kind, title, hint)
@@ -259,8 +264,18 @@ fn clip_lines(text: &str, limit: usize) -> (String, usize) {
     (lines.iter().take(limit).copied().collect::<Vec<_>>().join("\n"), lines.len())
 }
 
+/// A subagent's own records belong to the run of the call that started it, whatever their kind.
 fn is_run_item(item: &Value) -> bool {
-    matches!(item["kind"].as_str(), Some("tool" | "thinking"))
+    matches!(item["kind"].as_str(), Some("tool" | "thinking")) || is_subagents(item)
+}
+
+fn is_subagents(item: &Value) -> bool {
+    item["parent"].is_string()
+}
+
+/// The run's own items, without its subagents' records.
+fn own_items(items: &[Value]) -> Vec<Value> {
+    items.iter().filter(|i| !is_subagents(i)).cloned().collect()
 }
 
 /// The run `ix` belongs to: the maximal stretch of consecutive tool and thinking items around it, or `ix..ix + 1` for
@@ -308,6 +323,11 @@ struct RunLine {
 }
 
 fn summarize_run(items: &[Value]) -> RunLine {
+    let items = &own_items(items)[..];
+    let working = items.iter().filter(|i| tool_kind(i["tool"]["name"].as_str().unwrap_or_default()) == ToolKind::Agent && is_live(i)).count();
+    if working > 0 {
+        return RunLine { live: true, failed: false, text: format!("Waiting on {}", plural(working, "subagent", "subagents")) };
+    }
     let failed = items.iter().any(|i| i["tool"]["status"] == "failed");
     if let Some(step) = items.iter().rev().find(|i| is_live(i)) {
         return RunLine { live: true, failed, text: live_step(step) };
@@ -352,13 +372,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// The line over an opened run: "Explored 2 files, 1 search · edited login.ts · ran 1 command".
 fn run_overview(items: &[Value]) -> String {
-    let (mut files, mut searches, mut commands) = (0, 0, 0);
+    let items = &own_items(items)[..];
+    let (mut files, mut searches, mut commands, mut agents) = (0, 0, 0, 0);
     let mut edited: Vec<&str> = Vec::new();
     for item in items.iter().filter(|i| i["kind"] == "tool") {
         match tool_kind(item["tool"]["name"].as_str().unwrap_or_default()) {
             ToolKind::Read => files += 1,
             ToolKind::Grep | ToolKind::Glob => searches += 1,
             ToolKind::Shell => commands += 1,
+            ToolKind::Agent => agents += 1,
             ToolKind::Write | ToolKind::Edit => {
                 let file = base_name(path_of(&item["tool"]["input"]));
                 if !file.is_empty() && !edited.contains(&file) {
@@ -378,6 +400,9 @@ fn run_overview(items: &[Value]) -> String {
     }
     if commands > 0 {
         parts.push(format!("ran {}", plural(commands, "command", "commands")));
+    }
+    if agents > 0 {
+        parts.push(plural(agents, "subagent", "subagents"));
     }
     parts.join(" \u{b7} ")
 }
@@ -631,6 +656,13 @@ impl ConversationView {
 
     /// A row of a run: the first row draws the run's line (and the overview when open), every open row its card.
     fn render_run_row(&mut self, first: bool, run_items: &[Value], item: &Value, open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(parent) = item["parent"].as_str() {
+            // A subagent's record shows only under its opened call, indented as that call's.
+            if !(open && self.open.contains(parent)) {
+                return div().into_any_element();
+            }
+            return div().pl(z(28.0)).child(self.render_card(item, window, cx)).into_any_element();
+        }
         let card = open.then(|| self.render_card(item, window, cx));
         let line = first.then(|| self.run_line(run_items, open, cx));
         let overview = (first && open).then(|| run_overview(run_items)).filter(|o| !o.is_empty());
@@ -752,8 +784,9 @@ impl ConversationView {
         if !self.open.remove(key) {
             self.open.insert(key.to_owned());
         }
-        if let Some(ix) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id))) {
-            self.list.remeasure_items(ix..ix + 1);
+        // The whole run: a subagent call's records are rows of their own below it.
+        if let Some(run) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| run_bounds(&c.items, ix)))) {
+            self.list.remeasure_items(run);
         }
         cx.notify();
     }
@@ -1236,7 +1269,7 @@ impl ConversationView {
                     frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
                 }
             }
-            ToolKind::Read | ToolKind::Grep | ToolKind::Glob | ToolKind::Web => {
+            ToolKind::Read | ToolKind::Grep | ToolKind::Glob | ToolKind::Web | ToolKind::Agent => {
                 if !output.is_empty() {
                     frame = frame.child(self.output_section(id, output, window, cx));
                 }
@@ -1616,6 +1649,18 @@ mod tests {
         assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"})));
+    }
+
+    #[test]
+    fn subagents_join_their_run_and_the_line_waits_on_them() {
+        let task = |id: &str, status: &str| json!({"id": id, "kind": "tool", "tool": {"name": "Task", "input": {"description": "Find the limiter"}, "status": status}});
+        let child = json!({"id": "g1", "kind": "assistant", "parent": "t1", "text": "found it"});
+        let items = [json!({"id": "a", "kind": "assistant"}), task("t1", "running"), child.clone(), task("t2", "running"), json!({"id": "b", "kind": "assistant"})];
+        assert_eq!(run_bounds(&items, 2), 1..4, "a subagent's text stays inside the run");
+        assert_eq!(summarize_run(&items[1..4]).text, "Waiting on 2 subagents");
+        let done = [task("t1", "ok"), child];
+        assert_eq!(run_overview(&done), "1 subagent");
+        assert_eq!(tool_header("Task", &json!({"description": "Find the limiter", "subagent_type": "Explore"})), (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into()));
     }
 
     #[test]

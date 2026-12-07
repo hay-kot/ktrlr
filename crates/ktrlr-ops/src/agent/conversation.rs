@@ -190,6 +190,10 @@ pub struct Item {
     /// When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<u64>,
+    /// The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under
+    /// that call, not in the main transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -13,6 +13,7 @@
 - The Conversation view folds each run of tool calls and thinking into one dim line ("Worked for 20s", or what it did), with a spinner and the live step while it runs. Opened, each call is a card with an icon and a plain header: a shell command shows its description, then the command and its output in terminal blocks with copy buttons; an edit shows a small diff; a todo list shows as a checklist. Hover an answer to copy its Markdown or plain text.
 - The Conversation view answers an agent's questions in place. Claude's AskUserQuestion and codex's request_user_input show as a card with the question, its options (one or several), an Other field and Answer or Skip. Once answered, the card becomes one line with the answer. `ktrl conversation answer` takes `--answers` for the same thing.
 - An interrupted turn in the Conversation view ends with a centred "Interrupted" divider.
+- Subagents in the Conversation view stay in their run: the run line reads "Waiting on 2 subagents" while they work, and each subagent is a card whose own steps and final report show when you open it, instead of being mixed into the main conversation.
 - Spacing in the Conversation view is the same everywhere. Your messages have the same space above and below them, and the last message sits the same distance from the composer.
 
 ## [0.1.138] - 2026-12-07

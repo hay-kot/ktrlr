@@ -553,7 +553,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let id = format!("local-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
         let conversation = entry(&mut state, &session.id, agent);
         let now = now_ms();
-        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images: Vec::new() }).clone();
+        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images: Vec::new(), parent: None }).clone();
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
             conversation.turn_started_at = Some(now);
@@ -960,7 +960,7 @@ mod tests {
     use ktrlr_ops::agent::conversation::ToolCall;
 
     fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {
-        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new() }
+        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
     }
 
     fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {
