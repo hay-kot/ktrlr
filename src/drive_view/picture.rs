@@ -102,7 +102,9 @@ impl DriveView {
     /// for.
     fn render_marked(&self, source: ImageSource, pixels: (u32, u32), shown: (f32, f32), cx: &mut Context<Self>) -> AnyElement {
         let bounds = self.marking.bounds.clone();
-        let record = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full();
+        // Pinned to the corner: an absolute element with no inset sits where it would flow, under the image, and the
+        // bounds it records would put every pointer above the image.
+        let record = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
         let all: Vec<&DocComment> = if self.can_comment() { self.comments.data.all().collect() } else { Vec::new() };
         let marks: Vec<AnyElement> = arrange(&all, "")
             .iter()
@@ -139,8 +141,13 @@ impl DriveView {
             .when(commentable, |d| {
                 d.cursor(CursorStyle::Crosshair).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        // The press stops here, so the view's own click-to-focus never sees it: take the keyboard
+                        // here, which Cmd+V needs to paste into this folder.
                         cx.stop_propagation();
+                        if !this.focus.contains_focused(window, cx) {
+                            window.focus(&this.focus, cx);
+                        }
                         this.marking.drag = Some((event.position, event.position));
                         cx.notify();
                     }),
@@ -379,6 +386,157 @@ mod tests {
         assert_eq!(utc_stamp(0), "1970-01-01-000000");
         assert_eq!(utc_stamp(1_765_052_130), "2025-12-06-201530");
         assert_eq!(utc_stamp(951_782_400), "2000-02-29-000000");
+    }
+
+    mod pointer {
+        use std::sync::{Arc, Mutex};
+
+        use gpui::{Modifiers, MouseButton, Point, Pixels, TestAppContext, VisualTestContext, point, px};
+        use serde_json::json;
+
+        use super::super::super::data::{Document, Entry, FileBytes, FileError, Moved, Project, ProjectKind, Projects, ReadError, Region, WriteError};
+        use super::super::super::{Backend, DriveView, Kind};
+
+        #[derive(Default)]
+        struct Picture {
+            pixels: (u32, u32),
+            uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
+        }
+
+        impl Backend for Picture {
+            fn projects(&self) -> Result<Projects, String> {
+                Ok(Projects { projects: vec![Project { id: "local/drive/demo".into(), machine: "local".into(), kind: ProjectKind::Repo, name: "demo".into(), documents: 1, root: None }], unreachable: vec![] })
+            }
+            fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+                Ok(vec![Entry { path: "shot.png".into(), kind: Kind::Image, title: None, modified: String::new() }])
+            }
+            fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+                Ok(Document { project: project.into(), path: path.into(), kind: Kind::Image, title: None, front_matter: None, body: String::new(), modified: String::new(), pixels: Some(self.pixels) })
+            }
+            fn upload(&self, project: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
+                self.uploads.lock().unwrap().push((project.into(), path.into(), bytes.to_vec()));
+                Ok(path.into())
+            }
+            fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+                Err(FileError::NotFound(path.into()))
+            }
+            fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+                unreachable!()
+            }
+            fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+                unreachable!()
+            }
+            fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+                unreachable!()
+            }
+        }
+
+        fn opened(cx: &mut TestAppContext, pixels: (u32, u32)) -> (gpui::Entity<DriveView>, &mut VisualTestContext) {
+            opened_with(cx, Arc::new(Picture { pixels, ..Picture::default() }), "shot.png")
+        }
+
+        fn opened_with<'a>(cx: &'a mut TestAppContext, backend: Arc<dyn Backend>, path: &str) -> (gpui::Entity<DriveView>, &'a mut VisualTestContext) {
+            cx.update(ktrlr_shell::init);
+            let props = json!({ "project": "local/drive/demo", "path": path });
+            let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+            cx.run_until_parked();
+            // Two frames: the first measures the pane, the second fits the image to it.
+            for _ in 0..2 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+            (view, cx)
+        }
+
+        /// Presses at `from`, moves to `to` and releases, all relative to the image's top-left corner as laid out.
+        /// Answers the drawing box's window bounds seen mid-drag and the region the composer opened for.
+        fn drag(view: &gpui::Entity<DriveView>, cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) -> (gpui::Bounds<Pixels>, Option<Region>) {
+            let image = cx.debug_bounds("drive-picture-image").expect("the image is laid out");
+            let at = |p: (f32, f32)| -> Point<Pixels> { image.origin + point(px(p.0), px(p.1)) };
+            cx.simulate_mouse_move(at(from), None, Modifiers::none());
+            cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(at(to), Some(MouseButton::Left), Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let box_ = cx.debug_bounds("drive-picture-drawing").expect("a box is drawn while dragging");
+            cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            let region = view.read_with(cx, |v, _| v.comments.composer.as_ref().and_then(|c| c.region()));
+            (box_, region)
+        }
+
+        fn near(a: gpui::Bounds<Pixels>, origin: Point<Pixels>, x: f32, y: f32, w: f32, h: f32) {
+            let got = (f32::from(a.origin.x - origin.x), f32::from(a.origin.y - origin.y), f32::from(a.size.width), f32::from(a.size.height));
+            let close = |p: f32, q: f32| (p - q).abs() < 1.0;
+            assert!(close(got.0, x) && close(got.1, y) && close(got.2, w) && close(got.3, h), "the box is at {got:?}, the pointer drew ({x}, {y}, {w}, {h})");
+        }
+
+        /// t-wbccoq2b: a drag drew a thin bar at the image's top instead of the box under the pointer.
+        #[gpui::test]
+        fn a_drag_draws_the_box_under_the_pointer_and_opens_the_composer_for_its_pixels(cx: &mut TestAppContext) {
+            let (view, cx) = opened(cx, (400, 300));
+            let image = cx.debug_bounds("drive-picture-image").unwrap();
+            assert_eq!((f32::from(image.size.width), f32::from(image.size.height)), (400.0, 300.0), "a small image shows at its own size");
+            let (box_, region) = drag(&view, cx, (40.0, 60.0), (140.0, 210.0));
+            near(box_, image.origin, 40.0, 60.0, 100.0, 150.0);
+            assert_eq!(region, Some(Region { x: 40, y: 60, w: 100, h: 150 }));
+        }
+
+        #[gpui::test]
+        fn a_scaled_down_image_keeps_the_region_in_its_own_pixels(cx: &mut TestAppContext) {
+            let (view, cx) = opened(cx, (8000, 6000));
+            let image = cx.debug_bounds("drive-picture-image").unwrap();
+            let scale = 8000.0 / f32::from(image.size.width);
+            assert!(scale > 2.0, "the image is fitted to the pane, at 1/{scale}");
+            let (box_, region) = drag(&view, cx, (20.0, 30.0), (120.0, 90.0));
+            near(box_, image.origin, 20.0, 30.0, 100.0, 60.0);
+            let region = region.expect("the composer opens for the box");
+            let want = |v: f32| (v * scale) as i64;
+            for (got, w) in [(region.x, 20.0), (region.y, 30.0), (region.w, 100.0), (region.h, 60.0)] {
+                assert!((i64::from(got) - want(w)).abs() <= 1 + scale as i64, "{region:?} at scale {scale}");
+            }
+        }
+
+        #[gpui::test]
+        fn a_scrolled_image_draws_where_the_pointer_is(cx: &mut TestAppContext) {
+            let (view, cx) = opened(cx, (800, 6000));
+            view.update(cx, |v, _| v.marking.scroll.set_offset(point(px(0.0), px(-1000.0))));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            let image = cx.debug_bounds("drive-picture-image").unwrap();
+            assert!(f32::from(image.origin.y) < -900.0, "the image scrolled up: {image:?}");
+            let (top, bottom) = (1100.0, 1250.0);
+            let (box_, region) = drag(&view, cx, (50.0, top), (250.0, bottom));
+            near(box_, image.origin, 50.0, top, 200.0, bottom - top);
+            let shown = f32::from(image.size.width);
+            let scale = 800.0 / shown;
+            let region = region.expect("the composer opens for the box");
+            assert!((region.y as f32 - top * scale).abs() <= 1.0 + scale, "{region:?}");
+        }
+
+        /// Cmd+V after a click on the image: the click gives the reader the keyboard, and the clipboard's image is
+        /// written beside the shown one and opened.
+        #[gpui::test]
+        fn a_pasted_screenshot_lands_beside_the_shown_image(cx: &mut TestAppContext) {
+            use ktrlr_shell::action::ShellAction;
+            let picture = Arc::new(Picture { pixels: (400, 300), ..Picture::default() });
+            let (view, cx) = opened_with(cx, picture.clone(), "shots/shot.png");
+            cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-v", ShellAction::new("terminal.paste"), None)]));
+            let image = cx.debug_bounds("drive-picture-image").expect("the image is laid out");
+            cx.simulate_click(image.center(), Modifiers::none());
+            view.update_in(cx, |v, window, cx| assert!(v.focus.contains_focused(window, cx) || v.focus.is_focused(window), "a click on the image gives the reader the keyboard"));
+
+            let png = b"\x89PNG\r\n\x1a\nfake".to_vec();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png.clone())));
+            cx.simulate_keystrokes("cmd-v");
+            cx.run_until_parked();
+            let uploads = picture.uploads.lock().unwrap().clone();
+            assert_eq!(uploads.len(), 1, "one file is written: {uploads:?}");
+            let (project, path, bytes) = &uploads[0];
+            assert_eq!(project, "local/drive/demo");
+            assert!(path.starts_with("shots/screenshot-") && path.ends_with(".png"), "{path}");
+            assert_eq!(bytes, &png, "a PNG is stored as it is");
+            view.read_with(cx, |v, _| assert_eq!(v.path.as_deref(), Some(path.as_str()), "the pasted file opens"));
+        }
     }
 
     #[test]
