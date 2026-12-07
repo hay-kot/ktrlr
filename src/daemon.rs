@@ -1302,16 +1302,13 @@ pub fn watch_view_in<V: 'static>(window: &gpui::Window, cx: &mut gpui::Context<V
     })
 }
 
-/// A view's handler for `watch_view` that acts only when `counter` moved since the view last
-/// looked (`seen`): the inbox views reload on `inbox_changes`, not on every daemon event.
-pub fn on_counter<V>(counter: fn() -> u64, seen: fn(&mut V) -> &mut u64, mut act: impl FnMut(&mut V, &mut gpui::Context<V>)) -> impl FnMut(&mut V, &mut gpui::Context<V>) {
-    move |view, cx| {
-        let now = counter();
-        if *seen(view) != now {
-            *seen(view) = now;
-            act(view, cx);
-        }
-    }
+/// Whether a view that follows a change counter reads again on this daemon news: when the counter moved since it
+/// last looked (`seen`, which this catches up), or while its last read failed. A view restored with the window reads
+/// before the daemon answers, and the daemon's answer to the app's connect is news but moves no counter.
+pub fn read_again(seen: &mut u64, now: u64, failed: bool) -> bool {
+    let moved = *seen != now;
+    *seen = now;
+    moved || failed
 }
 
 fn client_name() -> String {
@@ -2124,5 +2121,15 @@ mod tests {
         s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
         s.apply_event(event("local", 2, "machine.removed", json!({"name": "box"})));
         assert_eq!(ids(&s), ["s-1"]);
+    }
+
+    #[test]
+    fn a_view_reads_again_when_its_counter_moved_or_its_last_read_failed() {
+        let mut seen = 3;
+        assert!(!read_again(&mut seen, 3, false), "nothing moved, nothing failed");
+        assert!(read_again(&mut seen, 3, true), "a failed read tries again on any news");
+        assert!(read_again(&mut seen, 4, false));
+        assert_eq!(seen, 4, "the view caught up");
+        assert!(!read_again(&mut seen, 4, false));
     }
 }

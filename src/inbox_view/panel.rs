@@ -219,7 +219,11 @@ pub struct InboxPanel {
 
 impl InboxPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let watch = daemon::watch_view(cx, daemon::on_counter(daemon::inbox_changes, |v: &mut Self| &mut v.events_seen, |this, cx| this.load(cx)));
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
+            if this.read_again() {
+                this.load(cx);
+            }
+        });
         let panel = InboxPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
         panel.load(cx);
         panel
@@ -235,6 +239,11 @@ impl InboxPanel {
             let _ = this.update(cx, |this, cx| this.apply(result.map(|r| Listing::from_reply(&r)).map_err(|e| e.message), cx));
         })
         .detach();
+    }
+
+    /// The inboxes read again when one changed, and on any news while the last read failed (`daemon::read_again`).
+    fn read_again(&mut self) -> bool {
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
     }
 
     /// Takes the reply of a read. A failed read keeps the last list, faded under the error.
@@ -674,6 +683,7 @@ mod tests {
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-panel-error").is_some(), "the message shows");
         assert!(visual.debug_bounds("inbox-panel-row-local/in-mine").is_some(), "the last list stays");
+        panel.update(visual, |p, _| assert!(p.read_again(), "a failed read tries again on the next news"));
         panel.read_with(visual, |p, _| {
             assert_eq!(p.strip_lines(), ["Couldn't connect to Inbox: connection refused"]);
             assert_eq!(p.default_inbox().as_deref(), Some("local/in-mine"), "the first inbox in the panel's order");

@@ -171,22 +171,9 @@ pub struct WorkflowsPanel {
 
 impl WorkflowsPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        // A watcher outlives the test that made it, and the next test that changes daemon state wakes its task from another thread.
-        let changes = (!cfg!(test)).then(daemon::watch);
-        let watch = cx.spawn(async move |this, cx| {
-            let Some(changes) = changes else { return };
-            while changes.recv().await.is_ok() {
-                // `workflow.changed` and every `inbox.*` event move this counter: a poll's result changes a row's mark and tooltip.
-                let moved = this.update(cx, |this, cx| {
-                    let now = daemon::inbox_changes();
-                    if now != this.events_seen {
-                        this.events_seen = now;
-                        this.load(cx);
-                    }
-                });
-                if moved.is_err() {
-                    break;
-                }
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
+            if this.read_again() {
+                this.load(cx);
             }
         });
         let panel = WorkflowsPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
@@ -204,6 +191,12 @@ impl WorkflowsPanel {
             let _ = this.update(cx, |this, cx| this.apply(result.map(|r| Listing::from_reply(&r)).map_err(|e| e.message), cx));
         })
         .detach();
+    }
+
+    /// `workflow.changed` and every `inbox.*` event move the counter, since a poll's result changes a row's mark and
+    /// tooltip. Any news reads again while the last read failed (`daemon::read_again`).
+    fn read_again(&mut self) -> bool {
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
     }
 
     /// Takes the reply of a read. A failed read keeps the last list, faded under the error.
@@ -477,6 +470,7 @@ mod tests {
         panel.update(visual, |p, cx| p.apply(Err("connection refused".into()), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("workflows-panel-error").is_some(), "the message shows");
+        panel.update(visual, |p, _| assert!(p.read_again(), "a failed read tries again on the next news"));
         assert!(visual.debug_bounds("workflows-panel-row-local/wf-triage").is_some(), "the last list stays");
         panel.read_with(visual, |p, _| assert_eq!(p.strip_lines(), ["Couldn't connect to Workflows: connection refused"]));
     }

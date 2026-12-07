@@ -371,7 +371,11 @@ impl InboxView {
                 this.focus.focus(window, cx);
             }
         });
-        let watch = daemon::watch_view(cx, daemon::on_counter(daemon::inbox_changes, |v: &mut Self| &mut v.events_seen, |this, cx| this.load(cx)));
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
+            if this.read_again() {
+                this.load(cx);
+            }
+        });
         let mut view = InboxView {
             inbox,
             title: None,
@@ -425,6 +429,12 @@ impl InboxView {
     }
 
     /// Takes the reply of a read. A failed read keeps the items it had, faded under the error.
+    /// The items read again when an inbox changed, and on any news while the last read failed (`daemon::read_again`).
+    /// That read also reads the archived list and the selected item's activity again.
+    fn read_again(&mut self) -> bool {
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), self.error.is_some())
+    }
+
     fn apply(&mut self, result: Result<Loaded, String>, cx: &mut Context<Self>) {
         self.loaded = true;
         match result {
@@ -1111,6 +1121,7 @@ mod tests {
             assert_eq!((v.title.as_deref(), v.selected()), (Some("Mine"), Some("b")));
             v.apply(Err("boom".into()), cx);
             assert_eq!(v.item_ids(), ["a", "b"], "a failed read keeps the items");
+            assert!(v.read_again(), "a failed read tries again on the next news");
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-open-url").is_some());

@@ -175,7 +175,11 @@ type Point2 = gpui::Point<Pixels>;
 impl FlowView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
         let workflow = props["workflow"].as_str().unwrap_or_default().to_owned();
-        let watch = daemon::watch_view(cx, daemon::on_counter(daemon::inbox_changes, |v: &mut Self| &mut v.events_seen, |this, cx| this.load(cx)));
+        let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
+            if this.read_again() {
+                this.load(cx);
+            }
+        });
         let view = FlowView {
             workflow,
             load: Load::Loading,
@@ -263,6 +267,12 @@ impl FlowView {
         self.draft.set_field(node, &spec, inbox);
         self.drawer_stale = true;
         self.edited(cx);
+    }
+
+    /// The workflow reads again when it changed, and on any news while the last read failed (`daemon::read_again`).
+    fn read_again(&mut self) -> bool {
+        let failed = matches!(self.load, Load::Failed(_)) || self.read_error.is_some();
+        daemon::read_again(&mut self.events_seen, daemon::inbox_changes(), failed)
     }
 
     fn apply(&mut self, result: Fetched, cx: &mut Context<Self>) {
@@ -1235,5 +1245,16 @@ mod tests {
         for bad in ["", "/wf-3k9x0abq", "box/", "a/b/c"] {
             assert!(normalize_workflow(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// A tab restored with the window reads before the daemon answers: the next news reads the workflow again.
+    #[gpui::test]
+    fn a_failed_read_tries_again_on_the_next_news(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&serde_json::json!({ "workflow": "local/wf-1" }), cx));
+        view.update(visual, |v, cx| {
+            v.apply(Err(super::Missing::Failed("no ktrl daemon answers".into())), cx);
+            assert!(v.read_again());
+        });
     }
 }
