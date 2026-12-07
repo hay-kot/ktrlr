@@ -14698,6 +14698,42 @@ mod tests {
     }
 
     #[test]
+    fn pinned_says_loading_until_its_pins_arrive() {
+        in_own_process("pinned_load_height");
+    }
+
+    /// t-ffs161k5: before the daemon has sent its pins, Pinned said nothing: a header over a blank
+    /// strip, which read as a section that never drew. It says "Loading…" in the help line's place,
+    /// so the section keeps its height when the pins arrive.
+    #[gpui::test]
+    fn pinned_load_height(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pinned_load_height") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [
+                { "id": "pinned", "title": "Pinned", "type": "block", "auto": true, "size": { "weight": 1 }, "content": { "view": "pinned" } },
+                { "id": "sessions", "title": "Sessions", "type": "block", "size": { "weight": 1 }, "content": { "view": "sessions" } }
+            ] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![]);
+        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let height = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.bounds.borrow().get("pinned").copied().unwrap().size.height);
+        settle(cx);
+        let loading = height(&view, cx);
+        let header = gpui::px(crate::ui::tokens::size::SECTION_HEADER);
+        assert!(loading > header + gpui::px(20.0), "a loading note shows under the header: {loading:?}");
+
+        crate::daemon::set_pins_for_test(vec![]);
+        settle(cx);
+        let empty = height(&view, cx);
+        assert!((empty - loading).abs() < gpui::px(1.0), "the help line takes the note's place, no shift: {empty:?} after {loading:?}");
+    }
+
+    #[test]
     fn the_task_detail_resizes_from_its_edge_and_a_double_click_resets_it() {
         in_own_process("task_detail_resize");
     }

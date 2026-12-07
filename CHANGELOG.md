@@ -5,6 +5,7 @@
 ### Fixes
 
 - Errors in Settings, the welcome window, Add machine and the sidebar's machine rows show in red. They showed in amber, the colour for something that waits on you.
+- Pinned and Sessions say "Loading…" until the daemon sends them. Before, Pinned showed a blank strip and Sessions said "No sessions yet." while they loaded.
 
 ## [0.1.104] - 2026-12-06
 

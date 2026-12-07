@@ -306,7 +306,7 @@ impl AppWindow {
             }))
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx)))
-                .when(rows.is_empty() && !narrow, |d| {
+                .when(!narrow, |d| {
                     let empty = if chats {
                         crate::sessions::CHATS_EMPTY
                     } else if self.code_filter().is_empty() {
@@ -314,7 +314,8 @@ impl AppWindow {
                     } else {
                         "No session matches the filter."
                     };
-                    d.child(ui::empty_hint(empty))
+                    let load = if rows.is_empty() && !crate::daemon::with_sessions(|d| d.loaded) { ui::Load::Loading } else { ui::Load::Ready(rows.len()) };
+                    d.children(ui::load_note("sessions-tree-note", &load, |n| *n == 0, empty, ui::Place::List))
                 }), cx))
             .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).when(!rows.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
@@ -383,7 +384,10 @@ impl AppWindow {
     /// The Pinned section: chats, sessions and terminals in the order they were pinned, whatever machine they are on.
     fn render_pinned(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = self.pinned_snapshot(cx);
-        let loaded = snapshot.is_some();
+        let load = match &snapshot {
+            Some((pins, ..)) => ui::Load::Ready(pins.len()),
+            None => ui::Load::Loading,
+        };
         let (pins, sessions, rows) = snapshot.unwrap_or_default();
         let cursor = (self.pinned_keys && self.session_tree_by_keyboard).then(|| self.pinned_tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
@@ -420,7 +424,7 @@ impl AppWindow {
             }))
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
-                .when(loaded && pins.is_empty() && !narrow, |d| d.child(ui::empty_hint(PINNED_EMPTY))), cx))
+                .when(!narrow, |d| d.children(ui::load_note("pinned-note", &load, |n| *n == 0, PINNED_EMPTY, ui::Place::List))), cx))
             .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().when(!pins.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
