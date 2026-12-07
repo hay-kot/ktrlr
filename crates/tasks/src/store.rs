@@ -504,21 +504,23 @@ fn migrate(conn: &mut Connection) -> Result<(), TaskError> {
     Ok(())
 }
 
-fn random_id(prefix: &str) -> String {
+/// A new id: `prefix` and eight base-36 characters.
+pub fn random_id(prefix: &str) -> String {
+    format!("{prefix}{}", random_chars(ID_LENGTH))
+}
+
+/// Random lowercase letters and digits, for ids and folder names.
+pub fn random_chars(len: usize) -> String {
     // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    const LIMIT: u8 = 252;
-    let mut id = String::with_capacity(prefix.len() + ID_LENGTH);
-    id.push_str(prefix);
-    let mut chars = 0;
-    while chars < ID_LENGTH {
+    let mut out = String::with_capacity(len);
+    while out.len() < len {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < LIMIT).take(ID_LENGTH - chars) {
-            id.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-            chars += 1;
+        for byte in bytes.into_iter().filter(|b| *b < 252).take(len - out.len()) {
+            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
         }
     }
-    id
+    out
 }
 
 /// Retries once with a new id when the primary key is taken.
@@ -646,4 +648,17 @@ fn collect_changes(conn: &Connection, primary: Option<(Change, &str)>, before: &
         }
     }
     Ok(changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ID_ALPHABET, random_chars, random_id};
+
+    #[test]
+    fn ids_have_a_prefix_and_eight_characters() {
+        let id = random_id("rv-");
+        assert!(id.starts_with("rv-") && id.len() == 11 && id[3..].bytes().all(|b| ID_ALPHABET.contains(&b)), "{id}");
+        assert_ne!(random_id("rv-"), random_id("rv-"));
+        assert_eq!(random_chars(20).len(), 20);
+    }
 }

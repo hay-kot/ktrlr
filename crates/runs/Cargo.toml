@@ -10,7 +10,6 @@ edition.workspace = true
 name = "runs"
 
 [dependencies]
-getrandom = "0.3"
 ktrlr-tasks = { path = "../tasks" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 schemars = "1"

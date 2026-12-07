@@ -7,8 +7,6 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use crate::model::{Links, LogLine, Run, RunError, Status, Step, StepStatus, Stream, Timestamp};
 
 const ID_PREFIX: &str = "r-";
-const ID_LENGTH: usize = 8;
-const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// A run's log stops growing here; one `system` line says it was cut.
 pub const LOG_CAP_BYTES: usize = 8 << 20;
@@ -289,16 +287,7 @@ impl RunStore {
 
 /// A new run id: `r-` and eight base-36 characters.
 pub fn new_id() -> String {
-    let mut out = String::from(ID_PREFIX);
-    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    while out.len() < ID_PREFIX.len() + ID_LENGTH {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < 252).take(ID_PREFIX.len() + ID_LENGTH - out.len()) {
-            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-        }
-    }
-    out
+    ktrlr_tasks::random_id(ID_PREFIX)
 }
 
 fn bad(column: usize, what: String) -> rusqlite::Error {

@@ -11,8 +11,6 @@ use crate::model::{
 
 pub(crate) const REVIEW_PREFIX: &str = "rv-";
 pub(crate) const COMMENT_PREFIX: &str = "rc-";
-const ID_LENGTH: usize = 8;
-const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Each entry upgrades the schema by one `user_version`.
 const MIGRATIONS: &[&str] = &["
@@ -62,20 +60,6 @@ pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, s
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
 
-/// A new id: the prefix and eight base-36 characters.
-pub fn new_id(prefix: &str) -> String {
-    let mut out = String::from(prefix);
-    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    while out.len() < prefix.len() + ID_LENGTH {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < 252).take(prefix.len() + ID_LENGTH - out.len()) {
-            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-        }
-    }
-    out
-}
-
 /// The reviews of one machine.
 pub struct Store {
     pub(crate) conn: Connection,
@@ -108,7 +92,7 @@ impl Store {
             tx.pragma_update(None, "user_version", index as u32 + 1)?;
             tx.commit()?;
         }
-        Ok(Store { conn, clock: Box::new(Timestamp::now), ids: Box::new(new_id) })
+        Ok(Store { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_tasks::random_id) })
     }
 
     /// Replaces the clock and the id source. Tests use it to get the same ids and times every run.
@@ -1178,12 +1162,5 @@ mod tests {
         Store::open(&path).unwrap();
         Connection::open(&path).unwrap().pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1).unwrap();
         assert!(matches!(Store::open(&path), Err(ReviewError::TooNew)));
-    }
-
-    #[test]
-    fn ids_have_a_prefix_and_eight_characters() {
-        let id = new_id("rv-");
-        assert!(id.starts_with("rv-") && id.len() == 11 && id[3..].bytes().all(|b| ID_ALPHABET.contains(&b)));
-        assert_ne!(new_id("rv-"), new_id("rv-"));
     }
 }

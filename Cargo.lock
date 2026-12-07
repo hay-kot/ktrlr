@@ -4596,7 +4596,6 @@ name = "ktrlr-memories"
 version = "0.1.0"
 dependencies = [
  "clap",
- "getrandom 0.3.4",
  "ktrlr-proto",
  "ktrlr-tasks",
  "rusqlite",
@@ -4636,7 +4635,6 @@ dependencies = [
 name = "ktrlr-reviews"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.3.4",
  "ktrlr-gitdiff",
  "ktrlr-tasks",
  "rusqlite",
@@ -4651,7 +4649,6 @@ dependencies = [
 name = "ktrlr-runs"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.3.4",
  "ktrlr-tasks",
  "rusqlite",
  "schemars",

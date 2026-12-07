@@ -9,8 +9,6 @@ use crate::name;
 use crate::tags::{self, TagChanges};
 
 const ID_PREFIX: &str = "s-";
-const ID_LENGTH: usize = 8;
-const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Each entry upgrades the schema by one `user_version`.
 pub(crate) const MIGRATIONS: &[&str] = &["
@@ -572,22 +570,10 @@ impl SessionStore {
 
 /// A new session id: `s-` and eight base-36 characters.
 pub fn new_id() -> String {
-    format!("{ID_PREFIX}{}", random_chars(ID_LENGTH))
+    ktrlr_tasks::random_id(ID_PREFIX)
 }
 
-/// Random lowercase letters and digits, for ids and folder names.
-pub fn random_chars(len: usize) -> String {
-    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    let mut out = String::with_capacity(len);
-    while out.len() < len {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < 252).take(len - out.len()) {
-            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-        }
-    }
-    out
-}
+pub use ktrlr_tasks::random_chars;
 
 /// A new record, active from `now`, with the default launch (`session.create` sets the real one).
 pub fn new_session(id: String, name: String, path: String, remote: String, owned: bool, props: Map<String, Value>, now: Timestamp) -> Session {

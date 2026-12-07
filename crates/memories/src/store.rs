@@ -9,8 +9,6 @@ use serde_json::{Map, Value, json};
 use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits};
 use crate::secrets;
 
-const ID_LENGTH: usize = 8;
-const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 pub const MEMORY_PREFIX: &str = "mem-";
 const LINK_PREFIX: &str = "ml-";
@@ -94,7 +92,7 @@ impl MemoryStore {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(Duration::from_millis(5000))?;
         migrate(&mut conn)?;
-        Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(random_id) })
+        Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_tasks::random_id) })
     }
 
     pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + Send + 'static) -> Self {
@@ -388,23 +386,6 @@ fn migrate(conn: &mut Connection) -> Result<(), MemoryError> {
         tx.commit()?;
     }
     Ok(())
-}
-
-fn random_id(prefix: &str) -> String {
-    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    const LIMIT: u8 = 252;
-    let mut id = String::with_capacity(prefix.len() + ID_LENGTH);
-    id.push_str(prefix);
-    let mut chars = 0;
-    while chars < ID_LENGTH {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < LIMIT).take(ID_LENGTH - chars) {
-            id.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-            chars += 1;
-        }
-    }
-    id
 }
 
 fn status_or_active(status: &str) -> &str {
