@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.150] - 2026-12-07
+
 ### Features
 
 - The Memories page gives a person the controls agents have: edit a memory in place, approve it as verified, retire or restore it, and delete it after a confirm.
