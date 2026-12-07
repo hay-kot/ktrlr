@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.107] - 2026-12-07
+
 ### Features
 
 - [CLI only] `ktrl drive init` links a checkout to its Drive project folder as `.hive`, as `hive drive init` did, so skills that write to `.hive/` work without the hive binary. A second run changes nothing, a link that points elsewhere is replaced only with `--force`, and a real folder in its place is never touched. `ktrl hive import` turns a rule's `hive drive init` into `ktrl drive init`. Try it: `ktrl drive init` in a session's terminal.
