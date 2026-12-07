@@ -519,7 +519,7 @@ mod tests {
     fn shipped_views_use_the_narrowest_place() {
         let view = |kind: &str| registry().iter().flat_map(|f| &f.adds.views).find(|v| v.kind == kind).unwrap();
         let tasks = view("tasks");
-        assert!(tasks.fits(Place::Code) && !tasks.fits(Place::Chat), "a chat refuses session.tasks: it has no repo");
+        assert!(tasks.fits(Place::Code) && tasks.fits(Place::Chat), "a chat's Tasks pane shows the tasks assigned to it (t-y1mxjt83)");
         assert!(view("diff").fits(Place::Chat), "diff.open in a chat shows why it has nothing to show");
         assert!(view("drive").fits(Place::Chat), "a chat has its workspace's Drive project");
     }

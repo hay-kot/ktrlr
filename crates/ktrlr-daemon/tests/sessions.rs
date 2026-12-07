@@ -2605,7 +2605,7 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"}));
     assert!(again.is_ok(), "deleting frees the name");
     let chat = again.unwrap();
-    assert_eq!(chat["refuses"], json!(["session.recycle", "session.tasks", "session.open:agent"]), "the view names what a chat does not support");
+    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent"]), "the view names what a chat does not support");
     // Hayden, t-xou98hs8: the app's Delete asks session.risk first, so a chat answers it with nothing at risk.
     let risk = conn.call("session.risk", json!({"session": chat["id"]})).unwrap();
     assert_eq!((risk["owned"].as_bool(), risk["dirty"].clone(), risk["unpushed"].clone()), (Some(false), json!([]), json!([])), "{risk}");

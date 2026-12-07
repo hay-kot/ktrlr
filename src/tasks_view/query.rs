@@ -27,6 +27,9 @@ pub enum Condition {
     Blocked(bool),
     /// `is:archived` shows only archived tasks. Without it the view leaves them out.
     Archived(bool),
+    /// `session:<id>`: tasks assigned to that session, named as the app keys sessions
+    /// (`s-1` here, `box/s-1` on another machine). A chat's Tasks pane opens on it.
+    Session(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +79,7 @@ fn read(token: &str) -> Option<Qualifier> {
             (!values.is_empty() && values.iter().all(|v| STATUSES.contains(&v.as_str()))).then_some(Qualifier::Condition(Condition::Status { negated, values }))
         }
         "type" if !negated && matches!(value, "epic" | "task") => Some(Qualifier::Condition(Condition::Type(value.to_owned()))),
+        "session" if !negated && !value.is_empty() => Some(Qualifier::Condition(Condition::Session(value.to_owned()))),
         "is" => match value {
             "blocked" => Some(Qualifier::Condition(Condition::Blocked(!negated))),
             "archived" => Some(Qualifier::Condition(Condition::Archived(!negated))),
@@ -122,7 +126,26 @@ fn matches_condition(item: &Value, condition: &Condition) -> bool {
         Condition::Type(kind) => text(item, "type") == kind,
         Condition::Blocked(blocked) => (item["blocked"] == true) == *blocked,
         Condition::Archived(archived) => is_archived(item) == *archived,
+        Condition::Session(session) => assigned_session(item).is_some_and(|s| this_computer(&s) == this_computer(session)),
     }
+}
+
+/// This computer's sessions arrive bare or `local/`-qualified, depending on the path they took.
+fn this_computer(id: &str) -> &str {
+    id.strip_prefix("local/").unwrap_or(id)
+}
+
+/// The app's key for the session a task is assigned to: a task's `session_id`
+/// may be bare or `local/`-qualified, and a bare id on another machine's task
+/// is that machine's session.
+pub fn assigned_session(item: &Value) -> Option<String> {
+    let id = text(item, "session_id");
+    if id.is_empty() {
+        return None;
+    }
+    let machine = machine_of(item);
+    let on = (machine != crate::new_session::LOCAL).then_some(machine);
+    Some(crate::mirror::qualify(crate::mirror::local(id, on), on))
 }
 
 pub fn is_archived(item: &Value) -> bool {
@@ -130,6 +153,14 @@ pub fn is_archived(item: &Value) -> bool {
 }
 
 impl Query {
+    /// The session a `session:` qualifier narrows to, if any.
+    pub fn session(&self) -> Option<&str> {
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Session(s) => Some(s.as_str()),
+            _ => None,
+        })
+    }
+
     /// Whether a task passes the repo, every qualifier and the search words.
     pub fn matches(&self, item: &Value) -> bool {
         if !self.repo.is_empty() && !self.repo.iter().any(|r| text(item, "repo").eq_ignore_ascii_case(r)) {
@@ -248,6 +279,7 @@ fn qualifier_text(condition: &Condition) -> String {
         Condition::Type(t) => format!("type:{t}"),
         Condition::Blocked(b) => format!("{}is:blocked", if *b { "" } else { "-" }),
         Condition::Archived(a) => format!("{}is:archived", if *a { "" } else { "-" }),
+        Condition::Session(s) => format!("session:{s}"),
     }
 }
 
@@ -323,7 +355,7 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
 }
 
 /// The tasks search box's keys, for `ui::QueryField`.
-pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "machine:", "tag:", "is:"], lists: &["status", "repo", "machine", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
+pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "machine:", "tag:", "is:", "session:"], lists: &["status", "repo", "machine", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
 
 fn toggle_key(text: &str, key: &str, value: &str) -> String {
     Field::from_key(key).map_or_else(|| text.to_owned(), |field| toggle(text, field, value))
@@ -354,6 +386,26 @@ mod tests {
         );
         assert_eq!(q.active_filters(), 4);
         assert_eq!(parse("status:bogus").search, "status:bogus", "an unknown status stays a word");
+    }
+
+    #[test]
+    fn session_narrows_to_the_tasks_assigned_to_it_on_its_machine() {
+        let q = parse("session:c-1 plan");
+        assert_eq!((q.session(), q.search.as_str(), q.active_filters()), (Some("c-1"), "plan", 1));
+        let on = |session: &str, machine: &str| {
+            let mut item = task("open", &[], session);
+            item["title"] = "plan it".into();
+            item["machine"] = machine.into();
+            item
+        };
+        assert!(q.matches(&on("c-1", "local")) && q.matches(&on("local/c-1", "local")), "a bare or local/ id is this computer's");
+        assert!(!q.matches(&on("c-2", "local")) && !q.matches(&on("", "local")));
+        assert!(!q.matches(&on("c-1", "box")), "a bare id on box's task is box's session");
+        assert!(parse("session:local/c-1").matches(&on("c-1", "local")), "either form names this computer's session");
+        let remote = parse("session:box/c-1");
+        assert!(remote.matches(&on("c-1", "box")) && remote.matches(&on("box/c-1", "box")) && !remote.matches(&on("c-1", "local")));
+        assert_eq!(parse("-session:c-1").session(), None, "no negation");
+        assert_eq!(parse("session:").search, "session:", "an empty id stays a word");
     }
 
     #[test]

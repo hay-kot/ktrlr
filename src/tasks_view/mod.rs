@@ -277,6 +277,11 @@ fn new_task(text: &str) -> NewTask {
 
 /// The `task.create` input for the title field: a child of `parent` (the daemon takes its machine from the parent),
 /// or an epic, which names its machine only when that is not this computer. A parent of an offline machine is an error with the reason.
+/// The machine of a session as the app keys it: `box/s-1` is box's, a bare id is this computer's.
+fn session_machine(session: &str) -> &str {
+    session.split_once('/').map_or(LOCAL, |(machine, _)| machine)
+}
+
 /// The repo is the typed one, else the parent's, else `scope_repo`: the one repo the search narrows to.
 fn create_params(field: &str, items: &BTreeMap<String, Value>, linked: &[Value], parent: Option<&str>, chosen: &str, scope_repo: Option<&str>) -> Result<Value, String> {
     let typed = new_task(field);
@@ -577,7 +582,13 @@ impl TasksView {
         let items = daemon::with_tasks(|t| t.items.clone());
         let query = query::parse(&self.query_text(cx));
         let scope_repo = (query.repo.len() == 1).then(|| query.repo[0].clone());
-        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &self.machine_chosen, scope_repo.as_deref()) {
+        let scope_session = query.session().map(str::to_owned);
+        // A task assigned to a session must live on that session's machine.
+        let chosen = match (&scope_session, &self.selected) {
+            (Some(session), None) => session_machine(session).to_owned(),
+            _ => self.machine_chosen.clone(),
+        };
+        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &chosen, scope_repo.as_deref()) {
             Ok(params) => params,
             Err(why) => {
                 self.error = Some(why);
@@ -588,10 +599,14 @@ impl TasksView {
         if let Some(parent) = &self.selected {
             self.collapsed.remove(parent);
         }
-        self.send("task.create", params, |this, created, window, cx| {
+        self.send("task.create", params, move |this, created, window, cx| {
             this.new_title.update(cx, |s, cx| s.set_value("", window, cx));
-            if let Some(id) = created["id"].as_str() {
-                this.select(id.to_owned(), cx);
+            let Some(id) = created["id"].as_str() else { return };
+            this.select(id.to_owned(), cx);
+            // task.create assigns only to the caller, so a pane scoped to a session assigns
+            // the new task with an update; until it lands the task is outside the scope.
+            if let Some(session) = &scope_session {
+                this.send("task.update", json!({ "id": id, "assign_session": session }), |_, _, _, _| {}, window, cx);
             }
         }, window, cx);
     }
@@ -979,13 +994,8 @@ struct SessionShown {
 }
 
 fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<SessionShown> {
+    let key = query::assigned_session(item)?;
     let id = text(item, "session_id");
-    if id.is_empty() {
-        return None;
-    }
-    let machine = machine_of(item);
-    let on = (machine != LOCAL).then_some(machine);
-    let key = crate::mirror::qualify(crate::mirror::local(id, on), on);
     let Some(session) = sessions.get(&key) else {
         return Some(SessionShown { key, label: id.to_owned(), tone: ui::Tone::Outline });
     };
@@ -1072,6 +1082,11 @@ mod tests {
         assert!(create_params("repo:x/y", &items, &[], None, "local", None).is_err(), "a title is required");
         let key = |text: &'static str| Keystroke::parse(text).unwrap();
         assert!(opens_new_task(&key("n"), false) && !opens_new_task(&key("n"), true) && !opens_new_task(&key("cmd-n"), false));
+    }
+
+    #[test]
+    fn a_session_names_its_machine_in_its_key() {
+        assert_eq!((crate::tasks_view::session_machine("box/c-1"), crate::tasks_view::session_machine("c-1")), ("box", crate::new_session::LOCAL));
     }
 
     #[test]

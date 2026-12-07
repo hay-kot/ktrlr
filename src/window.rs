@@ -2927,9 +2927,9 @@ impl AppWindow {
             props["machine"] = json!(self.machine_of(space));
         }
         if props.get("scope").is_none()
-            && let Some(slug) = crate::daemon::with_sessions(|d| d.items.get(space).and_then(|s| s["repo"].as_str().filter(|r| !r.is_empty()).map(str::to_owned)))
+            && let Some(scope) = crate::daemon::with_sessions(|d| d.items.get(space).and_then(|s| session_scope(space, s, view)))
         {
-            props["scope"] = json!(format!("repo:{slug}"));
+            props["scope"] = json!(scope);
         }
         if let Some(name) = kind.mod_name {
             if self.view_mod(&name).is_none() {
@@ -10384,6 +10384,16 @@ fn home() -> String {
     mods::home().to_string_lossy().into_owned()
 }
 
+/// The filter a session's view opens with: a code session's repo. A chat has no repo,
+/// so its Tasks pane shows the tasks assigned to it, an orchestrator chat's backlog;
+/// other views in a chat get no scope.
+fn session_scope(space: &str, session: &Value, view: &str) -> Option<String> {
+    if let Some(repo) = session["repo"].as_str().filter(|r| !r.is_empty()) {
+        return Some(format!("repo:{repo}"));
+    }
+    (session["kind"] == "chat" && view == crate::tasks_view::VIEW).then(|| format!("session:{space}"))
+}
+
 /// Where a mod view pane opened: its space, and in a coding session that session's
 /// id (as `ktrl session list` shows it, machine first when remote) and checkout
 /// path on the pane's `machine`. The path is missing while the session is created.
@@ -12774,7 +12784,8 @@ mod tests {
     }
 
     /// hc-wk1ipwbq: the session menu's Tasks opens the session's own pane, not the global page.
-    /// Runs is global only (hc-m6cqxgqf): no session opens its own.
+    /// Runs is global only (hc-m6cqxgqf): no session opens its own. t-y1mxjt83: a chat's
+    /// Tasks pane shows the tasks assigned to it, since it has no repo.
     #[gpui::test]
     fn session_views(cx: &mut gpui::TestAppContext) {
         use crate::layout::Content;
@@ -12785,9 +12796,13 @@ mod tests {
         std::fs::write(home.join("features.json"), r#"{ "tasks": true, "runs": true }"#).unwrap();
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []}),
+            json!({"id": "c-1", "name": "orchestrate", "kind": "chat", "workspace": "local/workspace/home", "state": "active", "path": "/ws", "terminals": [], "refuses": ["session.recycle", "session.open:agent"]}),
+        ]);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("c-1", "", "/ws", crate::model::Tab::new("c", "", "pc", "t2"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
             let layout = this.layout_name.clone();
@@ -12807,6 +12822,11 @@ mod tests {
             let again = this.run_as("session.tasks", json!({ "id": "s-1" }), false, window, cx);
             assert_eq!(again["pane"], tasks["pane"], "a second ask shows the pane it has");
             assert_eq!(this.model.focused_pane().as_deref(), Some(tasks_pane.as_str()));
+
+            let backlog = this.run_as("session.tasks", json!({ "id": "c-1" }), false, window, cx);
+            let backlog_pane = backlog["pane"].as_str().expect("a chat opens its Tasks pane").to_owned();
+            assert_eq!(this.model.tab(backlog["tab"].as_str().unwrap()).unwrap().root.find(&backlog_pane).and_then(|n| n.content()).cloned(),
+                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "session:c-1" }) }));
         });
     }
 
@@ -12882,7 +12902,7 @@ mod tests {
             assert_ne!(one.entity_id(), two.entity_id(), "two tasks panes keep their own filters");
             assert!(this.run_as("tab.new", json!({ "view": "nope" }), false, window, cx)["error"].as_str().unwrap().contains("no view kind"));
             let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "tasks" }), false, window, cx);
-            assert_eq!(plain["error"], "Tasks opens only in a code session", "Tasks belongs to code sessions: {plain}");
+            assert_eq!(plain["error"], "Tasks opens only in a session", "Tasks belongs to code sessions and chats: {plain}");
             // A person's click that fails says so once.
             this.model.add_space("terminals", "", "/", crate::model::Tab::new("tt", "", "pt", "t9"));
             let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
@@ -13807,7 +13827,7 @@ mod tests {
         in_own_process("chat_actions");
     }
 
-    /// hc-ehr1pugp: the daemon's `refuses` decides. A chat's Recycle, Tasks and
+    /// hc-ehr1pugp: the daemon's `refuses` decides. A chat's Recycle and
     /// agent open are refused before any call, its row menu carries the list
     /// for the mod, and closing its space or its row stops it; a code session
     /// still recycles.
@@ -13818,7 +13838,7 @@ mod tests {
         if !running_alone("chat_actions") { return; }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let chat_refuses = json!(["session.recycle", "session.tasks", "session.open:agent"]);
+        let chat_refuses = json!(["session.recycle", "session.open:agent"]);
         crate::daemon::set_sessions_for_test(vec![
             json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [], "refuses": chat_refuses}),
             json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": []}),
@@ -13826,10 +13846,8 @@ mod tests {
         let fake = FakeCalls::new();
         view.update_in(cx, |this, window, cx| {
             this.session_calls = fake.clone();
-            for command in ["session.recycle", "session.tasks"] {
-                let reply = this.run_as(command, json!({ "id": "c-1" }), false, window, cx);
-                assert!(reply["error"].as_str().is_some_and(|e| e.contains("is a chat")), "{command}: {reply}");
-            }
+            let reply = this.run_as("session.recycle", json!({ "id": "c-1" }), false, window, cx);
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("is a chat")), "{reply}");
             let reply = this.run_as("session.open", json!({ "id": "c-1", "terminal": "agent" }), false, window, cx);
             assert!(reply["error"].as_str().is_some_and(|e| e.contains("session.open:agent")), "{reply}");
 

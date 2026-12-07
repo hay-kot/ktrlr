@@ -2609,6 +2609,35 @@ fn two_machines_workspace_add() {
     assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
 }
 
+/// t-y1mxjt83: a chat's Tasks pane is its backlog, the tasks assigned to it. A chat on box offers Tasks,
+/// a box task can be assigned to it from this machine, and the hub's list narrowed to it shows only that task.
+#[test]
+fn a_remote_chat_offers_tasks_and_lists_the_tasks_assigned_to_it() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    for scratch in [local, remote] {
+        scratch.write_file("allow-run", "");
+    }
+    let chat = local.json(&["session", "create", "Orchestrate", "--workspace", "box/workspace/same"]);
+    let chat_id = chat["id"].as_str().unwrap().to_owned();
+    assert!(chat_id.starts_with("box/"), "{chat}");
+    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent"]), "a chat offers Tasks: {chat}");
+
+    let epic = local.json(&["task", "create", "Backlog", "--type", "epic", "--machine", REMOTE, "--repo", ""]);
+    let epic_id = epic["id"].as_str().unwrap().to_owned();
+    let mine = local.json(&["task", "create", "Mine", "--parent-id", &epic_id]);
+    let other = local.json(&["task", "create", "Not mine", "--parent-id", &epic_id]);
+    let mine_id = mine["id"].as_str().unwrap().to_owned();
+    let assigned = local.json(&["task", "update", &mine_id, "--assign-session", &chat_id]);
+    assert_eq!(assigned["session_id"], chat_id.as_str(), "{assigned}");
+
+    let listed = local.json(&["task", "list", "--session-id", &chat_id]);
+    let ids: Vec<&str> = listed["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [mine_id.as_str()], "{listed}");
+    assert_eq!(listed["machines"].as_array().unwrap().len(), 1, "a session of box narrows the list to box: {listed}");
+    assert!(!ids.contains(&other["id"].as_str().unwrap()));
+}
+
 #[test]
 fn two_machines_session_create_with_a_workspace_starts_the_chat_on_that_machine_only() {
     let f = Workspaces::new();

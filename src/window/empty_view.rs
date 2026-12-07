@@ -56,11 +56,6 @@ impl AppWindow {
         .detach();
     }
 
-    /// The scope a session's tasks belong to, as the tasks view reads it.
-    pub(super) fn session_tasks_scope(id: &str) -> Option<String> {
-        crate::daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["repo"].as_str().filter(|r| !r.is_empty()).map(|r| format!("repo:{r}"))))
-    }
-
     /// The empty session view: who the session is, and what to start in it.
     pub(super) fn render_empty_session(&self, id: &str, radius: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let item = crate::daemon::with_sessions(|d| d.items.get(id).cloned()).unwrap_or(Value::Null);
