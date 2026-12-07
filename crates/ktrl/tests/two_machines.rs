@@ -3869,54 +3869,41 @@ fn two_machines_workflow_put() {
         Some(3)
     );
 
-    // A graph is written by the machine that holds the workflow, in its own layout.
+    // Descriptions and the file's path come from the machine that holds the workflow, and the path is not machine-qualified.
+    let described = text.replace(
+        "name: Box only\n",
+        "name: Box only\ndescription: |\n  Why **this** exists.\n  Second line.\n",
+    );
+    machines
+        .local
+        .json(&["workflow", "put", "box/extra", "--text", &described]);
     let got = machines.local.json(&["workflow", "get", "box/extra"]);
     assert_eq!(
+        got["graph"]["description"], "Why **this** exists.\nSecond line.\n",
+        "{got}"
+    );
+    assert_eq!(
         got["graph"]["nodes"][1],
-        json!({"id": "mine", "type": "deliver", "pos": null, "fields": {"inbox": "in-same0001"}}),
+        json!({"id": "mine", "type": "deliver", "description": null, "pos": null, "fields": {"inbox": "in-same0001"}}),
         "{got}"
     );
     assert_eq!(got["ports"]["prs"], json!({"inputs": 0, "outputs": 1}));
-    let mut graph = got["graph"].clone();
-    graph["nodes"][1]["pos"] = json!([10, 20]);
-    let by_graph = machines.local.json(&[
-        "workflow",
-        "put",
-        "box/extra",
-        "--graph",
-        &graph.to_string(),
-    ]);
     assert_eq!(
-        (
-            by_graph["machine"].as_str(),
-            by_graph["created"].clone(),
-            by_graph["comments_dropped"].clone()
-        ),
-        (Some(REMOTE), json!(false), json!(false)),
-        "{by_graph}"
+        got["path"].as_str().map(std::path::PathBuf::from),
+        Some(machines.remote.path("config/workflows/extra.yaml")),
+        "the path is the remote's file: {got}"
     );
-    let written =
-        std::fs::read_to_string(machines.remote.path("config/workflows/extra.yaml")).unwrap();
-    assert!(
-        written.contains(
-            "  - id: mine\n    type: deliver\n    inbox: in-same0001\n    pos: [10, 20]\n"
-        ),
-        "{written}"
-    );
-    assert!(!machines.local.path("config/workflows/extra.yaml").exists());
-    let both = machines.local.run(&[
+    let graph_put = machines.local.run(&[
         "workflow",
         "put",
         "box/extra",
-        "--text",
-        &text,
         "--graph",
-        &graph.to_string(),
+        &got["graph"].to_string(),
     ]);
-    assert_eq!(both.status.code(), Some(2), "{}", stderr(&both));
+    assert_eq!(graph_put.status.code(), Some(2), "{}", stderr(&graph_put));
     let neither = machines.local.run(&["workflow", "put", "box/extra"]);
     assert_eq!(neither.status.code(), Some(2), "{}", stderr(&neither));
-    let text = written;
+    let text = described;
 
     let bad = machines
         .local

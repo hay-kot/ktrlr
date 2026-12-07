@@ -38,7 +38,7 @@ use ktrlr_ops::core::inbox::{
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
-    NodePorts, NodeTypeRow, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn,
+    NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn,
     WorkflowCreateOut, WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet,
     WorkflowGetIn, WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut,
     WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut,
@@ -1055,6 +1055,10 @@ fn workflow_rename(
     })
 }
 
+fn absolute_path(path: &std::path::Path) -> String {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned()
+}
+
 fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGetOut, RpcError> {
     let id = own_id(&input.workflow);
     if !workflow::valid_id(id) {
@@ -1106,31 +1110,19 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
     Ok(WorkflowGetOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
+        path: absolute_path(&workflow_file(inner, id)),
         text,
         error,
         graph,
         ports,
-        types: from_json::<Vec<NodeTypeRow>>(graph::node_types())?,
         node_errors,
     })
 }
 
-/// The text of a `text` or `graph` input.
-fn text_of(text: Option<&String>, graph: Option<&WorkflowGraph>) -> Result<String, RpcError> {
-    match (text, graph) {
-        (Some(text), None) => Ok(text.clone()),
-        (None, Some(graph)) => graph::to_text(
-            &serde_json::to_value(graph).map_err(|e| invalid_workflow(e.to_string()))?,
-        )
-        .map_err(invalid_workflow),
-        _ => Err(invalid_workflow("give text or graph, not both")),
-    }
-}
-
 fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPutOut, RpcError> {
     let id = own_id(&input.workflow);
-    let text = text_of(input.text.as_ref(), input.graph.as_ref())?;
-    check_workflow(id, &text).map_err(invalid_workflow)?;
+    let text = &input.text;
+    check_workflow(id, text).map_err(invalid_workflow)?;
     let folder = dir(inner);
     std::fs::create_dir_all(&folder).map_err(|e| {
         RpcError::new(
@@ -1139,12 +1131,10 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
         )
     })?;
     let path = workflow_file(inner, id);
-    let previous = std::fs::read_to_string(&path).ok();
-    let created = previous.is_none() && !path.exists();
-    let comments_dropped = input.graph.is_some() && previous.as_deref().is_some_and(graph::has_comments);
+    let created = !path.exists();
     // The temporary name starts with a dot and ends in `.tmp`: the reload skips it and the watcher only reacts to `.yaml`.
     let temporary = folder.join(format!(".{id}.{WORKFLOW_EXTENSION}.tmp"));
-    std::fs::write(&temporary, &text)
+    std::fs::write(&temporary, text)
         .and_then(|()| std::fs::rename(&temporary, &path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&temporary);
@@ -1158,15 +1148,13 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
         created,
-        comments_dropped,
     })
 }
 
 fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPreviewOut, RpcError> {
     let id = own_id(&input.workflow);
-    let workflow = if input.text.is_some() || input.graph.is_some() {
-        let text = text_of(input.text.as_ref(), input.graph.as_ref())?;
-        check_workflow(id, &text).map_err(invalid_workflow)?
+    let workflow = if let Some(text) = &input.text {
+        check_workflow(id, text).map_err(invalid_workflow)?
     } else {
         inner
             .state()

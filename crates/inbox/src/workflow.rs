@@ -2,8 +2,11 @@
 //!
 //! ```yaml
 //! name: Work
+//! description: |
+//!   What this workflow is for, as **Markdown**.
 //! nodes:
 //!   - id: my-prs
+//!     description: My open pull requests.
 //!     type: github
 //!     query: "is:open is:pr author:@me archived:false"
 //!     interval: 1m
@@ -46,6 +49,9 @@
 //!     cooldown: 5m        # default, 0s to 24h
 //! ```
 //!
+//! `description` is optional Markdown on the workflow and on every node of every type. It is for people: the daemon never reads it as
+//! anything but text.
+//!
 //! Decoding is strict: an unknown key in a node is an error, so a typo never reads as a default.
 
 use std::collections::BTreeMap;
@@ -72,6 +78,8 @@ pub struct Workflow {
     pub id: String,
     /// The title people see.
     pub name: String,
+    /// Markdown about the workflow, for people.
+    pub description: Option<String>,
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
 }
@@ -79,6 +87,8 @@ pub struct Workflow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub id: String,
+    /// Markdown about the node, for people.
+    pub description: Option<String>,
     pub pos: Option<[f64; 2]>,
     pub kind: NodeKind,
 }
@@ -292,6 +302,8 @@ impl Workflow {
 #[serde(deny_unknown_fields)]
 struct RawWorkflow {
     name: Option<String>,
+    /// Read as a raw value: serde would take the number 5 as the text "5".
+    description: Option<Value>,
     nodes: Vec<Value>,
     #[serde(default)]
     wires: Vec<RawWire>,
@@ -366,6 +378,11 @@ pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
         ));
     }
     let raw: RawWorkflow = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let description = match raw.description {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text),
+        Some(_) => return Err("description is text".into()),
+    };
     let mut nodes: Vec<Node> = Vec::new();
     for (index, value) in raw.nodes.into_iter().enumerate() {
         let node = parse_node(value).map_err(|e| format!("nodes[{index}]: {e}"))?;
@@ -413,6 +430,7 @@ pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
             .name
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| id.to_owned()),
+        description,
         nodes,
         wires,
     };
@@ -443,6 +461,7 @@ fn parse_node(value: Value) -> Result<Node, String> {
         return Err(format!("{id:?} is not a node id: use letters, digits, '-', '_' and '.'"));
     }
     let kind = take_string(&mut fields, "type")?.ok_or_else(|| format!("node {id:?} needs a type"))?;
+    let description = take_string(&mut fields, "description").map_err(|_| format!("node {id:?}: description is text"))?;
     let pos = take(&mut fields, "pos").map(|pos| serde_yaml::from_value::<[f64; 2]>(pos).map_err(|_| format!("node {id:?}: pos is [x, y]"))).transpose()?;
     let rest = Value::Mapping(fields);
     let kind = match kind.as_str() {
@@ -457,7 +476,7 @@ fn parse_node(value: Value) -> Result<Node, String> {
             ));
         }
     };
-    Ok(Node { id, pos, kind })
+    Ok(Node { id, description, pos, kind })
 }
 
 fn valid_node_id(id: &str) -> bool {
@@ -768,6 +787,25 @@ mod tests {
             assert!(error.contains(expect), "{text:?} gave {error:?}, wanted {expect:?}");
         }
         assert!(parse("a/b", GOOD).is_err() && parse(".x", GOOD).is_err());
+    }
+
+    #[test]
+    fn descriptions_on_the_workflow_and_every_node_type_are_read() {
+        let text = "name: W\ndescription: |\n  # Title\n  Body\nnodes:\n  - { id: a, type: github, query: x, description: A }\n  - { id: b, type: exec, command: c, timeout: 5s, description: B }\n  - { id: c, type: script, code: return msg;, description: C }\n  - { id: d, type: deliver, inbox: in-1, description: D }\n  - { id: e, type: notify, description: E }\nwires: []\n";
+        let parsed = parse("w", text).unwrap();
+        assert_eq!(parsed.description.as_deref(), Some("# Title\nBody\n"));
+        let nodes: Vec<_> = parsed.nodes.iter().map(|n| n.description.as_deref()).collect();
+        assert_eq!(nodes, [Some("A"), Some("B"), Some("C"), Some("D"), Some("E")]);
+        let plain = parse("w", "nodes: []\n").unwrap();
+        assert_eq!(plain.description, None);
+    }
+
+    #[test]
+    fn a_description_that_is_not_text_is_refused() {
+        assert!(parse("w", "description: [a]\nnodes: []\n").is_err());
+        assert!(parse("w", "description: 5\nnodes: []\n").is_err());
+        let error = parse("w", "nodes:\n  - { id: a, type: deliver, inbox: in-1, description: 5 }\n").unwrap_err();
+        assert!(error.contains("nodes[0]") && error.contains("description"), "{error}");
     }
 
     #[test]

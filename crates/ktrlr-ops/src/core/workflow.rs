@@ -261,10 +261,13 @@ impl Validate for WorkflowGetIn {
 #[serde(deny_unknown_fields)]
 pub struct GraphNode {
     pub id: String,
-    /// The node type: `github`, `exec`, `script` or `deliver`. `types` in the `workflow.get` answer lists them.
+    /// The node type: `github`, `exec`, `script`, `deliver` or `notify`.
     #[serde(rename = "type")]
     pub kind: String,
-    /// Where the editor drew the node, `[x, y]`. Null when it has no place yet.
+    /// What the node is for, as Markdown the person who wrote the file meant to be rendered. Null when the file has none.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Where the node sits in the drawn graph, `[x, y]`. Null when it has no place yet.
     #[serde(default)]
     pub pos: Option<[f64; 2]>,
     /// Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.
@@ -288,6 +291,9 @@ pub struct WorkflowGraph {
     /// The workflow's title as the file's `name:` has it. Null when the file has none, which shows the workflow's id.
     #[serde(default)]
     pub name: Option<String>,
+    /// What the workflow is for, as Markdown the person who wrote the file meant to be rendered. Null when the file has none.
+    #[serde(default)]
+    pub description: Option<String>,
     /// In the order of the file.
     pub nodes: Vec<GraphNode>,
     #[serde(default)]
@@ -302,47 +308,21 @@ pub struct NodePorts {
     pub outputs: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NodeField {
-    pub name: String,
-    /// `string`, `text`, `number`, `duration`, `code` or `enum`.
-    pub kind: String,
-    pub required: bool,
-    /// The value a missing field takes. Null when there is none.
-    pub default: Value,
-    /// For an `enum`: the values it takes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub options: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NodeTypeRow {
-    #[serde(rename = "type")]
-    pub node_type: String,
-    /// `source`, `script` or `deliver`.
-    pub kind: String,
-    pub inputs: usize,
-    /// A script's default: the node's own `outputs` field decides.
-    pub outputs: usize,
-    /// In the order the file writes them.
-    pub fields: Vec<NodeField>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkflowGetOut {
     /// The workflow's id, the file name without `.yaml`.
     pub id: String,
     pub machine: String,
+    /// The absolute path of the workflow's file on `machine`, a path on that machine and never machine-qualified.
+    pub path: String,
     /// The file as it is on disk, comments and all.
     pub text: String,
     /// Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.
     pub error: Option<String>,
-    /// The file as nodes and wires, for an editor. Null when the text does not parse (see `error`).
+    /// The file as nodes and wires, for showing it. The file is the source of truth and is edited as text. Null when the text does not parse (see `error`).
     pub graph: Option<WorkflowGraph>,
     /// The ports of each node of `graph`, by node id. Empty when `graph` is null.
     pub ports: BTreeMap<String, NodePorts>,
-    /// The node types a workflow can hold, with their fields: what an editor's palette offers.
-    pub types: Vec<NodeTypeRow>,
     /// What is wrong with a node of the running workflow, by node id: a deliver node whose inbox is missing or on another machine. A node that works has no entry.
     pub node_errors: BTreeMap<String, String>,
 }
@@ -356,14 +336,10 @@ impl Op for WorkflowGet {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Read a workflow as YAML text and as a graph",
-        guidance: "Answers the file as written, so an editor can change it and send it back with workflow.put, and the same workflow as a graph of nodes, wires and positions with the node types and ports, so a graph editor never reads or writes YAML. A workflow whose newest text was refused answers that text with its error.",
+        guidance: "Answers the file as written, with its absolute `path` on the machine that holds it, and the same workflow as a graph of nodes, wires and ports for viewing. Descriptions are Markdown. The file is edited as text: change it in place, or send the whole file back with workflow.put. A workflow whose newest text was refused answers that text with its error.",
     };
     type In = WorkflowGetIn;
     type Out = WorkflowGetOut;
-}
-
-fn parse_graph(text: &str) -> Result<WorkflowGraph, String> {
-    serde_json::from_str(text).map_err(|e| format!("graph is not a valid workflow graph: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -371,14 +347,9 @@ pub struct WorkflowPutIn {
     /// The workflow, as `<machine>/<id>` or `<id>`. A workflow that does not exist is made (`workflow.create` makes one with a generated id).
     #[arg(index = 1)]
     pub workflow: String,
-    /// The whole file, as YAML. Give this or `graph`, not both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The whole file, as YAML.
     #[arg(long)]
-    pub text: Option<String>,
-    /// The workflow as a graph: the daemon writes the YAML. A file with comments loses them (`comments_dropped`). Give this or `text`, not both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long, value_name = "JSON", value_parser = parse_graph)]
-    pub graph: Option<WorkflowGraph>,
+    pub text: String,
     /// The machine that holds the workflow. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -388,12 +359,7 @@ pub struct WorkflowPutIn {
 impl Validate for WorkflowPutIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
-        check_workflow(&self.workflow)?;
-        match (&self.text, &self.graph) {
-            (Some(_), Some(_)) => Err(invalid("give text or graph, not both")),
-            (None, None) => Err(invalid("give the workflow as text or as a graph")),
-            _ => Ok(()),
-        }
+        check_workflow(&self.workflow)
     }
 }
 
@@ -403,8 +369,6 @@ pub struct WorkflowPutOut {
     pub machine: String,
     /// True when no file of this name existed before.
     pub created: bool,
-    /// True when `graph` replaced a file that had comments: the graph has none, so they are gone.
-    pub comments_dropped: bool,
 }
 
 pub struct WorkflowPut;
@@ -416,7 +380,7 @@ impl Op for WorkflowPut {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Write a workflow and apply it now",
-        guidance: "Takes the workflow as `text` (the YAML) or as a `graph` (nodes, wires and positions; the daemon writes the YAML in the standard layout and drops comments), never both. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
+        guidance: "Takes the whole workflow as `text`, the YAML, and writes it as given, comments and all. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
     };
     type In = WorkflowPutIn;
     type Out = WorkflowPutOut;
@@ -427,14 +391,10 @@ pub struct WorkflowPreviewIn {
     /// The workflow, as `<machine>/<id>` or `<id>`.
     #[arg(index = 1)]
     pub workflow: String,
-    /// Run this text instead of the workflow's file. It is not saved. Give this or `graph`, not both.
+    /// Run this text instead of the workflow's file. It is not saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub text: Option<String>,
-    /// Run this graph instead of the workflow's file, as an editor holds it before it saves. It is not saved. Give this or `text`, not both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long, value_name = "JSON", value_parser = parse_graph)]
-    pub graph: Option<WorkflowGraph>,
     /// Messages to run instead of the sources' last polls: a JSON object of source node to a list of messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_input)]
@@ -449,9 +409,6 @@ impl Validate for WorkflowPreviewIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_workflow(&self.workflow)?;
-        if self.text.is_some() && self.graph.is_some() {
-            return Err(invalid("give text or graph, not both"));
-        }
         if let Some(input) = &self.input
             && let Some((node, _)) = input.iter().find(|(_, messages)| {
                 !messages
@@ -512,7 +469,7 @@ impl Op for WorkflowPreview {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Run a workflow without saving anything",
-        guidance: "Runs the workflow, or the unsaved `text` or `graph`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
+        guidance: "Runs the workflow, or the unsaved `text`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
     };
     type In = WorkflowPreviewIn;
     type Out = WorkflowPreviewOut;

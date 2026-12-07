@@ -1,133 +1,23 @@
-//! A workflow as structured data for the graph editor, and back to the YAML layout of the workflow file.
+//! A workflow as structured data for views, and back to the YAML layout of the workflow file.
 //!
-//! The editor sends and reads JSON and never writes YAML, so the file format stays here. A graph is
-//! `{name, nodes: [{id, type, pos, fields}], wires: [{from, out, to}]}`. `put` turns a graph into text and the text goes through
-//! `workflow::parse` like any file, so a graph is checked by the same code as a file.
+//! A graph is `{name, description, nodes: [{id, type, description, pos, fields}], wires: [{from, out, to}]}`. The file is the source
+//! of truth and people edit it as text: `from_text` is for viewing, and `to_text` writes the files the daemon makes itself (a new
+//! workflow, a migrated one).
 
 use serde_json::{Map, Value, json};
 
-use crate::workflow::{
-    self, DEFAULT_EXEC_INTERVAL, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_NOTIFY_COOLDOWN, DEFAULT_NOTIFY_TITLE, DEFAULT_TIMEOUT, NodeKind,
-    NotifyLevel, Workflow,
-};
+use crate::workflow::{self, NodeKind, Workflow};
 
-struct Field {
-    name: &'static str,
-    kind: &'static str,
-    required: bool,
-    default: Option<Value>,
-    /// The values of an `enum` field.
-    options: &'static [&'static str],
-}
-
-struct NodeType {
-    name: &'static str,
-    kind: &'static str,
-    inputs: usize,
-    /// For a script, the default: the node's `outputs` field decides.
-    outputs: usize,
-    fields: Vec<Field>,
-}
-
-fn field(name: &'static str, kind: &'static str, required: bool, default: Option<Value>) -> Field {
-    Field { name, kind, required, default, options: &[] }
-}
-
-fn choice(name: &'static str, options: &'static [&'static str], default: &'static str) -> Field {
-    Field { name, kind: "enum", required: false, default: Some(json!(default)), options }
-}
-
-/// The node types, with their fields in the order a workflow file writes them. The field names are those the parser reads
-/// (`deny_unknown_fields` makes a test of that exact), and the defaults are the parser's constants.
-fn catalog() -> Vec<NodeType> {
-    vec![
-        NodeType {
-            name: "github",
-            kind: "source",
-            inputs: 0,
-            outputs: 1,
-            fields: vec![
-                field("query", "string", true, None),
-                field("limit", "number", false, Some(json!(DEFAULT_LIMIT))),
-                field("interval", "duration", false, Some(json!(format!("{}s", DEFAULT_INTERVAL.as_secs())))),
-                field("account", "string", false, None),
-            ],
-        },
-        NodeType {
-            name: "exec",
-            kind: "source",
-            inputs: 0,
-            outputs: 1,
-            fields: vec![
-                field("command", "string", true, None),
-                field("timeout", "duration", true, None),
-                field("cwd", "string", false, None),
-                field("env", "map", false, None),
-                field("interval", "duration", false, Some(json!(format!("{}m", DEFAULT_EXEC_INTERVAL.as_secs() / 60)))),
-            ],
-        },
-        NodeType {
-            name: "script",
-            kind: "script",
-            inputs: 1,
-            outputs: 1,
-            fields: vec![
-                field("code", "code", true, None),
-                field("outputs", "number", false, Some(json!(1))),
-                field(
-                    "timeout",
-                    "duration",
-                    false,
-                    Some(json!(format!("{}s", DEFAULT_TIMEOUT.as_secs()))),
-                ),
-            ],
-        },
-        NodeType {
-            name: "deliver",
-            kind: "deliver",
-            inputs: 1,
-            outputs: 0,
-            fields: vec![field("inbox", "string", true, None)],
-        },
-        NodeType {
-            name: "notify",
-            // A sink like `deliver`: the editor draws both the same way until it has a notify tint.
-            kind: "deliver",
-            inputs: 1,
-            outputs: 0,
-            fields: vec![
-                field("title", "string", false, Some(json!(DEFAULT_NOTIFY_TITLE))),
-                field("body", "string", false, None),
-                choice("level", &NotifyLevel::NAMES, "info"),
-                field("cooldown", "duration", false, Some(json!(format!("{}m", DEFAULT_NOTIFY_COOLDOWN.as_secs() / 60)))),
-            ],
-        },
-    ]
-}
-
-/// The node catalog the editor's palette shows: `[{type, kind, inputs, outputs, fields: [{name, kind, required, default, options?}]}]`.
-/// `kind` of a node is `source`, `script` or `deliver` (a notify node is a `deliver`: both end the graph). A field's `kind` is `string`, `text`, `number`, `duration`, `code`, `map` (an object of text values) or `enum`.
-/// `default` is null when the field has none. `outputs` of a script is its default: the node's `outputs` field sets it.
-pub fn node_types() -> Value {
-    Value::Array(
-        catalog()
-            .into_iter()
-            .map(|node| {
-                let fields: Vec<Value> = node
-                    .fields
-                    .iter()
-                    .map(|f| {
-                        let mut row = json!({"name": f.name, "kind": f.kind, "required": f.required, "default": f.default});
-                        if !f.options.is_empty() {
-                            row["options"] = json!(f.options);
-                        }
-                        row
-                    })
-                    .collect();
-                json!({"type": node.name, "kind": node.kind, "inputs": node.inputs, "outputs": node.outputs, "fields": fields})
-            })
-            .collect(),
-    )
+/// The keys of a node type in the order a workflow file writes them. `to_text` uses it, so a written file reads the same way every time.
+fn field_order(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "github" => &["query", "limit", "interval", "account"],
+        "exec" => &["command", "timeout", "cwd", "env", "interval"],
+        "script" => &["code", "outputs", "timeout"],
+        "deliver" => &["inbox"],
+        "notify" => &["title", "body", "level", "cooldown"],
+        _ => &[],
+    }
 }
 
 /// The ports of every node of a workflow: `{<node id>: {inputs, outputs}}`.
@@ -144,18 +34,21 @@ pub fn ports(workflow: &Workflow) -> Value {
     Value::Object(ports)
 }
 
-/// The graph of a workflow text that parses. `fields` holds every key of the node as written, but `id`, `type` and `pos`.
+/// The graph of a workflow text that parses. `fields` holds every key of the node as written, but `id`, `type`, `description` and `pos`.
+/// A `description` is Markdown and is null when the file has none.
 pub fn from_text(id: &str, text: &str) -> Result<Value, String> {
     workflow::parse(id, text)?;
     let raw: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let name = raw.get("name").and_then(serde_yaml::Value::as_str).map_or(Value::Null, |name| json!(name));
+    let description = raw.get("description").and_then(serde_yaml::Value::as_str).map_or(Value::Null, |text| json!(text));
     let mut nodes = Vec::new();
     for node in raw.get("nodes").and_then(serde_yaml::Value::as_sequence).into_iter().flatten() {
         let Some(Value::Object(mut fields)) = serde_json::to_value(node).ok() else { continue };
         let node_id = fields.remove("id").unwrap_or(Value::Null);
         let kind = fields.remove("type").unwrap_or(Value::Null);
+        let description = fields.remove("description").unwrap_or(Value::Null);
         let pos = fields.remove("pos").unwrap_or(Value::Null);
-        nodes.push(json!({"id": node_id, "type": kind, "pos": pos, "fields": fields}));
+        nodes.push(json!({"id": node_id, "type": kind, "description": description, "pos": pos, "fields": fields}));
     }
     let wires: Vec<Value> = raw
         .get("wires")
@@ -164,16 +57,16 @@ pub fn from_text(id: &str, text: &str) -> Result<Value, String> {
         .flatten()
         .map(|wire| json!({"from": wire.get("from"), "out": wire.get("out").and_then(serde_yaml::Value::as_u64).unwrap_or(0), "to": wire.get("to")}))
         .collect();
-    Ok(json!({"name": name, "nodes": nodes, "wires": wires}))
+    Ok(json!({"name": name, "description": description, "nodes": nodes, "wires": wires}))
 }
 
-/// The YAML of a graph: `name`, then the nodes in the given order (`id`, `type`, the fields in the order of their definition, `pos`
+/// The YAML of a graph: `name`, `description`, then the nodes in the given order (`id`, `type`, `description`, the fields in the order of their definition, `pos`
 /// inline), a script's `code` as a `|` block, then the wires as flow mappings. Only the shape is checked here; `workflow::parse` checks
 /// the rest when the caller reads the text back.
 pub fn to_text(graph: &Value) -> Result<String, String> {
     let graph = graph.as_object().ok_or("graph is an object: {name, nodes, wires}")?;
-    if let Some(unknown) = graph.keys().find(|key| !matches!(key.as_str(), "name" | "nodes" | "wires")) {
-        return Err(format!("graph has no {unknown:?}: it is {{name, nodes, wires}}"));
+    if let Some(unknown) = graph.keys().find(|key| !matches!(key.as_str(), "name" | "description" | "nodes" | "wires")) {
+        return Err(format!("graph has no {unknown:?}: it is {{name, description, nodes, wires}}"));
     }
     let mut out = String::new();
     match graph.get("name") {
@@ -181,6 +74,7 @@ pub fn to_text(graph: &Value) -> Result<String, String> {
         Some(Value::String(name)) => out.push_str(&format!("name: {}\n", scalar(name))),
         Some(_) => return Err("graph.name is text".into()),
     }
+    write_description(&mut out, "", graph.get("description")).map_err(|e| format!("graph.{e}"))?;
     let nodes = graph
         .get("nodes")
         .and_then(Value::as_array)
@@ -219,10 +113,39 @@ pub fn to_text(graph: &Value) -> Result<String, String> {
     Ok(out)
 }
 
+/// A description at `indent` (a number of spaces): a `|` block for text with lines, a scalar for one line.
+fn write_description(out: &mut String, indent: &str, value: Option<&Value>) -> Result<(), String> {
+    match value {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(text)) if text.is_empty() => Ok(()),
+        Some(Value::String(text)) if text.contains('\n') && block_safe(text) => {
+            write_block(out, indent, "description", text);
+            Ok(())
+        }
+        Some(Value::String(text)) => {
+            out.push_str(&format!("{indent}description: {}\n", scalar(text)));
+            Ok(())
+        }
+        Some(_) => Err("description is text".into()),
+    }
+}
+
+/// `key` at `indent` with `text` as a `|` block: `|-` when the text has no final newline.
+fn write_block(out: &mut String, indent: &str, key: &str, text: &str) {
+    out.push_str(&format!("{indent}{key}: {}\n", if text.ends_with('\n') { "|" } else { "|-" }));
+    for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&format!("{indent}  {line}\n"));
+        }
+    }
+}
+
 fn write_node(out: &mut String, node: &Value) -> Result<(), String> {
-    let node = node.as_object().ok_or("a node is {id, type, pos, fields}")?;
-    if let Some(unknown) = node.keys().find(|key| !matches!(key.as_str(), "id" | "type" | "pos" | "fields")) {
-        return Err(format!("a node has no {unknown:?}: it is {{id, type, pos, fields}}"));
+    let node = node.as_object().ok_or("a node is {id, type, description, pos, fields}")?;
+    if let Some(unknown) = node.keys().find(|key| !matches!(key.as_str(), "id" | "type" | "description" | "pos" | "fields")) {
+        return Err(format!("a node has no {unknown:?}: it is {{id, type, description, pos, fields}}"));
     }
     let id = node.get("id").and_then(Value::as_str).ok_or("a node needs an id")?;
     let kind = node.get("type").and_then(Value::as_str).ok_or_else(|| format!("node {id:?} needs a type"))?;
@@ -232,23 +155,15 @@ fn write_node(out: &mut String, node: &Value) -> Result<(), String> {
         Some(_) => return Err(format!("node {id:?}: fields is an object")),
     };
     out.push_str(&format!("  - id: {}\n    type: {}\n", scalar(id), scalar(kind)));
-    let known: Vec<&'static str> = catalog().into_iter().find(|t| t.name == kind).map(|t| t.fields.iter().map(|f| f.name).collect()).unwrap_or_default();
-    let mut order: Vec<&str> = known.clone();
+    write_description(out, "    ", node.get("description")).map_err(|e| format!("node {id:?}: {e}"))?;
+    let known = field_order(kind);
+    let mut order: Vec<&str> = known.to_vec();
     order.extend(fields.keys().map(String::as_str).filter(|key| !known.contains(key)));
     for key in order {
         let Some(value) = fields.get(key).filter(|value| !value.is_null()) else { continue };
-        let is_code = catalog().iter().any(|t| t.name == kind && t.fields.iter().any(|f| f.name == key && f.kind == "code"));
+        let is_code = kind == "script" && key == "code";
         match value {
-            Value::String(code) if is_code && block_safe(code) => {
-                out.push_str(&format!("    {key}: {}\n", if code.ends_with('\n') { "|" } else { "|-" }));
-                for line in code.strip_suffix('\n').unwrap_or(code).split('\n') {
-                    if line.is_empty() {
-                        out.push('\n');
-                    } else {
-                        out.push_str(&format!("      {line}\n"));
-                    }
-                }
-            }
+            Value::String(code) if is_code && block_safe(code) => write_block(out, "    ", key, code),
             Value::String(text) => out.push_str(&format!("    {key}: {}\n", scalar(text))),
             other => out.push_str(&format!("    {key}: {other}\n")),
         }
@@ -380,44 +295,9 @@ fn scalar(text: &str) -> String {
     if plain { text.to_owned() } else { serde_json::to_string(text).expect("a string is JSON") }
 }
 
-/// Whether a workflow text has comments a rewrite from a graph would lose: a `#` that starts a comment, outside the body of a block scalar
-/// and outside quotes. A line it cannot tell apart counts as a comment, so the answer errs towards warning.
-pub fn has_comments(text: &str) -> bool {
-    let mut block: Option<usize> = None;
-    for line in text.lines() {
-        let indent = line.len() - line.trim_start().len();
-        if let Some(parent) = block {
-            if line.trim().is_empty() || indent > parent {
-                continue;
-            }
-            block = None;
-        }
-        if line.trim_start().starts_with('#') {
-            return true;
-        }
-        let (mut single, mut double) = (false, false);
-        let mut previous = ' ';
-        for c in line.chars() {
-            match c {
-                '\'' if !double => single = !single,
-                '"' if !single && previous != '\\' => double = !double,
-                '#' if !single && !double && previous.is_whitespace() => return true,
-                _ => {}
-            }
-            previous = c;
-        }
-        let trimmed = line.trim_end();
-        if trimmed.ends_with(['|', '>']) || trimmed.ends_with("|-") || trimmed.ends_with("|+") || trimmed.ends_with(">-") {
-            block = Some(indent);
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::{MAX_LIMIT, MAX_OUTPUTS};
 
     const WORKFLOW: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n    limit: 30\n    interval: 2m\n    pos: [80, 120]\n  - id: split\n    type: script\n    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n    outputs: 2\n    timeout: 500ms\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: prs, to: split }\n  - { from: split, out: 1, to: mine }\n";
 
@@ -467,7 +347,7 @@ mod tests {
     fn a_workflow_text_is_a_graph_and_the_graph_writes_the_same_text_back() {
         let graph = from_text("work", WORKFLOW).unwrap();
         assert_eq!(graph["name"], "Work");
-        assert_eq!(graph["nodes"][0], json!({"id": "prs", "type": "github", "pos": [80, 120], "fields": {"query": "is:open is:pr", "limit": 30, "interval": "2m"}}));
+        assert_eq!(graph["nodes"][0], json!({"id": "prs", "type": "github", "description": null, "pos": [80, 120], "fields": {"query": "is:open is:pr", "limit": 30, "interval": "2m"}}));
         assert_eq!(graph["nodes"][1]["pos"], Value::Null);
         assert_eq!(graph["wires"][1], json!({"from": "split", "out": 1, "to": "mine"}));
         let text = to_text(&graph).unwrap();
@@ -482,6 +362,31 @@ mod tests {
             text,
             "the layout is stable"
         );
+    }
+
+    #[test]
+    fn descriptions_ride_beside_the_fields_and_write_back() {
+        let text = "name: W\ndescription: |\n  # Title\n\n  Body\nnodes:\n  - id: a\n    type: deliver\n    description: One line.\n    inbox: in-1\n  - id: b\n    type: notify\n    description: |-\n      two\n      lines\n";
+        let graph = from_text("w", text).unwrap();
+        assert_eq!(graph["description"], "# Title\n\nBody\n");
+        assert_eq!(graph["nodes"][0]["description"], "One line.");
+        assert_eq!(graph["nodes"][0]["fields"], json!({"inbox": "in-1"}));
+        assert_eq!(graph["nodes"][1]["description"], "two\nlines");
+        let written = to_text(&graph).unwrap();
+        assert_eq!(from_text("w", &written).unwrap(), graph, "{written}");
+        assert!(written.contains("description: |\n  # Title\n\n  Body\n"), "{written}");
+        assert!(written.contains("    description: |-\n      two\n      lines\n"), "{written}");
+    }
+
+    #[test]
+    fn rename_text_keeps_a_description() {
+        let text = "description: |\n  name: not this\n  more\nnodes: []\n";
+        let renamed = rename_text(text, "N").unwrap();
+        assert_eq!(renamed, format!("name: N\n{text}"));
+        let doc: serde_yaml::Value = serde_yaml::from_str(&renamed).unwrap();
+        assert_eq!(doc["description"].as_str(), Some("name: not this\nmore\n"));
+        let named = "name: Old\ndescription: D\nnodes: []\n";
+        assert_eq!(rename_text(named, "N").unwrap(), "name: N\ndescription: D\nnodes: []\n");
     }
 
     #[test]
@@ -551,57 +456,19 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_names_what_the_parser_reads() {
-        for node in catalog() {
-            let mut every = String::new();
-            for f in &node.fields {
-                let value = match (node.name, f.name) {
-                    (_, "query" | "inbox" | "account" | "command") => json!("x"),
-                    (_, "cwd") => json!("/tmp"),
-                    (_, "env") => json!({"A": "b"}),
-                    (_, "code") => json!("return msg;"),
-                    ("github", "limit") => json!(MAX_LIMIT),
-                    ("script", "outputs") => json!(MAX_OUTPUTS),
-                    ("notify", "title" | "body") => json!("{{title}}"),
-                    ("notify", "level") => json!("needs"),
-                    ("notify", "cooldown") => json!("1h"),
-                    (_, "interval") => json!("5m"),
-                    (_, "timeout") => json!("1s"),
-                    other => panic!("a field the test does not know: {other:?}"),
-                };
-                every.push_str(&format!("    {}: {}\n", f.name, value));
-            }
-            parse_one(&format!("nodes:\n  - id: a\n    type: {}\n{every}", node.name)).unwrap_or_else(|e| panic!("{}: {e}", node.name));
-            let extra = format!("nodes:\n  - id: a\n    type: {}\n{every}    not_a_field: 1\n", node.name);
-            assert!(parse_one(&extra).unwrap_err().contains("not_a_field"), "{} reads a field the catalog does not list", node.name);
-            for required in node.fields.iter().filter(|f| f.required) {
-                let without: String = every.lines().filter(|line| !line.trim_start().starts_with(&format!("{}:", required.name))).map(|l| format!("{l}\n")).collect();
-                assert!(parse_one(&format!("nodes:\n  - id: a\n    type: {}\n{without}", node.name)).is_err(), "{} {} is required", node.name, required.name);
-            }
-            for optional in node.fields.iter().filter(|f| !f.required) {
-                let without: String = every.lines().filter(|line| !line.trim_start().starts_with(&format!("{}:", optional.name))).map(|l| format!("{l}\n")).collect();
-                parse_one(&format!("nodes:\n  - id: a\n    type: {}\n{without}", node.name)).unwrap_or_else(|e| panic!("{} {} is optional: {e}", node.name, optional.name));
-            }
+    fn the_field_order_names_what_the_parser_reads() {
+        for (kind, example) in [
+            ("github", "query: x\n    limit: 100\n    interval: 5m\n    account: h"),
+            ("exec", "command: x\n    timeout: 1s\n    cwd: /tmp\n    env: {A: b}\n    interval: 5m"),
+            ("script", "code: return msg;\n    outputs: 2\n    timeout: 1s"),
+            ("deliver", "inbox: in-1"),
+            ("notify", "title: t\n    body: b\n    level: needs\n    cooldown: 1h"),
+        ] {
+            let text = format!("nodes:\n  - id: a\n    type: {kind}\n    {example}\n");
+            parse_one(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let keys: Vec<&str> = example.lines().map(|line| line.trim().split(':').next().unwrap()).collect();
+            assert_eq!(keys, field_order(kind), "{kind} lists the keys the parser reads, in file order");
         }
-        let types = node_types();
-        assert_eq!(
-            types
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["type"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["github", "exec", "script", "deliver", "notify"]
-        );
-        assert_eq!(
-            types[0]["fields"][1],
-            json!({"name": "limit", "kind": "number", "required": false, "default": 50})
-        );
-        assert_eq!(types[0]["fields"][2]["default"], "60s");
-        assert_eq!(types[1]["fields"][4], json!({"name": "interval", "kind": "duration", "required": false, "default": "5m"}));
-        assert_eq!(types[2]["fields"][2]["default"], "5s");
-        assert_eq!(types[4]["fields"][2], json!({"name": "level", "kind": "enum", "required": false, "default": "info", "options": ["info", "needs"]}));
-        assert_eq!(types[4]["fields"][3]["default"], "5m");
     }
 
     fn parse_one(text: &str) -> Result<Workflow, String> {
@@ -615,15 +482,5 @@ mod tests {
             ports(&workflow),
             json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}})
         );
-    }
-
-    #[test]
-    fn comments_are_told_from_hashes_in_text() {
-        assert!(has_comments("# top\nnodes: []\n"));
-        assert!(has_comments("nodes: [] # trailing\n"));
-        assert!(!has_comments(WORKFLOW));
-        assert!(!has_comments("nodes:\n  - id: a\n    type: github\n    query: \"label:#x\"\n"));
-        assert!(!has_comments("nodes:\n  - id: a\n    type: script\n    code: |\n      // # not a comment\n      return msg;\n"));
-        assert!(has_comments("nodes:\n  - id: a\n    type: script\n    code: |\n      return msg;\n    # after the block\n"));
     }
 }
