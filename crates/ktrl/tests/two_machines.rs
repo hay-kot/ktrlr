@@ -4871,7 +4871,8 @@ fn two_machines_session_action_runs_where_the_session_is() {
     let started = machines.local.json(&["action", "run", "where", "--session", &id]);
     assert_eq!(started["run"]["machine"], REMOTE, "no --machine: the session's machine runs it: {started}");
     let box_file = machines.remote.path("out/box-session.txt");
-    wait_for("the box's session action to write its file", || box_file.exists());
+    // The shell's redirect makes the file before the command writes it, so wait for the run to end.
+    wait_for("the box's session action to end", || machines.local.json(&["run", "show", started["run"]["id"].as_str().unwrap()])["run"]["status"] == "succeeded");
     let local_id = format!("local/{}", id.trim_start_matches("box/"));
     assert_eq!(std::fs::read_to_string(&box_file).unwrap(), format!("Boxed|{local_id}|{path}"), "the box names its own session local");
     assert!(!machines.local.path("out/hub-session.txt").exists(), "the hub ran nothing");
