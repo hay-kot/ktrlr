@@ -3124,12 +3124,15 @@ The command runs on the machine that owns the workflow (`sh -c <command>`, or
     interval: 5m       # 60s or more, default 5m
 ```
 
-The command must print a JSON array of objects. Each object needs a unique
+The command prints a JSON array of objects, or JSON lines: one object per line
+(`jq -c '.[]'`), blank lines skipped. Output whose first character is `[` is
+read as the array. Each object needs a unique
 top-level `id` (text or a number; a number becomes text) and is the message
 as it is. `title`, `url`, `kind`, `state` and `updatedAt` (RFC 3339) are read
-as for any item, and `state` defaults to `open`. Empty output, anything that is
-not an array of objects, bad JSON, a missing or repeated `id`, an exit code
-other than 0, a timeout or more than 1 MiB of output fails the run: the source
+as for any item, and `state` defaults to `open`. Empty output, an element or line that is
+not an object, bad JSON, a missing or repeated `id`, an exit code
+other than 0, a timeout (on macOS and Linux it also stops every process the
+command started) or more than 1 MiB of output fails the run: the source
 shows the error (with up to 2 KiB of stderr) and changes nothing. The answer
 is the whole list: an item the source held and the command no longer prints is
 resolved and archived by the system, with no lookup. An item whose `state` is

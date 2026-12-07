@@ -6949,7 +6949,7 @@ fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_it
     assert_eq!((row["state"].as_str(), row["archived_actor"].as_str(), row["archived_reason"].as_str()), (Some("resolved"), Some("system"), Some("resolved")), "{row}");
 
     // A bad answer is a source error and applies nothing, whatever it holds.
-    for (answer, expect) in [("not json", "not JSON"), ("", "printed nothing"), ("null", "not a JSON array"), (r#"[{"id": "x"}, {"id": "x"}]"#, "used twice"), (r#"[{"title": "no id"}]"#, "no id")] {
+    for (answer, expect) in [("not json", "not JSON"), ("", "printed nothing"), ("null", "not an object"), (r#"[{"id": "x"}, {"id": "x"}]"#, "used twice"), (r#"[{"title": "no id"}]"#, "no id")] {
         set_listing(&h, answer);
         refresh_exec(&h, &mut conn, &ci);
         wait_until("the bad answer to show", || {
@@ -6994,17 +6994,21 @@ fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_it
 }
 
 #[test]
-fn an_exec_command_that_outlives_its_timeout_is_a_source_error() {
+fn an_exec_command_that_outlives_its_timeout_is_a_source_error_and_its_children_stop_too() {
     let h = Harness::start();
     let mut conn = h.conn();
     let ci = new_inbox(&mut conn, "Builds");
-    write_workflow(&h, "ci", &exec_workflow(&h, "exec sleep 10", "1s", &ci));
+    // The subshell is a child of `sh`: killing only `sh` would leave it to write the file after the timeout.
+    let late = h.paths.data_home.join("late");
+    write_workflow(&h, "ci", &exec_workflow(&h, "(sleep 2; touch \"$LIST_DIR/late\"); echo []", "1s", &ci));
     wait_until("the timeout to show", || {
         source_error(&mut conn)
             .as_str()
             .is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms"))
     });
     assert!(item_titles(&mut conn, &ci).is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!late.exists(), "the command's child outlived the timeout");
 }
 
 #[test]

@@ -1,5 +1,6 @@
-//! What an `exec` source's command prints: a JSON array of objects, each with a unique `id`. Each object is one message for the
-//! workflow's graph, as the source made it. A run that prints anything else fails whole, and nothing of it is applied.
+//! What an `exec` source's command prints: a JSON array of objects, or JSON lines (one object per line), each with a unique `id`.
+//! Each object is one message for the workflow's graph, as the source made it. A run that prints anything else fails whole, and
+//! nothing of it is applied.
 
 use std::collections::HashSet;
 
@@ -10,13 +11,24 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 /// The most stderr an error carries.
 pub const MAX_STDERR_EXCERPT: usize = 2 << 10;
 
-/// Reads a run's stdout. A number `id` becomes the string of that number in the message, because an item's key is text.
+/// Reads a run's stdout. Output whose first character is `[` is one array; anything else is JSON lines, blank lines skipped. A
+/// number `id` becomes the string of that number in the message, because an item's key is text.
 pub fn parse_output(stdout: &str) -> Result<Vec<Value>, String> {
-    if stdout.trim().is_empty() {
-        return Err("the command printed nothing: print a JSON array, [] for no items".into());
+    let text = stdout.trim();
+    if text.is_empty() {
+        return Err("the command printed nothing: print a JSON array or one JSON object per line, [] for no items".into());
     }
-    let value: Value = serde_json::from_str(stdout).map_err(|e| format!("the output is not JSON: {e}"))?;
-    let Value::Array(elements) = value else { return Err("the output is not a JSON array".into()) };
+    let elements = if text.starts_with('[') {
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("the output is not JSON: {e}"))?;
+        let Value::Array(elements) = value else { return Err("the output is not a JSON array".into()) };
+        elements
+    } else {
+        text.lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(index, line)| serde_json::from_str(line).map_err(|e| format!("line {} is not JSON: {e}", index + 1)))
+            .collect::<Result<Vec<Value>, String>>()?
+    };
     let mut seen: HashSet<String> = HashSet::new();
     let mut messages = Vec::with_capacity(elements.len());
     for (index, element) in elements.into_iter().enumerate() {
@@ -64,24 +76,35 @@ mod tests {
     }
 
     #[test]
+    fn json_lines_read_like_an_array_and_skip_blank_lines() {
+        let lines = parse_output("{\"id\": \"a\", \"title\": \"A\"}\n\n  {\"id\": 7}  \r\n").unwrap();
+        assert_eq!(lines, [json!({"id": "a", "title": "A"}), json!({"id": "7"})]);
+        assert_eq!(lines, parse_output("[{\"id\": \"a\", \"title\": \"A\"}, {\"id\": 7}]").unwrap());
+    }
+
+    #[test]
     fn each_kind_of_bad_output_fails_the_run() {
         for (text, expect) in [
             ("", "nothing"),
             (" \n", "nothing"),
-            ("null", "not a JSON array"),
-            ("{\"id\": \"a\"}", "not a JSON array"),
-            ("\"a\"", "not a JSON array"),
+            ("null", "item 0 is not an object"),
+            ("\"a\"", "item 0 is not an object"),
             ("[{\"id\": \"a\"}", "not JSON"),
-            ("not json", "not JSON"),
+            ("not json", "line 1 is not JSON"),
+            ("{\"id\": \"a\"}\n{\"id\": ", "line 2 is not JSON"),
+            ("{\"id\": \"a\"} {\"id\": \"b\"}", "line 1 is not JSON"),
             ("[{\"id\": \"a\"}, 3]", "item 1 is not an object"),
             ("[{\"id\": \"a\"}, null]", "item 1 is not an object"),
+            ("{\"id\": \"a\"}\n[1]", "item 1 is not an object"),
             ("[{\"title\": \"a\"}]", "item 0 has no id"),
+            ("{\"title\": \"a\"}", "item 0 has no id"),
             ("[{\"id\": \"\"}]", "id is"),
             ("[{\"id\": true}]", "id is"),
             ("[{\"id\": [1]}]", "id is"),
             ("[{\"id\": null}]", "id is"),
             ("[{\"id\": \"a\"}, {\"id\": \"a\"}]", "used twice"),
             ("[{\"id\": 5}, {\"id\": \"5\"}]", "used twice"),
+            ("{\"id\": \"a\"}\n{\"id\": \"a\"}", "used twice"),
         ] {
             let error = parse_output(text).unwrap_err();
             assert!(error.contains(expect), "{text:?} gave {error:?}, wanted {expect:?}");

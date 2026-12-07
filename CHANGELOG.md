@@ -9,6 +9,14 @@
 - [CLI only] `ktrl drive init` links a checkout to its Drive project folder as `.hive`, as `hive drive init` did, so skills that write to `.hive/` work without the hive binary. A second run changes nothing, a link that points elsewhere is replaced only with `--force`, and a real folder in its place is never touched. `ktrl hive import` turns a rule's `hive drive init` into `ktrl drive init`. Try it: `ktrl drive init` in a session's terminal.
 - [CLI only] `ktrl drive path` prints the folder of the session's Drive project on the session's machine and makes it when missing, for `$(ktrl drive path)`. Try it: `ktrl drive path --json`.
 
+### Improvements
+
+- An `exec` source may print JSON lines (one object per line) as well as a JSON array.
+
+### Fixes
+
+- An `exec` source that runs past its timeout stops with every process its command started, on macOS and Linux. Before, only the shell stopped, and a process it started could keep running after the poll failed.
+
 ## [0.1.106] - 2026-12-07
 
 ### Features

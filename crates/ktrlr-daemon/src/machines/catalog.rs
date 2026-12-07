@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -57,7 +57,32 @@ pub(crate) fn capture_command(command: Command, input: Option<&[u8]>, timeout: D
 }
 
 /// Like `capture_command`, keeping only the first `max_stdout` bytes of stdout.
-pub(crate) fn capture_command_capped(mut command: Command, input: Option<&[u8]>, timeout: Duration, max_stdout: usize) -> io::Result<Captured> {
+pub(crate) fn capture_command_capped(command: Command, input: Option<&[u8]>, timeout: Duration, max_stdout: usize) -> io::Result<Captured> {
+    capture(command, input, timeout, max_stdout, |child| {
+        let _ = child.kill();
+    })
+}
+
+/// Like `capture_command_capped`, but the command leads its own process group and a timeout kills the whole group, so what a
+/// shell line started (`sh -c 'make'`) ends with it. On Windows a timeout ends only the command itself.
+pub(crate) fn capture_command_group(mut command: Command, input: Option<&[u8]>, timeout: Duration, max_stdout: usize) -> io::Result<Captured> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    capture(command, input, timeout, max_stdout, kill_group)
+}
+
+#[cfg(unix)]
+fn kill_group(child: &mut Child) {
+    // SAFETY: a negative pid signals the process group; the child leads its own group, so its pid is the group id.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+}
+
+#[cfg(not(unix))]
+fn kill_group(child: &mut Child) {
+    let _ = child.kill();
+}
+
+fn capture(mut command: Command, input: Option<&[u8]>, timeout: Duration, max_stdout: usize, kill: fn(&mut Child)) -> io::Result<Captured> {
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn::spawn(&mut command)?;
     let out = Drain::start_capped(child.stdout.take(), max_stdout);
@@ -78,7 +103,7 @@ pub(crate) fn capture_command_capped(mut command: Command, input: Option<&[u8]>,
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            kill(&mut child);
             let _ = child.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("did not finish in {} s", timeout.as_secs())));
         }

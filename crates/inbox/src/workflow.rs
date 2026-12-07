@@ -16,7 +16,7 @@
 //! ```
 //!
 //! `github` is one source type. `exec` is another: it runs a shell command on the machine that owns the workflow and reads a JSON array
-//! of objects from its stdout, each with a unique `id`.
+//! of objects, or JSON lines, from its stdout, each with a unique `id`.
 //!
 //! ```yaml
 //!   - id: builds

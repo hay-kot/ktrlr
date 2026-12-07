@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::agent_sessions::session_error;
-use crate::machines::capture_command_capped;
+use crate::machines::capture_command_group;
 use crate::{Ctx, Inner, Router, State, lock};
 
 pub(crate) const DIR: &str = "workflows";
@@ -1817,7 +1817,7 @@ fn fetch_exec(exec: &Exec) -> Result<Vec<Value>, String> {
         excerpt => format!("{detail}: {excerpt}"),
     };
     // One byte over the limit tells an output that is too long from one that is exactly at it.
-    let answer = capture_command_capped(command, None, exec.timeout, ::inbox::exec::MAX_OUTPUT + 1).map_err(|e| {
+    let answer = capture_command_group(command, None, exec.timeout, ::inbox::exec::MAX_OUTPUT + 1).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut { format!("the command did not finish in {} ms and was stopped", exec.timeout.as_millis()) } else { format!("the command did not run: {e}") }
     })?;
     if answer.code != 0 {
