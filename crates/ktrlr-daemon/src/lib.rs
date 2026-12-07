@@ -133,6 +133,8 @@ pub struct DaemonOptions {
     pub installer: Option<Arc<dyn Installer>>,
     /// Where claude keeps its conversations, for the check that decides whether a restarted chat can resume. Unset: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub claude_config_dir: Option<PathBuf>,
+    /// Where codex keeps its threads, for the conversation view. Unset: `$CODEX_HOME`, else `~/.codex`.
+    pub codex_home: Option<PathBuf>,
     /// How `workspace.delete` removes a folder. Production: the OS Trash. Tests record the path or move it into a temp folder, so a test never fills the real Trash.
     pub trash: TrashFn,
     /// The time schedules are read by. Production: now, in the machine's time zone. Tests fix it and call `Daemon::tick_schedules` with the time they want.
@@ -165,6 +167,7 @@ impl DaemonOptions {
             machines: None,
             installer: None,
             claude_config_dir: None,
+            codex_home: None,
             trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)),
             clock: scheduler::system_clock(),
             seed_builtins: true,

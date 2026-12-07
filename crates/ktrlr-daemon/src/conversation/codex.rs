@@ -1,0 +1,477 @@
+//! codex's structured mode: `codex app-server`, JSON-RPC 2.0 as JSONL on stdio. Tested against codex-cli 0.174.0
+//! (`codex app-server generate-json-schema` prints the protocol). Unknown notifications are skipped and unknown server
+//! requests are refused, so a newer codex degrades to fewer items instead of hanging on a request nobody answers.
+//!
+//! codex picks the conversation id itself (`thread/start`), so the first id comes back in a reply: the fold queues
+//! messages sent before it and the runtime stores the id as the session's `agent_session_id` when it arrives.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use serde_json::{Value, json};
+
+use super::claude::clip;
+use super::{Signal, Transcript};
+
+/// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
+/// the subcommand, so the command's `-c` overrides (the ktrl MCP wiring) still apply.
+pub(crate) fn line(agent: &str) -> String {
+    format!("{} app-server", agent.trim_end())
+}
+
+/// The line that runs `agent` in its terminal on thread `id`.
+pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
+    format!("{} resume {id}", agent.trim_end())
+}
+
+/// codex's home: `CODEX_HOME`, else `~/.codex`.
+pub(crate) fn home_from_env() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".codex")))
+}
+
+/// codex's rollout files: `sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`.
+fn rollouts(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let level = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    level(home.join("sessions")).flat_map(level).flat_map(level).flat_map(level).filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+}
+
+/// Whether codex keeps thread `id` on disk, so `codex resume` and `thread/resume` find it. A thread with no turn yet
+/// has no rollout.
+pub(crate) fn has_thread(home: &Path, id: &str) -> bool {
+    let suffix = format!("-{id}.jsonl");
+    rollouts(home).any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
+}
+
+/// The newest thread codex ran in `cwd` that changed at or after `since`: the agent of a session started in its terminal,
+/// where codex takes no id up front.
+pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime) -> Option<String> {
+    let dirs = [cwd.to_owned(), std::fs::canonicalize(cwd).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()];
+    rollouts(home)
+        .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
+        .filter(|(modified, _)| *modified >= since)
+        .filter_map(|(modified, path)| {
+            let mut first = String::new();
+            BufReader::new(std::fs::File::open(&path).ok()?).read_line(&mut first).ok()?;
+            let meta: Value = serde_json::from_str(&first).ok()?;
+            let payload = &meta["payload"];
+            let ran_here = meta["type"] == "session_meta" && payload["cwd"].as_str().is_some_and(|c| dirs.iter().any(|d| !d.is_empty() && d == c));
+            ran_here.then(|| Some((modified, payload["id"].as_str()?.to_owned()))).flatten()
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+/// The thread settings the session's codex flags ask for: ktrlr's permission presets set `--ask-for-approval` and
+/// `--sandbox`, or `--dangerously-bypass-approvals-and-sandbox`. Without flags codex's own config decides.
+pub(crate) fn thread_settings(command: &str) -> Value {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let mut settings = serde_json::Map::new();
+    let mut set = |key: &str, value: &str| drop(settings.insert(key.to_owned(), Value::String(value.trim_matches(['\'', '"']).to_owned())));
+    for (i, word) in words.iter().enumerate() {
+        let next = words.get(i + 1).copied().unwrap_or_default();
+        match *word {
+            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => {
+                set("approvalPolicy", "never");
+                set("sandbox", "danger-full-access");
+            }
+            "--full-auto" => {
+                set("approvalPolicy", "on-request");
+                set("sandbox", "workspace-write");
+            }
+            "-a" | "--ask-for-approval" => set("approvalPolicy", next),
+            "-s" | "--sandbox" => set("sandbox", next),
+            _ => {
+                if let Some(value) = word.strip_prefix("--ask-for-approval=") {
+                    set("approvalPolicy", value);
+                } else if let Some(value) = word.strip_prefix("--sandbox=") {
+                    set("sandbox", value);
+                }
+            }
+        }
+    }
+    Value::Object(settings)
+}
+
+/// The answer to an approval request: `request` is the request's JSON-RPC id as codex sent it.
+pub(crate) fn answer(request: &Value, allow: bool) -> Value {
+    json!({ "id": request, "result": { "decision": if allow { "accept" } else { "decline" } } })
+}
+
+/// What a reply of ours answers.
+enum Pending {
+    Initialize,
+    Thread { resumed: bool },
+    Turn,
+    Other,
+}
+
+/// codex's side of one app-server process: the request ids it owes replies to, the thread and the running turn.
+pub(crate) struct Fold {
+    next: u64,
+    pending: HashMap<u64, Pending>,
+    /// The thread to resume, until the reply names the thread in use.
+    resume: Option<String>,
+    thread: Option<String>,
+    turn: Option<String>,
+    /// Messages sent before the thread was known.
+    queued: Vec<String>,
+    /// `cwd`, `approvalPolicy`, `sandbox` for `thread/start` and `thread/resume`.
+    settings: Value,
+}
+
+impl Fold {
+    pub(crate) fn new(resume: Option<String>, cwd: &str, command: &str) -> Self {
+        let mut settings = thread_settings(command);
+        settings["cwd"] = json!(cwd);
+        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), settings }
+    }
+
+    fn request(&mut self, method: &str, params: Value, pending: Pending) -> Value {
+        let id = self.next;
+        self.next += 1;
+        self.pending.insert(id, pending);
+        json!({ "id": id, "method": method, "params": params })
+    }
+
+    /// The records that open the conversation: the handshake, then the thread once codex answers it.
+    pub(crate) fn start(&mut self) -> Vec<Value> {
+        vec![self.request("initialize", json!({ "clientInfo": { "name": "ktrlr", "version": env!("CARGO_PKG_VERSION") } }), Pending::Initialize)]
+    }
+
+    fn open_thread(&mut self) -> Value {
+        match self.resume.clone() {
+            Some(thread) => {
+                let mut params = self.settings.clone();
+                params["threadId"] = json!(thread);
+                self.request("thread/resume", params, Pending::Thread { resumed: true })
+            }
+            None => self.request("thread/start", self.settings.clone(), Pending::Thread { resumed: false }),
+        }
+    }
+
+    /// A message from the person: a new turn, or queued until the thread is known.
+    pub(crate) fn send(&mut self, text: &str) -> Vec<Value> {
+        match self.thread.clone() {
+            Some(thread) => vec![self.turn_start(&thread, text)],
+            None => {
+                self.queued.push(text.to_owned());
+                Vec::new()
+            }
+        }
+    }
+
+    fn turn_start(&mut self, thread: &str, text: &str) -> Value {
+        self.request("turn/start", json!({ "threadId": thread, "input": [{ "type": "text", "text": text }] }), Pending::Turn)
+    }
+
+    pub(crate) fn interrupt(&mut self) -> Option<Value> {
+        let (thread, turn) = (self.thread.clone()?, self.turn.clone()?);
+        Some(self.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn }), Pending::Other))
+    }
+
+    /// Applies one record. Answers the ids of the items it changed, what the runtime has to do, and the records to send back.
+    pub(crate) fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        match (record.get("method").and_then(Value::as_str), record.get("id")) {
+            (Some(method), Some(id)) => self.server_request(items, method, id, &record["params"]),
+            (Some(method), None) => {
+                let (changed, signal) = self.notification(items, method, &record["params"]);
+                (changed, signal, Vec::new())
+            }
+            (None, Some(id)) => self.reply(items, id, record),
+            (None, None) => (Vec::new(), Signal::None, Vec::new()),
+        }
+    }
+
+    fn reply(&mut self, items: &mut Transcript, id: &Value, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        let Some(pending) = id.as_u64().and_then(|id| self.pending.remove(&id)) else { return (Vec::new(), Signal::None, Vec::new()) };
+        if let Some(error) = record.get("error") {
+            let message = error["message"].as_str().unwrap_or("codex refused the request").to_owned();
+            return match pending {
+                // A thread codex no longer has: start a new one rather than leave the person with no conversation.
+                Pending::Thread { resumed: true } => {
+                    self.resume = None;
+                    (Vec::new(), Signal::None, vec![self.open_thread()])
+                }
+                Pending::Other => (Vec::new(), Signal::None, Vec::new()),
+                _ => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
+            };
+        }
+        let result = &record["result"];
+        match pending {
+            Pending::Initialize => (Vec::new(), Signal::None, vec![json!({ "method": "initialized", "params": {} }), self.open_thread()]),
+            Pending::Thread { resumed } => {
+                let Some(thread) = result["thread"]["id"].as_str().map(str::to_owned) else {
+                    return (Vec::new(), Signal::TurnDone { error: Some("codex answered no thread".into()) }, Vec::new());
+                };
+                self.thread = Some(thread.clone());
+                // codex's history is the record: it replaces what this daemon held, whose messages carry local ids.
+                if resumed {
+                    *items = Transcript::default();
+                }
+                let mut changed = Vec::new();
+                for turn in result["thread"]["turns"].as_array().into_iter().flatten() {
+                    for item in turn["items"].as_array().into_iter().flatten() {
+                        changed.extend(put(items, item, false));
+                    }
+                }
+                for item in &mut items.items {
+                    settle(item);
+                }
+                let queued = std::mem::take(&mut self.queued);
+                let out = queued.iter().map(|text| self.turn_start(&thread, text)).collect();
+                (changed, Signal::SessionId(thread), out)
+            }
+            Pending::Turn => {
+                if let Some(turn) = result["turn"]["id"].as_str() {
+                    self.turn = Some(turn.to_owned());
+                }
+                (Vec::new(), Signal::None, Vec::new())
+            }
+            Pending::Other => (Vec::new(), Signal::None, Vec::new()),
+        }
+    }
+
+    fn server_request(&mut self, items: &mut Transcript, method: &str, id: &Value, params: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                let Some(tool) = params["itemId"].as_str().map(str::to_owned) else { return (Vec::new(), Signal::None, vec![answer(id, false)]) };
+                let request = id.to_string();
+                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false });
+                let call = item.tool.get_or_insert_with(ToolCall::default);
+                call.status = ToolStatus::Asking;
+                call.request = Some(request.clone());
+                (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
+            }
+            _ => (Vec::new(), Signal::None, vec![json!({ "id": id, "error": { "code": -32601, "message": format!("ktrlr does not answer {method}") } })]),
+        }
+    }
+
+    fn notification(&mut self, items: &mut Transcript, method: &str, params: &Value) -> (Vec<String>, Signal) {
+        match method {
+            "item/started" | "item/completed" => (put(items, &params["item"], true).into_iter().collect(), Signal::None),
+            "item/agentMessage/delta" => (grow(items, params, ItemKind::Assistant), Signal::None),
+            "item/reasoning/summaryTextDelta" => (grow(items, params, ItemKind::Thinking), Signal::None),
+            "item/commandExecution/outputDelta" => {
+                let Some(id) = params["itemId"].as_str() else { return (Vec::new(), Signal::None) };
+                let Some(item) = items.items.iter_mut().find(|i| i.id == id) else { return (Vec::new(), Signal::None) };
+                if let Some(tool) = item.tool.as_mut() {
+                    tool.output = clip(&format!("{}{}", tool.output, params["delta"].as_str().unwrap_or_default()));
+                }
+                (vec![id.to_owned()], Signal::None)
+            }
+            "turn/started" => {
+                self.turn = params["turn"]["id"].as_str().map(str::to_owned);
+                (Vec::new(), Signal::None)
+            }
+            "turn/completed" => {
+                self.turn = None;
+                let turn = &params["turn"];
+                let error = (turn["status"] == "failed").then(|| turn["error"]["message"].as_str().unwrap_or("the turn failed").to_owned());
+                (Vec::new(), Signal::TurnDone { error })
+            }
+            _ => (Vec::new(), Signal::None),
+        }
+    }
+}
+
+/// A streamed piece of an answer or a reasoning summary.
+fn grow(items: &mut Transcript, params: &Value, kind: ItemKind) -> Vec<String> {
+    let Some(id) = params["itemId"].as_str() else { return Vec::new() };
+    let item = items.entry(id, || Item { id: id.to_owned(), kind, text: String::new(), tool: None, streaming: true });
+    item.text.push_str(params["delta"].as_str().unwrap_or_default());
+    item.streaming = true;
+    vec![id.to_owned()]
+}
+
+fn texts(parts: &Value, key: &str) -> String {
+    parts.as_array().into_iter().flatten().filter_map(|p| p[key].as_str().or(p.as_str())).collect::<Vec<_>>().join("\n")
+}
+
+fn tool_status(status: &str, failed: bool) -> ToolStatus {
+    match status {
+        "inProgress" => ToolStatus::Running,
+        "declined" => ToolStatus::Denied,
+        "failed" => ToolStatus::Failed,
+        _ if failed => ToolStatus::Failed,
+        _ => ToolStatus::Done,
+    }
+}
+
+/// Holds one of codex's thread items. `live` items come from events: a person's message is skipped there, because
+/// `conversation.send` adds it the moment it goes out.
+fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
+    let id = item["id"].as_str()?.to_owned();
+    let done = item["completedAtMs"].is_number() || !item["status"].is_string() || item["status"] != "inProgress";
+    let (kind, text, tool) = match item["type"].as_str()? {
+        "userMessage" if live => return None,
+        "userMessage" => (ItemKind::User, texts(&item["content"], "text"), None),
+        "agentMessage" => (ItemKind::Assistant, item["text"].as_str().unwrap_or_default().to_owned(), None),
+        "reasoning" => {
+            let summary = texts(&item["summary"], "text");
+            let text = if summary.trim().is_empty() { texts(&item["content"], "text") } else { summary };
+            if text.trim().is_empty() && items.get(&id).is_none() {
+                return None;
+            }
+            (ItemKind::Thinking, text, None)
+        }
+        "plan" => (ItemKind::Notice, item["text"].as_str().unwrap_or_default().to_owned(), None),
+        "commandExecution" => {
+            let actions = item["commandActions"].as_array().filter(|a| a.len() == 1);
+            let command = actions.and_then(|a| a[0]["command"].as_str()).or(item["command"].as_str()).unwrap_or_default();
+            let failed = item["exitCode"].as_i64().is_some_and(|code| code != 0);
+            let call = ToolCall { name: "Shell".into(), input: json!({ "command": command, "cwd": item["cwd"] }), output: clip(item["aggregatedOutput"].as_str().unwrap_or_default()), status: tool_status(item["status"].as_str().unwrap_or_default(), failed), request: None };
+            (ItemKind::Tool, String::new(), Some(call))
+        }
+        "fileChange" => {
+            let changes = item["changes"].as_array().cloned().unwrap_or_default();
+            let paths: Vec<&str> = changes.iter().filter_map(|c| c["path"].as_str()).collect();
+            let diff = changes.iter().filter_map(|c| c["diff"].as_str()).collect::<Vec<_>>().join("\n");
+            let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths }), output: clip(&diff), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None };
+            (ItemKind::Tool, String::new(), Some(call))
+        }
+        "mcpToolCall" | "dynamicToolCall" => {
+            let name = match item["server"].as_str() {
+                Some(server) => format!("{server}.{}", item["tool"].as_str().unwrap_or_default()),
+                None => item["tool"].as_str().unwrap_or_default().to_owned(),
+            };
+            let output = match (&item["error"], &item["result"]) {
+                (Value::Object(error), _) => error.get("message").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                (_, Value::Null) => String::new(),
+                (_, result) => serde_json::to_string_pretty(result).unwrap_or_default(),
+            };
+            let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None };
+            (ItemKind::Tool, String::new(), Some(call))
+        }
+        "webSearch" => (ItemKind::Tool, String::new(), Some(ToolCall { name: "WebSearch".into(), input: json!({ "query": item["query"] }), status: ToolStatus::Done, ..ToolCall::default() })),
+        _ => return None,
+    };
+    let held = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: false });
+    if !text.is_empty() || held.tool.is_none() {
+        held.text = text;
+    }
+    held.streaming = !done && tool.is_none();
+    if let Some(mut call) = tool {
+        // An approval can come before the item says it runs; the question stays until it is answered.
+        if let Some(asking) = held.tool.as_ref().filter(|t| t.status == ToolStatus::Asking && call.status == ToolStatus::Running) {
+            call.status = ToolStatus::Asking;
+            call.request = asking.request.clone();
+        }
+        held.tool = Some(call);
+    }
+    Some(id)
+}
+
+/// An item from history is finished: nothing in it streams or waits any more.
+fn settle(item: &mut Item) {
+    item.streaming = false;
+    if let Some(tool) = item.tool.as_mut().filter(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking)) {
+        tool.status = ToolStatus::Done;
+        tool.request = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(fold: &mut Fold, items: &mut Transcript, record: Value) -> (Vec<String>, Signal, Vec<Value>) {
+        fold.apply(items, &record)
+    }
+
+    #[test]
+    fn the_handshake_opens_the_thread_and_sends_queued_messages_once_codex_names_it() {
+        let mut fold = Fold::new(None, "/w", "codex --ask-for-approval on-request --sandbox workspace-write");
+        let mut items = Transcript::default();
+        let start = fold.start();
+        assert_eq!(start[0]["method"], "initialize");
+        assert!(fold.send("hi").is_empty(), "no thread yet: the message waits");
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        assert_eq!(out[0]["method"], "initialized");
+        assert_eq!(out[1]["method"], "thread/start");
+        assert_eq!(out[1]["params"], json!({"cwd": "/w", "approvalPolicy": "on-request", "sandbox": "workspace-write"}));
+        let (_, signal, out) = run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th-1", "turns": []}}}));
+        assert_eq!(signal, Signal::SessionId("th-1".into()));
+        assert_eq!(out[0]["method"], "turn/start");
+        assert_eq!(out[0]["params"]["input"][0]["text"], "hi");
+        assert_eq!(fold.send("again")[0]["params"]["threadId"], "th-1");
+    }
+
+    #[test]
+    fn a_resumed_thread_loads_its_history_and_a_lost_one_starts_again() {
+        let mut fold = Fold::new(Some("th-0".into()), "/w", "codex");
+        let mut items = Transcript::default();
+        fold.start();
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        assert_eq!((out[1]["method"].as_str(), out[1]["params"]["threadId"].as_str()), (Some("thread/resume"), Some("th-0")));
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": 2, "error": {"code": -1, "message": "no rollout"}}));
+        assert_eq!(out[0]["method"], "thread/start", "a thread codex lost starts a new one");
+        let turns = json!([{"id": "tu", "items": [
+            {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "list files"}]},
+            {"type": "agentMessage", "id": "m1", "text": "Listing.", "completedAtMs": 1},
+            {"type": "commandExecution", "id": "x1", "command": "/bin/zsh -lc ls", "commandActions": [{"type": "listFiles", "command": "ls"}], "aggregatedOutput": "a\nb\n", "exitCode": 0, "status": "completed"},
+            {"type": "commandExecution", "id": "x2", "command": "rm -rf b", "commandActions": [], "status": "declined"},
+        ]}]);
+        let (changed, _, _) = run(&mut fold, &mut items, json!({"id": 3, "result": {"thread": {"id": "th-2", "turns": turns}}}));
+        assert_eq!(changed, ["u1", "m1", "x1", "x2"]);
+        assert_eq!(items.items[0].kind, ItemKind::User);
+        let shell = items.items[2].tool.as_ref().unwrap();
+        assert_eq!((shell.input["command"].as_str(), shell.output.as_str(), shell.status), (Some("ls"), "a\nb\n", ToolStatus::Done));
+        assert_eq!(items.items[3].tool.as_ref().unwrap().status, ToolStatus::Denied);
+    }
+
+    #[test]
+    fn a_live_turn_streams_asks_for_approval_and_ends() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        fold.start();
+        run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th", "turns": []}}}));
+        fold.send("go");
+        run(&mut fold, &mut items, json!({"id": 3, "result": {"turn": {"id": "tu"}}}));
+        assert_eq!(fold.interrupt().unwrap()["params"], json!({"threadId": "th", "turnId": "tu"}));
+        run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "userMessage", "id": "u", "content": []}}}));
+        assert!(items.items.is_empty(), "the person's live message is already held");
+        run(&mut fold, &mut items, json!({"method": "item/agentMessage/delta", "params": {"itemId": "m", "delta": "Hel"}}));
+        run(&mut fold, &mut items, json!({"method": "item/agentMessage/delta", "params": {"itemId": "m", "delta": "lo"}}));
+        assert_eq!((items.items[0].text.as_str(), items.items[0].streaming), ("Hello", true));
+        run(&mut fold, &mut items, json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m", "text": "Hello.", "completedAtMs": 2}}}));
+        assert_eq!((items.items[0].text.as_str(), items.items[0].streaming), ("Hello.", false));
+        run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "touch a", "commandActions": [], "status": "inProgress"}}}));
+        let (changed, signal, out) = run(&mut fold, &mut items, json!({"method": "item/commandExecution/requestApproval", "id": 0, "params": {"itemId": "x", "command": "touch a"}}));
+        assert_eq!((changed, signal, out.len()), (vec!["x".to_owned()], Signal::Asking { request: "0".into(), tool: "x".into() }, 0));
+        run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "touch a", "commandActions": [], "status": "inProgress"}}}));
+        assert_eq!(items.items[1].tool.as_ref().unwrap().status, ToolStatus::Asking, "a repeat of the item keeps the question");
+        assert_eq!(answer(&json!(0), true), json!({"id": 0, "result": {"decision": "accept"}}));
+        let (_, signal, _) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu", "status": "failed", "error": {"message": "quota"}}}}));
+        assert_eq!(signal, Signal::TurnDone { error: Some("quota".into()) });
+        let (_, _, out) = run(&mut fold, &mut items, json!({"method": "account/chatgptAuthTokens/refresh", "id": 7, "params": {}}));
+        assert_eq!((out[0]["id"].as_u64(), out[0]["error"]["code"].as_i64()), (Some(7), Some(-32601)), "an unknown request is refused, not left hanging");
+    }
+
+    #[test]
+    fn permission_flags_become_thread_settings() {
+        assert_eq!(thread_settings("codex"), json!({}));
+        assert_eq!(thread_settings("codex --dangerously-bypass-approvals-and-sandbox"), json!({"approvalPolicy": "never", "sandbox": "danger-full-access"}));
+        assert_eq!(thread_settings("codex -a untrusted --sandbox=read-only"), json!({"approvalPolicy": "untrusted", "sandbox": "read-only"}));
+        assert_eq!(line("codex -c x=1 "), "codex -c x=1 app-server");
+        assert_eq!(terminal_line("codex -a never", "th"), "codex -a never resume th");
+    }
+
+    #[test]
+    fn a_thread_is_found_by_its_rollout_and_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/07");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), "{\"type\":\"session_meta\",\"payload\":{\"id\":\"th-1\",\"cwd\":\"/work\"}}\n").unwrap();
+        assert!(has_thread(home.path(), "th-1"));
+        assert!(!has_thread(home.path(), "th-2"));
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(newest_thread(home.path(), "/work", epoch).as_deref(), Some("th-1"));
+        assert_eq!(newest_thread(home.path(), "/elsewhere", epoch), None);
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(newest_thread(home.path(), "/work", later), None, "a thread from before the session is not its own");
+    }
+}

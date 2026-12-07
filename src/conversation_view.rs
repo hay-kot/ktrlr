@@ -1,6 +1,6 @@
 //! A session's agent as a conversation (`{ "view": "conversation", "props": { "session": id } }`), experimental behind
 //! the `conversation` feature: messages, the agent's answers as Markdown, tool calls as rows that open to their input
-//! and output, and Allow and Decline on a tool that asks. The agent stays claude, run by the daemon in its structured
+//! and output, and Allow and Decline on a tool that asks. The agent stays its CLI (claude or codex), run by the daemon in its structured
 //! mode (`conversation.*` ops); this view only draws what the daemon holds and sends what the person writes.
 //! "Open in terminal" hands the conversation back to the agent's terminal (`conversation.switch`).
 
@@ -266,7 +266,7 @@ impl Render for ConversationView {
         let view = conversation.view.clone();
         let agent = view["agent"].as_str().unwrap_or_default();
         let body: AnyElement = if agent.is_empty() {
-            ui::empty_state("No conversation view for this agent", Some("Only claude sessions can show their agent as a conversation so far.".into())).into_any_element()
+            ui::empty_state("No conversation view for this agent", Some("Only claude sessions and codex coding sessions can show their agent as a conversation so far.".into())).into_any_element()
         } else if view["view"] != "conversation" {
             div()
                 .size_full()

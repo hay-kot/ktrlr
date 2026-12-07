@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::Transcript;
+use super::{Signal, Transcript};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -76,18 +76,6 @@ pub(crate) fn newest_conversation(config_dir: &Path, cwd: &str, since: std::time
         .filter(|(modified, _)| *modified >= since)
         .max()
         .map(|(_, id)| id)
-}
-
-/// What one record asks of the runtime besides changing items.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Signal {
-    None,
-    /// A turn ended.
-    TurnDone { error: Option<String> },
-    /// A tool waits for an answer: (request id, tool item id).
-    Asking { request: String, tool: String },
-    /// The conversation's id, as claude reports it.
-    SessionId(String),
 }
 
 /// Folds claude's records into items. The same fold reads the live stream and a transcript file: their `user` and
@@ -249,7 +237,7 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     if text.len() <= MAX_OUTPUT {
         return text.to_owned();
     }

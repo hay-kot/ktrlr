@@ -57,7 +57,7 @@
     {
       "id": "conversation",
       "title": "Conversation view",
-      "about": "Show a claude session as a conversation instead of its terminal: messages, tool calls you allow or decline, and a box to write in. The agent stays the real claude CLI and keeps its conversation when you move it back to the terminal.",
+      "about": "Show a claude or codex session as a conversation instead of its terminal: messages, tool calls you allow or decline, and a box to write in. The agent stays the real CLI and keeps its conversation when you move it back to the terminal.",
       "default": false,
       "experimental": true,
       "adds": { "views": [{ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation", "where": ["sessions"], "own_header": true }], "commands": ["conversation.open", "conversation.switch"] }

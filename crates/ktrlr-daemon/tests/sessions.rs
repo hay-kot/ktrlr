@@ -284,6 +284,7 @@ impl Harness {
         options.terminals = Some(fake.clone());
         options.machines = catalog.clone();
         options.claude_config_dir = Some(paths.data_home.join("claude"));
+        options.codex_home = Some(paths.data_home.join("codex"));
         // A path that never exists keeps every other test off the real `gh`; the pull request test writes the script.
         options.gh_program = paths.data_home.join("fake-gh");
         options.curl_program = paths.data_home.join("fake-curl");
@@ -7774,4 +7775,70 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
     assert!(agent.argv.iter().any(|a| a.contains(&format!("claude --resume {agent_session_id}"))), "{:?}", agent.argv);
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
+}
+
+/// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread)
+/// and 3 (the first turn); its approval request is 0.
+const STUB_CODEX: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[]}}}' ;;
+    *'"method":"thread/resume"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"th-1","turns":[{"id":"tu-1","items":[{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]},{"type":"agentMessage","id":"m-1","text":"done"}]}]}}}' ;;
+    *'"method":"turn/start"'*)
+      printf '%s\n' '{"id":3,"result":{"turn":{"id":"tu-1"}}}'
+      printf '%s\n' '{"method":"item/started","params":{"item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"make a file"}]}}}'
+      printf '%s\n' '{"method":"item/started","params":{"item":{"type":"commandExecution","id":"x-1","command":"touch a","commandActions":[],"status":"inProgress"}}}'
+      printf '%s\n' '{"method":"item/commandExecution/requestApproval","id":0,"params":{"itemId":"x-1","command":"touch a"}}' ;;
+    *'"decision":"accept"'*)
+      printf '%s\n' '{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"x-1","command":"touch a","commandActions":[],"aggregatedOutput":"","exitCode":0,"status":"completed"}}}'
+      printf '%s\n' '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m-1","text":"done","completedAtMs":1}}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("codexconv");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let codex = bin.join("codex");
+    std::fs::write(&codex, STUB_CODEX).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = format!("{} --ask-for-approval on-request", codex.to_string_lossy());
+    let view = create(&mut conn, json!({"name": "cx", "path": folder, "agent": agent})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!((switched["agent"].as_str(), switched["status"].as_str()), (Some("codex"), Some("stopped")), "no thread yet: nothing to load");
+
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let tool = asking["items"].as_array().unwrap().iter().find(|i| i["kind"] == "tool").unwrap().clone();
+    assert_eq!((tool["tool"]["name"].as_str(), tool["tool"]["input"]["command"].as_str(), tool["tool"]["request"].as_str()), (Some("Shell"), Some("touch a"), Some("0")));
+    assert_eq!(asking["agent_session_id"], "th-1", "the thread codex picked is the session's conversation");
+
+    conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let items: Vec<(String, String)> = done["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().to_owned(), i["text"].as_str().unwrap_or_default().to_owned())).collect();
+    assert_eq!(items, [("user".into(), "make a file".into()), ("tool".into(), String::new()), ("assistant".into(), "done".into())], "the live user message is not doubled");
+    let args = std::fs::read_to_string(bin.join("codex.args")).unwrap();
+    assert!(args.contains("--ask-for-approval on-request app-server"), "{args}");
+
+    let day = h.paths.data_home.join("codex/sessions/2026/12/07");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    let terminal = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(terminal.argv.iter().any(|a| a.contains("--ask-for-approval on-request resume th-1")), "{:?}", terminal.argv);
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let again = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let kinds: Vec<&str> = again["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "assistant"], "moving back loads the thread's history from codex");
 }

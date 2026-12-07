@@ -908,7 +908,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (`claude`, `codex`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_session_id": {
@@ -1135,7 +1135,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (`claude`, `codex`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_session_id": {
@@ -1367,7 +1367,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (`claude`, `codex`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_session_id": {
@@ -1420,7 +1420,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (only claude has one so far). Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
+      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (claude sessions and codex coding sessions have one so far). Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1594,7 +1594,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (`claude`, `codex`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_session_id": {
@@ -1647,7 +1647,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime resumes the same conversation (claude --resume) when the next message is sent; the items load from the agent's transcript. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent is not claude fails with kind invalid. Answers the conversation view.",
+      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime resumes the same conversation when the next message is sent (claude --resume; codex thread/resume, whose app server starts at once to load the history); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. Answers the conversation view.",
       "input_schema": {
         "$defs": {
           "AgentView": {
@@ -1840,7 +1840,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "description": "The agent program (`claude`, `codex`), or empty when the session's agent has no structured mode.",
             "type": "string"
           },
           "agent_session_id": {

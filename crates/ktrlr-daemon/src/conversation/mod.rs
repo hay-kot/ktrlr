@@ -7,9 +7,11 @@
 //! so a daemon restart loses nothing: the next send resumes.
 //!
 //! The process is a pipe child of this daemon, on the session's machine, like the session's terminals belong to that
-//! machine's core. Only claude has an adapter so far.
+//! machine's core. Each CLI has an adapter: claude (`claude.rs`) and codex (`codex.rs`, coding sessions only: a chat's
+//! workspace command is a template codex has no resume form for).
 
 pub(crate) mod claude;
+pub(crate) mod codex;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -59,6 +61,91 @@ impl Transcript {
     }
 }
 
+/// What one record asks of the runtime besides changing items.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Signal {
+    None,
+    /// A turn ended.
+    TurnDone { error: Option<String> },
+    /// A tool waits for an answer: (request id, tool item id).
+    Asking { request: String, tool: String },
+    /// The conversation's id, as the agent reports it. codex picks it, so it can differ from the session's.
+    SessionId(String),
+}
+
+/// The CLIs with a structured mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    fn as_str(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
+
+    /// The adapter for a session's agent command, if it has one.
+    fn of(session: &Session, command: &str) -> Option<Agent> {
+        match (program(command).as_str(), session.kind) {
+            ("claude", _) => Some(Agent::Claude),
+            ("codex", Kind::Code) => Some(Agent::Codex),
+            _ => None,
+        }
+    }
+}
+
+/// One process's side of its CLI's protocol: folds what it says into items and writes what we say.
+enum Driver {
+    Claude(claude::Fold),
+    Codex(codex::Fold),
+}
+
+impl Driver {
+    fn apply(&mut self, items: &mut Transcript, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
+        match self {
+            Driver::Claude(fold) => {
+                let (changed, signal) = fold.apply(items, record);
+                (changed, signal, Vec::new())
+            }
+            Driver::Codex(fold) => fold.apply(items, record),
+        }
+    }
+
+    fn send(&mut self, text: &str) -> Vec<Value> {
+        match self {
+            Driver::Claude(_) => vec![claude::user_message(text)],
+            Driver::Codex(fold) => fold.send(text),
+        }
+    }
+
+    /// `held` is what `asking` kept for the request: claude's tool input, codex's request id.
+    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>) -> Value {
+        match self {
+            Driver::Claude(_) => claude::answer(request, held, allow, message),
+            Driver::Codex(_) => codex::answer(held, allow),
+        }
+    }
+
+    fn interrupt(&mut self) -> Option<Value> {
+        match self {
+            Driver::Claude(_) => Some(claude::interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))),
+            Driver::Codex(fold) => fold.interrupt(),
+        }
+    }
+
+    /// What an answer to `request` needs later, kept when the tool asks.
+    fn held_for(&self, request: &str, tool_input: Value) -> Value {
+        match self {
+            Driver::Claude(_) => tool_input,
+            Driver::Codex(_) => serde_json::from_str(request).unwrap_or(Value::Null),
+        }
+    }
+}
+
 /// A running structured process. `generation` tells its reader thread apart from a later process of the same session.
 struct Process {
     stdin: Arc<Mutex<ChildStdin>>,
@@ -73,8 +160,11 @@ struct Conversation {
     loaded: bool,
     status: ConversationStatus,
     error: Option<String>,
+    agent: Option<Agent>,
     process: Option<Process>,
-    /// Open approvals: request id to the tool's input, which an allow sends back.
+    /// The running process's protocol state; replaced with each process.
+    driver: Option<Driver>,
+    /// Open approvals: request id to what the answer needs (`Driver::held_for`).
     asking: BTreeMap<String, Value>,
     /// When each streaming item last went out.
     sent_at: HashMap<String, Instant>,
@@ -118,6 +208,21 @@ fn claude_config_dir(inner: &Inner) -> Option<PathBuf> {
     inner.options.claude_config_dir.clone().or_else(crate::chats::claude_config_dir_from_env)
 }
 
+fn codex_home(inner: &Inner) -> Option<PathBuf> {
+    inner.options.codex_home.clone().or_else(codex::home_from_env)
+}
+
+/// The conversation entry of a session, remembering which agent it runs.
+fn entry<'a>(state: &'a mut State, session: &str, agent: Agent) -> &'a mut Conversation {
+    let conversation = state.conversations.by_session.entry(session.to_owned()).or_default();
+    conversation.agent = Some(agent);
+    conversation
+}
+
+fn agent_word(state: &State, session: &str) -> &'static str {
+    state.conversations.by_session.get(session).and_then(|c| c.agent).map_or("", Agent::as_str)
+}
+
 fn view_of(state: &State, session: &Session, agent: &str, with_items: bool) -> ConversationView {
     let conversation = state.conversations.by_session.get(&session.id);
     ConversationView {
@@ -132,12 +237,8 @@ fn view_of(state: &State, session: &Session, agent: &str, with_items: bool) -> C
     }
 }
 
-fn supported(command: &str) -> &'static str {
-    if program(command) == "claude" { "claude" } else { "" }
-}
-
-fn publish_changed(state: &mut State, session: &Session, agent: &str) {
-    let view = view_of(state, session, agent, false);
+fn publish_changed(state: &mut State, session: &Session) {
+    let view = view_of(state, session, agent_word(state, &session.id), false);
     state.hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
     let current = session.clone();
     publish(state, &current, "session.updated");
@@ -147,10 +248,18 @@ fn publish_item(state: &mut State, session: &str, item: &Item) {
     state.hub.publish(Topic::Sessions, "conversation.item", json!({ "session": session, "machine": sessions::LOCAL_MACHINE, "item": item }));
 }
 
-/// Reads the agent's transcript into the session's conversation, once.
-fn load(inner: &Arc<Inner>, session: &Session) {
+/// Reads the conversation's earlier turns into the session's conversation, once: claude's from its transcript file;
+/// codex's come with `thread/resume`, so its process starts now.
+fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> Result<(), RpcError> {
     if inner.state().conversations.by_session.get(&session.id).is_some_and(|c| c.loaded) {
-        return;
+        return Ok(());
+    }
+    if agent == Agent::Codex {
+        entry(&mut inner.state(), &session.id, agent).loaded = true;
+        if session.agent_session_id.as_deref().is_some_and(|id| has_transcript(inner, session, agent, id)) {
+            ensure_process(inner, session, command, agent)?;
+        }
+        return Ok(());
     }
     let mut transcript = Transcript::default();
     if let (Some(id), Some(config)) = (&session.agent_session_id, claude_config_dir(inner))
@@ -172,20 +281,22 @@ fn load(inner: &Arc<Inner>, session: &Session) {
         }
     }
     let mut state = inner.state();
-    let conversation = state.conversations.by_session.entry(session.id.clone()).or_default();
+    let conversation = entry(&mut state, &session.id, agent);
     if !conversation.loaded {
         conversation.transcript = transcript;
         conversation.loaded = true;
     }
+    Ok(())
 }
 
 fn show(inner: &Arc<Inner>, reference: &str) -> Result<ConversationView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
-    let agent = supported(&agent_command(inner, &session).unwrap_or_default());
-    if AgentView::of(&session.props) == AgentView::Conversation && !agent.is_empty() {
-        load(inner, &session);
+    let command = agent_command(inner, &session).unwrap_or_default();
+    let agent = Agent::of(&session, &command);
+    if let Some(agent) = agent.filter(|_| AgentView::of(&session.props) == AgentView::Conversation) {
+        load(inner, &session, &command, agent)?;
     }
-    Ok(view_of(&inner.state(), &session, agent, true))
+    Ok(view_of(&inner.state(), &session, agent.map_or("", Agent::as_str), true))
 }
 
 fn agent_terminal_working(state: &State, session: &Session) -> bool {
@@ -198,16 +309,15 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
     let command = agent_command(inner, &session)?;
-    let agent = supported(&command);
-    if agent.is_empty() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))).hint("only claude sessions have one so far"));
-    }
+    let Some(agent) = Agent::of(&session, &command) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))).hint("claude sessions and codex coding sessions have one so far"));
+    };
     if AgentView::of(&session.props) == input.view {
         return show(inner, &session.id);
     }
     match input.view {
-        AgentView::Conversation => to_conversation(inner, session, input.force),
-        AgentView::Terminal => to_terminal(inner, session, &command, input.force),
+        AgentView::Conversation => to_conversation(inner, session, &command, agent, input.force),
+        AgentView::Terminal => to_terminal(inner, session, &command, agent, input.force),
     }?;
     show(inner, &input.session)
 }
@@ -216,15 +326,19 @@ fn created(session: &Session) -> std::time::SystemTime {
     std::time::UNIX_EPOCH + std::time::Duration::from_nanos(u64::try_from(session.created_at.0).unwrap_or(0))
 }
 
-fn to_conversation(inner: &Arc<Inner>, session: Session, force: bool) -> Result<(), RpcError> {
+fn to_conversation(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent, force: bool) -> Result<(), RpcError> {
     if !force && agent_terminal_working(&inner.state(), &session) {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, or pass force to cut it off"));
     }
-    let id = session.agent_session_id.clone().or_else(|| claude_config_dir(inner).and_then(|config| claude::newest_conversation(&config, &session.path, created(&session))));
+    let known = session.agent_session_id.clone().filter(|id| agent == Agent::Claude || has_transcript(inner, &session, agent, id));
+    let id = known.or_else(|| match agent {
+        Agent::Claude => claude_config_dir(inner).and_then(|config| claude::newest_conversation(&config, &session.path, created(&session))),
+        Agent::Codex => codex_home(inner).and_then(|home| codex::newest_thread(&home, &session.path, created(&session))),
+    });
     // The record changes first: the agent terminal's end must not stop a chat whose agent moved to the conversation view.
     let session = update_record(inner, &session.id, None, |s| {
         s.props.insert(VIEW_PROP.to_owned(), Value::String(AgentView::Conversation.as_str().to_owned()));
-        if s.agent_session_id.is_none() {
+        if id.is_some() {
             s.agent_session_id = id.clone();
         }
     })?
@@ -237,25 +351,26 @@ fn to_conversation(inner: &Arc<Inner>, session: Session, force: bool) -> Result<
         }
     }
     let mut state = inner.state();
-    let conversation = state.conversations.by_session.entry(session.id.clone()).or_default();
+    let conversation = entry(&mut state, &session.id, agent);
     conversation.loaded = false;
     conversation.error = None;
     conversation.status = ConversationStatus::Stopped;
     drop(state);
-    load(inner, &session);
+    load(inner, &session, command, agent)?;
     let mut state = inner.state();
-    publish_changed(&mut state, &session, "claude");
+    publish_changed(&mut state, &session);
     Ok(())
 }
 
-fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, force: bool) -> Result<(), RpcError> {
+fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent, force: bool) -> Result<(), RpcError> {
     {
         let mut state = inner.state();
-        let conversation = state.conversations.by_session.entry(session.id.clone()).or_default();
+        let conversation = entry(&mut state, &session.id, agent);
         if !force && matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked | ConversationStatus::Starting) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
         }
         let process = conversation.process.take();
+        conversation.driver = None;
         conversation.status = ConversationStatus::Stopped;
         conversation.asking.clear();
         drop(state);
@@ -263,7 +378,10 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, force: bool)
     }
     let session = update_record(inner, &session.id, None, |s| drop(s.props.remove(VIEW_PROP)))?.session;
     let line = match (&session.agent_session_id, session.kind) {
-        (Some(id), Kind::Code) if has_transcript(inner, &session, id) => claude::terminal_line(command, id),
+        (Some(id), Kind::Code) if has_transcript(inner, &session, agent, id) => match agent {
+            Agent::Claude => claude::terminal_line(command, id),
+            Agent::Codex => codex::terminal_line(command, id),
+        },
         (Some(id), Kind::Chat) => match crate::chats::agent_line(inner, &session, id, true)? {
             (line, true) => line,
             (line, false) => claude::terminal_line(&line, id),
@@ -279,16 +397,20 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, force: bool)
     let terminals = agent_sessions::live_terminals(inner, &session);
     let mut state = inner.state();
     state.live.terminals.insert(session.id.clone(), terminals);
-    publish_changed(&mut state, &session, "claude");
+    publish_changed(&mut state, &session);
     Ok(())
 }
 
-fn has_transcript(inner: &Inner, session: &Session, id: &str) -> bool {
-    claude_config_dir(inner).is_none_or(|config| claude::transcript_file(&config, &session.path, id).is_some())
+/// Whether the agent keeps conversation `id` on disk, so a new process can resume it.
+fn has_transcript(inner: &Inner, session: &Session, agent: Agent, id: &str) -> bool {
+    match agent {
+        Agent::Claude => claude_config_dir(inner).is_none_or(|config| claude::transcript_file(&config, &session.path, id).is_some()),
+        Agent::Codex => codex_home(inner).is_some_and(|home| codex::has_thread(&home, id)),
+    }
 }
 
 /// The session in the conversation view, refusing one that is not.
-fn conversation_session(inner: &Arc<Inner>, reference: &str) -> Result<(Session, String), RpcError> {
+fn conversation_session(inner: &Arc<Inner>, reference: &str) -> Result<(Session, String, Agent), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     if AgentView::of(&session.props) != AgentView::Conversation {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} shows its agent in a terminal", session.id)).hint(format!("switch it first: ktrl conversation switch {} conversation", session.id)));
@@ -297,38 +419,44 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str) -> Result<(Session,
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
     }
     let command = agent_command(inner, &session)?;
-    Ok((session, command))
+    let agent = Agent::of(&session, &command).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))))?;
+    Ok((session, command, agent))
 }
 
 fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationView, RpcError> {
-    let (session, command) = conversation_session(inner, &input.session)?;
-    load(inner, &session);
-    let stdin = ensure_process(inner, &session, &command)?;
-    {
+    let (session, command, agent) = conversation_session(inner, &input.session)?;
+    load(inner, &session, &command, agent)?;
+    let stdin = ensure_process(inner, &session, &command, agent)?;
+    let records = {
         let mut state = inner.state();
         let id = format!("local-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
-        let conversation = state.conversations.by_session.entry(session.id.clone()).or_default();
+        let conversation = entry(&mut state, &session.id, agent);
         let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false }).clone();
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
+        let records = conversation.driver.as_mut().map(|d| d.send(&input.text)).unwrap_or_default();
         publish_item(&mut state, &session.id, &item);
-        publish_changed(&mut state, &session, "claude");
+        publish_changed(&mut state, &session);
+        records
+    };
+    for record in &records {
+        write_record(&stdin, record)?;
     }
-    write_record(&stdin, &claude::user_message(&input.text))?;
-    Ok(view_of(&inner.state(), &session, "claude", false))
+    Ok(view_of(&inner.state(), &session, agent.as_str(), false))
 }
 
 fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<ConversationView, RpcError> {
-    let (session, _) = conversation_session(inner, &input.session)?;
+    let (session, _, agent) = conversation_session(inner, &input.session)?;
     let (stdin, record) = {
         let mut state = inner.state();
-        let conversation = state.conversations.by_session.entry(session.id.clone()).or_default();
-        let Some(tool_input) = conversation.asking.remove(&input.request) else {
+        let conversation = entry(&mut state, &session.id, agent);
+        let Some(held) = conversation.asking.remove(&input.request) else {
             return Err(RpcError::new(ErrorKind::NotFound, format!("no tool of session {} waits on request {}", session.id, input.request)));
         };
-        let Some(stdin) = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)) else {
+        let (Some(stdin), Some(driver)) = (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), conversation.driver.as_ref()) else {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is not running", session.id)));
         };
+        let record = driver.answer(&input.request, &held, input.allow, input.message.as_deref());
         let changed = conversation.transcript.items.iter_mut().find(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(input.request.as_str()))).map(|item| {
             let tool = item.tool.as_mut().expect("found by its tool");
             tool.request = None;
@@ -339,20 +467,24 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         if let Some(item) = changed {
             publish_item(&mut state, &session.id, &item);
         }
-        publish_changed(&mut state, &session, "claude");
-        (stdin, claude::answer(&input.request, &tool_input, input.allow, input.message.as_deref()))
+        publish_changed(&mut state, &session);
+        (stdin, record)
     };
     write_record(&stdin, &record)?;
-    Ok(view_of(&inner.state(), &session, "claude", false))
+    Ok(view_of(&inner.state(), &session, agent.as_str(), false))
 }
 
 fn interrupt(inner: &Arc<Inner>, reference: &str) -> Result<ConversationView, RpcError> {
-    let (session, _) = conversation_session(inner, reference)?;
-    let stdin = inner.state().conversations.by_session.get(&session.id).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin)));
-    if let Some(stdin) = stdin {
-        write_record(&stdin, &claude::interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed))))?;
+    let (session, _, agent) = conversation_session(inner, reference)?;
+    let pending = {
+        let mut state = inner.state();
+        let conversation = entry(&mut state, &session.id, agent);
+        conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)).zip(conversation.driver.as_mut().and_then(Driver::interrupt))
+    };
+    if let Some((stdin, record)) = pending {
+        write_record(&stdin, &record)?;
     }
-    Ok(view_of(&inner.state(), &session, "claude", false))
+    Ok(view_of(&inner.state(), &session, agent.as_str(), false))
 }
 
 fn write_record(stdin: &Mutex<ChildStdin>, record: &Value) -> Result<(), RpcError> {
@@ -363,24 +495,37 @@ fn write_record(stdin: &Mutex<ChildStdin>, record: &Value) -> Result<(), RpcErro
 }
 
 /// The running process's stdin, starting the process when none runs.
-fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str) -> Result<Arc<Mutex<ChildStdin>>, RpcError> {
+fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> Result<Arc<Mutex<ChildStdin>>, RpcError> {
     if let Some(stdin) = inner.state().conversations.by_session.get(&session.id).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
         return Ok(stdin);
     }
-    let (id, resume) = match &session.agent_session_id {
-        Some(id) => (id.clone(), has_transcript(inner, session, id)),
-        None => (sessions::new_agent_session_id(), false),
+    let (line, mut driver) = match agent {
+        Agent::Claude => {
+            let (id, resume) = match &session.agent_session_id {
+                Some(id) => (id.clone(), has_transcript(inner, session, agent, id)),
+                None => (sessions::new_agent_session_id(), false),
+            };
+            if session.agent_session_id.as_deref() != Some(id.as_str()) {
+                let id = id.clone();
+                update_record(inner, &session.id, None, move |s| s.agent_session_id = Some(id))?;
+            }
+            let line = match session.kind {
+                Kind::Code => claude::line(&agent_sessions::wired(inner, command), &id, resume),
+                Kind::Chat => match crate::chats::agent_line(inner, session, &id, resume)? {
+                    (line, true) => format!("{line} {}", claude::STRUCTURED_FLAGS),
+                    (line, false) => claude::line(&line, &id, resume),
+                },
+            };
+            (line, Driver::Claude(claude::Fold::default()))
+        }
+        Agent::Codex => {
+            let resume = session.agent_session_id.clone().filter(|id| has_transcript(inner, session, agent, id));
+            (codex::line(&agent_sessions::wired(inner, command)), Driver::Codex(codex::Fold::new(resume, &session.path, command)))
+        }
     };
-    if session.agent_session_id.as_deref() != Some(id.as_str()) {
-        let id = id.clone();
-        update_record(inner, &session.id, None, move |s| s.agent_session_id = Some(id))?;
-    }
-    let line = match session.kind {
-        Kind::Code => claude::line(&agent_sessions::wired(inner, command), &id, resume),
-        Kind::Chat => match crate::chats::agent_line(inner, session, &id, resume)? {
-            (line, true) => format!("{line} {}", claude::STRUCTURED_FLAGS),
-            (line, false) => claude::line(&line, &id, resume),
-        },
+    let opening = match &mut driver {
+        Driver::Codex(fold) => fold.start(),
+        Driver::Claude(_) => Vec::new(),
     };
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
@@ -394,10 +539,14 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str) -> Resul
     let child = Arc::new(Mutex::new(child));
     {
         let mut state = inner.state();
-        let conversation = state.conversations.by_session.entry(session.id.clone()).or_default();
+        let conversation = entry(&mut state, &session.id, agent);
         conversation.process = Some(Process { stdin: Arc::clone(&stdin), child: Arc::clone(&child), generation });
+        conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
         conversation.asking.clear();
+    }
+    for record in &opening {
+        write_record(&stdin, record)?;
     }
     let tail = Arc::new(Mutex::new(String::new()));
     {
@@ -427,16 +576,16 @@ fn read_stderr(stderr: impl Read, tail: &Mutex<String>) {
 }
 
 fn read_stdout(inner: &Arc<Inner>, session_id: &str, generation: u64, stdout: impl Read, child: &Mutex<Child>, tail: &Mutex<String>) {
-    let mut fold = claude::Fold::default();
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
         let Ok(record) = serde_json::from_str::<Value>(&line) else { continue };
-        apply(inner, session_id, generation, &mut fold, &record);
+        apply(inner, session_id, generation, &record);
     }
     let status = lock(child).wait();
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_session.get_mut(session_id).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     conversation.process = None;
+    conversation.driver = None;
     conversation.asking.clear();
     let failed = status.map_or(true, |s| !s.success());
     let was = conversation.status;
@@ -446,17 +595,20 @@ fn read_stdout(inner: &Arc<Inner>, session_id: &str, generation: u64, stdout: im
         conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail });
     }
     if let Ok(session) = state.sessions.get(session_id) {
-        publish_changed(&mut state, &session, "claude");
+        publish_changed(&mut state, &session);
     }
 }
 
-fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, fold: &mut claude::Fold, record: &Value) {
+fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_session.get_mut(session_id).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
-    let (changed, signal) = fold.apply(&mut conversation.transcript, record);
+    let Some(driver) = conversation.driver.as_mut() else { return };
+    let (changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
+    let codex = matches!(driver, Driver::Codex(_));
     let mut status_moved = false;
+    let mut adopted = None;
     match signal {
-        claude::Signal::TurnDone { error } => {
+        Signal::TurnDone { error } => {
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
             }
@@ -464,19 +616,29 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, fold: &mut claud
             conversation.error = error;
             status_moved = true;
         }
-        claude::Signal::Asking { request, tool } => {
+        Signal::Asking { request, tool } => {
             let input = conversation.transcript.get(&tool).and_then(|i| i.tool.as_ref()).map(|t| t.input.clone()).unwrap_or(Value::Null);
-            conversation.asking.insert(request, input);
+            let held = conversation.driver.as_ref().map_or(Value::Null, |d| d.held_for(&request, input));
+            conversation.asking.insert(request, held);
             conversation.status = ConversationStatus::Blocked;
             status_moved = true;
         }
-        claude::Signal::SessionId(_) | claude::Signal::None => {
+        // codex is ready once it names its thread; claude starts its turn with its first record.
+        Signal::SessionId(id) if codex => {
             if conversation.status == ConversationStatus::Starting {
+                conversation.status = ConversationStatus::Idle;
+                status_moved = true;
+            }
+            adopted = Some(id);
+        }
+        Signal::SessionId(_) | Signal::None => {
+            if !codex && conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Working;
                 status_moved = true;
             }
         }
     }
+    let stdin = (!replies.is_empty()).then(|| conversation.process.as_ref().map(|p| Arc::clone(&p.stdin))).flatten();
     let now = Instant::now();
     let due: Vec<Item> = changed
         .iter()
@@ -491,7 +653,21 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, fold: &mut claud
         publish_item(&mut state, session_id, item);
     }
     if status_moved && let Ok(session) = state.sessions.get(session_id) {
-        publish_changed(&mut state, &session, "claude");
+        publish_changed(&mut state, &session);
+    }
+    let stale = adopted.filter(|id| state.sessions.get(session_id).is_ok_and(|s| s.agent_session_id.as_deref() != Some(id.as_str())));
+    drop(state);
+    if let Some(stdin) = stdin {
+        for reply in &replies {
+            if let Err(e) = write_record(&stdin, reply) {
+                tracing::warn!(session = session_id, "cannot answer the agent: {}", e.message);
+            }
+        }
+    }
+    if let Some(id) = stale
+        && let Err(e) = update_record(inner, session_id, None, move |s| s.agent_session_id = Some(id))
+    {
+        tracing::warn!(session = session_id, "cannot keep the agent's conversation id: {}", e.message);
     }
 }
 

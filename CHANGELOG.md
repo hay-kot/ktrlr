@@ -7,6 +7,7 @@
 ### Features
 
 - The inbox search takes `tag:`, and its Filter dropdown lists tags. An item matches the tags of its inbox, that inbox's folder and its repository, so `tag:project/<name>` finds a project's pull requests once its repo is tagged.
+- The experimental conversation view works for codex coding sessions too. It runs `codex app-server` on the session's thread, shows command and file-change approvals with Allow and Decline, and moves back to the terminal with `codex resume`.
 
 ### Improvements
 

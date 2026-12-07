@@ -1619,13 +1619,16 @@ Pages need no feature to be hidden: the bar shows only what was opened (see Page
 
 ### The conversation view
 
-Experimental, behind the `conversation` feature. A claude session's agent can
-show as a conversation instead of its terminal: messages, the agent's answers
-as Markdown, tool calls as rows that open to their input and output, and Allow
-and Decline on a tool that asks. The agent stays the claude CLI: the daemon runs
-it in its structured mode (`claude -p --input-format stream-json`) and keeps the
-same conversation id, so moving back to the terminal resumes it there
-(`claude --resume <id>`). Only one of the two runs at a time.
+Experimental, behind the `conversation` feature. The agent of a claude session
+or a codex coding session can show as a conversation instead of its terminal:
+messages, the agent's answers as Markdown, tool calls as rows that open to their
+input and output, and Allow and Decline on a tool that asks. The agent stays its
+CLI: the daemon runs it in its structured mode (`claude -p --input-format
+stream-json`, `codex app-server`) and keeps the same conversation id, so moving
+back to the terminal resumes it there (`claude --resume <id>`, `codex resume
+<id>`). codex picks its thread id itself: a session that has none gets the one
+codex names on the first message. codex keeps the session's
+`--ask-for-approval` and `--sandbox` flags. Only one of the two runs at a time.
 
 - `conversation.open {session?}` opens the session's Conversation tab (default:
   the shown space's session), or shows the one already open. While the agent
