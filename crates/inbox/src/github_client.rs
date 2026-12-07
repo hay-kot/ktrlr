@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::Observation;
@@ -32,6 +33,8 @@ const PULLS_PER_BRANCH: usize = 5;
 pub const SEARCHES_PER_REQUEST: usize = 2;
 /// An answer no source asked for in this long is dropped.
 const FORGET_AFTER: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+/// How long a pull request's reviewers and checks stay fresh: moving through a list costs one request per pull request per this.
+pub const DETAIL_MAX_AGE: Duration = Duration::from_secs(60);
 /// The pause after a rate limit that names no time: doubled for each limit in a row, up to `LONGEST_PAUSE`.
 const FIRST_PAUSE: Duration = Duration::from_secs(60);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15 * 60);
@@ -112,6 +115,58 @@ pub struct PullLookup {
 /// What a pull request lookup asks about each pull request.
 pub const PULL_FIELDS: &str = "number url state isDraft title additions deletions commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 
+/// One person or team on a pull request's reviewer list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reviewer {
+    /// A team's name stands in for its login.
+    pub login: String,
+    pub state: ReviewState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+    /// A review is asked for and not given. It wins over an earlier review by the same reviewer: a re-request means a new one is due.
+    Requested,
+}
+
+/// One check run or commit status on a pull request's newest commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Check {
+    pub name: String,
+    pub state: CheckState,
+    /// Empty when GitHub has none.
+    pub url: String,
+}
+
+/// In the order checks sort: what needs a look first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Failing,
+    Pending,
+    Passing,
+    Skipped,
+}
+
+/// A pull request's reviewers and individual checks, which the poll's search does not carry (`PullRequestDetail`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PullDetail {
+    pub reviewers: Vec<Reviewer>,
+    /// Failing first, then pending, passing and skipped; GitHub's order within each.
+    pub checks: Vec<Check>,
+}
+
+/// What `pull_detail` asks about one pull request. It stays out of `NODE_FIELDS`: GitHub times out resolving `statusCheckRollup` for
+/// search batches, and one pull request alone is cheap.
+const DETAIL_FIELDS: &str = "latestReviews(first: 20) { nodes { author { login } state } } \
+reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } ... on Bot { login } ... on Mannequin { login } } } } \
+commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } }";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Variable {
     String(String),
@@ -154,6 +209,11 @@ struct Cached {
     answer: Result<Vec<Observation>, String>,
 }
 
+struct CachedDetail {
+    at: Instant,
+    detail: PullDetail,
+}
+
 struct Pause {
     until: Instant,
     /// `until` on the wall clock, for people.
@@ -177,6 +237,7 @@ struct HostState {
 #[derive(Default)]
 pub struct Client {
     searches: HashMap<SearchKey, Cached>,
+    details: HashMap<(Option<String>, ItemRef), CachedDetail>,
     hosts: HashMap<Option<String>, HostState>,
     /// The pauses that began since `take_new_pauses`, as messages.
     new_pauses: Vec<String>,
@@ -238,6 +299,21 @@ impl Client {
             }
         }
         lookup
+    }
+
+    /// The reviewers and checks of one pull request, from the last answer if it is no older than `max_age` at `now`, else asked
+    /// again. Only an answer is kept: a failure is asked again by the next call, unless the host is paused.
+    pub fn pull_detail(&mut self, host: Option<&str>, item: &ItemRef, max_age: Duration, now: Instant, transport: &mut Transport) -> Result<PullDetail, String> {
+        self.details.retain(|_, cached| now.saturating_duration_since(cached.at) < FORGET_AFTER);
+        let key = (host.map(str::to_owned), item.clone());
+        if let Some(cached) = self.details.get(&key).filter(|cached| now.saturating_duration_since(cached.at) <= max_age) {
+            return Ok(cached.detail.clone());
+        }
+        let state = self.hosts.entry(key.0.clone()).or_default();
+        let root = send(state, &mut self.new_pauses, &detail_request(host, item), now, transport)?;
+        let detail = parse_detail(&root)?;
+        self.details.insert(key, CachedDetail { at: Instant::now().max(now), detail: detail.clone() });
+        Ok(detail)
     }
 
     /// The answer to a search as of `now`: the last one if it is no older than `max_age`, else the pause that keeps the host from
@@ -521,6 +597,91 @@ fn pulls_request(host: Option<&str>, branches: &[&BranchRef]) -> Request {
 fn branch_pull(root: &Value, alias: usize) -> Option<Value> {
     let nodes = root["data"].pointer(&format!("/p{alias}/pullRequests/nodes"))?.as_array()?;
     nodes.iter().find(|node| node["state"] == "OPEN").or_else(|| nodes.first()).filter(|node| node.is_object()).cloned()
+}
+
+fn detail_request(host: Option<&str>, item: &ItemRef) -> Request {
+    Request {
+        host: host.map(str::to_owned),
+        document: format!("query($o: String!, $n: String!, $i: Int!) {{\n  repository(owner: $o, name: $n) {{ pullRequest(number: $i) {{ {DETAIL_FIELDS} }} }}\n}}"),
+        variables: vec![
+            ("o".to_owned(), Variable::String(item.owner.clone())),
+            ("n".to_owned(), Variable::String(item.name.clone())),
+            ("i".to_owned(), Variable::Int(item.number)),
+        ],
+    }
+}
+
+fn parse_detail(root: &Value) -> Result<PullDetail, String> {
+    let Some(pull) = root.pointer("/data/repository/pullRequest").filter(|pull| pull.is_object()) else {
+        let message = root.pointer("/errors/0/message").and_then(Value::as_str);
+        return Err(message.unwrap_or("GitHub has no such pull request").to_owned());
+    };
+    Ok(PullDetail { reviewers: parse_reviewers(pull), checks: parse_checks(pull) })
+}
+
+fn parse_reviewers(pull: &Value) -> Vec<Reviewer> {
+    let nodes = |path: &str| pull.pointer(path).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut reviewers: Vec<Reviewer> = nodes("/latestReviews/nodes")
+        .iter()
+        .filter_map(|review| {
+            let state = match review["state"].as_str()? {
+                "APPROVED" => ReviewState::Approved,
+                "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
+                "COMMENTED" => ReviewState::Commented,
+                "DISMISSED" => ReviewState::Dismissed,
+                _ => return None,
+            };
+            Some(Reviewer { login: review.pointer("/author/login")?.as_str()?.to_owned(), state })
+        })
+        .collect();
+    for request in nodes("/reviewRequests/nodes") {
+        let who = &request["requestedReviewer"];
+        let login = if who["__typename"] == "Team" { who["name"].as_str() } else { who["login"].as_str() };
+        let Some(login) = login else { continue };
+        match reviewers.iter_mut().find(|known| known.login == login) {
+            Some(known) => known.state = ReviewState::Requested,
+            None => reviewers.push(Reviewer { login: login.to_owned(), state: ReviewState::Requested }),
+        }
+    }
+    reviewers
+}
+
+fn parse_checks(pull: &Value) -> Vec<Check> {
+    let contexts = pull.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut checks: Vec<Check> = contexts
+        .iter()
+        .filter_map(|context| {
+            let text = |field: &str| context[field].as_str().unwrap_or_default();
+            let (name, state, url) = match context["__typename"].as_str()? {
+                "CheckRun" => {
+                    let state = if text("status") != "COMPLETED" {
+                        CheckState::Pending
+                    } else {
+                        match text("conclusion") {
+                            "SUCCESS" => CheckState::Passing,
+                            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => CheckState::Failing,
+                            "NEUTRAL" | "SKIPPED" | "STALE" => CheckState::Skipped,
+                            _ => return None,
+                        }
+                    };
+                    (text("name"), state, text("detailsUrl"))
+                }
+                "StatusContext" => {
+                    let state = match text("state") {
+                        "SUCCESS" => CheckState::Passing,
+                        "FAILURE" | "ERROR" => CheckState::Failing,
+                        "PENDING" | "EXPECTED" => CheckState::Pending,
+                        _ => return None,
+                    };
+                    (text("context"), state, text("targetUrl"))
+                }
+                _ => return None,
+            };
+            Some(Check { name: name.to_owned(), state, url: url.to_owned() })
+        })
+        .collect();
+    checks.sort_by_key(|check| check.state);
+    checks
 }
 
 /// The lowercase state of each of `count` looked-up items, by alias, from an answer with `data`.
@@ -839,5 +1000,156 @@ mod tests {
         assert_eq!(lookup.pulls[&branch("c")], None);
         assert_eq!(lookup.pulls[&branch("gone")], None);
         assert_eq!((lookup.pulls.len(), lookup.error), (64, None));
+    }
+
+    fn detail_answer(pull: Value) -> String {
+        json!({"data": {"repository": {"pullRequest": pull}}}).to_string()
+    }
+
+    fn pull() -> ItemRef {
+        ItemRef::parse("acme/app#7").unwrap()
+    }
+
+    fn detail_of(node: Value) -> PullDetail {
+        let mut client = Client::default();
+        client.pull_detail(None, &pull(), DETAIL_MAX_AGE, Instant::now(), &mut |_: &Request| Ok(detail_answer(node.clone()))).unwrap()
+    }
+
+    fn run(name: &str, status: &str, conclusion: Value) -> Value {
+        json!({"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, "detailsUrl": format!("https://ci/{name}")})
+    }
+
+    fn status(context: &str, state: &str) -> Value {
+        json!({"__typename": "StatusContext", "context": context, "state": state, "targetUrl": null})
+    }
+
+    fn with_contexts(contexts: Vec<Value>) -> Value {
+        json!({"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]}})
+    }
+
+    #[test]
+    fn a_detail_request_names_the_pull_request_and_the_host() {
+        let requests = RefCell::new(Vec::new());
+        let mut client = Client::default();
+        let mut transport = |request: &Request| {
+            requests.borrow_mut().push(request.clone());
+            Ok(detail_answer(json!({})))
+        };
+        client.pull_detail(Some("ghe.example.com"), &pull(), DETAIL_MAX_AGE, Instant::now(), &mut transport).unwrap();
+        let sent = requests.borrow();
+        assert_eq!(sent[0].host.as_deref(), Some("ghe.example.com"));
+        assert_eq!(sent[0].variables, vec![("o".to_owned(), Variable::String("acme".to_owned())), ("n".to_owned(), Variable::String("app".to_owned())), ("i".to_owned(), Variable::Int(7))]);
+        assert!(sent[0].document.contains("latestReviews(first: 20)") && sent[0].document.contains("contexts(first: 100)"), "{}", sent[0].document);
+    }
+
+    #[test]
+    fn reviews_map_to_states_and_a_pending_review_is_skipped() {
+        let review = |login: &str, state: &str| json!({"author": {"login": login}, "state": state});
+        let detail = detail_of(json!({"latestReviews": {"nodes": [
+            review("a", "APPROVED"), review("b", "CHANGES_REQUESTED"), review("c", "COMMENTED"), review("d", "DISMISSED"), review("e", "PENDING"),
+            {"author": null, "state": "APPROVED"},
+        ]}}));
+        let got: Vec<(&str, ReviewState)> = detail.reviewers.iter().map(|r| (r.login.as_str(), r.state)).collect();
+        assert_eq!(got, [("a", ReviewState::Approved), ("b", ReviewState::ChangesRequested), ("c", ReviewState::Commented), ("d", ReviewState::Dismissed)]);
+        assert_eq!(serde_json::to_value(&detail.reviewers[1]).unwrap(), json!({"login": "b", "state": "changes_requested"}));
+    }
+
+    #[test]
+    fn a_requested_reviewer_wins_over_their_review_and_a_team_uses_its_name() {
+        let detail = detail_of(json!({
+            "latestReviews": {"nodes": [{"author": {"login": "a"}, "state": "APPROVED"}, {"author": {"login": "b"}, "state": "COMMENTED"}]},
+            "reviewRequests": {"nodes": [
+                {"requestedReviewer": {"__typename": "User", "login": "a"}},
+                {"requestedReviewer": {"__typename": "Team", "name": "core"}},
+                {"requestedReviewer": {"__typename": "Bot", "login": "copilot"}},
+                {"requestedReviewer": null},
+            ]},
+        }));
+        let got: Vec<(&str, ReviewState)> = detail.reviewers.iter().map(|r| (r.login.as_str(), r.state)).collect();
+        assert_eq!(got, [("a", ReviewState::Requested), ("b", ReviewState::Commented), ("core", ReviewState::Requested), ("copilot", ReviewState::Requested)]);
+    }
+
+    #[test]
+    fn checks_map_every_conclusion_and_status_and_sort_failing_first() {
+        let detail = detail_of(with_contexts(vec![
+            run("ok", "COMPLETED", json!("SUCCESS")),
+            run("skip", "COMPLETED", json!("SKIPPED")),
+            run("neutral", "COMPLETED", json!("NEUTRAL")),
+            run("stale", "COMPLETED", json!("STALE")),
+            run("queued", "QUEUED", Value::Null),
+            run("running", "IN_PROGRESS", Value::Null),
+            run("fail", "COMPLETED", json!("FAILURE")),
+            run("timeout", "COMPLETED", json!("TIMED_OUT")),
+            run("cancel", "COMPLETED", json!("CANCELLED")),
+            run("action", "COMPLETED", json!("ACTION_REQUIRED")),
+            run("startup", "COMPLETED", json!("STARTUP_FAILURE")),
+            status("ci/ok", "SUCCESS"),
+            status("ci/bad", "FAILURE"),
+            status("ci/err", "ERROR"),
+            status("ci/wait", "PENDING"),
+            status("ci/expected", "EXPECTED"),
+        ]));
+        let got: Vec<(&str, CheckState)> = detail.checks.iter().map(|c| (c.name.as_str(), c.state)).collect();
+        use CheckState::*;
+        assert_eq!(
+            got,
+            [
+                ("fail", Failing), ("timeout", Failing), ("cancel", Failing), ("action", Failing), ("startup", Failing), ("ci/bad", Failing), ("ci/err", Failing),
+                ("queued", Pending), ("running", Pending), ("ci/wait", Pending), ("ci/expected", Pending),
+                ("ok", Passing), ("ci/ok", Passing),
+                ("skip", Skipped), ("neutral", Skipped), ("stale", Skipped),
+            ]
+        );
+        assert_eq!(detail.checks[0].url, "https://ci/fail");
+        assert_eq!(detail.checks.iter().find(|c| c.name == "ci/ok").unwrap().url, "", "a null target url is empty");
+        assert_eq!(serde_json::to_value(&detail.checks[0]).unwrap(), json!({"name": "fail", "state": "failing", "url": "https://ci/fail"}));
+    }
+
+    #[test]
+    fn no_rollup_means_no_checks() {
+        assert!(detail_of(json!({"commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}})).checks.is_empty());
+        assert!(detail_of(json!({"commits": {"nodes": []}})).checks.is_empty());
+        assert_eq!(detail_of(json!({})), PullDetail::default());
+    }
+
+    #[test]
+    fn a_detail_is_asked_once_a_minute_per_pull_request() {
+        let requests = RefCell::new(Vec::new());
+        let mut client = Client::default();
+        let mut transport = |request: &Request| {
+            requests.borrow_mut().push(request.clone());
+            Ok(detail_answer(json!({})))
+        };
+        let start = Instant::now();
+        client.pull_detail(None, &pull(), DETAIL_MAX_AGE, start, &mut transport).unwrap();
+        client.pull_detail(None, &pull(), DETAIL_MAX_AGE, start + Duration::from_secs(30), &mut transport).unwrap();
+        assert_eq!(requests.borrow().len(), 1, "30 s old is fresh");
+        client.pull_detail(None, &ItemRef::parse("acme/app#8").unwrap(), DETAIL_MAX_AGE, start + Duration::from_secs(30), &mut transport).unwrap();
+        client.pull_detail(Some("ghe.example.com"), &pull(), DETAIL_MAX_AGE, start + Duration::from_secs(30), &mut transport).unwrap();
+        assert_eq!(requests.borrow().len(), 3, "another pull request or another host is another answer");
+        client.pull_detail(None, &pull(), DETAIL_MAX_AGE, start + Duration::from_secs(61), &mut transport).unwrap();
+        assert_eq!(requests.borrow().len(), 4, "61 s old is stale");
+    }
+
+    #[test]
+    fn a_detail_failure_is_an_error_and_is_not_cached() {
+        let mut client = Client::default();
+        let now = Instant::now();
+        let missing = json!({"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository with the name 'acme/app'."}]}).to_string();
+        let error = client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| Ok(missing.clone())).unwrap_err();
+        assert_eq!(error, "Could not resolve to a Repository with the name 'acme/app'.");
+        let error = client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| Err("gh: HTTP 401: Bad credentials".to_owned())).unwrap_err();
+        assert_eq!(error, "gh: HTTP 401: Bad credentials");
+        assert!(client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| Ok(detail_answer(json!({})))).is_ok(), "the failures were not kept");
+    }
+
+    #[test]
+    fn a_rate_limit_pause_stops_a_detail_request() {
+        let mut client = Client::default();
+        let now = Instant::now();
+        let limited = "HTTP/2.0 429 Too Many Requests\r\nRetry-After: 120\r\n\r\n{\"message\": \"rate limit\"}".to_owned();
+        assert!(client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| Ok(limited.clone())).is_err());
+        let error = client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| panic!("a paused host gets no request")).unwrap_err();
+        assert!(error.starts_with("GitHub rate limit: paused until"), "{error}");
     }
 }

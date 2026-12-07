@@ -579,6 +579,70 @@ impl Op for InboxItemShow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxItemPrIn {
+    /// The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.
+    #[arg(index = 1)]
+    pub item: String,
+    /// The machine that holds the item. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxItemPrIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.item.trim().is_empty() {
+            return Err(invalid("give the item's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemPrReviewer {
+    /// A team's name stands in for its login.
+    pub login: String,
+    /// `approved`, `changes_requested`, `commented`, `dismissed` or `requested`.
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemPrCheck {
+    pub name: String,
+    /// `passing`, `failing`, `pending` or `skipped`.
+    pub state: String,
+    /// The check's page, or an empty string when GitHub has none.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxItemPrOut {
+    pub id: String,
+    pub machine: String,
+    /// Reviews as GitHub lists the latest of each reviewer, then the reviewers asked and not yet listed. A reviewer who was asked again shows once, as `requested`.
+    pub reviewers: Vec<InboxItemPrReviewer>,
+    /// Failing first, then pending, passing and skipped; GitHub's order within each. Empty when the newest commit has no checks.
+    pub checks: Vec<InboxItemPrCheck>,
+}
+
+pub struct InboxItemPr;
+
+impl Op for InboxItemPr {
+    const SPEC: Spec = Spec {
+        name: "inbox_item.pr",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Ask GitHub for a pull request item's reviewers and checks",
+        guidance: "The item must be a GitHub pull request (key_kind github, kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; \
+                   an answer is kept for 60 seconds per pull request. A GitHub failure, or a rate limit pause, is an error that carries GitHub's words.",
+    };
+    type In = InboxItemPrIn;
+    type Out = InboxItemPrOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxSeenIn {
     /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
     #[arg(index = 1)]

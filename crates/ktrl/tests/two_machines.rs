@@ -3937,6 +3937,26 @@ fn two_machines_workflow_migrate() {
 }
 
 #[test]
+fn two_machines_inbox_item_pr() {
+    let machines = inbox_machines();
+    let detail = |who: &str| json!({"data": {"repository": {"pullRequest": {"latestReviews": {"nodes": [{"author": {"login": who}, "state": "APPROVED"}]}}}}}).to_string();
+    machines.local.set_gh_detail(&detail("local-reviewer"));
+    machines.remote.set_gh_detail(&detail("box-reviewer"));
+
+    let there = machines.local.json(&["inbox", "item", "pr", "box/i-same0001"]);
+    assert_eq!((there["id"].as_str(), there["machine"].as_str(), there["reviewers"][0]["login"].as_str(), there["reviewers"][0]["state"].as_str()), (Some("box/i-same0001"), Some(REMOTE), Some("box-reviewer"), Some("approved")), "{there}");
+    assert_eq!((machines.local.gh_detail_calls(), machines.remote.gh_detail_calls()), (0, 1), "only the item's machine asked GitHub");
+
+    let here = machines.local.json(&["inbox", "item", "pr", "i-same0001"]);
+    assert_eq!((here["id"].as_str(), here["reviewers"][0]["login"].as_str()), (Some("local/i-same0001"), Some("local-reviewer")), "{here}");
+    assert_eq!((machines.local.gh_detail_calls(), machines.remote.gh_detail_calls()), (1, 1));
+
+    let named = machines.local.json(&["inbox", "item", "pr", "i-same0001", "--machine", REMOTE]);
+    assert_eq!((named["id"].as_str(), named["reviewers"][0]["login"].as_str()), (Some("box/i-same0001"), Some("box-reviewer")), "{named}");
+    assert_eq!(machines.remote.gh_detail_calls(), 1, "the second ask within a minute is the daemon's cached answer");
+}
+
+#[test]
 fn two_machines_inbox_item_archive() {
     let machines = inbox_machines();
     let archived = machines.local.json(&["inbox", "item", "archive", "box/i-same0001"]);

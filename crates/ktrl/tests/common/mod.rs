@@ -114,6 +114,16 @@ impl Scratch {
         self.write_file("bin/gh-lookup.json", answer);
     }
 
+    /// What the stub `gh` prints for the request of one pull request's reviewers and checks.
+    pub fn set_gh_detail(&self, answer: &str) {
+        self.write_file("bin/gh-detail.json", answer);
+    }
+
+    /// How many times the daemon of this home asked GitHub for a pull request's reviewers and checks.
+    pub fn gh_detail_calls(&self) -> usize {
+        std::fs::read_to_string(self.path("bin/gh-args.log")).map_or(0, |log| log.matches("latestReviews").count())
+    }
+
     pub fn set_gh_answer(&self, answer: &str) {
         self.write_file("bin/gh-answer.json", answer);
     }

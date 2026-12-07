@@ -5827,6 +5827,108 @@
     },
     {
       "effect": "read",
+      "guidance": "The item must be a GitHub pull request (key_kind github, kind pr), else invalid. The machine that holds the item asks GitHub with its own gh login, so this is a request to GitHub, not a read of the store; an answer is kept for 60 seconds per pull request. A GitHub failure, or a rate limit pause, is an error that carries GitHub's words.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "item": {
+            "description": "The item's id: `local/i-1a2b3c4d`, or `box/i-1a2b3c4d` for another machine's, which also picks the machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "InboxItemPrIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.pr",
+      "output_schema": {
+        "$defs": {
+          "InboxItemPrCheck": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "state": {
+                "description": "`passing`, `failing`, `pending` or `skipped`.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The check's page, or an empty string when GitHub has none.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "state",
+              "url"
+            ],
+            "type": "object"
+          },
+          "InboxItemPrReviewer": {
+            "properties": {
+              "login": {
+                "description": "A team's name stands in for its login.",
+                "type": "string"
+              },
+              "state": {
+                "description": "`approved`, `changes_requested`, `commented`, `dismissed` or `requested`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "login",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "checks": {
+            "description": "Failing first, then pending, passing and skipped; GitHub's order within each. Empty when the newest commit has no checks.",
+            "items": {
+              "$ref": "#/$defs/InboxItemPrCheck"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "reviewers": {
+            "description": "Reviews as GitHub lists the latest of each reviewer, then the reviewers asked and not yet listed. A reviewer who was asked again shows once, as `requested`.",
+            "items": {
+              "$ref": "#/$defs/InboxItemPrReviewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "reviewers",
+          "checks"
+        ],
+        "title": "InboxItemPrOut",
+        "type": "object"
+      },
+      "summary": "Ask GitHub for a pull request item's reviewers and checks",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "read",
       "guidance": "The events say what changed: it was observed, updated, relabeled, merged, closed or reopened. Merging or closing archives the item; reopening brings it back.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

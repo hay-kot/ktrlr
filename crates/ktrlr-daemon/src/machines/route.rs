@@ -79,6 +79,7 @@ const READS: &[&str] = &[
     "workflow.preview",
     "inbox_item.list",
     "inbox_item.show",
+    "inbox_item.pr",
 ];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ::inbox::Observation;
-use ::inbox::github_client::{BranchRef, Client, ItemRef, Lookup, PullLookup, Request, SearchKey};
+use ::inbox::github_client::{BranchRef, Client, DETAIL_MAX_AGE, ItemRef, Lookup, PullDetail, PullLookup, Request, SearchKey};
 
 use crate::lock;
 use crate::machines::capture_command_capped;
@@ -53,6 +53,14 @@ impl Github {
 }
 
 impl Github {
+    /// One pull request's reviewers and checks, kept for `DETAIL_MAX_AGE` (`Client::pull_detail`).
+    pub(crate) fn pull_detail(&self, gh: &Path, host: Option<&str>, item: &ItemRef) -> Result<PullDetail, String> {
+        let mut client = lock(&self.client);
+        let detail = client.pull_detail(host, item, DETAIL_MAX_AGE, Instant::now(), &mut |request: &Request| graphql(gh, request.gh_args()));
+        log_pauses(&mut client);
+        detail
+    }
+
     /// The pull request of each branch on one host (`Client::pull_requests`).
     pub(crate) fn pull_requests(&self, gh: &Path, host: Option<&str>, branches: &[BranchRef]) -> PullLookup {
         let mut client = lock(&self.client);

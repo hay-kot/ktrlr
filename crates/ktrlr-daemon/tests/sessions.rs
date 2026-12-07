@@ -4926,7 +4926,7 @@ fn search_data(nodes: Vec<Value>) -> String {
 /// there. A search exits with the code in `gh-exit`, if any.
 fn fake_search_gh(h: &Harness, answer: &str) {
     let path = h.paths.data_home.join("fake-gh");
-    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *issueOrPullRequest*) echo lookup >> \"$d/gh-calls.log\"; if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\necho search >> \"$d/gh-calls.log\"\n[ -f \"$d/gh-head\" ] && cat \"$d/gh-head\"\ncat \"$d/gh-answer.json\"\nexit $(cat \"$d/gh-exit\" 2>/dev/null || echo 0)\n";
+    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *latestReviews*) echo detail >> \"$d/gh-calls.log\"; cat \"$d/gh-detail.json\"; exit 0;; esac\ncase \"$*\" in *issueOrPullRequest*) echo lookup >> \"$d/gh-calls.log\"; if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\necho search >> \"$d/gh-calls.log\"\n[ -f \"$d/gh-head\" ] && cat \"$d/gh-head\"\ncat \"$d/gh-answer.json\"\nexit $(cat \"$d/gh-exit\" 2>/dev/null || echo 0)\n";
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     set_search_answer(h, answer);
@@ -5441,6 +5441,61 @@ fn a_failed_lookup_keeps_the_items_the_search_dropped() {
         .call("inbox_item.list", json!({"inbox": mine, "archived": true}))
         .unwrap();
     assert_eq!(shown["items"][0]["archived_reason"], "closed");
+}
+
+#[test]
+fn an_inbox_pull_request_item_answers_its_reviewers_and_checks_and_any_other_item_is_invalid() {
+    let h = Harness::start();
+    let mut pull = json!({"__typename": "PullRequest", "number": 7, "title": "A PR", "url": "https://github.com/acme/app/pull/7", "state": "OPEN", "isDraft": false, "updatedAt": "2026-12-05T10:00:00Z",
+        "additions": 4, "deletions": 1, "headRefName": "feat/7", "reviewDecision": "REVIEW_REQUIRED", "author": {"login": "hay"}, "repository": {"nameWithOwner": "acme/app"},
+        "labels": {"nodes": []}, "commits": {"nodes": []}});
+    let mut issue = pull.clone();
+    issue["__typename"] = json!("Issue");
+    issue["number"] = json!(8);
+    issue["url"] = json!("https://github.com/acme/app/issues/8");
+    pull["number"] = json!(7);
+    fake_search_gh(&h, &search_data(vec![pull, issue]));
+    let detail = json!({"data": {"repository": {"pullRequest": {
+        "latestReviews": {"nodes": [{"author": {"login": "octo"}, "state": "APPROVED"}, {"author": {"login": "zed"}, "state": "CHANGES_REQUESTED"}]},
+        "reviewRequests": {"nodes": [{"requestedReviewer": {"__typename": "User", "login": "zed"}}, {"requestedReviewer": {"__typename": "Team", "name": "core"}}]},
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+            {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci/lint"},
+            {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://ci/build"},
+            {"__typename": "StatusContext", "context": "deploy", "state": "PENDING", "targetUrl": null},
+        ]}}}}]},
+    }}}});
+    std::fs::write(h.paths.data_home.join("gh-detail.json"), detail.to_string()).unwrap();
+    let mut conn = h.conn();
+    let mine = start_work(&h, &mut conn);
+    wait_until("both items", || item_titles(&mut conn, &mine).len() == 2);
+    let items = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap()["items"].clone();
+    let id_of = |kind: &str| items.as_array().unwrap().iter().find(|i| i["kind"] == kind).unwrap()["id"].as_str().unwrap().to_owned();
+    let (pr, issue) = (id_of("pr"), id_of("issue"));
+
+    let answer = conn.call("inbox_item.pr", json!({"item": pr})).unwrap();
+    assert_eq!(answer["id"], pr);
+    assert_eq!(answer["machine"], "local");
+    assert_eq!(
+        answer["reviewers"],
+        json!([{"login": "octo", "state": "approved"}, {"login": "zed", "state": "requested"}, {"login": "core", "state": "requested"}])
+    );
+    assert_eq!(
+        answer["checks"],
+        json!([
+            {"name": "build", "state": "failing", "url": "https://ci/build"},
+            {"name": "deploy", "state": "pending", "url": ""},
+            {"name": "lint", "state": "passing", "url": "https://ci/lint"},
+        ])
+    );
+    take_gh_calls(&h);
+    conn.call("inbox_item.pr", json!({"item": pr})).unwrap();
+    let calls = std::fs::read_to_string(h.paths.data_home.join("gh-calls.log")).unwrap_or_default();
+    assert_eq!(calls.lines().filter(|line| *line == "detail").count(), 0, "a second ask within a minute is served from the cache");
+
+    let refused = conn.call("inbox_item.pr", json!({"item": issue})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    assert!(format!("{refused:?}").contains("is not a GitHub pull request"), "{refused:?}");
+    assert_eq!(kind(&conn.call("inbox_item.pr", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
 }
 
 #[test]

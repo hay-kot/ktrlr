@@ -217,6 +217,10 @@ fn gh(dir: &Path, args: &[String]) {
         }
         return;
     }
+    if joined.contains("latestReviews") {
+        let detail = dir.join("gh-detail.json");
+        exit(if cat(&detail, &mut out) { 0 } else { 1 });
+    }
     exit(if cat(&dir.join("gh-answer.json"), &mut out) { 0 } else { 1 });
 }
 

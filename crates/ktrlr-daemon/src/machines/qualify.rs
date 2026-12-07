@@ -446,6 +446,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "inbox_folder.update",
     "inbox_item.archive",
     "inbox_item.list",
+    "inbox_item.pr",
     "inbox_item.show",
     "workflow.create",
     "workflow.delete",
@@ -610,7 +611,8 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
         | "workflow.get"
         | "workflow.put"
         | "workflow.rename"
-        | "inbox_item.archive" => qualify_field(machine, reply, "id"),
+        | "inbox_item.archive"
+        | "inbox_item.pr" => qualify_field(machine, reply, "id"),
         "inbox_folder.delete" => {
             qualify_field(machine, reply, "id");
             qualify_ids(machine, reply, "moved");

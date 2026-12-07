@@ -31,7 +31,8 @@ use ktrlr_ops::core::inbox::{
     InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
     InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate,
     InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent,
-    InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn,
+    InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemPr, InboxItemPrCheck,
+    InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn,
     InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn,
     InboxSeenOut, InboxUpdate, InboxUpdateIn,
 };
@@ -75,6 +76,8 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind::<InboxItemList>(|ctx: &mut Ctx, input| item_list(ctx.state, &input));
     router.bind::<InboxItemShow>(|ctx: &mut Ctx, input| item_show(ctx.state, &input));
     router.bind::<InboxItemArchive>(|ctx: &mut Ctx, input| archive(ctx.state, &input));
+    // Free: it waits for GitHub, and the state lock must not be held meanwhile.
+    router.bind_free::<InboxItemPr>(|inner, _, input| item_pr(inner, &input));
     router.bind::<InboxSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
     router.bind::<WorkflowList>(|ctx: &mut Ctx, input| workflow_list(ctx.state, &input));
     // Free: the poller must find the lock released when a create or delete wakes it.
@@ -521,6 +524,27 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
         archived_reason: item.archived_reason,
         events,
     })
+}
+
+fn item_pr(inner: &Arc<Inner>, input: &InboxItemPrIn) -> Result<InboxItemPrOut, RpcError> {
+    let item = inner.state().inbox.store.get(&input.item).map_err(store_error)?;
+    let pull = (item.key_kind == "github" && item.kind == "pr").then(|| ItemRef::parse(&item.key_id)).flatten();
+    let Some(pull) = pull else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a GitHub pull request", input.item)));
+    };
+    let host = (item.key_scope != ::inbox::github::DEFAULT_HOST).then_some(item.key_scope.as_str());
+    let detail = inner.github.pull_detail(&inner.options.gh_program, host, &pull).map_err(|error| RpcError::new(ErrorKind::Unavailable, error))?;
+    Ok(InboxItemPrOut {
+        id: item.id,
+        machine: LOCAL.to_owned(),
+        reviewers: detail.reviewers.iter().map(|r| InboxItemPrReviewer { login: r.login.clone(), state: wire_name(&r.state) }).collect(),
+        checks: detail.checks.iter().map(|c| InboxItemPrCheck { name: c.name.clone(), state: wire_name(&c.state), url: c.url.clone() }).collect(),
+    })
+}
+
+/// The snake_case word a unit enum serializes to.
+fn wire_name(state: &impl serde::Serialize) -> String {
+    serde_json::to_value(state).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArchiveOut, RpcError> {
