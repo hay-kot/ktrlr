@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Switching between Code views that show an inbox or a workflow gives that view the keyboard. Before, the keyboard stayed with the window, or with the view the last page showed.
+
 ## [0.1.133] - 2026-12-07
 
 ### Features

@@ -338,6 +338,12 @@ struct Shown {
     source: String,
 }
 
+impl Focusable for InboxView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 pub struct InboxView {
     inbox: String,
     title: Option<String>,

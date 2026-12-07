@@ -4207,8 +4207,17 @@ impl AppWindow {
         }
     }
 
+    /// The keyboard target of a pane: its terminal, or the view it shows when that view takes keys.
+    /// Without one, a switch to a page that shows an inbox or a workflow left the keyboard on the
+    /// window, or on the view of the page it left (t-4j1svdup).
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
-        self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+        if let Some(t) = self.pane_term(pane) {
+            return Some(t.view.read(cx).focus_target(cx));
+        }
+        let inbox = || self.inbox_views.get(pane).map(|(v, _)| v.focus_handle(cx));
+        let flow = || self.flow_views.get(pane).map(|v| v.focus_handle(cx));
+        let diff = || self.diff_views.get(pane).map(|(v, _)| v.focus_handle(cx));
+        inbox().or_else(flow).or_else(diff)
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -15951,6 +15960,76 @@ mod tests {
                 assert_eq!(this.model.active.as_deref(), Some("inbox:box/in-mine"), "view B shows its inbox again");
             }
         });
+    }
+
+    #[test]
+    fn switching_code_views_never_leaves_the_keyboard_on_a_hidden_view() {
+        in_own_process("view_switch_focus");
+    }
+
+    /// t-4j1svdup (Hayden): with an Inbox view and a Workflows view open, switching between them
+    /// left the keyboard on a view the new page does not show. Each switch gives it to the shown
+    /// view's pane, which the last frame drew.
+    #[gpui::test]
+    fn view_switch_focus(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use gpui::Focusable as _;
+        if !running_alone("view_switch_focus") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let block = |id: &str, view: &str| json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "view": view } });
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "sessions"), block("inbox", "inbox-panel"), block("workflows", "workflows-panel")] },
+            { "id": "main", "type": "block", "size": { "weight": 3 }, "tab": "active" }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        let (inbox_tab, flow_tab) = view.update_in(cx, |this, window, cx| {
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            let a = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            this.run_as("inbox.open", json!({ "inbox": "box/in-mine" }), false, window, cx);
+            let b = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a second Code tab").to_owned();
+            this.run_as("page.select", json!({ "id": b }), false, window, cx);
+            this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
+            (a, b)
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        // What has the keyboard, and whether the last frame drew it.
+        let keyboard = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let this = view.read(cx);
+                let focused = window.focused(cx);
+                let drawn = this.focus.contains_focused(window, cx);
+                let owner = if this.inbox_views.values().any(|(v, _)| focused.as_ref() == Some(&v.focus_handle(cx))) {
+                    "inbox"
+                } else if this.flow_views.values().any(|v| focused.as_ref() == Some(&v.focus_handle(cx))) {
+                    "workflow"
+                } else if focused.as_ref() == Some(&this.focus) {
+                    "window"
+                } else {
+                    "other"
+                };
+                (owner, drawn)
+            })
+        };
+        draw(cx);
+        let flow = view.update(cx, |this, _| this.flow_views.values().next().cloned().expect("the workflow pane"));
+        cx.update(|window, cx| flow.focus_handle(cx).focus(window, cx));
+        draw(cx);
+        assert_eq!(keyboard(&view, cx), ("workflow", true), "a click gave the workflow the keyboard");
+        for _ in 0..2 {
+            view.update_in(cx, |this, window, cx| this.run_as("page.select", json!({ "id": inbox_tab }), false, window, cx));
+            draw(cx);
+            assert_eq!(keyboard(&view, cx), ("inbox", true), "the Inbox view's pane takes the keyboard");
+            view.update_in(cx, |this, window, cx| this.run_as("page.select", json!({ "id": flow_tab }), false, window, cx));
+            draw(cx);
+            assert_eq!(keyboard(&view, cx), ("workflow", true), "the Workflows view's pane takes it back");
+        }
     }
 
     #[test]

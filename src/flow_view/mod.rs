@@ -84,6 +84,12 @@ fn field_text(value: &Value) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
+impl Focusable for FlowView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 pub struct FlowView {
     workflow: String,
     load: Load,
