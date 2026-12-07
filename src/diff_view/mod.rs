@@ -17,7 +17,6 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
-use gpui_base::{TextView, TextViewState};
 use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
@@ -188,7 +187,7 @@ pub struct DiffView {
     /// Open agent comments of the files in the diff, in the order a walk takes them. Empty outside the Branch comparison, where cards are not drawn.
     cards: Vec<CardInfo>,
     /// The Markdown of review summaries (`rv:<id>`) and comments (their id).
-    markdown: HashMap<String, Entity<TextViewState>>,
+    markdown: HashMap<String, String>,
     /// The person's draft comments, replies included, in the draft's order.
     drafts: Vec<Comment>,
     /// The drafts the Overview lists: those that are not drawn in place or under an agent card.
@@ -735,7 +734,7 @@ impl DiffView {
         self.drafts = self.reviews.as_ref().and_then(|r| r.draft.as_ref()).map(|d| d.comments.clone()).unwrap_or_default();
         let (draft_places, unplaced) = self.arrange_drafts(&order);
         self.unplaced = unplaced;
-        self.sync_markdown(cx);
+        self.sync_markdown();
         let extras = Extras { cards: placed, drafts: draft_places, composer: self.composer_place() };
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
@@ -853,8 +852,8 @@ impl DiffView {
         }
     }
 
-    /// Keeps a Markdown state for each review summary and comment on screen and drops the ones that left.
-    fn sync_markdown(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the text of each review summary and comment on screen and drops the ones that left.
+    fn sync_markdown(&mut self) {
         let mut wanted: Vec<(String, String)> = Vec::new();
         for review in self.reviews.iter().flat_map(|r| &r.open) {
             wanted.push((format!("rv:{}", review.id), review.summary.clone()));
@@ -862,10 +861,7 @@ impl DiffView {
         wanted.extend(self.reviews.iter().flat_map(|r| &r.open).flat_map(|r| r.open_comments()).map(|c| (c.id.clone(), c.text.clone())));
         wanted.extend(self.drafts.iter().map(|draft| (draft_key(draft), draft.text.clone())));
         wanted.extend(self.reviews.iter().flat_map(|r| &r.replies).map(|reply| (format!("rp:{}", reply.comment.id), reply.comment.text.clone())));
-        self.markdown.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
-        for (key, text) in wanted {
-            self.markdown.entry(key).or_insert_with(|| crate::markdown::reader::state(&text, cx));
-        }
+        self.markdown = wanted.into_iter().collect();
     }
 
     /// The texts search looks in, by item and side. A row on both sides of a split row is one text.
@@ -1778,7 +1774,7 @@ impl DiffView {
 
     fn markdown_sized(&self, key: &str, size: f32) -> AnyElement {
         match self.markdown.get(key) {
-            Some(state) => TextView::new(state).text_size(z(size)).code_block_actions(ui::copy_button::for_code_block).into_any_element(),
+            Some(text) => div().w_full().min_w_0().text_size(z(size)).child(crate::markdown::Body::new(format!("diff-md-{key}"), text.clone())).into_any_element(),
             None => div().into_any_element(),
         }
     }
