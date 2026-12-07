@@ -847,6 +847,28 @@ impl RunFixture {
     }
 }
 
+#[test]
+fn two_machines_tag_a_run_on_the_machine_that_keeps_it() {
+    let f = RunFixture::new(runs::Status::Succeeded, runs::Status::Failed);
+    let local = &f.machines.local;
+    let edited = local.json(&["tag", "edit", "run", &RunFixture::qualified(), "--add", "project/demo"]);
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some(RunFixture::qualified().as_str()), json!(["project/demo"])), "{edited}");
+    assert_eq!(f.there()["run"]["tags"], json!(["project/demo"]), "the remote keeps the tag");
+    assert!(f.here()["run"].get("tags").is_none(), "the local run of the same id is untouched: {}", f.here());
+
+    let listed = local.json(&["run", "list"]);
+    let rows: Vec<(&str, Value)> = listed["runs"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["tags"].clone())).collect();
+    assert!(rows.contains(&(RunFixture::qualified().as_str(), json!(["project/demo"]))), "{listed}");
+    assert!(rows.contains(&(format!("local/{SAME_RUN}").as_str(), Value::Null)), "{listed}");
+    let demo = local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "project/demo").cloned().unwrap();
+    assert_eq!((demo["machine"].as_str(), demo["runs"].as_u64()), (Some(REMOTE), Some(1)), "{demo}");
+
+    let set = local.json(&["tag", "set", "run", &RunFixture::qualified(), "--tag", "ci"]);
+    assert_eq!(set["tags"], json!(["ci"]), "{set}");
+    let missing = local.run(&["tag", "edit", "run", &format!("{REMOTE}/r-nowhere1"), "--add", "x"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
 /// Waits until `scratch`'s own `ktrl` says the run has `status`.
 fn wait_for_run(scratch: &Scratch, id: &str, status: &str) {
     common::wait_for(&format!("run {id} to be {status}"), || scratch.json(&["run", "show", id])["run"]["status"] == status);

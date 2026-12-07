@@ -131,6 +131,18 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             crate::agent_workspaces::publish_changed(&mut state, &workspace.key);
             Ok(TagsOut { kind, id: shown, tags })
         }
+        TagKind::Run => {
+            let mut state = inner.state();
+            match state.runs.get_run(id) {
+                Ok(_) => {}
+                Err(runs::RunError::NotFound(_)) => return Err(RpcError::new(ErrorKind::NotFound, format!("no run {id:?} on this machine")).hint("run.list shows the runs this machine keeps")),
+                Err(e) => return Err(crate::run_service::run_error(e)),
+            }
+            let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Run, id), change)?;
+            state.hub.publish(Topic::Tags, "tag.changed", row("run", id, &tags));
+            crate::run_service::publish_detail(&mut state, "run.updated", id);
+            Ok(TagsOut { kind, id: id.to_owned(), tags })
+        }
         TagKind::Terminal => {
             // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
             // still holds its address and can restart, so it can carry tags, as it keeps its pin.
@@ -233,7 +245,7 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0, workspaces: c.workspaces, schedules: c.schedules }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0, workspaces: c.workspaces, schedules: c.schedules, runs: c.runs }).collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {

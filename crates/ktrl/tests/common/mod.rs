@@ -264,7 +264,7 @@ impl Scratch {
         std::fs::create_dir_all(self.path("data")).unwrap();
         let mut store = runs::RunStore::open(&self.path("data/runs.db")).unwrap();
         let now = runs::Timestamp(at);
-        let run = runs::Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: title.into(), status, links: runs::Links::default(), error: None, created_at: now, started_at: Some(now), ended_at: Some(now) };
+        let run = runs::Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: title.into(), status, links: runs::Links::default(), error: None, created_at: now, started_at: Some(now), ended_at: Some(now), tags: Vec::new() };
         store.insert_run(&run).unwrap();
         let step = runs::Step { run_id: id.into(), idx: 0, title: title.into(), command: Some(vec!["echo".into(), title.into()]), cwd: Some(cwd.into()), env: Default::default(), status: runs::StepStatus::Succeeded, exit_code: Some(0), started_at: Some(now), ended_at: Some(now) };
         store.save_step(&step).unwrap();

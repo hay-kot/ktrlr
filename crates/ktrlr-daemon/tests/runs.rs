@@ -124,7 +124,7 @@ fn alive(pid: i32) -> bool {
 }
 
 fn old_run(id: &str, kind: &str, status: Status, at: i64, session: Option<&str>) -> Run {
-    Run { id: id.into(), machine: "local".into(), kind: kind.into(), title: format!("old {id}"), status, links: Links { session_id: session.map(Into::into), ..Links::default() }, error: None, created_at: Timestamp(at), started_at: Some(Timestamp(at)), ended_at: None }
+    Run { id: id.into(), machine: "local".into(), kind: kind.into(), title: format!("old {id}"), status, links: Links { session_id: session.map(Into::into), ..Links::default() }, error: None, created_at: Timestamp(at), started_at: Some(Timestamp(at)), ended_at: None, tags: Vec::new() }
 }
 
 #[test]

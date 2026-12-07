@@ -82,6 +82,50 @@ pub fn task_facts<'a>(items: impl IntoIterator<Item = &'a Value>) -> Vec<InboxFa
     items.into_iter().filter(|t| open_task(t)).map(|t| InboxFacts { machine: machine_of(t).to_owned(), tags: crate::session_tags::tags_of(&t["tags"]) }).collect()
 }
 
+/// The most runs the Runs section lists: the daemon keeps 200 finished runs per machine, too many for a sidebar.
+pub const RUNS_SHOWN: usize = 50;
+
+/// The id the sessions cache keys a run's session by: bare on this machine, `<machine>/<id>` on another.
+fn run_session_key(run: &Value) -> Option<String> {
+    let session = run["links"]["session_id"].as_str()?;
+    let machine = machine_of(run);
+    Some(if machine == crate::daemon::LOCAL_MACHINE || session.contains('/') { session.to_owned() } else { format!("{machine}/{session}") })
+}
+
+/// A run's own tags and its session's: a run of a session on a project page is part of that project.
+fn run_tags(run: &Value, session_tags: &dyn Fn(&str) -> Vec<String>) -> (Vec<String>, Vec<String>) {
+    let own = crate::session_tags::tags_of(&run["tags"]);
+    let both = own.iter().cloned().chain(run_session_key(run).map(|k| session_tags(&k)).unwrap_or_default()).collect();
+    (own, both)
+}
+
+/// The newest runs (`runs`, newest first) that `filter` lets through, at most `RUNS_SHOWN`. `session_tags` gives a session's tags
+/// by the key the sessions cache uses.
+pub fn runs<'a>(runs: impl IntoIterator<Item = &'a Value>, session_tags: &dyn Fn(&str) -> Vec<String>, filter: &Filter) -> Vec<Entry> {
+    runs.into_iter()
+        .filter_map(|run| {
+            let id = run["id"].as_str()?;
+            let status = run["status"].as_str().unwrap_or("queued");
+            let title = run["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(id);
+            let (own, both) = run_tags(run, session_tags);
+            filter.matches_run(machine_of(run), &both, status, title).then(|| Entry {
+                id: id.to_owned(),
+                machine: machine_of(run).to_owned(),
+                title: title.to_owned(),
+                icon: Icon::Play,
+                tone: crate::status::RunStatus::parse(status).map_or("dim", crate::status::RunStatus::token),
+                tags: own,
+            })
+        })
+        .take(RUNS_SHOWN)
+        .collect()
+}
+
+/// The runs as the Filter dropdown counts them, by their own tags and their session's.
+pub fn run_facts<'a>(runs: impl IntoIterator<Item = &'a Value>, session_tags: &dyn Fn(&str) -> Vec<String>) -> Vec<InboxFacts> {
+    runs.into_iter().map(|run| InboxFacts { machine: machine_of(run).to_owned(), tags: run_tags(run, session_tags).1 }).collect()
+}
+
 /// The tags of a workspace row of `workspace.list` (or the workspaces topic).
 fn tags_of(row: &Value) -> Vec<String> {
     crate::session_tags::tags_of(&row["tags"])
@@ -153,7 +197,7 @@ pub fn rename_schedule(workspace: &Value, schedule: &str, name: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, lines, rename_schedule, schedules, split_schedule, task_facts, tasks, workspace_facts};
+    use super::{Line, RUNS_SHOWN, lines, rename_schedule, run_facts, runs, schedules, split_schedule, task_facts, tasks, workspace_facts};
     use crate::sessions::filter::Filter;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -234,6 +278,28 @@ mod tests {
         let (own, schedules) = workspace_facts(&workspaces());
         assert_eq!((own.len(), schedules.len()), (2, 4));
         assert_eq!(own[0].tags, ["project/demo"]);
+    }
+
+    #[test]
+    fn a_run_matches_by_its_own_tags_or_its_sessions_and_the_newest_are_shown() {
+        let run = |id: &str, machine: &str, status: &str, tags: &[&str], session: Option<&str>| json!({ "id": id, "machine": machine, "title": format!("run {id}"), "status": status, "tags": tags, "links": { "session_id": session } });
+        let all = [
+            run("r-own", "local", "failed", &["project/demo"], None),
+            run("r-here", "local", "succeeded", &[], Some("s-1")),
+            run("box/r-far", "box", "running", &[], Some("s-1")),
+            run("r-plain", "local", "succeeded", &[], None),
+        ];
+        let session_tags = |key: &str| if key == "s-1" || key == "box/s-9" { vec!["project/demo".to_owned()] } else { Vec::new() };
+        let ids = |filter: &str| runs(all.iter(), &session_tags, &Filter::parse(filter)).into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids("tag:project/demo"), ["r-own", "r-here"], "box's s-1 is box/s-1, not this machine's s-1");
+        assert_eq!(ids("status:failed"), ["r-own"]);
+        assert_eq!(ids("kind:task"), Vec::<String>::new());
+        let shown = runs(all.iter(), &session_tags, &Filter::parse(""));
+        assert_eq!((shown[0].tone, shown[0].tags.clone(), shown[2].tone), ("danger", vec!["project/demo".to_owned()], "working"), "a run's own tags, never its session's, show on its row");
+        let many: Vec<Value> = (0..RUNS_SHOWN + 5).map(|i| run(&format!("r-{i}"), "local", "succeeded", &[], None)).collect();
+        assert_eq!(runs(many.iter(), &session_tags, &Filter::parse("")).len(), RUNS_SHOWN);
+        let facts = run_facts(all.iter(), &session_tags);
+        assert_eq!(facts.iter().map(|f| (f.machine.as_str(), f.tags.len())).collect::<Vec<_>>(), [("local", 1), ("local", 1), ("box", 0), ("local", 0)]);
     }
 
     #[test]

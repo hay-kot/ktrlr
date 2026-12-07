@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, DEFAULT_LOG_LIMIT, RunCancel, RunExec, RunExecIn, RunList, RunListOut, RunLogs, RunLogsOut, RunOut, RunRetry, RunShow};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
+use sessions::ItemKind;
 use runs::{Links, NewLine, Run, RunDetail, RunError, RunFilter, RunStore, Status, Step, StepStatus, Stream};
 use serde_json::Value;
 
@@ -72,7 +73,7 @@ pub(crate) struct RunSpec {
     pub links: Links,
 }
 
-fn run_error(error: RunError) -> RpcError {
+pub(crate) fn run_error(error: RunError) -> RpcError {
     match error {
         RunError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
         RunError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
@@ -83,12 +84,35 @@ fn run_error(error: RunError) -> RpcError {
     }
 }
 
-fn detail(state: &State, run: Run) -> Result<RunDetail, RunError> {
+fn detail(state: &State, mut run: Run) -> Result<RunDetail, RunError> {
     let steps = state.runs.steps(&run.id)?;
+    run.tags = tags_of(state, &run.id);
     Ok(RunDetail { run, steps })
 }
 
-fn publish_detail(state: &mut State, kind: &str, run_id: &str) {
+fn tags_of(state: &State, run: &str) -> Vec<String> {
+    state.sessions.item_tags((sessions::LOCAL_MACHINE, ItemKind::Run, run)).unwrap_or_else(|e| {
+        tracing::error!(run, error = %e, "cannot read a run's tags");
+        Vec::new()
+    })
+}
+
+/// Fills each run's tags from one read of the tagged runs.
+fn with_tags(state: &State, mut runs: Vec<Run>) -> Vec<Run> {
+    let tagged: HashMap<String, Vec<String>> = match state.sessions.tagged(ItemKind::Run) {
+        Ok(rows) => rows.into_iter().map(|(_, target, tags)| (target, tags)).collect(),
+        Err(e) => {
+            tracing::error!(error = %e, "cannot read the tagged runs");
+            HashMap::new()
+        }
+    };
+    for run in &mut runs {
+        run.tags = tagged.get(&run.id).cloned().unwrap_or_default();
+    }
+    runs
+}
+
+pub(crate) fn publish_detail(state: &mut State, kind: &str, run_id: &str) {
     let built = state.runs.get_run(run_id).and_then(|run| detail(state, run));
     match built {
         Ok(detail) => state.hub.publish(Topic::Runs, kind, serde_json::to_value(detail).expect("a run is JSON")),
@@ -163,7 +187,7 @@ impl Sink {
 /// Creates the run, already running, and answers `run.created`. The producer then adds steps and ends the run with `finish`.
 pub(crate) fn start(inner: &Arc<Inner>, spec: RunSpec) -> Result<RunHandle, RpcError> {
     let now = Timestamp::now();
-    let run = Run { id: runs::new_id(), machine: sessions::LOCAL_MACHINE.to_owned(), kind: spec.kind, title: spec.title, status: Status::Running, links: spec.links, error: None, created_at: now, started_at: Some(now), ended_at: None };
+    let run = Run { id: runs::new_id(), machine: sessions::LOCAL_MACHINE.to_owned(), kind: spec.kind, title: spec.title, status: Status::Running, links: spec.links, error: None, created_at: now, started_at: Some(now), ended_at: None, tags: Vec::new() };
     {
         let mut state = inner.state();
         state.runs.insert_run(&run).map_err(run_error)?;
@@ -262,8 +286,15 @@ impl RunHandle {
                 Ok(()) => publish_detail(&mut state, "run.updated", run_id),
                 Err(e) => tracing::error!(run = %run_id, error = %e, "cannot end a run"),
             }
-            if let Err(e) = state.runs.prune(runs::RETAINED_RUNS) {
-                tracing::error!(error = %e, "cannot prune finished runs");
+            match state.runs.prune(runs::RETAINED_RUNS) {
+                Ok(gone) => {
+                    for id in gone {
+                        if let Err(e) = state.sessions.set_item_tags((sessions::LOCAL_MACHINE, ItemKind::Run, &id), &[]) {
+                            tracing::error!(run = %id, error = %e, "cannot forget a pruned run's tags");
+                        }
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "cannot prune finished runs"),
             }
         }
         lock(&self.sink.inner.runs.active).remove(&self.run.id);
@@ -647,7 +678,8 @@ fn retry(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
 pub fn run_handlers(router: &mut Router) {
     router.bind::<RunList>(|ctx, input| {
         let filter = RunFilter { session: input.session, batch: input.batch, kind: input.kind, status: input.status.map(|s| s.status()), machine: input.machine, limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)) };
-        Ok(RunListOut { runs: ctx.state.runs.list(&filter).map_err(run_error)?, machines: Vec::new() })
+        let runs = ctx.state.runs.list(&filter).map_err(run_error)?;
+        Ok(RunListOut { runs: with_tags(ctx.state, runs), machines: Vec::new() })
     });
 
     router.bind::<RunShow>(|ctx, input| {

@@ -6168,6 +6168,20 @@ impl AppWindow {
         Ok(())
     }
 
+    /// Edit for a run: only its tags, since its title is what its producer made.
+    fn open_run_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
+            return Ok(());
+        }
+        let Some(run) = crate::daemon::with_runs(|r| r.run(id).cloned()) else { return Err(format!("no run {id:?}: run.list shows the runs, by id (r-1a2b3c4d, box/r-1a2b3c4d)")) };
+        let title = run["title"].as_str().unwrap_or(id).to_owned();
+        let tags = crate::session_tags::tags_of(&run["tags"]);
+        let kind = crate::item_edit::EditKind::Run;
+        self.show_item_edit(id.to_owned(), kind, title, None, tags, None, window, cx, move |this, id, saved, window, cx| this.write_record_edit(kind, id, saved, window, cx));
+        Ok(())
+    }
+
     /// Edit for a workspace's schedule (`<workspace id>#<schedule id>`): its name, which rewrites the workspace's schedules list
     /// with `workspace.update`, and its own tags.
     fn open_schedule_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
@@ -6877,6 +6891,11 @@ impl AppWindow {
             "workspace.edit" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.edit needs id") };
                 let r = self.open_workspace_edit(&id, window, cx).map(|()| json!({}));
+                self.answer(r);
+            }
+            "run.edit" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("run.edit needs id") };
+                let r = self.open_run_edit(&id, window, cx).map(|()| json!({}));
                 self.answer(r);
             }
             "schedule.edit" => {
@@ -15438,21 +15457,21 @@ mod tests {
     }
 
     #[test]
-    fn a_project_page_lists_only_its_tagged_inboxes_workflows_and_tasks() {
+    fn a_project_page_lists_only_its_tagged_inboxes_workflows_tasks_schedules_and_runs() {
         in_own_process("project_page");
     }
 
-    /// A project page is a saved Code view whose filter is `tag:project/<name>`: the Inbox, Workflows and Tasks sections follow it.
+    /// A project page is a saved Code view whose filter is `tag:project/<name>`: the Inbox, Workflows, Tasks, Schedules, Runs and Chats sections follow it.
     #[gpui::test]
     fn project_page(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         if !running_alone("project_page") { return; }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
-        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "tasks": true }"#).unwrap();
-        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows", "tasks", "schedules", "chats"] }] } }"#).unwrap();
-        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", "tasks" => super::session_tree::TASKS_SECTION_VIEW, "schedules" => super::session_tree::SCHEDULES_SECTION_VIEW, "chats" => "chats", _ => "sessions" } } });
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "tasks": true, "runs": true }"#).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows", "tasks", "schedules", "runs", "chats"] }] } }"#).unwrap();
+        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", "tasks" => super::session_tree::TASKS_SECTION_VIEW, "schedules" => super::session_tree::SCHEDULES_SECTION_VIEW, "runs" => super::session_tree::RUNS_SECTION_VIEW, "chats" => "chats", _ => "sessions" } } });
         let code = json!({ "id":"root", "type":"row", "children":[
-            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true), block("tasks", "Tasks", true), block("schedules", "Schedules", true), block("chats", "Chats", true)] }
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true), block("tasks", "Tasks", true), block("schedules", "Schedules", true), block("runs", "Runs", true), block("chats", "Chats", true)] }
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -15477,7 +15496,11 @@ mod tests {
             json!({ "id": "local/workspace/home", "machine": "local", "key": "home", "name": "Home", "tags": [], "schedules": [schedule("tagged", &["project/demo"]), schedule("plain", &[])] }),
         ]);
         let chat = |id: &str, workspace: &str| json!({ "id": id, "machine": "local", "name": id, "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": [] });
-        crate::daemon::set_sessions_for_test(vec![chat("s-in-demo", "local/workspace/demo"), chat("s-at-home", "local/workspace/home")]);
+        let mut tagged_chat = chat("s-tagged", "local/workspace/home");
+        tagged_chat["tags"] = json!(["project/demo"]);
+        crate::daemon::set_sessions_for_test(vec![chat("s-in-demo", "local/workspace/demo"), chat("s-at-home", "local/workspace/home"), tagged_chat]);
+        let run = |id: &str, tags: &[&str], session: Option<&str>| json!({ "run": { "id": id, "machine": "local", "kind": "command", "title": id, "status": "failed", "links": { "session_id": session }, "created_at": 1, "tags": tags }, "steps": [] });
+        crate::daemon::set_runs_for_test(vec![run("r-own", &["project/demo"], None), run("r-via", &[], Some("s-tagged")), run("r-plain", &[], Some("s-at-home"))]);
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
@@ -15510,6 +15533,9 @@ mod tests {
             assert!(ids.contains(&NodeId::Session("s-in-demo".into())), "a chat of a tagged workspace: {ids:?}");
             assert!(!ids.contains(&NodeId::Session("s-at-home".into())), "a chat of an untagged workspace is filtered out: {ids:?}");
         });
+        assert!(cx.debug_bounds("runs-section-row-r-own").is_some(), "a run with the tag");
+        assert!(cx.debug_bounds("runs-section-row-r-via").is_some(), "a run of a session with the tag");
+        assert!(cx.debug_bounds("runs-section-row-r-plain").is_none(), "an untagged run of an untagged session is filtered out");
         let task = cx.debug_bounds("tasks-section-row-local/t-tagged").unwrap().center();
         cx.simulate_click(task, gpui::Modifiers::default());
         view.update(cx, |this, cx| assert_eq!(this.shown_tasks_view().read(cx).selected(), Some("local/t-tagged"), "a click opens the task on the Tasks page"));

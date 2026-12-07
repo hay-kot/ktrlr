@@ -53,6 +53,7 @@ pub enum Kind {
     Workflow,
     Task,
     Schedule,
+    Run,
 }
 
 impl Kind {
@@ -65,6 +66,7 @@ impl Kind {
             Kind::Workflow => "workflow",
             Kind::Task => "task",
             Kind::Schedule => "schedule",
+            Kind::Run => "run",
         }
     }
 }
@@ -137,6 +139,11 @@ impl Filter {
     /// Whether a workspace's schedule on `machine` passes. `tags` are its own and its workspace's.
     pub fn matches_schedule(&self, machine: &str, tags: &[String], name: &str) -> bool {
         self.passes(&Item { kind: Kind::Schedule, machine: Some(machine), repo: None, status: None, tags, name })
+    }
+
+    /// Whether a run on `machine` passes. `tags` are its own and its session's; `status:` matches its status (`failed`, `running`).
+    pub fn matches_run(&self, machine: &str, tags: &[String], status: &str, title: &str) -> bool {
+        self.passes(&Item { kind: Kind::Run, machine: Some(machine), repo: None, status: Some(status), tags, name: title })
     }
 
     /// Whether a session or a chat passes, a chat also by its workspace's tags (`inherited`).

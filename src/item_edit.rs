@@ -1,4 +1,5 @@
-//! Edit session, chat, terminal, task, inbox, folder, workflow, workspace or schedule: its name and its tags in one dialog,
+//! Edit session, chat, terminal, task, inbox, folder, workflow, workspace, schedule or run: its name and its tags in one dialog
+//! (a run has no name to change, so its dialog has only the tags),
 //! and the remote of a session whose create failed, so a retry clones another.
 //! It is built from the same dialog and fields as New Session, so the two look
 //! alike (t-3qbeh2ek). Every taggable kind uses this one dialog, so tags have
@@ -31,6 +32,8 @@ pub enum EditKind {
     Workspace,
     /// A workspace's schedule, by `<workspace id>#<schedule id>`.
     Schedule,
+    /// A run: its title is what its producer made, so the dialog edits only its tags.
+    Run,
 }
 
 impl EditKind {
@@ -45,6 +48,7 @@ impl EditKind {
             EditKind::Workflow => "workflow",
             EditKind::Workspace => "workspace",
             EditKind::Schedule => "schedule",
+            EditKind::Run => "run",
         }
     }
 
@@ -59,6 +63,7 @@ impl EditKind {
             EditKind::Workflow => Icon::GitBranch,
             EditKind::Workspace => Icon::Chat,
             EditKind::Schedule => Icon::Clock,
+            EditKind::Run => Icon::Play,
         }
     }
 }
@@ -213,11 +218,16 @@ impl Render for ItemEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
-            // Selected after the focus, which puts the caret back at the end.
-            self.name.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            if self.kind == EditKind::Run {
+                let tags = self.tags.read(cx).focus_handle(cx);
+                window.focus(&tags, cx);
+            } else {
+                // Selected after the focus, which puts the caret back at the end.
+                self.name.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
+            }
         }
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let remote = self.remote.as_ref().map(|(_, input)| {
@@ -227,7 +237,7 @@ impl Render for ItemEdit {
         let weak = cx.entity().downgrade();
         div().id("session-edit").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("session-edit-panel", format!("Edit {}", self.kind.word()), self.kind.icon())
-                .child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused))
+                .when(self.kind != EditKind::Run, |d| d.child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused)))
                 .when_some(remote, |d, remote| d.child(remote))
                 .child(form_field("Tags", false, self.tags.clone()))
                 .error(self.error.clone().map(|e| error_band(e, None)))
@@ -263,7 +273,7 @@ pub fn patch(saved: &Saved) -> Option<serde_json::Value> {
 /// op of the kind and the tags to `tag.edit`. A schedule's name is the caller's to write: it rewrites its workspace's schedules list.
 pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static str, serde_json::Value)> {
     let mut writes = Vec::new();
-    if let Some(name) = saved.name.as_ref().filter(|_| kind != EditKind::Schedule) {
+    if let Some(name) = saved.name.as_ref().filter(|_| !matches!(kind, EditKind::Schedule | EditKind::Run)) {
         writes.push(match kind {
             EditKind::Folder => ("inbox_folder.update", serde_json::json!({ "folder": id, "name": name })),
             EditKind::Workflow => ("workflow.rename", serde_json::json!({ "workflow": id, "title": name })),
@@ -277,6 +287,7 @@ pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static s
         EditKind::Workflow => Some("workflow"),
         EditKind::Workspace => Some("workspace"),
         EditKind::Schedule => Some("schedule"),
+        EditKind::Run => Some("run"),
         _ => None,
     };
     if let (Some(wire_kind), false) = (wire_kind, saved.tags.is_empty()) {
@@ -315,5 +326,6 @@ mod tests {
         assert!(record_writes(EditKind::Folder, "local/fo-1", &Saved::default()).is_empty(), "nothing changed, nothing sent");
         assert_eq!(record_writes(EditKind::Workspace, "box/workspace/ops", &saved), [("workspace.update", json!({ "workspace": "box/workspace/ops", "name": "Docs" })), tag_edit("workspace", "box/workspace/ops")]);
         assert_eq!(record_writes(EditKind::Schedule, "box/workspace/ops#daily", &saved), [tag_edit("schedule", "box/workspace/ops#daily")]);
+        assert_eq!(record_writes(EditKind::Run, "box/r-1", &saved), [tag_edit("run", "box/r-1")], "a run has no name to write");
     }
 }

@@ -48,6 +48,8 @@ pub enum ItemKind {
     Workspace,
     /// A workspace's schedule, by `<workspace key>#<schedule id>`.
     Schedule,
+    /// A run, by its id (`r-1a2b3c4d`). Its tags go when the run store prunes it.
+    Run,
 }
 
 impl ItemKind {
@@ -61,6 +63,7 @@ impl ItemKind {
             ItemKind::Repo => "repo",
             ItemKind::Workspace => "workspace",
             ItemKind::Schedule => "schedule",
+            ItemKind::Run => "run",
         }
     }
 
@@ -74,6 +77,7 @@ impl ItemKind {
             "repo" => Some(ItemKind::Repo),
             "workspace" => Some(ItemKind::Workspace),
             "schedule" => Some(ItemKind::Schedule),
+            "run" => Some(ItemKind::Run),
             _ => None,
         }
     }
@@ -109,6 +113,8 @@ pub struct TagCount {
     pub workspaces: u32,
     /// Workspace schedules that carry it.
     pub schedules: u32,
+    /// Runs that carry it.
+    pub runs: u32,
 }
 
 impl TagCount {
@@ -122,6 +128,7 @@ impl TagCount {
             ItemKind::Repo => self.repos += 1,
             ItemKind::Workspace => self.workspaces += 1,
             ItemKind::Schedule => self.schedules += 1,
+            ItemKind::Run => self.runs += 1,
         }
     }
 }

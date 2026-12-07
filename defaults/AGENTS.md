@@ -1781,7 +1781,12 @@ when the feature is on again; only closing a tab removes it.
   settings; its menu has Edit... (`schedule.edit {"id": "local/workspace/homelab#daily"}`:
   name and tags) and Open workspace. A chat passes `tag:` on its own tags or
   its workspace's, and a workspace row's menu in Chats has Edit...
-  (`workspace.edit {"id": ...}`: name and tags) beside Open settings. On a Tasks tab `page.filter` sets its
+  (`workspace.edit {"id": ...}`: name and tags) beside Open settings. With
+  the Runs feature, a Runs section (`{"view": "runs-panel"}`, hidden until
+  shown) lists the newest 50 runs the filter lets through (`kind:run`,
+  `status:failed`, `tag:` on a run's own tags or its session's); a click
+  opens it on the Runs page, and its menu has Edit tags... (`run.edit
+  {"id": "r-1a2b3c4d"}`). On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
   shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does,
@@ -2711,8 +2716,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   name) `memory` (`mem-1a2b3c4d`, the same tags `memory edit --add-tag`
   edits), `workspace`
   (`local/workspace/homelab`; its tags count for its chats and schedules on a
-  Code page, as a folder's do for its inboxes) or `schedule`
-  (`local/workspace/homelab#daily`); the id may name
+  Code page, as a folder's do for its inboxes), `schedule`
+  (`local/workspace/homelab#daily`) or `run` (`r-1a2b3c4d`; its tags go when
+  the daemon prunes the run, and a run also counts its session's tags on a
+  Code page); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic

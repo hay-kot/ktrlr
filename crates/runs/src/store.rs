@@ -269,8 +269,8 @@ impl RunStore {
     }
 
     /// Deletes finished runs beyond the newest `keep`, with their steps and
-    /// lines. Runs that have not ended are never deleted. Returns how many went.
-    pub fn prune(&mut self, keep: usize) -> Result<usize, RunError> {
+    /// lines. Runs that have not ended are never deleted. Returns the ids that went.
+    pub fn prune(&mut self, keep: usize) -> Result<Vec<String>, RunError> {
         let tx = self.conn.transaction()?;
         let doomed: Vec<String> = {
             let mut stmt = tx.prepare("SELECT id FROM runs WHERE status NOT IN ('queued','running') ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?")?;
@@ -283,7 +283,7 @@ impl RunStore {
             tx.execute("DELETE FROM runs WHERE id = ?", params![id])?;
         }
         tx.commit()?;
-        Ok(doomed.len())
+        Ok(doomed)
     }
 }
 
@@ -318,6 +318,7 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
         created_at: Timestamp(row.get(10)?),
         started_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
         ended_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
+        tags: Vec::new(),
     })
 }
 
@@ -356,7 +357,7 @@ mod tests {
     use super::*;
 
     fn run(id: &str, status: Status, at: i64) -> Run {
-        Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: format!("run {id}"), status, links: Links::default(), error: None, created_at: Timestamp(at), started_at: None, ended_at: None }
+        Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: format!("run {id}"), status, links: Links::default(), error: None, created_at: Timestamp(at), started_at: None, ended_at: None, tags: Vec::new() }
     }
 
     fn step(run_id: &str, idx: u32, status: StepStatus) -> Step {
@@ -495,7 +496,7 @@ mod tests {
         store.insert_run(&run("r-old-live", Status::Running, 0)).unwrap();
         store.append_lines("r-old-live", &[line(0, Stream::Stdout, "live")]).unwrap();
 
-        assert_eq!(store.prune(2).unwrap(), 3);
+        assert_eq!(store.prune(2).unwrap().len(), 3);
         let left: Vec<String> = store.list(&RunFilter::default()).unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(left, ["r-5", "r-4", "r-old-live"]);
         assert!(store.steps("r-1").unwrap().is_empty());
@@ -504,7 +505,7 @@ mod tests {
         assert_eq!(store.lines("r-old-live", 0, 10).unwrap().lines.len(), 1);
         let count: i64 = store.conn.query_row("SELECT COUNT(*) FROM log_lines", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 3);
-        assert_eq!(store.prune(2).unwrap(), 0);
+        assert!(store.prune(2).unwrap().is_empty());
     }
 
     #[test]

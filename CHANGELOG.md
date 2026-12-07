@@ -7,6 +7,7 @@
 ### Features
 
 - `actions.yml` actions with `targets: [session]` show in a session row's menu, and `targets: [statusbar]` as buttons on the session status bar. They run on the session's machine, in its folder, with the session in `KTRLR_SESSION_*` variables. `ktrl action run <id> --session <id>` does the same from the shell.
+- Runs take tags (`ktrl tag edit run <id>`, or Edit tags... on a run in Code's new Runs section). A run also counts its session's tags, so a project page on `tag:project/<name>` lists the runs of that project's sessions. The Runs section comes with the Runs feature, hidden until you show it from the Sections menu, and follows the filter (`kind:run`, `status:failed`, `tag:`).
 
 ### Fixes
 
