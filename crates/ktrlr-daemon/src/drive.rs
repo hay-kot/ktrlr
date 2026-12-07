@@ -286,8 +286,7 @@ fn only_local(machine: &str) -> Result<(), RpcError> {
 /// `<machine>/drive/<project>` to its project folder. A bare project has no machine and is invalid:
 /// a missing machine is never read as local.
 pub(crate) fn local_project(id: &str) -> Result<&str, RpcError> {
-    let (machine, rest) = id.split_once('/').unwrap_or((id, ""));
-    let Some(project) = rest.strip_prefix("drive/").filter(|p| !p.is_empty()) else {
+    let Some((machine, project)) = crate::machines::drive_route::split(id) else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a project id")).hint("use the id drive.projects gives: <machine>/drive/<project>"));
     };
     only_local(machine)?;
