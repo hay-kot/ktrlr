@@ -5,6 +5,7 @@
 ### Features
 
 - [CLI only] A memory has one `--scope` instead of `--project` and `--repo`: `repo/owner/name`, `workspace/<key>`, `project/<name>` or `global`. `ktrl memory list --scope 'repo/*'` takes a whole kind, and `--path` globs go with a `repo/` scope only. A `memories.db` written by an earlier build is refused: delete it.
+- Chat workspaces and their schedules take tags (Edit... on a workspace row in Chats, `ktrl tag edit workspace|schedule`). A workspace's tags count for its chats on a Code page, so a project page on `tag:project/<name>` lists the chats of a tagged workspace. With the Chats feature, Code has a Schedules section (hidden until shown from the Sections menu) that follows the filter too (`kind:schedule`, a schedule's own tags or its workspace's); a click opens the workspace's settings, and Edit... renames a schedule and edits its tags.
 
 ### Improvements
 
@@ -44,7 +45,6 @@
 - [CLI only] `ktrl memory graph` walks the links between memories across machines, with tasks, pull requests and other linked records as end points, and `ktrl memory copy <id> --to <machine>` copies a memory to another machine with a link back to the original. Try it: `ktrl memory graph --help`
 - [CLI only] `ktrl tag edit repo owner/repo --add x` tags a repository on its machine, and `ktrl memory list --tag x` then lists that repository's memories too. `ktrl tag edit memory <id>` and `tag set` tag a memory, and `tag list` counts repositories and memories. Try it: `ktrl tag list`
 - Code's sidebar has a Tasks section when the Tasks feature is on: the tasks still to do, in progress first, under their machines. It follows the Code tab's filter like the other sections (`kind:task`, `tag:`, `machine:`, `repo:` on the task's repo, title words), so a project page on `tag:project/<name>` lists that project's tasks too. A click opens the task on the Tasks page, and its menu has Edit... for the title and tags. Show it from the Sections menu (right-click a section header).
-- Chat workspaces and their schedules take tags (Edit... on a workspace row in Chats, `ktrl tag edit workspace|schedule`). A workspace's tags count for its chats on a Code page, so a project page on `tag:project/<name>` lists the chats of a tagged workspace. With the Chats feature, Code has a Schedules section (hidden until shown from the Sections menu) that follows the filter too (`kind:schedule`, a schedule's own tags or its workspace's); a click opens the workspace's settings, and Edit... renames a schedule and edits its tags.
 
 ### Fixes
 
