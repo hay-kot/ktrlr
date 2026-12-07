@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.144] - 2026-12-07
+
 ### Features
 
 - Stopped sessions and chats sort to the bottom of their repo or workspace group, below the running ones, and show a dim zzz at the right end of their row.
