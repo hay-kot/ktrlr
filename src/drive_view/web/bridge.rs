@@ -29,6 +29,21 @@ pub enum PageMessage {
     Placed { placed: Vec<(String, f32)>, outdated: Vec<String> },
     /// A click on a comment's mark.
     Mark(String),
+    /// A click on an element while the page is in pick mode. Pick mode is over.
+    Element(PageElement),
+    /// Escape in pick mode: the script left it.
+    PickEnd,
+    /// The `c` key with a selection on the page: the web view has the keyboard, so the script says it.
+    CommentKey,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageElement {
+    /// What the element says: its text, or its `alt`, `aria-label` or `title` when it is an image or a canvas. May be empty.
+    pub quote: String,
+    pub selector: String,
+    pub tag: String,
+    pub rect: Rect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +97,22 @@ enum Wire {
     Mark {
         id: String,
     },
+    Element {
+        #[serde(default)]
+        quote: String,
+        #[serde(default)]
+        selector: String,
+        #[serde(default)]
+        tag: String,
+        #[serde(default)]
+        rect: Rect,
+    },
+    #[serde(rename = "pickEnd")]
+    PickEnd,
+    Key {
+        #[serde(default)]
+        key: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -103,8 +134,7 @@ pub fn parse(text: &str) -> Option<PageMessage> {
             if quote.len() > MAX_QUOTE || selector.len() > MAX_SELECTOR || ![rect.x, rect.y, rect.w, rect.h].iter().all(|n| n.is_finite()) {
                 return None;
             }
-            let tag = if tag.len() <= 32 && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { tag.to_ascii_lowercase() } else { String::new() };
-            PageMessage::Selection(Some(PageSelection { quote, prefix: cap(prefix, true), suffix: cap(suffix, false), selector, tag, rect, up }))
+            PageMessage::Selection(Some(PageSelection { quote, prefix: cap(prefix, true), suffix: cap(suffix, false), selector, tag: clean_tag(tag), rect, up }))
         }
         Wire::Placed { placed, outdated } => PageMessage::Placed {
             placed: placed.into_iter().filter(|p| p.id.len() <= MAX_ID && p.y.is_finite()).map(|p| (p.id, p.y)).collect(),
@@ -112,8 +142,22 @@ pub fn parse(text: &str) -> Option<PageMessage> {
         },
         Wire::Mark { id } if id.len() <= MAX_ID => PageMessage::Mark(id),
         Wire::Mark { .. } => return None,
+        Wire::Element { quote, selector, tag, rect } => {
+            if selector.is_empty() || quote.len() > MAX_QUOTE || selector.len() > MAX_SELECTOR || ![rect.x, rect.y, rect.w, rect.h].iter().all(|n| n.is_finite()) {
+                return None;
+            }
+            PageMessage::Element(PageElement { quote, selector, tag: clean_tag(tag), rect })
+        }
+        Wire::PickEnd => PageMessage::PickEnd,
+        Wire::Key { key } if key == "c" => PageMessage::CommentKey,
+        Wire::Key { .. } => return None,
     };
     Some(message)
+}
+
+/// A tag name in lower case; empty for anything that is not one.
+fn clean_tag(tag: String) -> String {
+    if tag.len() <= 32 && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { tag.to_ascii_lowercase() } else { String::new() }
 }
 
 /// Keeps at most `MAX_CONTEXT` characters: the end of a prefix, the start of a suffix, which sit next to the quote.
@@ -146,6 +190,11 @@ pub fn show_call(comments: &[Shown], mark: &str, active: &str) -> String {
 
 pub fn scroll_call(id: &str) -> String {
     format!("ktrlrComments.scrollTo({})", json!(id))
+}
+
+/// The script call that turns pick mode on or off.
+pub fn pick_call(on: bool) -> String {
+    format!("ktrlrComments.pick({on})")
 }
 
 #[cfg(test)]
@@ -200,5 +249,38 @@ mod tests {
         assert_eq!(json["comments"][0]["anchor"]["selector"], "#a");
         assert_eq!(json["colors"]["active"], "rgba(1,2,3,0.6)");
         assert_eq!(scroll_call("rc-'1"), "ktrlrComments.scrollTo(\"rc-'1\")");
+    }
+
+    #[test]
+    fn an_element_pick_reads_with_its_selector_and_rect() {
+        let message = parse(r##"{"type":"element","selector":"#hero > img","tag":"IMG","quote":"Logo","rect":{"x":1,"y":2,"w":30,"h":40}}"##);
+        let Some(PageMessage::Element(e)) = message else { panic!("{message:?}") };
+        assert_eq!((e.quote.as_str(), e.selector.as_str(), e.tag.as_str()), ("Logo", "#hero > img", "img"));
+        assert_eq!(e.rect, Rect { x: 1.0, y: 2.0, w: 30.0, h: 40.0 });
+        assert!(matches!(parse(r##"{"type":"element","selector":"#a"}"##), Some(PageMessage::Element(e)) if e.quote.is_empty()), "an element with no text still takes a comment");
+    }
+
+    #[test]
+    fn an_element_pick_without_a_selector_or_with_oversize_fields_is_dropped() {
+        assert_eq!(parse(r#"{"type":"element","quote":"x"}"#), None, "nothing to find it by");
+        assert_eq!(parse(&format!(r#"{{"type":"element","selector":"{}"}}"#, "a".repeat(MAX_SELECTOR + 1))), None);
+        assert_eq!(parse(&format!(r##"{{"type":"element","selector":"#a","quote":"{}"}}"##, "a".repeat(MAX_QUOTE + 1))), None);
+        assert_eq!(parse(r##"{"type":"element","selector":"#a","rect":{"x":"far"}}"##), None);
+    }
+
+    #[test]
+    fn pick_end_and_the_c_key_are_read_and_no_other_key_is() {
+        assert_eq!(parse(r#"{"type":"pickEnd"}"#), Some(PageMessage::PickEnd));
+        assert_eq!(parse(r#"{"type":"pickend"}"#), None, "the script's spelling only");
+        assert_eq!(parse(r#"{"type":"key","key":"c"}"#), Some(PageMessage::CommentKey));
+        for key in ["C", "d", "Enter", "cc", ""] {
+            assert_eq!(parse(&json!({ "type": "key", "key": key }).to_string()), None, "{key}");
+        }
+        assert_eq!(parse(r#"{"type":"key"}"#), None);
+    }
+
+    #[test]
+    fn the_pick_call_says_on_or_off() {
+        assert_eq!((pick_call(true).as_str(), pick_call(false).as_str()), ("ktrlrComments.pick(true)", "ktrlrComments.pick(false)"));
     }
 }

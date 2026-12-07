@@ -4,6 +4,7 @@
 
 ### Features
 
+- Comment on a whole element of an HTML document in Drive: turn on the crosshair in the reader's top bar and click an image, a table or any element. Links don't open while it is on, and Esc turns it off. `c` now comments on a selection in an HTML page too.
 - New memory on the Memories page adds a memory where it applies: the shown project's scope, or any other Drive project's (a repository, a workspace, a machine's global scope, or your own, which can be private), on that project's machine.
 
 ## [0.1.150] - 2026-12-07

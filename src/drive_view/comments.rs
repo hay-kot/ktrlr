@@ -15,7 +15,7 @@ use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
 use super::data::{DocComment, DocComments, Kind, NewComment, PageAnchor, Region, SendCommentsError, SentComments, WriteError};
-use super::web::bridge::{self, PageMessage, PageSelection};
+use super::web::bridge::{self, PageElement, PageMessage, PageSelection};
 use super::dialogs::{DialogEvent, SendToAgentDialog};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
@@ -201,6 +201,8 @@ pub(super) struct Comments {
     pub(super) pick: Option<Pick>,
     /// On an HTML document: the page's selection, which the Comment button comments on.
     pub(super) page_pick: Option<PageSelection>,
+    /// On an HTML document: the page is in pick mode, where a click on an element comments on it.
+    pub(super) picking: bool,
     /// On an HTML document: where the page drew the marks.
     pub(super) page: PagePlaces,
     /// The last mark call sent to the page, so a frame that changed nothing sends nothing.
@@ -232,6 +234,7 @@ impl Comments {
             composer: None,
             pick: None,
             page_pick: None,
+            picking: false,
             page: PagePlaces::default(),
             page_call: Default::default(),
             active: None,
@@ -255,6 +258,7 @@ impl Comments {
         self.composer = None;
         self.pick = None;
         self.page_pick = None;
+        self.picking = false;
         self.page = PagePlaces::default();
         self.page_call.replace(None);
         self.active = None;
@@ -501,13 +505,9 @@ impl DriveView {
 
     /// The floating Comment button: on the selection it floats at, with the composer beside it.
     fn comment_on_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((at, above)) = self.page_pick_point() {
+        if self.page_pick_point().is_some() {
             let Some(pick) = self.comments.page_pick.take() else { return };
-            self.open_composer(pick.quote, None, None, window, cx);
-            if let Some(composer) = &mut self.comments.composer {
-                composer.anchor = Some(PageAnchor { selector: pick.selector, tag: pick.tag, prefix: pick.prefix, suffix: pick.suffix });
-            }
-            self.float_composer(Some(at), above);
+            self.comment_on_page(pick, window, cx);
             return;
         }
         let at = self.pick_point(cx);
@@ -523,10 +523,23 @@ impl DriveView {
         }
     }
 
-    /// Where the Comment button goes for the page's selection, in window coordinates, and whether it goes above. The
-    /// script gives page pixels from the web view's corner; the view draws them at ktrlr's zoom.
+    fn comment_on_page(&mut self, pick: PageSelection, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.page_point(&pick);
+        let above = pick.up;
+        self.open_composer(pick.quote, None, None, window, cx);
+        if let Some(composer) = &mut self.comments.composer {
+            composer.anchor = Some(PageAnchor { selector: pick.selector, tag: pick.tag, prefix: pick.prefix, suffix: pick.suffix });
+        }
+        self.float_composer(at.map(|(at, _)| at), above);
+    }
+
+    /// Where the Comment button goes for the page's selection, in window coordinates, and whether it goes above.
     fn page_pick_point(&self) -> Option<(Point<Pixels>, bool)> {
-        let pick = self.comments.page_pick.as_ref()?;
+        self.page_point(self.comments.page_pick.as_ref()?)
+    }
+
+    /// The script gives page pixels from the web view's corner; the view draws them at ktrlr's zoom.
+    fn page_point(&self, pick: &PageSelection) -> Option<(Point<Pixels>, bool)> {
         let bounds = self.web_bounds.get()?;
         let zoom = crate::settings::zoom();
         let r = pick.rect;
@@ -537,10 +550,12 @@ impl DriveView {
 
     /// A message of the HTML page's comment script. It arrives from WebKit's delegate, so the view handles it on the
     /// next turn.
-    pub(super) fn page_message(&mut self, message: PageMessage, cx: &mut Context<Self>) {
+    pub(super) fn page_message(&mut self, message: PageMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             PageMessage::Ready => {
                 self.comments.page_call.replace(None);
+                // A page that reloaded lost the script's pick mode.
+                self.comments.picking = false;
                 cx.notify();
             }
             PageMessage::Selection(selection) => {
@@ -557,6 +572,22 @@ impl DriveView {
                     cx.notify();
                 }
             }
+            PageMessage::Element(PageElement { quote, selector, tag, rect }) => {
+                self.comments.picking = false;
+                if self.can_comment() {
+                    self.comment_on_page(PageSelection { quote, prefix: String::new(), suffix: String::new(), selector, tag, rect, up: false }, window, cx);
+                }
+                cx.notify();
+            }
+            PageMessage::PickEnd => {
+                self.comments.picking = false;
+                cx.notify();
+            }
+            PageMessage::CommentKey => {
+                if self.can_comment() && self.comments.page_pick.is_some() {
+                    self.comment_on_pick(window, cx);
+                }
+            }
             PageMessage::Mark(id) => {
                 if self.comments.shown().any(|c| c.id == id) {
                     self.comments.active = Some(id);
@@ -564,6 +595,19 @@ impl DriveView {
                 }
             }
         }
+    }
+
+    /// The toggle in the top bar: the page outlines the element under the pointer and a click on one comments on it.
+    pub(super) fn toggle_pick_mode(&mut self, cx: &mut Context<Self>) {
+        let on = !self.comments.picking;
+        self.set_pick_mode(on, cx);
+    }
+
+    fn set_pick_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(web) = self.web.as_ref().filter(|_| self.shows_page() && self.can_comment()) else { return };
+        self.comments.picking = on;
+        web.surface.comments_call(bridge::pick_call(on));
+        cx.notify();
     }
 
     /// Sends the page the marks of the shown comments when they, the active one or the theme changed.
@@ -936,7 +980,30 @@ impl DriveView {
             .when(can_send, |d| d.cursor_pointer().hover(move |s| s.bg(tint(0.24))).on_click(cx.listener(|this, _, window, cx| this.open_send_comments(window, cx))))
             .when(!can_send, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into());
-        div().flex().flex_none().items_center().gap(z(6.0)).child(self.render_history_button(commentable, cx)).child(send).into_any_element()
+        let pick = (commentable && self.shows_page()).then(|| self.render_pick_mode_button(cx));
+        div().flex().flex_none().items_center().gap(z(6.0)).children(pick).child(self.render_history_button(commentable, cx)).child(send).into_any_element()
+    }
+
+    /// Pick mode on a page: on, the page outlines the element under the pointer and a click comments on it.
+    fn render_pick_mode_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.comments.picking;
+        let color = if on { c("foreground") } else { c("dim") };
+        div()
+            .id("drive-pick-element")
+            .debug_selector(|| "drive-pick-element".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(z(28.0))
+            .rounded(z(tokens::radius::CONTROL))
+            .when(on, |d| d.bg(c("hover")))
+            .child(ui::icon(Icon::Crosshair, 14.0, color))
+            .cursor_pointer()
+            .hover(|s| s.bg(c("hover")))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_pick_mode(cx)))
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("Comment on an element".into())).into())
+            .into_any_element()
     }
 
     /// Sent reviews leave the reader; this shows them again, read-only. It keeps its place and fades when the document

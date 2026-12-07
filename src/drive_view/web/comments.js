@@ -8,7 +8,13 @@
 //   {type: "selection", quote, prefix, suffix, selector, tag, rect: {x, y, w, h}, up}
 //   {type: "placed", placed: [{id, y}], outdated: [id]}   after show(), and when the page changes
 //   {type: "mark", id}                                    a click on a comment's mark
-// From ktrlr: ktrlrComments.show({comments: [{id, quote, anchor, active}], colors: {mark, active}}), scrollTo(id).
+//   {type: "element", selector, tag, quote, rect}         a click on an element in pick mode, which ends it
+//   {type: "pickEnd"}                                     Escape in pick mode, which ends it
+//   {type: "key", key: "c"}                               `c` with a selection: the web view has the keyboard, not ktrlr
+// From ktrlr: ktrlrComments.show({comments: [{id, quote, anchor, active}], colors: {mark, active}}), scrollTo(id),
+// pick(on). In pick mode the element under the pointer is outlined and a click picks it instead of reaching the page.
+// A comment with a selector and no quote is on that element: its mark is an outline, and it is outdated when the
+// selector matches nothing. Rects are in client pixels, as the selection's.
 //
 // Text is matched with its white space collapsed, as a selection reads it, and with a space between blocks. The
 // approach is plannotator's (Apache-2.0 OR MIT): a unique selector for the element and the quote, found again by the
@@ -116,6 +122,8 @@
   let index = null;
   let shown = { comments: [], colors: {} };
   let drawn = [];
+  let picking = false;
+  let hovered = null;
 
   function block(node) {
     let el = node.parentElement;
@@ -239,17 +247,15 @@
     post({ type: "selection", quote, prefix: around.prefix, suffix: around.suffix, selector: selectorFor(el), tag: el.tagName.toLowerCase(), rect: { x: top.left, y: up ? top.top : box.top, w: box.width, h: up ? 0 : box.height }, up });
   }
 
+  function elementOf(comment) {
+    const selector = (comment.anchor || {}).selector;
+    return selector && unique(selector) ? doc.querySelector(selector) : null;
+  }
+
   function resolve(comment) {
-    const ix = pageIndex();
     const anchor = comment.anchor || {};
-    let el = null;
-    if (anchor.selector && unique(anchor.selector)) el = doc.querySelector(anchor.selector);
-    if (!comment.quote) {
-      if (!el) return null;
-      const range = doc.createRange();
-      range.selectNodeContents(el);
-      return range;
-    }
+    const el = elementOf(comment);
+    const ix = pageIndex();
     if (el) {
       const within = (i) => {
         const at = ix.back(i);
@@ -270,8 +276,30 @@
     doc.documentElement.appendChild(host);
   }
 
-  function draw() {
+  function ring(box, color, opacity) {
+    return `<div style="position:absolute;box-sizing:border-box;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;border:2px solid ${color};opacity:${opacity};border-radius:2px"></div>`;
+  }
+
+  let marksHtml = "";
+  function paint() {
     ensureLayer();
+    let html = marksHtml;
+    if (hovered) {
+      const r = hovered.getBoundingClientRect();
+      html += ring({ x: r.left + root.scrollX, y: r.top + root.scrollY, w: r.width, h: r.height }, shown.colors.active || "currentColor", 1);
+    }
+    layer.innerHTML = html;
+  }
+
+  // Clicks on a ring count near its edge only: its inside is the page's.
+  function onRing(box, x, y) {
+    const inside = x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h;
+    const EDGE = 6;
+    const deep = x > box.x + EDGE && x < box.x + box.w - EDGE && y > box.y + EDGE && y < box.y + box.h - EDGE;
+    return inside && !deep;
+  }
+
+  function draw() {
     const sx = root.scrollX;
     const sy = root.scrollY;
     const placed = [];
@@ -279,6 +307,19 @@
     drawn = [];
     let html = "";
     for (const comment of shown.comments) {
+      if (!comment.quote) {
+        const el = elementOf(comment);
+        const r = el && el.getBoundingClientRect();
+        if (!r || (r.width <= 0 && r.height <= 0)) {
+          outdated.push(comment.id);
+          continue;
+        }
+        const box = { id: comment.id, x: r.left + sx, y: r.top + sy, w: r.width, h: r.height, ring: true };
+        placed.push({ id: comment.id, y: box.y });
+        drawn.push(box);
+        html += ring(box, comment.active ? shown.colors.active : shown.colors.mark, comment.active ? 1 : 0.8);
+        continue;
+      }
       const range = resolve(comment);
       if (!range) {
         outdated.push(comment.id);
@@ -299,7 +340,8 @@
         html += `<div style="position:absolute;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;background:${color};opacity:${opacity};border-radius:2px"></div>`;
       }
     }
-    layer.innerHTML = html;
+    marksHtml = html;
+    paint();
     post({ type: "placed", placed, outdated });
   }
 
@@ -310,7 +352,41 @@
     redraw = setTimeout(draw, 200);
   }
 
+  function pickable(el) {
+    return el && el.nodeType === 1 && el !== doc.documentElement && el !== doc.body && el !== host ? el : null;
+  }
+
+  function elementQuote(el) {
+    const tag = el.tagName.toLowerCase();
+    if (["img", "svg", "canvas", "video"].includes(tag)) {
+      return collapse(el.getAttribute("alt") || el.getAttribute("aria-label") || el.getAttribute("title") || "");
+    }
+    return collapse(el.innerText).slice(0, 180);
+  }
+
+  function reportElement(el) {
+    const selector = selectorFor(el);
+    if (!selector) return false;
+    const r = el.getBoundingClientRect();
+    // Cut to what shows: the composer floats by the rect, and a tall element reaches past the window.
+    const left = Math.max(0, r.left);
+    const top = Math.max(0, r.top);
+    const right = Math.min(root.innerWidth || r.right, r.right);
+    const bottom = Math.min(root.innerHeight || r.bottom, r.bottom);
+    post({ type: "element", selector, tag: el.tagName.toLowerCase(), quote: elementQuote(el), rect: { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top) } });
+    return true;
+  }
+
+  function setPicking(on) {
+    picking = on;
+    hovered = null;
+    paint();
+  }
+
   root.ktrlrComments = {
+    pick(on) {
+      setPicking(Boolean(on));
+    },
     show(next) {
       shown = { comments: next.comments || [], colors: next.colors || {} };
       draw();
@@ -322,11 +398,60 @@
   };
 
   doc.addEventListener("selectionchange", selectionChanged);
+  function swallow(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+  }
+
+  doc.addEventListener(
+    "mousemove",
+    (e) => {
+      if (!picking) return;
+      const el = pickable(e.target);
+      if (el !== hovered) {
+        hovered = el;
+        paint();
+      }
+    },
+    true,
+  );
+  for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "auxclick", "dblclick"]) {
+    doc.addEventListener(type, (e) => picking && swallow(e), true);
+  }
   doc.addEventListener(
     "click",
     (e) => {
-      const hit = drawn.find((b) => e.pageX >= b.x && e.pageX <= b.x + b.w && e.pageY >= b.y && e.pageY <= b.y + b.h);
+      if (picking) {
+        swallow(e);
+        const el = pickable(e.target);
+        if (el && reportElement(el)) setPicking(false);
+        return;
+      }
+      const hit = drawn.find((b) => (b.ring ? onRing(b, e.pageX, e.pageY) : e.pageX >= b.x && e.pageX <= b.x + b.w && e.pageY >= b.y && e.pageY <= b.y + b.h));
       if (hit) post({ type: "mark", id: hit.id });
+    },
+    true,
+  );
+
+  function editable(el) {
+    return Boolean(el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)));
+  }
+
+  doc.addEventListener(
+    "keydown",
+    (e) => {
+      if (picking && e.key === "Escape") {
+        swallow(e);
+        setPicking(false);
+        post({ type: "pickEnd" });
+        return;
+      }
+      if (e.key !== "c" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || editable(e.target)) return;
+      const sel = root.getSelection();
+      if (!sel || sel.isCollapsed || !collapse(sel.toString())) return;
+      e.preventDefault();
+      post({ type: "key", key: "c" });
     },
     true,
   );

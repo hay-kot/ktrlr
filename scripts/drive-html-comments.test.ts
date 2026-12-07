@@ -54,3 +54,168 @@ test("keep limits the search to the commented element", () => {
   expect(locate(text, "per seat", "", "", (i: number) => i > 10)).toEqual({ start: second, end: second + 8 });
   expect(locate(text, "per seat", "", "", () => false)).toBeNull();
 });
+
+// The script with a page: a small fake of the DOM it touches, enough for pick mode, keys and element marks.
+type Handler = (e: any) => void;
+type Rect = { left: number; top: number; width: number; height: number; right: number; bottom: number };
+
+function page() {
+  const posted: any[] = [];
+  const handlers: Record<string, Handler[]> = {};
+  const win: Record<string, any> = { scrollX: 0, scrollY: 0, innerWidth: 800, innerHeight: 600, selected: "" };
+  const shadow = { innerHTML: "" };
+  const elements = new Map<string, any>();
+  const element = (id: string, tagName: string, rect: Rect, extra: Record<string, any> = {}) => {
+    const el = {
+      id,
+      tagName,
+      nodeType: 1,
+      parentElement: null,
+      children: [],
+      attrs: {} as Record<string, string>,
+      innerText: "",
+      isContentEditable: false,
+      getAttribute(name: string) {
+        return this.attrs[name] ?? null;
+      },
+      getBoundingClientRect: () => rect,
+      ...extra,
+    };
+    elements.set(id, el);
+    return el;
+  };
+  const documentElement = { nodeType: 1, tagName: "HTML", id: "", appendChild() {}, children: [] };
+  const doc: Record<string, any> = {
+    documentElement,
+    body: { nodeType: 1, tagName: "BODY", id: "" },
+    createElement: () => ({ style: {}, isConnected: true, attachShadow: () => shadow, contains: () => false }),
+    addEventListener: (type: string, fn: Handler) => (handlers[type] ??= []).push(fn),
+    querySelectorAll(selector: string) {
+      const el = selector.startsWith("#") ? elements.get(selector.slice(1)) : null;
+      return el ? [el] : [];
+    },
+    querySelector(selector: string) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    },
+  };
+  Object.assign(win, {
+    document: doc,
+    webkit: { messageHandlers: { ktrlrComments: { postMessage: (text: string) => posted.push(JSON.parse(text)) } } },
+    addEventListener() {},
+    getSelection: () => ({ isCollapsed: !win.selected, toString: () => win.selected, rangeCount: 0 }),
+  });
+  Object.assign(globalThis, { MutationObserver: class { observe() {} }, CSS: { escape: (s: string) => s }, NodeFilter: { SHOW_TEXT: 4 } });
+  new Function("window", source)(win);
+  const fire = (type: string, target: any, extra: Record<string, any> = {}) => {
+    const e = { type, target, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
+    for (const fn of handlers[type] ?? []) fn(e);
+    return e;
+  };
+  const rect = (left: number, top: number, width: number, height: number): Rect => ({ left, top, width, height, right: left + width, bottom: top + height });
+  return { win, posted, shadow, element, fire, rect, last: () => posted[posted.length - 1] };
+}
+
+const colors = { mark: "rgba(1,2,3,0.3)", active: "rgba(9,9,9,0.9)" };
+
+test("in pick mode the element under the pointer is outlined, and a click picks it without reaching the page", () => {
+  const p = page();
+  const card = p.element("card", "DIV", p.rect(10, 20, 200, 80), { innerText: "  Pro   plan\n $20  " });
+  p.win.ktrlrComments.show({ comments: [], colors });
+  p.win.ktrlrComments.pick(true);
+  p.fire("mousemove", card);
+  expect(p.shadow.innerHTML).toContain("border:2px solid rgba(9,9,9,0.9)");
+  expect(p.shadow.innerHTML).toContain("left:10px;top:20px;width:200px;height:80px");
+  const click = p.fire("click", card);
+  expect(click.defaultPrevented && click.stopped, "the page does not see the click").toBe(true);
+  expect(p.last()).toEqual({ type: "element", selector: "#card", tag: "div", quote: "Pro plan $20", rect: { x: 10, y: 20, w: 200, h: 80 } });
+  expect(p.shadow.innerHTML, "the outline goes with pick mode").not.toContain("border");
+  const after = p.fire("click", card);
+  expect(after.defaultPrevented, "pick mode ended after one pick").toBe(false);
+  expect(p.posted.filter((m) => m.type === "element")).toHaveLength(1);
+});
+
+test("an image's quote is its alt text, else its label or title, and may be empty", () => {
+  const p = page();
+  const logo = p.element("logo", "IMG", p.rect(0, 0, 40, 40), { innerText: "ignored" });
+  const chart = p.element("chart", "SVG", p.rect(0, 0, 40, 40));
+  const bare = p.element("bare", "CANVAS", p.rect(0, 0, 40, 40));
+  logo.attrs.alt = "  Company  logo ";
+  chart.attrs["aria-label"] = "Revenue";
+  const quoteOf = (el: any) => {
+    p.win.ktrlrComments.pick(true);
+    p.fire("click", el);
+    return p.last().quote;
+  };
+  expect(quoteOf(logo)).toBe("Company logo");
+  expect(quoteOf(chart)).toBe("Revenue");
+  expect(quoteOf(bare)).toBe("");
+});
+
+test("a long element's quote is cut to 180 characters and its rect to the window", () => {
+  const p = page();
+  const long = p.element("long", "P", p.rect(-20, 500, 900, 400), { innerText: "word ".repeat(100) });
+  p.win.ktrlrComments.pick(true);
+  p.fire("click", long);
+  expect(p.last().quote.length).toBeLessThanOrEqual(180);
+  expect(p.last().rect).toEqual({ x: 0, y: 500, w: 800, h: 100 });
+});
+
+test("Escape in pick mode ends it, and outside pick mode is left to the page", () => {
+  const p = page();
+  const card = p.element("card", "DIV", p.rect(0, 0, 10, 10));
+  p.win.ktrlrComments.pick(true);
+  const esc = p.fire("keydown", card, { key: "Escape" });
+  expect(p.last()).toEqual({ type: "pickEnd" });
+  expect(esc.defaultPrevented).toBe(true);
+  p.fire("click", card);
+  expect(p.posted.some((m) => m.type === "element"), "no longer picking").toBe(false);
+  const count = p.posted.length;
+  p.fire("keydown", card, { key: "Escape" });
+  expect(p.posted).toHaveLength(count);
+});
+
+test("a click on html or body does not pick", () => {
+  const p = page();
+  p.win.ktrlrComments.pick(true);
+  const e = p.fire("click", p.win.document.body);
+  expect(e.defaultPrevented, "still swallowed").toBe(true);
+  expect(p.posted.some((m) => m.type === "element")).toBe(false);
+});
+
+test("c posts a key only for a plain press with a selection, outside an input", () => {
+  const p = page();
+  const text = p.element("text", "P", p.rect(0, 0, 10, 10));
+  const input = p.element("name", "INPUT", p.rect(0, 0, 10, 10));
+  const editor = p.element("editor", "DIV", p.rect(0, 0, 10, 10), { isContentEditable: true });
+  const keys = () => p.posted.filter((m) => m.type === "key");
+  p.fire("keydown", text, { key: "c" });
+  expect(keys(), "nothing selected").toHaveLength(0);
+  p.win.selected = "Pro plan";
+  for (const [target, extra] of [[input, {}], [editor, {}], [text, { metaKey: true }], [text, { ctrlKey: true }], [text, { altKey: true }], [text, { key: "d" }]] as const) {
+    p.fire("keydown", target, { key: "c", ...extra });
+  }
+  expect(keys()).toHaveLength(0);
+  const press = p.fire("keydown", text, { key: "c" });
+  expect(keys()).toEqual([{ type: "key", key: "c" }]);
+  expect(press.defaultPrevented).toBe(true);
+});
+
+test("a comment on an element with no quote is an outline placed by its selector, and outdated when it is gone", () => {
+  const p = page();
+  p.element("hero", "SECTION", p.rect(10, 300, 400, 120));
+  p.win.scrollY = 50;
+  p.win.ktrlrComments.show({
+    comments: [
+      { id: "rc-1", quote: "", active: false, anchor: { selector: "#hero", prefix: "", suffix: "" } },
+      { id: "rc-2", quote: "", active: true, anchor: { selector: "#gone", prefix: "", suffix: "" } },
+    ],
+    colors,
+  });
+  expect(p.last()).toEqual({ type: "placed", placed: [{ id: "rc-1", y: 350 }], outdated: ["rc-2"] });
+  expect(p.shadow.innerHTML).toContain("border:2px solid rgba(1,2,3,0.3)");
+  expect(p.shadow.innerHTML).not.toContain("background");
+  p.fire("click", p.win.document.body, { pageX: 12, pageY: 352 });
+  expect(p.last()).toEqual({ type: "mark", id: "rc-1" });
+  p.fire("click", p.win.document.body, { pageX: 200, pageY: 400 });
+  expect(p.posted.filter((m) => m.type === "mark"), "the inside of the element is the page's").toHaveLength(1);
+});

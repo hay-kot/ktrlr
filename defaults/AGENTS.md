@@ -1194,7 +1194,11 @@ The main ones:
   takes any file) and opens it.
   An HTML document's comments are on its page as it renders (macOS, where it
   shows in a web view): select text on the page and click the Comment button
-  beside it; the page marks each commented quote, a click on a mark marks its
+  beside it or press `c`. To comment on a whole element (an image, a table, a
+  button), turn on the crosshair in the reader's top bar, then click the
+  element: the page outlines what is under the pointer, the click never
+  follows a link, and Esc leaves the mode. The page marks each commented
+  quote (an element with no text gets an outline), a click on a mark marks its
   card, and the column follows the marks' order. A comment whose quote the
   page no longer has shows as Outdated. From a script:
   `ktrl drive comment <project> <path> "<text>" --quote "<rendered text>"

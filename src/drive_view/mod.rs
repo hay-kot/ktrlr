@@ -1211,9 +1211,9 @@ impl DriveView {
                 }
             }
         });
-        let page = cx.spawn(async move |this, cx| {
+        let page = cx.spawn_in(window, async move |this, cx| {
             while let Ok(message) = page_messages.recv().await {
-                if this.update(cx, |this, cx| this.page_message(message, cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.page_message(message, window, cx)).is_err() {
                     break;
                 }
             }
@@ -4333,6 +4333,67 @@ mod tests {
         cx.run_until_parked();
         draw(cx);
         assert_eq!(shows(&calls), before + 1, "a page that reloaded is sent its marks again");
+    }
+
+    /// Pinpoint: a click on an element of the page comments on that element, and `c` comments on the page's selection.
+    #[gpui::test]
+    fn an_html_page_s_pick_mode_comments_on_an_element_and_the_c_key_on_the_selection(cx: &mut gpui::TestAppContext) {
+        use super::web::bridge::{PageElement, PageMessage, PageSelection, Rect};
+        testing::forget();
+        let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/other.md", "plans/page.html"]);
+        *shelf.body.lock().unwrap() = Some("<section id=pricing><p>Pro plan $20</p></section>".into());
+        view.update(cx, |v, _| v.web_factory = testing::factory);
+        view.update_in(cx, |v, window, cx| v.read("plans/page.html".into(), window, cx));
+        draw(cx);
+        draw(cx);
+        let (page, calls) = testing::made(|made| (made[0].page.clone(), made[0].calls.clone()));
+        let picks = |calls: &std::cell::RefCell<Vec<String>>| calls.borrow().iter().filter(|c| c.starts_with("ktrlrComments.pick(")).cloned().collect::<Vec<_>>();
+        let picking = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.comments.picking);
+
+        let toggle = center_of(cx, "drive-pick-element");
+        cx.simulate_click(toggle, gpui::Modifiers::none());
+        assert_eq!(picks(&calls), ["ktrlrComments.pick(true)"]);
+        assert!(picking(cx));
+        page(PageMessage::PickEnd);
+        cx.run_until_parked();
+        assert!(!picking(cx), "Escape on the page turns the toggle off");
+
+        let toggle = center_of(cx, "drive-pick-element");
+        cx.simulate_click(toggle, gpui::Modifiers::none());
+        assert!(picking(cx));
+        page(PageMessage::Element(PageElement { quote: "Pro plan $20".into(), selector: "#pricing > p".into(), tag: "p".into(), rect: Rect { x: 20.0, y: 30.0, w: 200.0, h: 40.0 } }));
+        cx.run_until_parked();
+        draw(cx);
+        assert!(!picking(cx), "a pick ends pick mode");
+        assert!(view.read_with(cx, |v, _| v.comments.composer.is_some()), "the composer opens on the element");
+        type_comment(&view, "Say per seat", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        let saved = shelf.comments.lock().unwrap().draft.last().cloned().expect("saved");
+        assert_eq!(saved.anchor, Some(super::data::PageAnchor { selector: "#pricing > p".into(), tag: "p".into(), prefix: "".into(), suffix: "".into() }));
+        assert_eq!(saved.quote, "Pro plan $20");
+
+        let selection = PageSelection { quote: "Pro plan".into(), prefix: "".into(), suffix: " $20".into(), selector: "#pricing > p".into(), tag: "p".into(), rect: Rect { x: 20.0, y: 30.0, w: 60.0, h: 16.0 }, up: false };
+        page(PageMessage::Selection(Some(selection)));
+        cx.run_until_parked();
+        draw(cx);
+        page(PageMessage::CommentKey);
+        cx.run_until_parked();
+        draw(cx);
+        assert!(view.read_with(cx, |v, _| v.comments.composer.is_some()), "the c key opens the composer");
+        type_comment(&view, "Per seat", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        let by_key = shelf.comments.lock().unwrap().draft.last().cloned().expect("saved");
+        assert_eq!((by_key.quote.as_str(), by_key.anchor.map(|a| a.suffix)), ("Pro plan", Some(" $20".into())), "it comments on the page's selection");
+
+        let toggle = center_of(cx, "drive-pick-element");
+        cx.simulate_click(toggle, gpui::Modifiers::none());
+        assert!(picking(cx));
+        view.update_in(cx, |v, window, cx| v.read("plans/other.md".into(), window, cx));
+        draw(cx);
+        assert!(!picking(cx), "another document starts without pick mode");
+        assert!(cx.debug_bounds("drive-pick-element").is_none(), "only a page has the toggle");
     }
 
     #[gpui::test]
