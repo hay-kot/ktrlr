@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Sending to a chat shown in the Conversation view works again: Drive's Send, the diff review's Send and `ktrl session send` deliver the text as a conversation message instead of failing with "no terminal".
+
 ## [0.1.130] - 2026-12-07
 
 ### Features

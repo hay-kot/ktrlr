@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAnswerIn, ConversationInterrupt, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, ItemKind, ToolStatus, VIEW_PROP};
+use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::view::Role;
@@ -469,6 +470,65 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         write_record(&stdin, record)?;
     }
     Ok(view_of(&inner.state(), &session, agent.as_str(), false))
+}
+
+/// Text for a session's agent, delivered to its conversation process when the session shows its agent in the
+/// conversation view: that agent has no terminal to type into. None when the text should go to a terminal instead
+/// (the terminal view, or `terminal` names a terminal other than the agent). The address it answers is the
+/// session's, `conversation/<id>`, and the turn is the count of messages sent so far.
+pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, text: &str, options: &SendText) -> Result<Option<SentOut>, RpcError> {
+    let Some(session) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
+    let status = |state: &State| state.conversations.by_session.get(&session.id).map_or(ConversationStatus::Stopped, |c| c.status);
+    let before = status(&inner.state());
+    if before == ConversationStatus::Blocked && !options.force {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is waiting on an approval; nothing sent", session.id)).hint("answer it in the conversation view, or pass force"));
+    }
+    if let Some(wanted) = options.only_if.as_deref() {
+        let word = before.session_status().unwrap_or("idle");
+        if word != wanted {
+            return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is {word}, not {wanted}; nothing sent", session.id)));
+        }
+    }
+    send(inner, ConversationSendIn { session: session.id.clone(), text: text.to_owned() })?;
+    if options.wait {
+        let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
+        while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline {
+            std::thread::sleep(WAIT_POLL);
+        }
+    }
+    Ok(Some(sent_to(&inner.state(), &session)))
+}
+
+/// Keys for a session's agent in the conversation view. Only an interrupt (esc or ctrl+c) means anything there.
+pub(crate) fn deliver_keys(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, keys: &[String]) -> Result<Option<SentOut>, RpcError> {
+    let Some(session) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
+    if !keys.iter().all(|k| matches!(k.as_str(), "esc" | "escape" | "ctrl+c")) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} shows its agent in the conversation view, which takes text, not keys", session.id)).hint("send text, or switch it back: ktrl conversation switch <session> terminal"));
+    }
+    interrupt(inner, &session.id)?;
+    Ok(Some(sent_to(&inner.state(), &session)))
+}
+
+const DEFAULT_WAIT_S: f64 = 180.0;
+const WAIT_POLL: Duration = Duration::from_millis(100);
+
+fn agent_in_view(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<Option<Session>, RpcError> {
+    let session = resolve(&inner.state(), reference)?;
+    if AgentView::of(&session.props) != AgentView::Conversation {
+        return Ok(None);
+    }
+    let command = agent_command(inner, &session)?;
+    if Agent::of(&session, &command).is_none() || terminal.is_some_and(|t| t != "agent" && t != agent_name(&command)) {
+        return Ok(None);
+    }
+    Ok(Some(session))
+}
+
+fn sent_to(state: &State, session: &Session) -> SentOut {
+    let conversation = state.conversations.by_session.get(&session.id);
+    let turn = conversation.map_or(0, |c| c.transcript.items.iter().filter(|i| i.kind == ItemKind::User).count() as u64);
+    let status = conversation.and_then(|c| c.status.session_status()).map(str::to_owned);
+    SentOut { address: format!("conversation/{}", session.id), turn, status }
 }
 
 fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<ConversationView, RpcError> {

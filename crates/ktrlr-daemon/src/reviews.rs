@@ -216,12 +216,18 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
     let text = feedback(&out.comments);
     let undelivered = |e: RpcError| e.detail(json!({ "text": text }));
     let receiver = input.to.as_deref().unwrap_or(&session);
-    let (_, name, address, _) = target(inner, receiver, input.terminal.as_deref()).map_err(undelivered)?;
-    // The Enter after the text would answer the prompt, as in Hive.
-    if shown(&inner.terminals.get(&address).map_err(undelivered)?).as_deref() == Some("blocked") {
-        return Err(undelivered(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed"))));
-    }
-    send_text(inner.terminals.as_ref(), &address, &text, &SendText::default()).map_err(undelivered)?;
+    let (name, address) = match crate::conversation::deliver(inner, receiver, input.terminal.as_deref(), &text, &SendText::default()).map_err(undelivered)? {
+        Some(out) => (receiver.to_owned(), out.address),
+        None => {
+            let (_, name, address, _) = target(inner, receiver, input.terminal.as_deref()).map_err(undelivered)?;
+            // The Enter after the text would answer the prompt, as in Hive.
+            if shown(&inner.terminals.get(&address).map_err(undelivered)?).as_deref() == Some("blocked") {
+                return Err(undelivered(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed"))));
+            }
+            send_text(inner.terminals.as_ref(), &address, &text, &SendText::default()).map_err(undelivered)?;
+            (name, address)
+        }
+    };
     let mut state = inner.state();
     if let Err(e) = state.reviews.mark_sent(&session, &out.draft, &out.agent) {
         tracing::error!(error = %e, "a sent review was not marked sent");

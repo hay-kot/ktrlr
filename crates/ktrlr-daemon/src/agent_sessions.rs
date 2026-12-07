@@ -1212,7 +1212,15 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionWait>(|inner, _, input| crate::machines::session_wait(inner, input));
 
     router.bind_free::<SessionSend>(|inner, _, input| {
-        let (_, _, address, _) = target(inner, &input.session, input.terminal.as_deref())?;
+        let terminal = input.terminal.as_deref();
+        let delivered = match &input.text {
+            Some(text) => crate::conversation::deliver(inner, &input.session, terminal, text, &input.options)?,
+            None => crate::conversation::deliver_keys(inner, &input.session, terminal, &input.keys)?,
+        };
+        if let Some(out) = delivered {
+            return Ok(out);
+        }
+        let (_, _, address, _) = target(inner, &input.session, terminal)?;
         match &input.text {
             Some(text) => {
                 let result = send_text(inner.terminals.as_ref(), &address, text, &input.options)?;

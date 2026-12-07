@@ -7958,3 +7958,37 @@ fn file_list_names_a_folders_entries_and_leaves_out_git() {
     assert_eq!(kind(&file), "invalid");
     assert_eq!(kind(&conn.call("file.list", json!({"path": "relative"})).unwrap_err()), "invalid");
 }
+
+/// A chat or session in the conversation view has no agent terminal. `session.send` (Drive's Send, `ktrl session send`)
+/// still reaches its agent, through the conversation's process.
+#[test]
+fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("conv-send");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "conv-send", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
+
+    let sent = conn.call("session.send", json!({"session": id, "text": "Drive comments: fix the logo"})).unwrap();
+    assert_eq!((sent["address"].as_str(), sent["turn"].as_u64()), (Some(format!("conversation/{}", bare(&id)).as_str()), Some(1)), "{sent}");
+    let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!(asking["items"][0]["text"], "Drive comments: fix the logo");
+
+    let error = conn.call("session.send", json!({"session": id, "text": "more"})).unwrap_err();
+    assert_eq!(kind(&error), "conflict", "an open approval is not answered by sent text");
+    let error = conn.call("session.send", json!({"session": id, "key": ["enter"]})).unwrap_err();
+    assert_eq!(kind(&error), "invalid", "the conversation view takes no keys but an interrupt");
+
+    conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let error = conn.call("session.send", json!({"session": id, "text": "x", "terminal": "nope"})).unwrap_err();
+    assert_eq!(kind(&error), "not_found", "a named terminal other than the agent still goes to the terminals");
+}
