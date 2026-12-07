@@ -60,7 +60,7 @@
       "about": "Show a claude, codex or pi session as a conversation instead of its terminal: messages, tool calls you allow or decline, and a box to write in. The agent stays the real CLI and keeps its conversation when you switch the pane back to the terminal.",
       "default": false,
       "experimental": true,
-      "adds": { "views": [{ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation", "where": ["commands"], "own_header": true }], "commands": ["conversation.switch"] }
+      "adds": { "views": [{ "kind": "conversation", "title": "Conversation", "icon": "conversation", "view": "conversation", "where": ["commands"], "own_header": true }, { "kind": "conversation-image", "title": "Image", "icon": "conversation", "view": "conversation-image", "where": ["commands"] }], "commands": ["conversation.switch"] }
     }
   ]
 }

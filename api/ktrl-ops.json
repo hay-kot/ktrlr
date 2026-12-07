@@ -788,6 +788,95 @@
               }
             ]
           },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
@@ -800,8 +889,26 @@
                   "null"
                 ]
               },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
               "id": {
                 "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
@@ -865,6 +972,11 @@
               {
                 "const": "notice",
                 "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
                 "type": "string"
               }
             ]
@@ -994,6 +1106,63 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Answer the bytes (base64) and media type of an image an item of conversation.show names in its images: one the person attached or a tool answered. The daemon of the session's machine reads it, from the agent's own record or the file the agent named. Fails with kind not_found when the conversation holds no such image or its file is gone.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "image": {
+            "description": "The image's id, from an item's `images`.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "image"
+        ],
+        "title": "ConversationImageIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.image",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "The image's bytes, base64.",
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "image",
+          "media_type",
+          "data"
+        ],
+        "title": "ConversationImage",
+        "type": "object"
+      },
+      "summary": "Read an image of a session's conversation (experimental)",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Ask the agent to stop its turn; the process keeps the conversation. Does nothing when no turn runs. Answers the conversation view without items.",
       "input_schema": {
@@ -1049,6 +1218,95 @@
               }
             ]
           },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
@@ -1061,8 +1319,26 @@
                   "null"
                 ]
               },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
               "id": {
                 "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
@@ -1126,6 +1402,11 @@
               {
                 "const": "notice",
                 "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
                 "type": "string"
               }
             ]
@@ -1315,6 +1596,95 @@
               }
             ]
           },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
@@ -1327,8 +1697,26 @@
                   "null"
                 ]
               },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
               "id": {
                 "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
@@ -1392,6 +1780,11 @@
               {
                 "const": "notice",
                 "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
                 "type": "string"
               }
             ]
@@ -1576,6 +1969,95 @@
               }
             ]
           },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
@@ -1588,8 +2070,26 @@
                   "null"
                 ]
               },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
               "id": {
                 "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
@@ -1653,6 +2153,11 @@
               {
                 "const": "notice",
                 "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
                 "type": "string"
               }
             ]
@@ -1856,6 +2361,95 @@
               }
             ]
           },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
@@ -1868,8 +2462,26 @@
                   "null"
                 ]
               },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
               "id": {
                 "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
@@ -1933,6 +2545,11 @@
               {
                 "const": "notice",
                 "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
                 "type": "string"
               }
             ]

@@ -793,6 +793,8 @@ pub struct AppWindow {
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
     /// The conversation view of each conversation pane, by pane id.
     conversation_views: HashMap<String, (Entity<crate::conversation_view::ConversationView>, Subscription)>,
+    /// The full-size image of each `conversation-image` block (an overlay's), by block id, with the subscription that carries its Close.
+    conversation_images: HashMap<String, (Entity<crate::conversation_image::ImageView>, Subscription)>,
     diff_views: HashMap<String, (Entity<crate::diff_view::DiffView>, Subscription)>,
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
@@ -1044,6 +1046,7 @@ impl AppWindow {
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
             conversation_views: HashMap::new(),
+            conversation_images: HashMap::new(),
             diff_views: HashMap::new(),
             diagram_views: HashMap::new(),
             workspace_views: HashMap::new(),
@@ -1905,6 +1908,7 @@ impl AppWindow {
                 let at = pane.clone();
                 let subscription = cx.subscribe_in(&view, window, move |this, _, event: &crate::conversation_view::ConversationViewEvent, window, cx| match event {
                     crate::conversation_view::ConversationViewEvent::ToTerminal => this.run("conversation.switch", json!({ "pane": at, "view": "terminal" }), window, cx),
+                    crate::conversation_view::ConversationViewEvent::OpenImage(props) => this.open_conversation_image(&at, props.clone(), window, cx),
                 });
                 self.conversation_views.insert(pane, (view, subscription));
             }
@@ -1961,6 +1965,7 @@ impl AppWindow {
         }
         self.sync_drive_views(window, cx);
         self.sync_diagram_views(window, cx);
+        self.sync_conversation_images(window, cx);
         self.sync_inbox(window, cx);
         self.sync_flow(window, cx);
     }
@@ -2229,6 +2234,35 @@ impl AppWindow {
             });
             self.diagram_views.insert(block, (view, subscription));
         }
+    }
+
+    fn sync_conversation_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::conversation_image::{ImageView, ImageViewEvent, VIEW};
+        let blocks = self.view_blocks(VIEW);
+        self.conversation_images.retain(|id, _| blocks.iter().any(|(b, _)| b == id));
+        for (block, props) in blocks {
+            if self.conversation_images.contains_key(&block) {
+                continue;
+            }
+            let view = cx.new(|cx| ImageView::from_props(&props, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, view, _: &ImageViewEvent, window, cx| {
+                let Some(block) = this.conversation_images.iter().find(|(_, (v, _))| v == view).map(|(block, _)| block.clone()) else { return };
+                let overlay = this.overlays.iter().find(|o| o.layout.as_ref().is_some_and(|l| l.panes().iter().any(|n| n.id == block))).map(|o| o.id.clone());
+                if let Some(id) = overlay {
+                    this.close_overlay(&id, window, cx);
+                }
+            });
+            self.conversation_images.insert(block, (view, subscription));
+        }
+    }
+
+    /// A conversation pane's thumbnail asked for its image full size: a modal overlay holding one `conversation-image`
+    /// block, replacing the one this pane opened before.
+    fn open_conversation_image(&mut self, pane: &str, props: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let id = format!("conversation-image:{pane}");
+        self.remove_overlay(&id, window, cx);
+        let spec = json!({ "kind": "dialog", "width": 0.94, "height": 0.94, "layout": { "type": "block", "content": { "view": crate::conversation_image::VIEW, "props": props } } });
+        self.open_overlay(id, spec, window, cx);
     }
 
     fn drive_backend() -> std::sync::Arc<dyn crate::drive_view::Backend> {

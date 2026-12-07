@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::{Signal, Transcript};
@@ -135,8 +135,12 @@ fn text_of(content: &Value) -> String {
     }
 }
 
+fn images_of(items: &mut Transcript, content: &Value) -> Vec<ImageRef> {
+    content.as_array().into_iter().flatten().filter_map(|b| items.images.block(b, "Image".to_owned())).collect()
+}
+
 fn new_item(id: &str, kind: ItemKind) -> Item {
-    Item { id: id.to_owned(), kind, text: String::new(), tool: (kind == ItemKind::Tool).then(ToolCall::default), streaming: false, started_at: None, ended_at: None }
+    Item { id: id.to_owned(), kind, text: String::new(), tool: (kind == ItemKind::Tool).then(ToolCall::default), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() }
 }
 
 /// Settles one whole message into items. `with_user` keeps the person's messages: the file has them, but live, the
@@ -145,8 +149,11 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<
     match message["role"].as_str().unwrap_or_default() {
         "user" if with_user => {
             let text = text_of(&message["content"]);
-            let Some(id) = user_id(message).filter(|_| !text.trim().is_empty()) else { return Vec::new() };
-            items.entry(&id, || new_item(&id, ItemKind::User)).text = text;
+            let images = images_of(items, &message["content"]);
+            let Some(id) = user_id(message).filter(|_| !text.trim().is_empty() || !images.is_empty()) else { return Vec::new() };
+            let item = items.entry(&id, || new_item(&id, ItemKind::User));
+            item.text = text;
+            item.images = images;
             vec![id]
         }
         "assistant" => {
@@ -191,6 +198,10 @@ fn message_end(items: &mut Transcript, message: &Value, with_user: bool) -> Vec<
             }
             tool.output = clip(&text_of(&message["content"]));
             tool.status = if message["isError"] == true { ToolStatus::Failed } else { ToolStatus::Done };
+            let images = images_of(items, &message["content"]);
+            if let Some(item) = items.get_mut(id).filter(|_| !images.is_empty()) {
+                item.images = images;
+            }
             vec![id.to_owned()]
         }
         _ => Vec::new(),
@@ -482,6 +493,19 @@ mod tests {
         assert_eq!(rows, [("u100", ItemKind::User, "run it"), ("m108:0", ItemKind::Thinking, "plan"), (TOOL, ItemKind::Tool, ""), ("m2423:0", ItemKind::Assistant, "One file.")]);
         let tool = items.items[2].tool.as_ref().unwrap();
         assert_eq!((tool.status, tool.output.as_str()), (ToolStatus::Done, "a.txt"));
+    }
+
+    #[test]
+    fn images_in_a_message_or_a_tool_result_are_refs() {
+        let line = |v: Value| format!("{v}\n");
+        let mut file = String::new();
+        file += &line(json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"image","data":"AAAA","mimeType":"image/png"}],"timestamp":1}}));
+        file += &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":TOOL,"name":"read","arguments":{"path":"a.png"}}],"timestamp":2}}));
+        file += &line(json!({"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"read","content":[{"type":"text","text":"Read image"},{"type":"image","data":"BBBB","mimeType":"image/jpeg"}],"isError":false,"timestamp":3}}));
+        let items = load(&file);
+        assert_eq!(items.items[0].images[0].media_type, "image/png", "a message of only an image is kept");
+        let shown = &items.items[1].images[0];
+        assert_eq!(items.images.source(&shown.id).unwrap().read(), Ok(("image/jpeg".into(), "BBBB".into())));
     }
 
     #[test]

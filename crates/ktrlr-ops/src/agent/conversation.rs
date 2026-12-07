@@ -83,6 +83,54 @@ pub enum ItemKind {
     Tool,
     /// Something the runtime says about the conversation: a start, a failure, an interrupt.
     Notice,
+    /// A message the agent's harness put in the conversation, not the person's words: a background task's end, hook
+    /// feedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.
+    Event,
+}
+
+/// What a harness message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    /// A background command or agent ended.
+    Task,
+    /// A hook's feedback that woke the agent.
+    Hook,
+    /// A reminder the harness added for the agent.
+    Reminder,
+    /// The earlier turns were compacted into a summary.
+    Compacted,
+    /// A message from another session or agent.
+    Message,
+    /// A shell command the person ran in the agent's prompt, or its output.
+    Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessEvent {
+    pub kind: EventKind,
+    /// One line for the row ("Background command \"cargo test\" failed with exit code 1").
+    pub summary: String,
+    /// The event reports a failure: a task that failed or was killed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub failed: bool,
+}
+
+/// An image in a message or a tool's result. Its bytes come from `conversation.image`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImageRef {
+    /// The id to read it with; stable for the same image in the same conversation.
+    pub id: String,
+    /// The file name, or the agent's label (`Image #2`).
+    pub name: String,
+    /// `image/png` and the like; empty when the daemon could not tell.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_type: String,
+    /// Where the image came from on the session's machine, when the agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The daemon can answer its bytes. False for a file that is gone or unreadable.
+    pub available: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -123,6 +171,12 @@ pub struct Item {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolCall>,
+    /// What an `event` item is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<HarnessEvent>,
+    /// Images the person attached or a tool answered, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageRef>,
     /// The text still grows, or a tool's input is still being written.
     #[serde(default, skip_serializing_if = "is_false")]
     pub streaming: bool,
@@ -308,4 +362,43 @@ impl Op for ConversationInterrupt {
     };
     type In = ConversationRef;
     type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationImageIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The image's id, from an item's `images`.
+    #[arg(index = 2)]
+    pub image: String,
+}
+
+impl Validate for ConversationImageIn {}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationImage {
+    pub session: String,
+    pub machine: String,
+    pub image: String,
+    pub media_type: String,
+    /// The image's bytes, base64.
+    pub data: String,
+}
+
+pub struct ConversationImageShow;
+
+impl Op for ConversationImageShow {
+    const SPEC: Spec = Spec {
+        name: "conversation.image",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read an image of a session's conversation (experimental)",
+        guidance: "Answer the bytes (base64) and media type of an image an item of conversation.show names in its images: one the person attached or a tool answered. \
+                   The daemon of the session's machine reads it, from the agent's own record or the file the agent named. \
+                   Fails with kind not_found when the conversation holds no such image or its file is gone.",
+    };
+    type In = ConversationImageIn;
+    type Out = ConversationImage;
 }

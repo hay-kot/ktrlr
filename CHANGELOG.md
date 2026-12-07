@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Features
+
+- The Conversation view shows images: a pasted screenshot, an image file you named, and an image a tool read or returned appear as thumbnails with their file name, and a click opens one full size. An image that is gone shows "Image not available" with its path on hover.
+
+### Fixes
+
+- Messages the agent's harness writes no longer show as your own messages in the Conversation view. A background task's end, Stop hook feedback, a compaction summary, a message from another session and a `!` command are one dim line that opens to the raw text, and a failed task is marked red. Text you pasted folds to one "Pasted text" line in your message.
+
 ## [0.1.136] - 2026-12-07
 
 ### Fixes

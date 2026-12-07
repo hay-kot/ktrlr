@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::{Signal, Transcript};
@@ -100,6 +100,7 @@ impl Fold {
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
             "assistant" => (self.assistant(items, record), Signal::None),
             "user" => (user(items, record), Signal::None),
+            "attachment" => (queued(items, record), Signal::None),
             "result" => {
                 let error = (record["is_error"] == true || record["subtype"] != "success").then(|| record["result"].as_str().or(record["subtype"].as_str()).unwrap_or("the turn failed").to_owned());
                 (Vec::new(), Signal::TurnDone { error })
@@ -108,7 +109,7 @@ impl Fold {
                 let request = &record["request"];
                 let Some(request_id) = record["request_id"].as_str() else { return (Vec::new(), Signal::None) };
                 let tool_id = request["tool_use_id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ask-{request_id}"));
-                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None });
+                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
                 if let Some(tool) = item.tool.as_mut() {
                     tool.status = ToolStatus::Asking;
                     tool.request = Some(request_id.to_owned());
@@ -134,7 +135,7 @@ impl Fold {
             ("content_block_start", "tool_use") => {
                 let (Some(block_id), Some(id)) = (self.stream_block_id(event), block["id"].as_str()) else { return Vec::new() };
                 let tool = ToolCall { name: block["name"].as_str().unwrap_or_default().to_owned(), input: Value::Null, ..ToolCall::default() };
-                items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(tool), streaming: true, started_at: None, ended_at: None });
+                items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(tool), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
                 self.tool_blocks.insert(block_id, id.to_owned());
                 vec![id.to_owned()]
             }
@@ -145,7 +146,7 @@ impl Fold {
                 let raw = self.partial_input.entry(id.clone()).or_default();
                 raw.push_str(event["delta"]["partial_json"].as_str().unwrap_or_default());
                 let input = partial_fields(raw);
-                let Some(tool) = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None }).tool.as_mut() else { return Vec::new() };
+                let Some(tool) = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() }).tool.as_mut() else { return Vec::new() };
                 if tool.input != input {
                     tool.input = input;
                     return vec![id];
@@ -156,7 +157,7 @@ impl Fold {
                 let Some(block_id) = self.stream_block_id(event) else { return Vec::new() };
                 if let Some(id) = self.tool_blocks.remove(&block_id) {
                     let raw = self.partial_input.remove(&id).unwrap_or_default();
-                    let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None });
+                    let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
                     item.streaming = false;
                     if let (Some(tool), Ok(input)) = (item.tool.as_mut(), serde_json::from_str::<Value>(if raw.trim().is_empty() { "{}" } else { &raw })) {
                         tool.input = input;
@@ -179,7 +180,7 @@ impl Fold {
     /// Opens or grows the streaming text or thought of the event's block.
     fn grow(&self, items: &mut Transcript, event: &Value, kind: ItemKind, delta: &str) -> Vec<String> {
         let Some(id) = self.stream_block_id(event) else { return Vec::new() };
-        let item = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None });
+        let item = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
         item.text.push_str(delta);
         vec![id]
     }
@@ -199,7 +200,7 @@ impl Fold {
             match block["type"].as_str().unwrap_or_default() {
                 "text" => {
                     let text = block["text"].as_str().unwrap_or_default().to_owned();
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None });
+                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
                     item.text = text;
                     item.streaming = false;
                     changed.push(block_id);
@@ -209,7 +210,7 @@ impl Fold {
                     if text.trim().is_empty() && items.get(&block_id).is_none() {
                         continue;
                     }
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None });
+                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
                     if !text.trim().is_empty() {
                         item.text = text.to_owned();
                     }
@@ -218,7 +219,7 @@ impl Fold {
                 }
                 "tool_use" => {
                     let Some(id) = block["id"].as_str() else { continue };
-                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None });
+                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
                     let tool = item.tool.get_or_insert_with(ToolCall::default);
                     tool.name = block["name"].as_str().unwrap_or_default().to_owned();
                     tool.input = block["input"].clone();
@@ -233,49 +234,199 @@ impl Fold {
 }
 
 fn user(items: &mut Transcript, record: &Value) -> Vec<String> {
-    if record["isMeta"] == true {
-        return Vec::new();
-    }
     let content = &record["message"]["content"];
-    if let Some(text) = content.as_str() {
-        return user_text(items, record, text);
+    if record["isMeta"] == true {
+        return meta(items, record, content);
     }
     let mut changed = Vec::new();
     let mut texts = Vec::new();
-    for block in content.as_array().into_iter().flatten() {
-        match block["type"].as_str().unwrap_or_default() {
-            "tool_result" => {
-                let Some(id) = block["tool_use_id"].as_str() else { continue };
-                let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None });
-                let tool = item.tool.get_or_insert_with(ToolCall::default);
-                tool.output = clip(&result_text(&block["content"]));
-                tool.request = None;
-                tool.status = match (block["is_error"] == true, tool.status) {
-                    (_, ToolStatus::Denied) => ToolStatus::Denied,
-                    (true, _) => ToolStatus::Failed,
-                    (false, _) => ToolStatus::Done,
-                };
-                changed.push(id.to_owned());
+    let mut images = Vec::new();
+    let labels: Vec<String> = record["imagePasteIds"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| format!("Image #{n}")).collect();
+    match content {
+        Value::String(text) => texts.push(text.clone()),
+        _ => {
+            for block in content.as_array().into_iter().flatten() {
+                match block["type"].as_str().unwrap_or_default() {
+                    "tool_result" => {
+                        let Some(id) = block["tool_use_id"].as_str() else { continue };
+                        let shown: Vec<ImageRef> = block["content"].as_array().into_iter().flatten().filter_map(|b| items.images.block(b, "Image".to_owned())).collect();
+                        let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                        for image in shown {
+                            if !item.images.iter().any(|i| i.id == image.id) {
+                                item.images.push(image);
+                            }
+                        }
+                        let tool = item.tool.get_or_insert_with(ToolCall::default);
+                        tool.output = clip(&result_text(&block["content"]));
+                        tool.request = None;
+                        tool.status = match (block["is_error"] == true, tool.status) {
+                            (_, ToolStatus::Denied) => ToolStatus::Denied,
+                            (true, _) => ToolStatus::Failed,
+                            (false, _) => ToolStatus::Done,
+                        };
+                        changed.push(id.to_owned());
+                    }
+                    "text" => texts.push(block["text"].as_str().unwrap_or_default().to_owned()),
+                    "image" => {
+                        let label = labels.get(images.len()).cloned().unwrap_or_else(|| "Image".to_owned());
+                        images.extend(items.images.block(block, label));
+                    }
+                    _ => {}
+                }
             }
-            "text" => texts.push(block["text"].as_str().unwrap_or_default().to_owned()),
-            _ => {}
         }
     }
-    if !texts.is_empty() {
-        changed.extend(user_text(items, record, &texts.join("\n")));
+    if let Some(id) = record["uuid"].as_str().filter(|_| !texts.is_empty() || !images.is_empty()) {
+        changed.extend(said(items, id, record["origin"]["kind"].as_str(), &texts.join("\n"), images));
     }
     changed
 }
 
-/// A person's message. claude puts its own notes in user records too (`<command-name>`, `<local-command-stdout>`, caveats), which are not the person's words.
-fn user_text(items: &mut Transcript, record: &Value, text: &str) -> Vec<String> {
-    let trimmed = text.trim_start();
-    if trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:") || trimmed.starts_with("[Request interrupted") {
+/// A message claude delivered in the middle of a turn: the person's, a background task's end or another session's.
+fn queued(items: &mut Transcript, record: &Value) -> Vec<String> {
+    let attachment = &record["attachment"];
+    if attachment["type"] != "queued_command" || attachment["isMeta"] == true {
         return Vec::new();
     }
     let Some(id) = record["uuid"].as_str() else { return Vec::new() };
-    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: text.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None });
+    let origin = attachment["origin"]["kind"].as_str().or((attachment["commandMode"] == "task-notification").then_some("task-notification"));
+    let labels: Vec<String> = attachment["imagePasteIds"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|n| format!("Image #{n}")).collect();
+    let (text, images) = match &attachment["prompt"] {
+        Value::String(text) => (text.clone(), Vec::new()),
+        Value::Array(blocks) => {
+            let text = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+            let images = blocks.iter().filter(|b| b["type"] == "image").enumerate().filter_map(|(n, b)| items.images.block(b, labels.get(n).cloned().unwrap_or_else(|| "Image".to_owned()))).collect();
+            (text, images)
+        }
+        _ => return Vec::new(),
+    };
+    said(items, id, origin, &text, images)
+}
+
+/// claude's own records about the person's message: where a pasted image came from, and a Stop hook's feedback.
+fn meta(items: &mut Transcript, record: &Value, content: &Value) -> Vec<String> {
+    let text = match content {
+        Value::String(text) => text.clone(),
+        _ => content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+    };
+    if text.trim_start().starts_with("Stop hook feedback") {
+        let Some(id) = record["uuid"].as_str() else { return Vec::new() };
+        return said(items, id, None, &text, Vec::new());
+    }
+    let sources: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("[Image: source: ")?.strip_suffix(']')).collect();
+    let Some(parent) = record["parentUuid"].as_str().filter(|_| !sources.is_empty()) else { return Vec::new() };
+    let Some(item) = items.get_mut(parent) else { return Vec::new() };
+    let mut named = false;
+    for (image, path) in item.images.iter_mut().filter(|i| i.path.is_none()).zip(sources) {
+        image.path = Some(path.to_owned());
+        image.name = std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
+        named = true;
+    }
+    if named { vec![parent.to_owned()] } else { Vec::new() }
+}
+
+/// A user record's words: the person's message, or a harness event when claude wrote it (`origin`, or the text's
+/// own markers when the record has no origin).
+fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut images: Vec<ImageRef>) -> Vec<String> {
+    if let Some(event) = harness_event(origin, text) {
+        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: text.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(event), images });
+        return vec![id.to_owned()];
+    }
+    let words = without_reminders(text);
+    let trimmed = words.trim_start();
+    if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:") || trimmed.starts_with("[Request interrupted")) {
+        return Vec::new();
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if images.is_empty()
+        && let Some(path) = super::images::image_path(trimmed, home.as_deref())
+    {
+        images.push(items.images.file(&path));
+    }
+    let words = words.trim().to_owned();
+    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: words, tool: None, streaming: false, started_at: None, ended_at: None, event: None, images });
     vec![id.to_owned()]
+}
+
+/// The person's text without the `<system-reminder>` blocks claude appends to it for the model.
+fn without_reminders(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<system-reminder>") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("</system-reminder>") {
+            Some(end) => rest = &rest[start + end + "</system-reminder>".len()..],
+            None => {
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What a message claude wrote into the conversation is, or None for the person's own words.
+fn harness_event(origin: Option<&str>, text: &str) -> Option<HarnessEvent> {
+    let t = text.trim_start();
+    let event = |kind, summary: String, failed| Some(HarnessEvent { kind, summary: one_line(&summary), failed });
+    if origin == Some("task-notification") || t.starts_with("<task-notification>") {
+        let status = tag(t, "status").unwrap_or_default();
+        let failed = matches!(status.as_str(), "failed" | "killed" | "error" | "timeout");
+        let summary = tag(t, "summary").unwrap_or_else(|| if status.is_empty() { "A background task ended".to_owned() } else { format!("A background task {status}") });
+        return event(EventKind::Task, summary, failed);
+    }
+    if let Some(rest) = t.strip_prefix("Stop hook feedback") {
+        let feedback = rest.trim_start_matches(':').lines().map(|l| l.trim().trim_start_matches('[').trim_end_matches(']')).find(|l| !l.is_empty()).unwrap_or_default();
+        return event(EventKind::Hook, format!("Stop hook: {feedback}"), false);
+    }
+    if t.starts_with("This session is being continued from a previous conversation") {
+        return event(EventKind::Compacted, "Earlier turns were compacted into a summary".to_owned(), false);
+    }
+    if origin == Some("peer") || t.starts_with("<cross-session-message") {
+        let from = attribute(t, "from-name").or_else(|| attribute(t, "from")).unwrap_or_else(|| "another session".to_owned());
+        let body = t.split_once('>').map_or(t, |(_, b)| b).lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("</")).unwrap_or_default();
+        return event(EventKind::Message, format!("Message from {from}: {body}"), false);
+    }
+    if let Some(command) = tag(t, "bash-input").filter(|_| t.starts_with("<bash-input>")) {
+        return event(EventKind::Command, format!("! {command}"), false);
+    }
+    if t.starts_with("<bash-stdout>") || t.starts_with("<bash-stderr>") {
+        let stderr = tag(t, "bash-stderr").unwrap_or_default();
+        let output = tag(t, "bash-stdout").filter(|o| !o.trim().is_empty()).unwrap_or_else(|| stderr.clone());
+        let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("(no output)").to_owned();
+        return event(EventKind::Command, format!("Output: {first}"), !stderr.trim().is_empty());
+    }
+    if t.starts_with("<system-reminder>") && without_reminders(t).trim().is_empty() {
+        let inner = tag(t, "system-reminder").unwrap_or_default();
+        let first = inner.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("Reminder").to_owned();
+        return event(EventKind::Reminder, first, false);
+    }
+    None
+}
+
+/// The text between the first `<name>` and its `</name>`.
+fn tag(text: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{name}>"))?;
+    Some(text[start..start + end].trim().to_owned())
+}
+
+/// The value of `name="..."` in the first tag of `text`.
+fn attribute(text: &str, name: &str) -> Option<String> {
+    let head = &text[..text.find('>')?];
+    let start = head.find(&format!(" {name}=\""))? + name.len() + 3;
+    let end = head[start..].find('"')?;
+    Some(head[start..start + end].to_owned())
+}
+
+/// The first line of `text`, at most 200 characters.
+fn one_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    match line.char_indices().nth(200) {
+        Some((at, _)) => format!("{}\u{2026}", &line[..at]),
+        None => line.to_owned(),
+    }
 }
 
 /// The fields of a tool's input that are already whole in its partial JSON, for a row that names what the tool is
@@ -431,6 +582,52 @@ mod tests {
             json!({"type":"user","uuid":"u3","message":{"content":[{"type":"text","text":"real"}]}}),
         ]);
         assert_eq!(items.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["real"]);
+    }
+
+    /// Records shaped like a real claude 2.1 transcript (paths and names made up): harness messages, mid-turn
+    /// deliveries, pasted images with their source record, and an image a tool answered.
+    fn harness_fixture() -> Transcript {
+        let records: Vec<Value> = include_str!("fixtures/claude-harness.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        fold(&records).0
+    }
+
+    #[test]
+    fn harness_messages_are_events_not_the_persons_words() {
+        let items = harness_fixture();
+        let row = |id: &str| items.get(id).unwrap_or_else(|| panic!("no item {id}"));
+        let event = |id: &str| {
+            let item = row(id);
+            assert_eq!(item.kind, ItemKind::Event, "{id}");
+            let event = item.event.clone().unwrap();
+            (event.kind, event.summary, event.failed)
+        };
+        assert_eq!(event("tn1"), (EventKind::Task, "Background command \"Retry self-clear\" failed with exit code 1".into(), true));
+        assert!(row("tn1").text.contains("<output-file>"), "the raw message stays for the opened row");
+        assert_eq!(event("q1"), (EventKind::Task, "Agent \"Scan the repo\" completed".into(), false));
+        assert_eq!(event("q4"), (EventKind::Message, "Message from demo-orchestrator: Please rebase before you push.".into(), false));
+        assert_eq!(event("sr2"), (EventKind::Reminder, "Plan mode".into(), false));
+        assert_eq!(event("hook1"), (EventKind::Hook, "Stop hook: Run the formatter before you stop.".into(), false));
+        assert_eq!(event("cmp1").0, EventKind::Compacted);
+        assert_eq!(event("bi1"), (EventKind::Command, "! git status".into(), false));
+        assert_eq!(event("bo1"), (EventKind::Command, "Output: On branch main".into(), false));
+        assert!(items.get("q3").is_none() && items.get("sr1").is_none(), "a coordinator's note and a meta reminder stay hidden");
+        assert_eq!((row("mix").kind, row("mix").text.as_str()), (ItemKind::User, "Fix the build."), "a reminder claude appended is not the person's text");
+        assert_eq!(row("q2").kind, ItemKind::User, "a message the person sent mid-turn is theirs");
+    }
+
+    #[test]
+    fn pasted_images_and_tool_images_are_refs_the_daemon_can_read() {
+        let items = harness_fixture();
+        let pasted = &items.get("img1").unwrap().images;
+        assert_eq!(pasted.len(), 1);
+        assert_eq!((pasted[0].name.as_str(), pasted[0].path.as_deref(), pasted[0].media_type.as_str(), pasted[0].available), ("Shot 2026-12-05.png", Some("/Users/demo/Pictures/Shot 2026-12-05.png"), "image/png", true), "the source record names its parent's image");
+        assert_eq!(items.get("q2").unwrap().images[0].name, "Image #3");
+        let read = &items.get("toolu_read").unwrap().images;
+        assert_eq!(read.len(), 1, "a Read of a PNG shows the image");
+        assert_eq!(read[0].id, pasted[0].id, "the same bytes are one image");
+        assert!(items.images.source(&read[0].id).unwrap().read().is_ok());
+        let missing = &items.get("path1").unwrap().images;
+        assert_eq!((missing.len(), missing[0].available, missing[0].name.as_str()), (1, false, "missing.png"), "a pasted path that is gone is still named");
     }
 
     #[test]

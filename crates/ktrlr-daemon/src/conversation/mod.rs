@@ -12,6 +12,7 @@
 
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod images;
 pub(crate) mod pi;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAnswerIn, ConversationInterrupt, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, ItemKind, ToolStatus, VIEW_PROP};
+use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAnswerIn, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, ItemKind, ToolStatus, VIEW_PROP};
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
@@ -42,6 +43,7 @@ const STDERR_TAIL: usize = 2048;
 pub(crate) struct Transcript {
     pub(crate) items: Vec<Item>,
     index: HashMap<String, usize>,
+    pub(crate) images: images::Images,
 }
 
 impl Transcript {
@@ -550,7 +552,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let id = format!("local-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
         let conversation = entry(&mut state, &session.id, agent);
         let now = now_ms();
-        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false, started_at: Some(now), ended_at: Some(now) }).clone();
+        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images: Vec::new() }).clone();
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
             conversation.turn_started_at = Some(now);
@@ -928,6 +930,14 @@ fn stop_process(process: Option<Process>) {
     });
 }
 
+fn image(inner: &Arc<Inner>, input: ConversationImageIn) -> Result<ConversationImage, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    let source = inner.state().conversations.by_session.get(&session.id).and_then(|c| c.transcript.images.source(&input.image));
+    let source = source.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no image {} in this conversation", input.image)))?;
+    let (media_type, data) = source.read().map_err(|e| RpcError::new(ErrorKind::NotFound, e))?;
+    Ok(ConversationImage { session: session.id, machine: session.machine, image: input.image, media_type, data })
+}
+
 /// Stops a session's conversation process and forgets its items, when the session stops or goes.
 pub(crate) fn forget(inner: &Inner, session: &str) {
     inner.state().conversations.forget(session);
@@ -939,6 +949,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationSend>(|inner, _, input| send(inner, input));
     router.bind_free::<ConversationAnswer>(|inner, _, input| answer(inner, input));
     router.bind_free::<ConversationInterrupt>(|inner, _, input| interrupt(inner, &input.session));
+    router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
 }
 
 #[cfg(test)]
@@ -947,7 +958,7 @@ mod tests {
     use ktrlr_ops::agent::conversation::ToolCall;
 
     fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {
-        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None }
+        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None, event: None, images: Vec::new() }
     }
 
     fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {

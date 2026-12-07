@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::claude::clip;
@@ -239,7 +239,7 @@ impl Fold {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let Some(tool) = params["itemId"].as_str().map(str::to_owned) else { return (Vec::new(), Signal::None, vec![answer(id, false)]) };
                 let request = id.to_string();
-                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None });
+                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
@@ -280,7 +280,7 @@ impl Fold {
 /// A streamed piece of an answer or a reasoning summary.
 fn grow(items: &mut Transcript, params: &Value, kind: ItemKind) -> Vec<String> {
     let Some(id) = params["itemId"].as_str() else { return Vec::new() };
-    let item = items.entry(id, || Item { id: id.to_owned(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None });
+    let item = items.entry(id, || Item { id: id.to_owned(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None, event: None, images: Vec::new() });
     item.text.push_str(params["delta"].as_str().unwrap_or_default());
     item.streaming = true;
     vec![id.to_owned()]
@@ -305,9 +305,13 @@ fn tool_status(status: &str, failed: bool) -> ToolStatus {
 fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
     let id = item["id"].as_str()?.to_owned();
     let done = item["completedAtMs"].is_number() || !item["status"].is_string() || item["status"] != "inProgress";
+    let mut images = Vec::new();
     let (kind, text, tool) = match item["type"].as_str()? {
         "userMessage" if live => return None,
-        "userMessage" => (ItemKind::User, texts(&item["content"], "text"), None),
+        "userMessage" => {
+            images = user_images(items, &item["content"]);
+            (ItemKind::User, texts(&item["content"], "text"), None)
+        }
         "agentMessage" => (ItemKind::Assistant, item["text"].as_str().unwrap_or_default().to_owned(), None),
         "reasoning" => {
             let summary = texts(&item["summary"], "text");
@@ -345,14 +349,22 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None };
             (ItemKind::Tool, String::new(), Some(call))
         }
+        "imageView" => {
+            let path = item["path"].as_str().unwrap_or_default();
+            images.extend((!path.is_empty()).then(|| items.images.file(path)));
+            (ItemKind::Tool, String::new(), Some(ToolCall { name: "ViewImage".into(), input: json!({ "path": path }), status: ToolStatus::Done, ..ToolCall::default() }))
+        }
         "webSearch" => (ItemKind::Tool, String::new(), Some(ToolCall { name: "WebSearch".into(), input: json!({ "query": item["query"] }), status: ToolStatus::Done, ..ToolCall::default() })),
         _ => return None,
     };
-    let held = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None });
+    let held = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
     if !text.is_empty() || held.tool.is_none() {
         held.text = text;
     }
     held.streaming = !done && tool.is_none();
+    if !images.is_empty() {
+        held.images = images;
+    }
     if let Some(mut call) = tool {
         // An approval can come before the item says it runs; the question stays until it is answered.
         if let Some(asking) = held.tool.as_ref().filter(|t| t.status == ToolStatus::Asking && call.status == ToolStatus::Running) {
@@ -362,6 +374,23 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
         held.tool = Some(call);
     }
     Some(id)
+}
+
+/// The images of a person's message: `localImage` names a file, `image` a data URL. A web URL is left out: the
+/// daemon fetches nothing.
+fn user_images(items: &mut Transcript, content: &Value) -> Vec<ImageRef> {
+    let mut images = Vec::new();
+    for part in content.as_array().into_iter().flatten() {
+        match part["type"].as_str().unwrap_or_default() {
+            "localImage" => images.extend(part["path"].as_str().map(|path| items.images.file(path))),
+            "image" => {
+                let Some((head, data)) = part["url"].as_str().and_then(|u| u.strip_prefix("data:")).and_then(|u| u.split_once(";base64,")) else { continue };
+                images.push(items.images.inline(head, data, "Image".to_owned()));
+            }
+            _ => {}
+        }
+    }
+    images
 }
 
 /// An item from history is finished: nothing in it streams or waits any more.
@@ -449,6 +478,17 @@ mod tests {
         assert_eq!(signal, Signal::TurnDone { error: Some("quota".into()) });
         let (_, _, out) = run(&mut fold, &mut items, json!({"method": "account/chatgptAuthTokens/refresh", "id": 7, "params": {}}));
         assert_eq!((out[0]["id"].as_u64(), out[0]["error"]["code"].as_i64()), (Some(7), Some(-32601)), "an unknown request is refused, not left hanging");
+    }
+
+    #[test]
+    fn a_persons_images_and_an_image_view_are_refs() {
+        let mut items = Transcript::default();
+        put(&mut items, &json!({"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "look"}, {"type": "image", "url": "data:image/png;base64,AAAA"}, {"type": "localImage", "path": "/nowhere/a.jpg"}, {"type": "image", "url": "https://example.com/b.png"}]}), false);
+        let images = &items.get("u").unwrap().images;
+        assert_eq!(images.iter().map(|i| (i.media_type.as_str(), i.available)).collect::<Vec<_>>(), [("image/png", true), ("image/jpeg", false)], "a web URL is not fetched");
+        put(&mut items, &json!({"type": "imageView", "id": "v", "path": "/nowhere/c.png"}), true);
+        let view = items.get("v").unwrap();
+        assert_eq!((view.tool.as_ref().unwrap().name.as_str(), view.images[0].name.as_str()), ("ViewImage", "c.png"));
     }
 
     #[test]

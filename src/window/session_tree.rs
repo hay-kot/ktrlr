@@ -242,6 +242,10 @@ impl AppWindow {
                 Some((diff, _)) => diff.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::conversation_image::VIEW => match self.conversation_images.get(block) {
+                Some((image, _)) => image.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::conversation_view::VIEW => match self.conversation_views.get(block) {
                 Some((conversation, _)) => crate::window::cached(conversation),
                 None => div().into_any_element(),

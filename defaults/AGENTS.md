@@ -1671,8 +1671,17 @@ a time.
   the start as `turn_started_at`. Text, thoughts and tool rows stream in as the
   agent writes them. Scrolled up, the view stays put and a round button jumps
   back to the latest.
-- From the shell: `ktrl conversation show|switch|send|answer|interrupt` (see
-  "The ktrl daemon").
+- Messages the agent's harness wrote (a background task's end, hook feedback,
+  a compaction summary, a message from another session, a `!` command) are
+  `event` items: one dim line that opens to the raw message, never the
+  person's bubble. A pasted block in the person's message folds to one line.
+- Images the person attached, and images a tool read or returned, show as
+  thumbnails with their names; a click opens one full size in a dialog. An
+  item lists them in `images` (`id`, `name`, `path`, `available`); an image
+  whose file is gone shows "Image not available" with its path on hover.
+- From the shell: `ktrl conversation show|switch|send|answer|interrupt|image` (see
+  "The ktrl daemon"). `conversation.image <session> <image>` answers the bytes
+  (base64) of an image an item names in its `images`.
 
 ```sh
 ktrlr do conversation.switch
