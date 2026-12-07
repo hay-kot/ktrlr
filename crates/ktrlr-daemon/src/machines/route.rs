@@ -237,7 +237,7 @@ pub(crate) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut param
 fn keyed(params: &mut Value) -> Result<String, RpcError> {
     let key = match op_ids::take_key(params)? {
         Some(key) => key,
-        None => op_ids::new_key(),
+        None => sessions::new_uuid(),
     };
     params[op_ids::KEY] = json!(key);
     Ok(key)

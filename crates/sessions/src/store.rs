@@ -614,8 +614,8 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
     }
 }
 
-/// A random UUID (version 4), for the id an agent keeps a conversation under.
-pub fn new_agent_session_id() -> String {
+/// A random UUID (version 4): the id an agent keeps a conversation under, and an op key.
+pub fn new_uuid() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS random source is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -1040,7 +1040,7 @@ mod tests {
         let mut chat = session("s-chat", "Chat", State::Active, 2);
         chat.kind = Kind::Chat;
         chat.workspace = Some("homelab".into());
-        chat.agent_session_id = Some(new_agent_session_id());
+        chat.agent_session_id = Some(new_uuid());
         chat.token_hash = Some("abc".into());
         store.save(&chat).unwrap();
         assert_eq!(store.get("s-chat").unwrap(), chat);
@@ -1370,12 +1370,12 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_session_id_is_a_version_four_uuid() {
-        let id = new_agent_session_id();
+    fn new_uuid_is_a_version_four_uuid() {
+        let id = new_uuid();
         let parts: Vec<&str> = id.split('-').collect();
         assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
         assert!(parts[2].starts_with('4') && matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'), "{id}");
-        assert_ne!(id, new_agent_session_id());
+        assert_ne!(id, new_uuid());
     }
 
     #[test]

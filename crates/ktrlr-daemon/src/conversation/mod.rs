@@ -529,7 +529,7 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: A
         Agent::Claude => {
             let (id, resume) = match &session.agent_session_id {
                 Some(id) => (id.clone(), has_transcript(inner, session, agent, id)),
-                None => (sessions::new_agent_session_id(), false),
+                None => (sessions::new_uuid(), false),
             };
             if session.agent_session_id.as_deref() != Some(id.as_str()) {
                 let id = id.clone();
@@ -545,7 +545,7 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: A
             (line, Driver::Claude(claude::Fold::default()))
         }
         Agent::Pi => {
-            let id = session.agent_session_id.clone().unwrap_or_else(sessions::new_agent_session_id);
+            let id = session.agent_session_id.clone().unwrap_or_else(sessions::new_uuid);
             if session.agent_session_id.is_none() {
                 let id = id.clone();
                 update_record(inner, &session.id, None, move |s| s.agent_session_id = Some(id))?;

@@ -33,7 +33,7 @@ pub use git::{GitRunner, Risk};
 pub use model::{ItemKind, KIND_ONLY, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 pub use notifications::{NewNotification, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget, ReadWhich};
 pub use tags::TagChanges;
-pub use store::{ItemKey, PinKey, SessionStore, new_agent_session_id, new_id, new_session, random_chars};
+pub use store::{ItemKey, PinKey, SessionStore, new_uuid, new_id, new_session, random_chars};
 
 #[cfg(test)]
 mod tests {

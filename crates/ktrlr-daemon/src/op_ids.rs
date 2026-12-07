@@ -41,16 +41,6 @@ pub fn takes_key(method: &str) -> bool {
     writes.contains(method)
 }
 
-/// A fresh random UUID (version 4).
-pub fn new_key() -> String {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("the OS random source is available");
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
-}
-
 /// Removes `op_id` from `params` and returns it. A key that is not a short string is invalid.
 pub fn take_key(params: &mut Value) -> Result<Option<String>, RpcError> {
     let Some(taken) = params.as_object_mut().and_then(|object| object.remove(KEY)) else { return Ok(None) };
@@ -232,7 +222,5 @@ mod tests {
         assert!(!takes_key("workspace.show") && !takes_key("workspace.list"));
         assert!(["schedule.pause", "schedule.resume", "schedule.own", "schedule.run"].into_iter().all(takes_key) && !takes_key("schedule.list"));
         assert!(!takes_key("review.list") && !takes_key("task.list") && !takes_key("session.show") && !takes_key("machine.add") && !takes_key("terminal.send") && !takes_key("drive.read") && !takes_key("drive.show"));
-        assert_eq!(new_key().len(), 36);
-        assert_ne!(new_key(), new_key());
     }
 }

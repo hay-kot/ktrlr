@@ -75,7 +75,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     let key = local_key(spec.workspace.as_deref().unwrap_or_default())?;
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;
-    let agent_session_id = sessions::new_agent_session_id();
+    let agent_session_id = sessions::new_uuid();
     let line = render(&template, &dir, &agent_session_id, false, spec.prompt.as_deref().unwrap_or_default());
 
     let session = {
@@ -129,8 +129,8 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     let previous = session.agent_session_id.clone().filter(|id| can_resume && has_conversation(&command, id, inner.options.claude_config_dir.as_deref()));
     let (agent_session_id, note) = match previous {
         Some(id) => (id, None),
-        None if can_resume => (sessions::new_agent_session_id(), Some("started a new conversation: the agent has none to resume")),
-        None => (sessions::new_agent_session_id(), Some("started a new conversation: the workspace's command cannot resume")),
+        None if can_resume => (sessions::new_uuid(), Some("started a new conversation: the agent has none to resume")),
+        None => (sessions::new_uuid(), Some("started a new conversation: the workspace's command cannot resume")),
     };
     let line = render(&template, &dir, &agent_session_id, note.is_none(), "");
 

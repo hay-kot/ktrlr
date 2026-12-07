@@ -89,7 +89,7 @@ fn machine_id(data_home: &Path) -> String {
             return id.to_owned();
         }
     }
-    let id = crate::op_ids::new_key();
+    let id = sessions::new_uuid();
     if let Err(e) = std::fs::write(&file, format!("{id}\n")) {
         tracing::warn!(file = %file.display(), error = %e, "cannot save the machine id; claim files name this run of the daemon only");
     }
