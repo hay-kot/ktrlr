@@ -130,10 +130,10 @@ pub struct FlowView {
     /// The drawer's inputs no longer match the draft (a revert, a new read): build them again at the next paint.
     drawer_stale: bool,
     drawer_width: SideWidth,
-    /// The last preview, shown while the draft is the saved workflow and the workflow is unchanged.
-    preview: Option<Preview>,
+    /// The last preview and the draft it ran, shown while the canvas still holds that draft.
+    preview: Option<(Draft, Preview)>,
     previewing: bool,
-    preview_error: Option<String>,
+    preview_error: Option<(Draft, String)>,
     /// The name last told to the tab.
     titled: Option<String>,
     /// The inboxes of the workflow's machine, for a deliver node's picker.
@@ -283,7 +283,6 @@ impl FlowView {
                 if std::mem::take(&mut self.own_write) && self.dirty() {
                     self.saved = workflow.graph.as_ref().map(Draft::new).unwrap_or_default();
                     self.changed_on_disk = None;
-                    self.preview = None;
                     self.load = Load::Ready(workflow);
                 } else if self.dirty() || self.saving {
                     if !matches!(&self.load, Load::Ready(current) if *current == workflow) {
@@ -458,36 +457,53 @@ impl FlowView {
         .detach();
     }
 
-    /// Runs the saved workflow on each source's last poll. `workflow.preview` takes the workflow's text, not a
-    /// graph, so a draft with edits has nothing to run until it is saved.
+    /// Runs the draft on each source's last poll: the saved file while there are no edits, else the draft's graph.
     fn run_preview(&mut self, cx: &mut Context<Self>) {
-        if self.dirty() || self.saving || self.previewing || self.graph().is_none() {
+        if self.saving || self.previewing {
             return;
         }
+        let Some(args) = self.preview_args() else { return };
+        let sent = self.draft.clone();
         self.previewing = true;
-        self.preview_error = None;
         cx.notify();
         if cfg!(test) {
             return;
         }
-        let workflow = self.workflow.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { daemon::call("workflow.preview", json!({ "workflow": workflow })) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.previewing = false;
-                match result {
-                    Ok(reply) => this.preview = Some(Preview::from_reply(&reply)),
-                    Err(e) => this.preview_error = Some(e.message),
-                }
-                cx.notify();
-            });
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.preview", args) }).await;
+            let _ = this.update(cx, |this, cx| this.previewed(sent, result.map_err(|e| e.message), cx));
         })
         .detach();
     }
 
+    fn preview_args(&self) -> Option<Value> {
+        let Load::Ready(workflow) = &self.load else { return None };
+        let graph = workflow.graph.as_ref().filter(|g| !g.nodes.is_empty())?;
+        Some(match self.dirty() {
+            true => json!({ "workflow": self.workflow, "graph": self.draft.to_graph(&workflow.raw_graph, graph) }),
+            false => json!({ "workflow": self.workflow }),
+        })
+    }
+
+    fn previewed(&mut self, sent: Draft, result: Result<Value, String>, cx: &mut Context<Self>) {
+        self.previewing = false;
+        match result {
+            Ok(reply) => {
+                self.preview = Some((sent, Preview::from_reply(&reply)));
+                self.preview_error = None;
+            }
+            Err(e) => self.preview_error = Some((sent, e)),
+        }
+        cx.notify();
+    }
+
     /// The preview, while it still describes what is on the canvas.
     fn shown_preview(&self) -> Option<&Preview> {
-        self.preview.as_ref().filter(|_| !self.dirty())
+        self.preview.as_ref().filter(|(ran, _)| *ran == self.draft).map(|(_, preview)| preview)
+    }
+
+    fn shown_preview_error(&self) -> Option<&str> {
+        self.preview_error.as_ref().filter(|(ran, _)| *ran == self.draft).map(|(_, e)| e.as_str())
     }
 
     /// The workflow as the canvas draws it: the daemon's graph with the draft's script ports.
@@ -807,12 +823,20 @@ impl FlowView {
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let dirty = self.dirty();
-        let can_preview = !dirty && !self.saving && !self.previewing && self.graph().is_some();
+        let can_preview = !self.saving && !self.previewing && self.graph().is_some();
         let saving = self.saving;
         let pick = |on: &'static str, off: &'static str| if saving { "Saving" } else if dirty { on } else { off };
         let revert_tip = pick("Drop the unsaved changes", "No changes");
         let save_tip = pick("Save the workflow", "No changes");
-        let preview_tip = if dirty { "Save to preview" } else if self.previewing { "Running the workflow" } else if self.graph().is_none() { "There is nothing to run" } else { "Run the workflow on each source's last poll, without saving" };
+        let preview_tip = if self.previewing {
+            "Running the workflow"
+        } else if self.graph().is_none() {
+            "There is nothing to run"
+        } else if dirty {
+            "Run the workflow with your unsaved edits on each source's last poll"
+        } else {
+            "Run the workflow on each source's last poll, without saving"
+        };
         let (title, machine) = match &self.load {
             Load::Ready(workflow) => (workflow.title().to_owned(), workflow.machine.clone()),
             _ => {
@@ -1161,7 +1185,7 @@ impl Render for FlowView {
         let notes = [
             self.changed_on_disk.is_some().then(|| "This workflow changed on disk. Your edits are kept, and Save overwrites the file.".to_owned()),
             self.save_error.clone().map(|e| format!("Could not save the workflow: {e}")),
-            self.preview_error.clone().filter(|_| !self.dirty()).map(|e| format!("Could not preview the workflow: {e}")),
+            self.shown_preview_error().map(|e| format!("Could not preview the workflow: {e}")),
             graph.as_ref().map(|g| self.draft.dangling(g).len()).filter(|n| *n > 0).map(|n| match n {
                 1 => "A red wire leaves an output its script no longer has. Raise outputs again or remove the wire before Save.".to_owned(),
                 n => format!("{n} red wires leave outputs their script no longer has. Raise outputs again or remove them before Save."),
@@ -1255,6 +1279,43 @@ mod tests {
         view.update(visual, |v, cx| {
             v.apply(Err(super::Missing::Failed("no ktrl daemon answers".into())), cx);
             assert!(v.read_again());
+        });
+    }
+
+    /// Preview runs the draft with its edits, and its result shows only while the canvas holds that draft.
+    #[gpui::test]
+    fn preview_runs_the_unsaved_draft(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        let workflow = json!({
+            "id": "wf-1", "machine": "box", "text": "", "error": null,
+            "graph": { "name": "Work", "nodes": [{ "id": "split", "type": "script", "pos": [0, 0], "fields": { "code": "a" } }], "wires": [] },
+            "ports": { "split": { "inputs": 1, "outputs": 1 } },
+            "types": [{ "type": "script", "kind": "script", "inputs": 1, "outputs": 1, "fields": [{ "name": "code", "kind": "code", "required": true, "default": null }] }]
+        });
+        let reply = json!({ "machine": "box", "workflow": "wf-1", "nodes": [{ "id": "split", "kind": "script", "received": 2, "emitted": [{ "count": 1, "sample": [] }], "dropped": 1, "logs": [], "error": null, "items": [] }] });
+        view.update(visual, |v, cx| {
+            v.apply(Ok(super::Workflow::from_reply(&workflow)), cx);
+            assert_eq!(v.preview_args(), Some(json!({ "workflow": "box/wf-1" })), "a clean draft runs the saved file");
+
+            let code = v.graph().unwrap().field_specs(0).iter().find(|f| f.name == "code").cloned().unwrap();
+            v.draft.set_field(0, &code, "b");
+            let args = v.preview_args().unwrap();
+            assert_eq!(args["graph"]["nodes"][0]["fields"]["code"], json!("b"), "an edited draft runs its graph: {args}");
+
+            let sent = v.draft.clone();
+            v.previewed(sent, Ok(reply.clone()), cx);
+            assert!(v.shown_preview().is_some(), "the preview of the unsaved draft shows");
+            v.draft.set_field(0, &code, "c");
+            assert!(v.shown_preview().is_none(), "a later edit hides it");
+            v.draft.set_field(0, &code, "b");
+            assert!(v.shown_preview().is_some(), "and undoing the edit shows it again");
+
+            v.previewed(v.draft.clone(), Err("bad wire".into()), cx);
+            assert_eq!(v.shown_preview_error(), Some("bad wire"));
+            v.draft.set_field(0, &code, "a");
+            assert_eq!(v.shown_preview_error(), None, "an error belongs to the draft it ran");
         });
     }
 }

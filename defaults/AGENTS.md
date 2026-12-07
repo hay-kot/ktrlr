@@ -3500,12 +3500,13 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   inboxes on the workflow's machine (the folder under each title), with New inbox... as its last row, which asks for a
   title, makes the inbox on that machine and picks it; an id that names no listed inbox stays shown as it is. "(optional)" marks the optional ones
   and the default is the placeholder. An edit is unsaved until Save, which
-  sends it in `graph.nodes[].fields`. Preview runs `workflow.preview` on the saved
-  workflow (it takes text, not a graph, so with unsaved edits the button is faded
-  with "Save to preview"): each card gets a count line (`3 in · 2/1 out · 0
+  sends it in `graph.nodes[].fields`. Preview runs `workflow.preview` on what the
+  canvas shows: the saved workflow, or with unsaved edits the draft as `graph`,
+  which saves nothing: each card gets a count line (`3 in · 2/1 out · 0
   dropped` for a script, items for an inbox), and the drawer of the selected
-  node shows its logs, error and the messages it sent on. Any edit or a new
-  read of the workflow clears the results.
+  node shows its logs, error and the messages it sent on. The results show while
+  the canvas holds the draft they ran: an edit hides them, undoing it shows them
+  again, and a new read of the workflow clears them.
 - `inbox.edit {id, kind?}` opens Edit for an inbox (`kind` `inbox`, the default, `id` like `local/in-3k9x0abq`) or a folder
   (`kind` `folder`, `id` like `local/fo-3k9x0abq`): its name and its tags in one dialog, the same Edit that terminals and tasks
   use. A changed name goes to `inbox.update` or `inbox_folder.update` and the tags to `tag.edit`, on the daemon of the
