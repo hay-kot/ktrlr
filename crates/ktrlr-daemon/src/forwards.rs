@@ -126,12 +126,7 @@ fn forward(inner: &Arc<Inner>, input: PortForwardIn) -> Result<PortForwardView, 
         None => any_free_port()?,
     };
     let argv = crate::machines::forward_argv(&target, local_port, input.port);
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
+    let mut child = spawn::spawn(Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()))
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run {}: {e}", argv[0])).hint("port forwarding needs ssh on this computer"))?;
     let forwards = &inner.forwards;
     forwards.spawned(&child);

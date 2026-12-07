@@ -126,7 +126,7 @@ fn wiring(wiring: &std::collections::BTreeMap<String, AgentWiring>, programs: &[
 /// Starts `ktrl mcp` as a wired agent would and counts the tools it lists.
 fn mcp_tools() -> Result<usize, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = Command::new(&exe).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+    let mut child = spawn::spawn(Command::new(&exe).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())).map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
     let mut stdin = child.stdin.take().expect("piped");
     let lines = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ktrl-setup-check", "version": "0"}}}),
