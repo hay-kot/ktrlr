@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.146] - 2026-12-07
+
 ### Features
 
 - The conversation view shows the agent's model and effort in a chip in the composer and lets you change them, for claude, codex and pi. They carry over when you switch to the terminal and back. (Experimental.)
