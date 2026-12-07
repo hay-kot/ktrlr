@@ -96,9 +96,9 @@ pub struct RecallRow {
     #[serde(flatten)]
     pub row: MemoryRow,
     /// Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,
-    /// matching words 10, plus 6 for the narrowest scope, 5 for the next and so on, plus the feedback score, minus 50 when stale.
+    /// matching words 10, a person's approval 100, plus 6 for the narrowest scope, 5 for the next and so on, plus the feedback score, minus 50 when stale.
     pub rank: i64,
-    /// Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text.
+    /// Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text, approved (a person approved it).
     pub hits: Vec<String>,
     /// Whether a quote the memory cites is gone from its file in the checkout. Null when nothing was checked: no cites, or no checkout.
     #[serde(default)]
@@ -131,7 +131,7 @@ impl Op for MemoryRecall {
         toolset: TOOLSET,
         summary: "Recall the memories that matter for a piece of work",
         guidance: "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. \
-                   They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. \
+                   They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. A memory a person approved (hit approved) ranks well above the others. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. \
                    Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. \
                    session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. \
                    stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. \

@@ -329,7 +329,7 @@ fn admits_agrees_with_the_stores_list() {
         let got: Vec<String> = every
             .iter()
             .filter(|m| {
-                filter.admits(&Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author.kind, author_user: &m.author.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
+                filter.admits(&Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author.kind, author_user: &m.author.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score, approved: m.approved.is_some() })
             })
             .map(|m| m.id.clone())
             .collect();
@@ -361,4 +361,43 @@ fn scopes_are_checked_by_kind_and_paths_need_a_repo() {
     assert!(matches!(store.update(&memory.id, "hayden", with_paths), Err(MemoryError::Invalid(_))));
     let (back, _) = store.revert(&memory.id, "hayden", 1).unwrap();
     assert_eq!(back.scope, "repo/hay-kot/ktrlr", "a revert restores the scope");
+}
+
+#[test]
+fn an_approval_is_set_once_taken_back_and_filters_lists() {
+    let mut store = store();
+    let (memory, _) = store.add(new("approved"), None).unwrap();
+    store.add(new("plain"), None).unwrap();
+    let (approved, change) = store.approve(&memory.id, "hayden", true).unwrap();
+    assert!(matches!(change, Change::Updated(_)));
+    let approval = approved.approved.clone().expect("approved");
+    assert_eq!(approval.by, "hayden");
+    assert_eq!(approved.score, memory.score, "an approval is not feedback");
+    assert!(store.revisions(&memory.id).unwrap().is_empty(), "nor a revision");
+    assert!(matches!(store.approve(&memory.id, "hayden", true), Err(MemoryError::Invalid(_))), "approving twice is refused");
+    let titles = |store: &MemoryStore, approved: Option<bool>| store.list(&ListFilter { approved, ..ListFilter::default() }).unwrap().into_iter().map(|m| m.title).collect::<Vec<_>>();
+    assert_eq!(titles(&store, Some(true)), ["approved"]);
+    assert_eq!(titles(&store, Some(false)), ["plain"]);
+    let (taken_back, _) = store.approve(&memory.id, "hayden", false).unwrap();
+    assert_eq!(taken_back.approved, None);
+    assert!(matches!(store.approve(&memory.id, "hayden", false), Err(MemoryError::Invalid(_))), "nothing to take back");
+}
+
+#[test]
+fn a_first_version_database_gains_approvals_and_keeps_its_memories() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-memories-v1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("memories.db");
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(crate::store::SCHEMA).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute("INSERT INTO memories (id, scope, title, kind, author_kind, created_at, updated_at) VALUES ('mem-old', 'global', 'Old', 'fact', 'human', 1, 1)", []).unwrap();
+    }
+    let mut store = MemoryStore::open(&path).unwrap();
+    assert_eq!(store.get("mem-old").unwrap().approved, None);
+    assert!(store.approve("mem-old", "hayden", true).unwrap().0.approved.is_some());
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

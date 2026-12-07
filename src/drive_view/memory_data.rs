@@ -4,7 +4,7 @@
 //! shared project's belong to their machine (`global` is everything on that machine). The
 //! personal project names no scope: it lists the person's own memories, every scope, every machine.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::data::{Project, ProjectKind};
 
@@ -54,6 +54,10 @@ pub struct MemoryRow {
     pub updated_at: String,
     /// The row comes from the hub's cache of a machine that did not answer.
     pub stale: bool,
+    /// active, retired, or a word a workflow uses.
+    pub status: String,
+    /// A person verified it (`memory.approve`).
+    pub approved: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,6 +87,8 @@ impl MemoryList {
                     author: author(m["author_kind"].as_str().unwrap_or_default(), "", m["user"].as_str().unwrap_or_default()),
                     score: m["score"].as_i64().unwrap_or_default(),
                     updated_at: text(m, "updated_at"),
+                    status: text(m, "status"),
+                    approved: m["approved"].as_bool().unwrap_or(false),
                 })
             })
             .collect();
@@ -107,6 +113,21 @@ pub struct MemoryDetail {
     pub paths: Vec<String>,
     /// Markdown.
     pub body: String,
+    /// Who approved it as verified, when a person did: their name, or empty for an approval with no name.
+    pub approved_by: Option<String>,
+    /// Why it retired, while it is.
+    pub retired_reason: Option<String>,
+}
+
+impl MemoryDetail {
+    pub fn approved(&self) -> bool {
+        self.approved_by.is_some()
+    }
+
+    /// Path globs only fit a repository's memories: they are relative to its root.
+    pub fn takes_paths(&self) -> bool {
+        self.scope.starts_with("repo/")
+    }
 }
 
 impl MemoryDetail {
@@ -127,8 +148,84 @@ impl MemoryDetail {
             tags: list("tags"),
             paths: list("paths"),
             body: text(m, "body"),
+            approved_by: m["approved"].is_object().then(|| text(&m["approved"], "by")),
+            retired_reason: m["retired"]["reason"].as_str().map(str::to_owned),
         })
     }
+}
+
+/// What the edit form holds when the person saves.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MemoryDraft {
+    pub title: String,
+    pub kind: String,
+    pub tags: Vec<String>,
+    /// As typed: globs split by spaces, commas or lines.
+    pub paths: String,
+    pub body: String,
+}
+
+impl MemoryDraft {
+    pub fn of(memory: &MemoryDetail) -> MemoryDraft {
+        MemoryDraft { title: memory.title.clone(), kind: memory.kind.clone(), tags: memory.tags.clone(), paths: memory.paths.join(" "), body: memory.body.clone() }
+    }
+}
+
+/// The globs of the paths field, in order, each once.
+pub fn split_paths(text: &str) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for glob in text.split(|c: char| c.is_whitespace() || c == ',').filter(|g| !g.is_empty()) {
+        if !paths.iter().any(|p| p == glob) {
+            paths.push(glob.to_owned());
+        }
+    }
+    paths
+}
+
+/// The `memory.edit` a save makes, with only what changed: None when nothing did. Err says what the form must fix
+/// first; the daemon checks the rest (lengths, secrets) and its refusal shows in the form.
+pub fn edit_params(was: &MemoryDetail, draft: &MemoryDraft) -> Result<Option<Value>, String> {
+    let title = draft.title.trim();
+    let kind = draft.kind.trim();
+    if title.is_empty() {
+        return Err("A memory needs a title".to_owned());
+    }
+    if kind.is_empty() {
+        return Err("A memory needs a kind: lesson, convention, hazard, fact or a word of your own".to_owned());
+    }
+    let mut params = serde_json::Map::new();
+    if title != was.title {
+        params.insert("title".into(), json!(title));
+    }
+    if kind != was.kind {
+        params.insert("kind".into(), json!(kind));
+    }
+    if draft.body != was.body {
+        params.insert("body".into(), json!(draft.body));
+    }
+    let paths = split_paths(&draft.paths);
+    if paths != was.paths {
+        if !paths.is_empty() && !was.takes_paths() {
+            return Err(format!("Only a repository's memories have paths, and this one is {}", was.scope));
+        }
+        if paths.is_empty() {
+            params.insert("clear_paths".into(), json!(true));
+        } else {
+            params.insert("paths".into(), json!(paths));
+        }
+    }
+    let change = crate::session_tags::diff(&was.tags, &draft.tags);
+    if !change.add.is_empty() {
+        params.insert("add_tag".into(), json!(change.add));
+    }
+    if !change.remove.is_empty() {
+        params.insert("remove_tag".into(), json!(change.remove));
+    }
+    if params.is_empty() {
+        return Ok(None);
+    }
+    params.insert("id".into(), json!(was.id));
+    Ok(Some(Value::Object(params)))
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -195,5 +292,30 @@ mod tests {
         let reply = json!({ "memory": { "id": "local/mem-a", "machine": "local", "scope": "repo/o/r", "title": "T", "body": "**Use** `just`", "kind": "lesson", "status": "active", "tags": ["build"], "paths": ["src/**"], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-06T10:00:00Z" }, "links": [], "feedback": [], "revisions": 1 });
         let detail = MemoryDetail::from_json(&reply).unwrap();
         assert_eq!((detail.author.as_str(), detail.body.as_str(), detail.tags.as_slice(), detail.paths.as_slice()), ("claude for sam", "**Use** `just`", &["build".to_owned()][..], &["src/**".to_owned()][..]));
+    }
+
+    fn detail(scope: &str) -> MemoryDetail {
+        let reply = json!({ "memory": { "id": "box/mem-a", "machine": "box", "scope": scope, "title": "T", "body": "B", "kind": "lesson", "status": "active", "tags": ["build", "ci"], "paths": ["src/**"], "author": { "kind": "human", "user": "sam" }, "score": 0, "updated_at": "2026-12-06T10:00:00Z", "approved": { "at": "2026-12-06T11:00:00Z", "by": "sam" } } });
+        MemoryDetail::from_json(&reply).unwrap()
+    }
+
+    #[test]
+    fn an_edit_sends_only_what_changed_and_tags_as_adds_and_removes() {
+        let was = detail("repo/o/r");
+        assert_eq!(was.approved_by.as_deref(), Some("sam"), "the approval comes with the memory");
+        assert_eq!(edit_params(&was, &MemoryDraft::of(&was)), Ok(None), "an untouched form writes nothing");
+        let draft = MemoryDraft { title: " New ".into(), tags: vec!["Build".into(), "docs".into()], paths: "src/** , docs/*.md src/**".into(), ..MemoryDraft::of(&was) };
+        assert_eq!(edit_params(&was, &draft), Ok(Some(json!({ "id": "box/mem-a", "title": "New", "paths": ["src/**", "docs/*.md"], "add_tag": ["docs"], "remove_tag": ["ci"] }))));
+        let cleared = MemoryDraft { paths: "  ".into(), ..MemoryDraft::of(&was) };
+        assert_eq!(edit_params(&was, &cleared), Ok(Some(json!({ "id": "box/mem-a", "clear_paths": true }))));
+    }
+
+    #[test]
+    fn an_edit_needs_a_title_and_a_kind_and_paths_only_fit_a_repository() {
+        let was = detail("repo/o/r");
+        assert!(edit_params(&was, &MemoryDraft { title: " ".into(), ..MemoryDraft::of(&was) }).is_err());
+        assert!(edit_params(&was, &MemoryDraft { kind: "".into(), ..MemoryDraft::of(&was) }).is_err());
+        let global = MemoryDetail { paths: vec![], ..detail("global") };
+        assert_eq!(edit_params(&global, &MemoryDraft { paths: "src/**".into(), ..MemoryDraft::of(&global) }), Err("Only a repository's memories have paths, and this one is global".to_owned()));
     }
 }

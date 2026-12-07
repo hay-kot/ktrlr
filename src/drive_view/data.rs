@@ -491,6 +491,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = id;
         Err(no_daemon().message)
     }
+    /// A memory write (`memory.edit`, `memory.retire`, `memory.restore`, `memory.approve`, `memory.delete`) and the daemon's answer.
+    fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
+        let _ = (method, params);
+        Err(no_daemon())
+    }
     /// The user this app's daemon works for (`user.show`): the owner of the Personal project's memories.
     fn user(&self) -> Result<User, String> {
         Err(no_daemon().message)
@@ -581,6 +586,8 @@ impl Backend for DaemonBackend {
 
     fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
         let mut params = if query.mine { json!({ "mine": true }) } else { json!({ "scope": query.scope }) };
+        // Retired memories stay on the page, faded, so a person can restore them.
+        params["status"] = json!("all");
         if let Some(machine) = &query.machine {
             params["machine"] = json!(machine);
         }
@@ -595,6 +602,10 @@ impl Backend for DaemonBackend {
     fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
         let reply = call("memory.show", json!({ "id": id }))?;
         MemoryDetail::from_json(&reply).ok_or_else(|| format!("the daemon answered no memory {id}"))
+    }
+
+    fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
+        write(method, params)
     }
 
     fn list(&self, project: &str) -> Result<Vec<Entry>, String> {

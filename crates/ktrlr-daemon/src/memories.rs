@@ -1,9 +1,10 @@
 //! The `memory.*` ops on this daemon's own memories (`memories.db`). The hub has already sent an op on another machine's
 //! memory there, made every id this machine's own and put link targets in the stored form (`machines::memory_route`).
-//! No op checks who the caller is: memories are a primitive, and a workflow builds review rules on top.
+//! Only `memory.approve` checks who the caller is: a person's approval means a person read the memory, so an agent
+//! cannot give it. Every other op is a primitive any caller may use, and a workflow builds review rules on top.
 
 use ktrlr_ops::agent::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow};
-use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryApprove, MemoryApproveIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ::memories::{Author, AuthorKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory};
@@ -137,6 +138,7 @@ pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
         author_kind: input.author_kind,
         path: input.path.clone(),
         score_below: input.score_below,
+        approved: input.approved,
         viewer: viewer(state, input.user.as_ref(), input.include_private),
         owner: input.mine.then(|| reader(state, input.user.as_ref())),
         limit: input.limit.unwrap_or(DEFAULT_LIST_LIMIT),
@@ -234,6 +236,19 @@ fn feedback(ctx: &mut Ctx, input: MemoryFeedbackIn) -> Result<MemoryShowOut, Rpc
     show(&ctx.state.memories, &input.id)
 }
 
+fn approve(ctx: &mut Ctx, input: MemoryApproveIn) -> Result<MemoryShowOut, RpcError> {
+    let author = author(ctx.state, ctx.caller, input.author);
+    let relayed_session = ctx.caller.is_some_and(|caller| caller.foreign_machine.is_some());
+    if author.kind != AuthorKind::Human || relayed_session {
+        return Err(RpcError::new(ErrorKind::Invalid, "only a person can approve a memory").hint("ask the person you work for to approve it in the Memories page or with ktrl memory approve"));
+    }
+    // The person's name, not the session label a revision records: the page says who verified it.
+    let by = if author.user.is_empty() { label(&author) } else { author.user.clone() };
+    let (_, change) = ctx.state.memories.approve(&input.id, &by, !input.remove).map_err(memory_error)?;
+    publish(&mut ctx.state.hub, change);
+    show(&ctx.state.memories, &input.id)
+}
+
 pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryAdd>(add);
     router.bind::<MemoryShow>(|ctx, input| show(&ctx.state.memories, &input.id));
@@ -263,6 +278,7 @@ pub fn memory_handlers(router: &mut Router) {
         Ok(MemoryDeleteOut { id: input.id })
     });
     router.bind::<MemoryFeedback>(feedback);
+    router.bind::<MemoryApprove>(approve);
     router.bind::<MemoryGraph>(|ctx, input| own_graph(ctx.state, &input));
     router.bind::<MemoryCopy>(copy_here);
     router.bind_free::<MemoryRecall>(|inner, caller, input| recall(inner, caller, &input));
@@ -273,6 +289,8 @@ const PATH_HIT: i64 = 100;
 const NO_GLOBS: i64 = 1;
 const TAG_HIT: i64 = 20;
 const TEXT_HIT: i64 = 10;
+/// Equal to a path hit: an approved memory outranks every unapproved one with the same hits and any without a path hit.
+const APPROVED: i64 = 100;
 const STALE: i64 = 50;
 /// What the first scope of a recall chain adds. Each wider scope adds one less, down to nothing. It stays under
 /// TEXT_HIT so a word or path match beats a narrower scope.
@@ -363,6 +381,10 @@ fn rank(memory: &Memory, position: usize, paths: &[String], tags: &[String], tex
     if text_hit {
         rank += TEXT_HIT;
         hits.push("text".to_owned());
+    }
+    if memory.approved.is_some() {
+        rank += APPROVED;
+        hits.push("approved".to_owned());
     }
     if stale == Some(true) {
         rank -= STALE;

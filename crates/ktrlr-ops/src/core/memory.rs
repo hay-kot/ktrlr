@@ -86,6 +86,9 @@ pub struct MemoryRow {
     pub user: String,
     pub visibility: Visibility,
     pub score: i64,
+    /// A person approved it: a verified memory.
+    #[serde(default)]
+    pub approved: bool,
     pub updated_at: Timestamp,
     /// A piece of the text around the match, for a search.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -110,6 +113,7 @@ impl MemoryRow {
             user: memory.author.user,
             visibility: memory.visibility,
             score: memory.score,
+            approved: memory.approved.is_some(),
             updated_at: memory.updated_at,
             snippet: String::new(),
             links: None,
@@ -299,6 +303,10 @@ pub struct MemoryFilterIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, allow_negative_numbers = true)]
     pub score_below: Option<i64>,
+    /// Only memories a person approved (`true`), or only those no one did (`false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub approved: Option<bool>,
     /// At most this many from each machine. Default 50, at most 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -666,6 +674,46 @@ impl Op for MemoryFeedback {
                    other verdicts are kept and do not count. Recall ranks memories with a low score lower.",
     };
     type In = MemoryFeedbackIn;
+    type Out = MemoryShowOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryApproveIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// Take the approval back.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub remove: bool,
+    /// Who acts. Default: the caller, from its KTRLR_TOKEN session, else the client's label. The hub fills it in before it sends a call to another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl Validate for MemoryApproveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct MemoryApprove;
+
+impl Op for MemoryApprove {
+    const SPEC: Spec = Spec {
+        name: "memory.approve",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Approve a memory as verified by a person",
+        guidance: "Mark the memory as verified by a person and answer with it. Only a person can approve: an agent is refused, so ask the person you work for instead. \
+                   An approved memory shows approved, and recall ranks it above unapproved ones. The approval is separate from the feedback score. remove takes the approval back.",
+    };
+    type In = MemoryApproveIn;
     type Out = MemoryShowOut;
 }
 

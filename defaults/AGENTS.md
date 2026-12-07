@@ -1064,8 +1064,15 @@ The main ones:
   machine, the same list on each machine's personal project. While daemon.json
   names no user, a line under its Memories row asks for your name and opens the
   welcome, whose first step sets it. Rows of a machine that did not answer show faded, as last seen, and the machine
-  shows in the strip under the list. The page only reads: memories are written with
-  `ktrl memory`. Opening a document leaves it. Drive also opens
+  shows in the strip under the list. Retired memories stay listed, faded. The
+  selected memory has a person's controls under its title: Edit (title, kind,
+  tags, paths for a repository's memory, and the Markdown body, in place;
+  Cmd+Enter saves, Esc cancels), Approve (marks it Verified in every list, and
+  recall ranks it first; Remove approval takes it back), Retire (asks why) or
+  Restore, and Delete. `drive.memory_delete {id}` is the page's Delete: a
+  person confirms first unless `confirmed` is true, an agent's call deletes at
+  once and answers `{id}`. Agents write memories with `ktrl memory`. Opening a
+  document leaves it. Drive also opens
   in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
   which keeps its document across restarts and titles its tab after it. On
   macOS an HTML document renders as a page in a sandboxed web view: its scripts
@@ -2755,6 +2762,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl memory revisions <id>` lists them), `ktrl memory retire <id> --reason
   "..." [--replaced-by <id>]`, `ktrl memory restore <id>`,
   `ktrl memory feedback <id> accurate|wrong|outdated [--note "..."]`,
+  `ktrl memory approve <id> [--remove]` (only a person can approve: an agent is
+  refused and asks its person; recall ranks an approved memory first),
   `ktrl memory delete <id>`. `--visibility private` on add or edit keeps a
   memory out of other users' lists, searches, recalls and graphs (a
   preference of your own, such as how you like agents to work); it is

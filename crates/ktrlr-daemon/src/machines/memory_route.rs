@@ -22,9 +22,9 @@ use super::route::{Routed, Target, forward, linked, not_linked, split};
 use crate::{Caller, Inner};
 
 /// The ops whose target is a memory id under `id`.
-const BY_ID: &[&str] = &["memory.show", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.revisions"];
+const BY_ID: &[&str] = &["memory.show", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.approve", "memory.revisions"];
 /// The write ops, which record who acts.
-const WRITES: &[&str] = &["memory.add", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback"];
+const WRITES: &[&str] = &["memory.add", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.approve"];
 /// The reads that leave out other users' private memories.
 const READS_FOR_A_USER: &[&str] = &["memory.list", "memory.search", "memory.recall", "memory.graph"];
 
@@ -303,7 +303,7 @@ fn cached_list(inner: &Inner, name: &str, params: Value) -> Option<(Timestamp, V
         .into_iter()
         .filter_map(|row| serde_json::from_value::<MemoryRow>(row).ok())
         .filter(|m| {
-            filter.admits(&::memories::Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author_kind, author_user: &m.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
+            filter.admits(&::memories::Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author_kind, author_user: &m.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score, approved: m.approved })
         })
         .collect();
     found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));

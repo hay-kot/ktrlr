@@ -7617,6 +7617,54 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
 }
 
 #[test]
+fn only_a_person_approves_a_memory_and_recall_ranks_it_first() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let add = |conn: &mut Conn, title: &str| conn.call("memory.add", json!({"title": title, "scope": "global"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let older = add(&mut conn, "older lesson");
+    let newer = add(&mut conn, "newer lesson");
+    let recall = |conn: &mut Conn| conn.call("memory.recall", json!({})).unwrap();
+    let find = |recalled: &Value, id: &str| recalled["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
+    let before = recall(&mut conn);
+    let order = |recalled: &Value| recalled["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(order(&before), [newer.clone(), older.clone()], "{before}");
+    let base = find(&before, &older)["rank"].as_i64().unwrap();
+    assert_eq!(find(&before, &older)["approved"], false);
+
+    let shown = conn.call("memory.approve", json!({"id": older})).unwrap();
+    assert_eq!(shown["memory"]["approved"]["by"].as_str().is_some(), true, "{shown}");
+    assert_eq!(conn.call("memory.show", json!({"id": older})).unwrap()["memory"]["approved"]["by"], shown["memory"]["approved"]["by"]);
+    let listed = |conn: &mut Conn, approved: bool| conn.call("memory.list", json!({"approved": approved})).unwrap()["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!((listed(&mut conn, true), listed(&mut conn, false)), ([older.clone()].to_vec(), [newer.clone()].to_vec()));
+    assert_eq!(conn.call("memory.list", json!({})).unwrap()["memories"].as_array().unwrap().iter().find(|row| row["id"] == older.as_str()).unwrap()["approved"], true);
+    assert_eq!(kind(&conn.call("memory.approve", json!({"id": older})).unwrap_err()), "invalid", "approving twice");
+
+    let approved = recall(&mut conn);
+    assert_eq!(order(&approved), [older.clone(), newer.clone()], "{approved}");
+    let row = find(&approved, &older);
+    assert_eq!(row["rank"].as_i64(), Some(base + 100), "{approved}");
+    assert!(row["hits"].as_array().unwrap().iter().any(|hit| hit == "approved"), "{approved}");
+    assert_eq!((find(&approved, &newer)["approved"].clone(), find(&approved, &newer)["rank"].as_i64()), (json!(false), Some(base)));
+    assert_eq!(conn.call("memory.show", json!({"id": older})).unwrap()["memory"]["score"], 0, "an approval leaves the score alone");
+
+    let folder = h.folder("work");
+    let session = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let token = token_of(&h, &session);
+    let mut agent = conn_as(&h, Some(&h.caller_token(&session)), Some(&token));
+    let refused = agent.call("memory.approve", json!({"id": newer})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    assert!(message(&refused).contains("only a person can approve"), "{refused}");
+    assert_eq!(kind(&agent.call("memory.approve", json!({"id": older, "remove": true})).unwrap_err()), "invalid", "an agent cannot take an approval back");
+    assert_eq!(listed(&mut conn, true), [older.clone()], "the refused calls changed nothing");
+
+    let cleared = conn.call("memory.approve", json!({"id": older, "remove": true})).unwrap();
+    assert!(cleared["memory"].get("approved").is_none(), "{cleared}");
+    let after = recall(&mut conn);
+    assert_eq!((find(&after, &older)["rank"].as_i64(), find(&after, &older)["approved"].clone()), (Some(base), json!(false)), "{after}");
+    assert_eq!(kind(&conn.call("memory.approve", json!({"id": older, "remove": true})).unwrap_err()), "invalid", "nothing to take back");
+}
+
+#[test]
 fn memory_recall_walks_repo_project_and_global_scopes() {
     let h = Harness::start();
     let mut conn = h.conn();

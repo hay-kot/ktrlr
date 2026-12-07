@@ -153,6 +153,13 @@ pub struct Retired {
     pub reason: String,
 }
 
+/// A person's approval of a memory. Only a human author gives it, and it counts apart from the feedback score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Approval {
+    pub at: Timestamp,
+    pub by: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Memory {
     pub id: String,
@@ -175,6 +182,8 @@ pub struct Memory {
     pub props: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired: Option<Retired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Approval>,
     /// From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.
     pub score: i64,
     pub created_at: Timestamp,
@@ -295,6 +304,7 @@ pub struct ListFilter {
     /// A file path, relative to the repository root, that one of the memory's globs must match. A memory with no globs covers every path.
     pub path: Option<String>,
     pub score_below: Option<i64>,
+    pub approved: Option<bool>,
     /// The user whose lists these are: other users' private memories are left out. None leaves every memory in.
     pub viewer: Option<String>,
     /// Only the memories this user owns (`author_user`, compared exactly), shared and private alike.
@@ -316,6 +326,7 @@ pub struct Listed<'a> {
     pub tags: &'a [String],
     pub paths: &'a [String],
     pub score: i64,
+    pub approved: bool,
 }
 
 impl ListFilter {
@@ -333,6 +344,7 @@ impl ListFilter {
             && self.viewer.as_deref().is_none_or(|viewer| memory.visibility == Visibility::Shared || memory.author_user == viewer)
             && self.owner.as_deref().is_none_or(|owner| memory.author_user == owner)
             && self.score_below.is_none_or(|below| memory.score < below)
+            && self.approved.is_none_or(|want| want == memory.approved)
             && self.path.as_deref().is_none_or(|path| crate::covers(memory.paths, path))
     }
 }

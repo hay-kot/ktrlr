@@ -479,6 +479,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "action.list",
     "action.run",
     "memory.add",
+    "memory.approve",
     "memory.copy",
     "memory.delete",
     "memory.edit",
@@ -698,7 +699,7 @@ fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
                 memory_row(machine, row);
             }
         }
-        "memory.show" | "memory.feedback" => {
+        "memory.show" | "memory.feedback" | "memory.approve" => {
             if !reply.get("memory").is_some_and(|memory| memory_unqualified(machine, memory)) {
                 return;
             }

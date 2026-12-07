@@ -2498,6 +2498,17 @@ impl AppWindow {
                 }
                 view.update(cx, |view, cx| view.delete(project, path, done, toast, window, cx));
             }
+            "drive.memory_delete" => {
+                let Some(id) = Self::owned(args, "id") else { return done(Err("drive.memory_delete needs id: a memory id from memory.list, like local/mem-1a2b3c4d".to_owned())) };
+                if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                    let title = view.read(cx).memory_title(&id).unwrap_or_else(|| id.clone());
+                    let detail = format!("Delete \"{title}\" for good, with its feedback and history? Agents stop seeing it at once. Retire keeps it for evidence that names it. This cannot be undone.");
+                    let again = json!({ "pane": self.drive_pane_id(&view), "id": id, "confirmed": true });
+                    self.ask("Delete memory", &detail, "Delete memory", "drive.memory_delete", again, window, cx);
+                    return done(Ok(json!({ "asked": "confirm" })));
+                }
+                view.update(cx, |view, cx| view.delete_memory(id, done, toast, window, cx));
+            }
             _ => done(Err(format!("{name} is not a Drive write command"))),
         }
     }
@@ -7192,7 +7203,7 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "drive.comment" | "drive.send_comments" | "drive.discard_comments" => {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.memory_delete" | "drive.send" | "drive.comment" | "drive.send_comments" | "drive.discard_comments" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();
@@ -10634,7 +10645,7 @@ fn asks_name_first(name: &str) -> bool {
 }
 
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "drive.discard_comments", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
+const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "drive.memory_delete", "drive.discard_comments", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
 fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {
@@ -14103,6 +14114,20 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.close_question(window, cx));
         command(cx, "drive.delete", json!({ "pane": pane, "path": "plans/x.md", "confirmed": true }), true);
         assert_eq!(last(), Err("no daemon".to_owned()), "the confirmed call deletes");
+
+        command(cx, "drive.memory_delete", json!({ "pane": pane }), true);
+        assert_eq!(last(), Err("drive.memory_delete needs id: a memory id from memory.list, like local/mem-1a2b3c4d".to_owned()));
+        command(cx, "drive.memory_delete", json!({ "pane": pane, "id": "local/mem-a" }), false);
+        assert_eq!(last(), Err("no daemon".to_owned()), "an agent deletes a memory at once");
+        view.read_with(cx, |this, _| assert!(this.question.is_none(), "and is not asked"));
+        command(cx, "drive.memory_delete", json!({ "pane": pane, "id": "local/mem-a" }), true);
+        assert_eq!(last(), Ok(json!({ "asked": "confirm" })));
+        view.read_with(cx, |this, cx| {
+            let (dialog, _) = this.question.as_ref().expect("a person is asked first");
+            assert_eq!(dialog.read(cx).title(), "Delete memory");
+            assert!(dialog.read(cx).detail().contains("local/mem-a") && dialog.read(cx).detail().contains("cannot be undone"), "{}", dialog.read(cx).detail());
+        });
+        view.update_in(cx, |this, window, cx| this.close_question(window, cx));
 
         command(cx, "drive.rename", json!({ "pane": pane }), true);
         assert_eq!(last(), Ok(json!({ "asked": "name" })), "a person with no name gets the dialog");

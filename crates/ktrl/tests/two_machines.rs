@@ -4584,6 +4584,21 @@ fn two_machines_memory_feedback() {
 }
 
 #[test]
+fn two_machines_memory_approve() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let approved = machines.local.json(&["memory", "approve", &remote_id]);
+    assert_eq!((approved["memory"]["id"].as_str(), approved["memory"]["approved"].is_object()), (Some(remote_id.as_str()), true), "{approved}");
+    let only = machines.local.json(&["memory", "list", "--approved", "true"]);
+    assert_eq!(memory_ids(&only), [(remote_id.as_str(), REMOTE)], "the approval is on box's memory alone: {only}");
+    let own = machines.remote.json(&["memory", "list", "--approved", "true"]);
+    assert_eq!(own["memories"].as_array().unwrap().len(), 1, "box stores it: {own}");
+    let removed = machines.local.json(&["memory", "approve", &remote_id, "--remove"]);
+    assert!(removed["memory"].get("approved").is_none(), "{removed}");
+    assert!(memory_ids(&machines.local.json(&["memory", "list", "--approved", "true"])).is_empty());
+    assert!(machines.local.json(&["memory", "show", &local_id])["memory"].get("approved").is_none());
+}
+
+#[test]
 fn two_machines_memory_revisions() {
     let (machines, _, remote_id) = memory_machines();
     machines.local.json(&["memory", "edit", &remote_id, "--body", "changed"]);
