@@ -2818,8 +2818,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   repository and deletes the oldest above it. Both refuse with a `conflict` (the risk is in the error's
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
-- A session's agent in the conversation view (experimental, claude sessions
-  and codex coding sessions; see "The conversation view"): `ktrl conversation
+- A session's agent in the conversation view (experimental, claude and pi
+  sessions and codex coding sessions; see "The conversation view"): `ktrl conversation
   switch <session> conversation|terminal [--force]` moves the agent between its
   terminal and a structured process on the same conversation (a working agent
   is refused without `--force`). `ktrl conversation show <session>` answers
@@ -2828,7 +2828,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl conversation send <session> "text"` sends the next turn and starts the
   agent's process when none runs. A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
-  `--allow` (and `--message "why"`) to decline it. `ktrl conversation
+  `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl conversation
   interrupt <session>` stops the current turn. `send`, `answer` and
   `interrupt` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
