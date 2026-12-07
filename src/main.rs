@@ -29,6 +29,8 @@ mod new_session;
 mod confirm;
 mod session_risk;
 mod item_edit;
+mod action_dialog;
+mod actions;
 mod create_dialog;
 mod views;
 mod session_tags;

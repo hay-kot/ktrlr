@@ -304,6 +304,8 @@ pub enum InboxViewEvent {
     Keep(&'static str, Value),
     /// The inbox's title, once a read brings it: `open_inbox` can name the tab only after the panel has listed the inboxes.
     Titled(String),
+    /// The item's ⋮: the window opens the menu of the actions that apply to it, hung from `anchor`.
+    Actions { item: String, actions: Vec<crate::actions::Action>, anchor: Option<Bounds<Pixels>> },
 }
 
 impl EventEmitter<InboxViewEvent> for InboxView {}
@@ -311,6 +313,8 @@ impl EventEmitter<InboxViewEvent> for InboxView {}
 struct Loaded {
     title: Option<String>,
     items: Vec<Item>,
+    /// This machine's item actions; `None` when `action.list` failed, so the last list stays.
+    actions: Option<Vec<crate::actions::Action>>,
 }
 
 /// What `inbox_item.show` told about the selected item beyond its row.
@@ -356,6 +360,10 @@ pub struct InboxView {
     titled: Option<String>,
     /// The item the next frame scrolls into view.
     scroll_to: Option<String>,
+    /// The item actions of this machine's `actions.yml`, read with the items.
+    actions: Vec<crate::actions::Action>,
+    /// Where each item's ⋮ was drawn, so its menu hangs from it.
+    anchors: ui::Anchors,
     _watch: Task<()>,
     _search_events: Subscription,
     _dwell: Option<Task<()>>,
@@ -406,6 +414,8 @@ impl InboxView {
             kept_query: query_text,
             titled: None,
             scroll_to: None,
+            actions: Vec::new(),
+            anchors: ui::Anchors::default(),
             _watch: watch,
             _search_events: search_events,
             _dwell: None,
@@ -455,6 +465,9 @@ impl InboxView {
                 if let Some(title) = self.title.clone().filter(|t| self.titled.as_ref() != Some(t)) {
                     self.titled = Some(title.clone());
                     cx.emit(InboxViewEvent::Titled(title));
+                }
+                if let Some(actions) = loaded.actions {
+                    self.actions = actions;
                 }
                 self.fresh.extend(loaded.items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = loaded.items;
@@ -951,7 +964,8 @@ fn fetch(inbox: &str) -> Result<Loaded, String> {
     let title = daemon::call("inbox.list", json!({})).ok().and_then(|listing| {
         listing["inboxes"].as_array()?.iter().find(|row| row["id"] == inbox).and_then(|row| row["title"].as_str().map(str::to_owned))
     });
-    Ok(Loaded { title, items })
+    let actions = crate::actions::fetch_item_actions().map_err(|e| tracing::info!("action.list: {e}")).ok();
+    Ok(Loaded { title, items, actions })
 }
 
 impl Render for InboxView {
@@ -1090,7 +1104,7 @@ mod tests {
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) } };
         view.update(visual, |v, cx| {
-            v.apply(Ok(Loaded { title: None, items: vec![] }), cx);
+            v.apply(Ok(Loaded { title: None, items: vec![], actions: None }), cx);
             v.apply_archived(Ok(vec![old]), cx);
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1111,13 +1125,13 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({}) };
-        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)] }), cx));
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-row-a").is_some() && visual.debug_bounds("inbox-row-b").is_some());
         assert!(visual.debug_bounds("inbox-detail-empty").is_some(), "nothing is selected at first");
         view.update(visual, |v, cx| {
             v.select("b".into(), cx);
-            v.apply(Ok(Loaded { title: None, items: vec![item("a", 2, false), item("b", 1, false)] }), cx);
+            v.apply(Ok(Loaded { title: None, items: vec![item("a", 2, false), item("b", 1, false)], actions: None }), cx);
             assert!(v.fresh.contains("a"), "the read that follows the seen mark keeps the mark the first read showed");
             assert_eq!((v.title.as_deref(), v.selected()), (Some("Mine"), Some("b")));
             v.apply(Err("boom".into()), cx);
@@ -1137,7 +1151,7 @@ mod tests {
         let pr = Item { id: "a".into(), title: "a".into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) };
         let detail = PullDetail { reviewers: vec![Reviewer { login: "octo".into(), review: Review::Approved }], checks: vec![CheckRow { name: "build".into(), check: Check::Failing, url: "https://ci/1".into() }] };
         view.update(visual, |v, cx| {
-            v.apply(Ok(Loaded { title: None, items: vec![pr] }), cx);
+            v.apply(Ok(Loaded { title: None, items: vec![pr], actions: None }), cx);
             v.select("a".into(), cx);
             v.apply_shown("a".into(), Ok(json!({"key_kind": "github", "key_scope": "github.com", "events": []})), cx);
             v.apply_pull("b".into(), Ok(PullDetail::default()), cx);
@@ -1193,7 +1207,7 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let item = |id: &str, at: i64, unread: bool, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
-        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", 3, true, "octo"), item("b", 2, false, "mona"), item("c", 1, true, "octo")] }), cx));
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", 3, true, "octo"), item("b", 2, false, "mona"), item("c", 1, true, "octo")], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort control is always there");
 
@@ -1227,7 +1241,7 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let item = |id: &str, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
-        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", "octo"), item("b", "mona")] }), cx));
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", "octo"), item("b", "mona")], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-refresh").is_some(), "Refresh sits with the filter row's icons");
         let field = visual.debug_bounds("inbox-search-field").expect("the filter is drawn");

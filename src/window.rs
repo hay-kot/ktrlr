@@ -814,6 +814,8 @@ pub struct AppWindow {
     risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
     item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
+    /// The inputs of an `actions.yml` action that asks before it runs.
+    action_dialog: Option<(Entity<crate::action_dialog::ActionDialog>, Subscription)>,
     /// The name prompt of a create or rename in the Workflows and Inbox sections.
     create_dialog: Option<(Entity<crate::create_dialog::CreateDialog>, Subscription)>,
     /// The daemon writes the section commands would send, which a test reads instead of reaching a daemon.
@@ -1041,6 +1043,7 @@ impl AppWindow {
             session_risk: None,
             risk_waiting: None,
             item_edit: None,
+            action_dialog: None,
             create_dialog: None,
             #[cfg(test)]
             sent_ops: Vec::new(),
@@ -2000,6 +2003,7 @@ impl AppWindow {
                     this.run("inbox.refresh", json!({ "inbox": inbox }), window, cx);
                 }
                 InboxViewEvent::Archive { item, archived } => this.run("inbox.archive", json!({ "item": item, "archived": archived }), window, cx),
+                InboxViewEvent::Actions { item, actions, anchor } => this.open_item_actions_menu(item, actions, *anchor, window, cx),
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
@@ -6253,6 +6257,63 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// The ⋮ menu of an inbox item: the actions of this machine's `actions.yml` that apply to its kind, in the file's order.
+    fn open_item_actions_menu(&mut self, item: &str, actions: &[crate::actions::Action], anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<(String, &str, &str, Value, bool)> = actions
+            .iter()
+            .map(|a| {
+                let label = if a.asks() { format!("{}...", a.label) } else { a.label.clone() };
+                (label, a.menu_icon(), "inbox.action", json!({ "item": item, "action": a.id }), false)
+            })
+            .collect();
+        if let Some(bounds) = anchor {
+            ktrlr_shell::clicked::set(bounds);
+        }
+        self.open_overlay(crate::mods::new_overlay_id(), session_tree::items_menu(&rows), window, cx);
+    }
+
+    /// Runs an item action of this machine's `actions.yml`, or opens its dialog first when it has inputs or starts a session.
+    fn inbox_action(&mut self, item: String, action: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let actions = crate::actions::fetch_item_actions()?;
+        let Some(action) = actions.into_iter().find(|a| a.id == action) else { return Err(format!("no item action {action:?} in actions.yml")) };
+        if !action.asks() {
+            self.start_action(&action.label, crate::actions::run_params(&action.id, &item, Default::default(), None), window, cx);
+            return Ok(());
+        }
+        let machines = crate::daemon::with_machines(|m| m.list());
+        let dialog = cx.new(|cx| crate::action_dialog::ActionDialog::new(action, item, &machines, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &crate::action_dialog::ActionDialogEvent, window, cx| {
+            let (label, id, item) = dialog.read_with(cx, |d, _| (d.action().label.clone(), d.action().id.clone(), d.item().to_owned()));
+            this.close_action_dialog(window, cx);
+            if let crate::action_dialog::ActionDialogEvent::Run { inputs, run_on } = event {
+                this.start_action(&label, crate::actions::run_params(&id, &item, inputs.clone(), run_on.as_deref()), window, cx);
+            }
+        });
+        self.action_dialog = Some((dialog, subscription));
+        cx.notify();
+        Ok(())
+    }
+
+    /// `action.run` answers with the run at once; a refusal or a failure to start raises one toast that names the action.
+    fn start_action(&mut self, label: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Couldn't run {label}");
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { crate::daemon::call("action.run", params) }).await;
+            if let Err(e) = result {
+                tracing::warn!("action.run: {}", e.message);
+                let _ = this.update_in(cx, |this, window, cx| this.notice_error(&title, &e.message, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn close_action_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.action_dialog.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     fn close_item_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.item_edit.take().is_some() {
             self.restore_focus(window, cx);
@@ -6678,6 +6739,11 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("inbox.edit needs id") };
                 let kind = Self::arg(a, "kind").filter(|k| !k.is_empty()).unwrap_or("inbox").to_owned();
                 let r = self.open_inbox_edit(&kind, &id, window, cx).map(|()| json!({}));
+                self.answer(r);
+            }
+            "inbox.action" => {
+                let (Some(item), Some(action)) = (Self::owned(a, "item"), Self::owned(a, "action")) else { return self.fail("inbox.action needs item and action") };
+                let r = self.inbox_action(item, &action, window, cx).map(|()| json!({}));
                 self.answer(r);
             }
             "workflow.edit" => {
@@ -8665,6 +8731,7 @@ impl AppWindow {
                 "new_session" => self.close_new_session(window, cx),
                 "session_risk" => self.close_session_risk(window, cx),
                 "session_edit" => self.close_item_edit(window, cx),
+                "action" => self.close_action_dialog(window, cx),
                 "name" => self.close_create_dialog(window, cx),
                 "question" => self.close_question(window, cx),
                 _ => return false,
@@ -8699,6 +8766,9 @@ impl AppWindow {
         }
         if self.item_edit.is_some() {
             open.push("session_edit");
+        }
+        if self.action_dialog.is_some() {
+            open.push("action");
         }
         if self.create_dialog.is_some() {
             open.push("name");
@@ -10948,6 +11018,7 @@ impl Render for AppWindow {
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.create_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.drive_dialog(cx))

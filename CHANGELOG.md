@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- An inbox item's ⋮ menu lists the actions of `actions.yml` for its kind (on its row under the pointer and in its header). An action with inputs, or one that starts a session, opens a dialog for them and for the machine first; the others run at once. A start the daemon refuses shows a toast.
+
 ## [0.1.121] - 2026-12-07
 
 ### Features

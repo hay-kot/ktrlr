@@ -82,7 +82,32 @@ impl InboxView {
                 cx.stop_propagation();
                 cx.emit(InboxViewEvent::Archive { item: id.clone(), archived });
             }));
-        div().flex().flex_none().items_center().gap(z(2.0)).child(open).child(copy).child(archive)
+        div().flex().flex_none().items_center().gap(z(2.0)).child(open).child(copy).child(archive).children(self.actions_button(item, place, cx))
+    }
+
+    /// The ⋮ of `actions.yml`'s item actions. No button while the file has none; faded while none applies to this item's kind.
+    fn actions_button(&self, item: &Item, place: Place, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.actions.is_empty() {
+            return None;
+        }
+        let actions: Vec<crate::actions::Action> = self.actions.iter().filter(|a| a.applies(&item.kind)).cloned().collect();
+        let key = format!("{}-actions-{}", place.prefix(), item.id);
+        let (anchors, anchor, id) = (self.anchors.clone(), key.clone(), item.id.clone());
+        let none = actions.is_empty();
+        Some(
+            sidebar_icons::row_button(SharedString::from(key.clone()), Icon::MoreVertical)
+                .relative()
+                .child(self.anchors.track(key))
+                .debug_selector(move || format!("{}-actions", place.prefix()))
+                .tooltip(tip(if none { "No actions for this kind of item" } else { "Actions" }))
+                .when(none, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    if !actions.is_empty() {
+                        cx.emit(InboxViewEvent::Actions { item: id.clone(), actions: actions.clone(), anchor: anchors.bounds(&anchor) });
+                    }
+                })),
+        )
     }
 
     pub(super) fn header(&self, item: &Item, source: Option<String>, cx: &mut Context<Self>) -> Div {

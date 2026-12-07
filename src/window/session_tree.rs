@@ -39,7 +39,7 @@ const GROUP_GAP: f32 = 7.0;
 const TERMINAL_GAP: f32 = 6.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
-fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
+pub(super) fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
     json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
 }

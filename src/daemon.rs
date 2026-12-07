@@ -766,7 +766,7 @@ impl Shared {
             if let Some(path) = data["path"].as_str() {
                 *self.file_changes.entry((machine.clone(), path.to_owned())).or_default() += 1;
             }
-        } else if kind.starts_with("inbox.") || kind == "workflow.changed" {
+        } else if kind.starts_with("inbox.") || kind == "workflow.changed" || kind == "action.changed" {
             self.inbox_changes += 1;
         } else if kind == "diff.changed" {
             if let Some(session) = data["session"].as_str() {
@@ -1530,7 +1530,7 @@ pub const LOCAL_MACHINE: &str = "local";
 /// The `file` of the config events that are about the hub's own `daemon.json`.
 const DAEMON_CONFIG_FILE: &str = "daemon.json";
 
-/// How many `inbox.*` events the app has seen. It moves when an inbox, an item or a workflow changed.
+/// How many `inbox.*` events the app has seen. It moves when an inbox, an item, a workflow or `actions.yml` changed.
 pub fn inbox_changes() -> u64 {
     shared().inbox_changes
 }

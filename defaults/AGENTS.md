@@ -3522,6 +3522,7 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   without it, the selected item of the focused inbox tab. `archived` false
   unarchives; without it the item's state flips. In an inbox tab with an item
   selected, `e` does the same (`view:inbox` in keys.json).
+- `inbox.action {item, action}` runs an item action of `actions.yml` on an item, through its dialog when the action asks for inputs or a machine (see "Actions on inbox items")
 - The reading keys of an inbox tab (`view:inbox` in keys.json) work while the
   search box does not have the keyboard: `j`/`k` or down/up
   (`inbox.next`, `inbox.prev`) move the selection through the open list as the
@@ -3620,7 +3621,7 @@ both).
 
 ### Actions on inbox items: `actions.yml`
 
-`actions.yml` in this folder lists the actions a person runs on an inbox item: a shell command, or a new session. Each machine reads its own file and runs its own actions, so a script that lives on one machine runs there. The daemon reads edits live: a file it refuses keeps the last good actions, writes the reason to `actions.error` and sends `config.invalid` with `file` set to `actions.yml`; a good file removes the `.error` file and sends `action.changed {machine, error}` on the `inbox` topic. A missing file means no actions and no error. Launchers are not part of this file: they live in `settings.json` under `launchers`. The window's item menu for these actions comes later; `ktrl action list` and `ktrl action run` work now.
+`actions.yml` in this folder lists the actions a person runs on an inbox item: a shell command, or a new session. Each machine reads its own file and runs its own actions, so a script that lives on one machine runs there. The daemon reads edits live: a file it refuses keeps the last good actions, writes the reason to `actions.error` and sends `config.invalid` with `file` set to `actions.yml`; a good file removes the `.error` file and sends `action.changed {machine, error}` on the `inbox` topic. A missing file means no actions and no error. Launchers are not part of this file: they live in `settings.json` under `launchers`. In the window, an item's ⋮ (on its row under the pointer and in its detail header, after Archive) lists the item actions that apply to its kind; it shows only while the file has item actions, and stays faded on an item no action applies to. A pick with inputs, or a launch-session action, opens a dialog for the inputs and the machine that starts the session (default this computer); the others run at once. A run that the daemon refuses raises a toast "Couldn't run <label>". `inbox.action {item, action}` does the same as a pick.
 
 ```yaml
 version: 1               # optional, 1
