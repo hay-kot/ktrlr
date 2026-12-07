@@ -32,7 +32,7 @@ impl PinKind {
 }
 
 /// What a tag sits on: the two kinds a pin points at (a chat is a session), and an inbox or a folder of one, which the inbox
-/// keeps by `<workflow>/<node>` and `<workflow>/<folder>`.
+/// keeps by `<workflow>/<node>` and `<workflow>/<folder>`, and a workflow by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
@@ -40,6 +40,7 @@ pub enum ItemKind {
     Session,
     Inbox,
     Folder,
+    Workflow,
 }
 
 impl ItemKind {
@@ -49,6 +50,7 @@ impl ItemKind {
             ItemKind::Session => "session",
             ItemKind::Inbox => "inbox",
             ItemKind::Folder => "folder",
+            ItemKind::Workflow => "workflow",
         }
     }
 
@@ -58,6 +60,7 @@ impl ItemKind {
             "session" => Some(ItemKind::Session),
             "inbox" => Some(ItemKind::Inbox),
             "folder" => Some(ItemKind::Folder),
+            "workflow" => Some(ItemKind::Workflow),
             _ => None,
         }
     }
@@ -85,6 +88,8 @@ pub struct TagCount {
     pub inboxes: u32,
     /// Inbox folders that carry it.
     pub folders: u32,
+    /// Workflows that carry it.
+    pub workflows: u32,
 }
 
 impl TagCount {
@@ -94,6 +99,7 @@ impl TagCount {
             ItemKind::Terminal => self.terminals += 1,
             ItemKind::Inbox => self.inboxes += 1,
             ItemKind::Folder => self.folders += 1,
+            ItemKind::Workflow => self.workflows += 1,
         }
     }
 }

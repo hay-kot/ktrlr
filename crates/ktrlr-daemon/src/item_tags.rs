@@ -2,7 +2,7 @@
 //! sent an op on another machine's item there (`machines::route`), so every id here is local.
 //!
 //! A session's tags change with a `session.updated` event, as any change to its record does. A
-//! terminal has no record of its own, so its tags go out on the `tags` topic as `tag.changed`. So do an inbox's and a folder's:
+//! terminal has no record of its own, so its tags go out on the `tags` topic as `tag.changed`. So do an inbox's, a folder's and a workflow's:
 //! they live here, in `sessions.db`, and `inbox.list` reads them back.
 
 use std::collections::BTreeSet;
@@ -67,6 +67,15 @@ fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Re
             state.hub.publish(Topic::Tags, "tag.changed", row(wanted, id, &tags));
             Ok(TagsOut { kind, id: id.to_owned(), tags })
         }
+        TagKind::Workflow => {
+            let mut state = inner.state();
+            if !state.inbox.has_workflow(id) {
+                return Err(RpcError::new(ErrorKind::NotFound, format!("no workflow {id:?} on this machine")).hint("workflow.list shows the workflows"));
+            }
+            let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Workflow, id), change)?;
+            state.hub.publish(Topic::Tags, "tag.changed", row("workflow", id, &tags));
+            Ok(TagsOut { kind, id: id.to_owned(), tags })
+        }
         TagKind::Terminal => {
             // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
             // still holds its address and can restart, so it can carry tags, as it keeps its pin.
@@ -91,8 +100,8 @@ fn publish_terminal(state: &mut State, address: &str, tags: &[String]) {
     state.hub.publish(Topic::Tags, "tag.changed", terminal_row(address, tags));
 }
 
-/// The tagged terminals, inboxes and folders of this machine, as the `tags` topic's snapshot. A tag on an inbox or folder that no
-/// inbox has now stays in the table but is not shown.
+/// The tagged terminals, inboxes, folders and workflows of this machine, as the `tags` topic's snapshot. A tag on an inbox, folder or workflow that no
+/// inbox or workflow file has now stays in the table but is not shown.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(session_error)?;
     let mut rows: Vec<Value> = tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, address, tags)| terminal_row(&address, &tags)).collect();
@@ -101,6 +110,8 @@ pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
         let present = |id: &str| if kind == ItemKind::Inbox { state.inbox.has_inbox(id) } else { state.inbox.has_folder(id) };
         rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && present(id)).map(|(_, id, tags)| row(name, &id, &tags)));
     }
+    let tagged = state.sessions.tagged(ItemKind::Workflow).map_err(session_error)?;
+    rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && state.inbox.has_workflow(id)).map(|(_, id, tags)| row("workflow", &id, &tags)));
     Ok(rows)
 }
 
@@ -133,7 +144,7 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows }).collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {

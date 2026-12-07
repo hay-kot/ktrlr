@@ -89,8 +89,8 @@ fn qualify_address(machine: &str, address: &mut String) {
 /// A session as `session.show` has it.
 /// A tagged item of `machine`, as a `tag.changed` event and the `tags` snapshot carry it: its id or address gets the machine.
 pub(crate) fn tag_item(machine: &str, row: &mut Value) {
-    if matches!(row["kind"].as_str(), Some("inbox" | "folder")) {
-        // Inbox and folder ids are records like any other, so the hub's own are `local/<id>` too.
+    if matches!(row["kind"].as_str(), Some("inbox" | "folder" | "workflow")) {
+        // Inbox, folder and workflow ids are records like any other, so the hub's own are `local/<id>` too.
         qualify_field(machine, row, "id");
     } else if machine != LOCAL {
         qualify_field(machine, row, "id");

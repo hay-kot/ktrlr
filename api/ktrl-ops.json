@@ -23123,7 +23123,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. An inbox or folder must exist on its machine; its tags go when it is deleted. Tagging a folder tags it for every inbox in it. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
+      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. An inbox or folder must exist on its machine; its tags go when it is deleted. Tagging a folder tags it for every inbox in it. A workflow must be loaded on its machine; its tags go when workflow.delete removes it, and workflow.rename keeps them. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
       "input_schema": {
         "$defs": {
           "TagKind": {
@@ -23153,6 +23153,11 @@
                 "const": "folder",
                 "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
+              },
+              {
+                "const": "workflow",
+                "description": "A workflow, by its id: `wf-3k9x0abq` or `box/wf-3k9x0abq`.",
+                "type": "string"
               }
             ]
           }
@@ -23167,7 +23172,7 @@
             "type": "array"
           },
           "id": {
-            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`, `wf-3k9x0abq`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`, `box/wf-3k9x0abq`).",
             "type": "string"
           },
           "kind": {
@@ -23220,6 +23225,11 @@
                 "const": "folder",
                 "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
+              },
+              {
+                "const": "workflow",
+                "description": "A workflow, by its id: `wf-3k9x0abq` or `box/wf-3k9x0abq`.",
+                "type": "string"
               }
             ]
           }
@@ -23250,7 +23260,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Add or remove tags on a session, chat, terminal, task, inbox or inbox folder",
+      "summary": "Add or remove tags on a session, chat, terminal, task, inbox, inbox folder or workflow",
       "toolset": "sessions"
     },
     {
@@ -23398,6 +23408,12 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "workflows": {
+                "description": "Workflows that carry it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
@@ -23472,6 +23488,11 @@
                 "const": "folder",
                 "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
+              },
+              {
+                "const": "workflow",
+                "description": "A workflow, by its id: `wf-3k9x0abq` or `box/wf-3k9x0abq`.",
+                "type": "string"
               }
             ]
           }
@@ -23479,7 +23500,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`, `wf-3k9x0abq`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`, `box/wf-3k9x0abq`).",
             "type": "string"
           },
           "kind": {
@@ -23533,6 +23554,11 @@
                 "const": "folder",
                 "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
+              },
+              {
+                "const": "workflow",
+                "description": "A workflow, by its id: `wf-3k9x0abq` or `box/wf-3k9x0abq`.",
+                "type": "string"
               }
             ]
           }
@@ -23563,7 +23589,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Replace the tags of a session, chat, terminal, task, inbox or inbox folder",
+      "summary": "Replace the tags of a session, chat, terminal, task, inbox, inbox folder or workflow",
       "toolset": "sessions"
     },
     {
@@ -26170,6 +26196,14 @@
               },
               "machine": {
                 "type": "string"
+              },
+              "tags": {
+                "default": [],
+                "description": "Its tags, in the order they were added.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "title": {
                 "description": "The `name:` of the file, or the id when it has none.",

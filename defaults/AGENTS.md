@@ -2594,14 +2594,15 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (for an editor), and `ktrl tag list [--machine box]` lists the tags in use on
   every machine with how many sessions, terminals and tasks carry each
   (`{tags: [{machine, tag, sessions, terminals, tasks}]}`, plus `inboxes` and
-  `folders` when an inbox or folder carries it). Kind is `session`
+  `folders` and `workflows` when an inbox, folder or workflow carries it). Kind is `session`
   (a chat is a session), `terminal` (a plain terminal by address, `t7`),
   `task` (`t-1a2b`, the same tags `task update --add-tag` edits), `inbox`
-  (`in-3k9x0abq`) or `folder` (`fo-3k9x0abq`, an inbox folder); the id may name
+  (`in-3k9x0abq`) or `folder` (`fo-3k9x0abq`, an inbox folder) or `workflow` (`wf-3k9x0abq`, a workflow's id,
+  which `workflow list` shows; its tags go when it is deleted); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic
-  as `tag.changed {kind, id, tags}`, and so do an inbox's and a folder's
+  as `tag.changed {kind, id, tags}`, and so do an inbox's, a folder's and a workflow's
   (their `id` is `<machine>/<id>`). A Code page filtered on `tag:x` shows what carries `x` from every
   machine, so tag what you create for a project (`project/hackathon`) to put
   it on that page. Nothing inherits tags: tag each item you make.

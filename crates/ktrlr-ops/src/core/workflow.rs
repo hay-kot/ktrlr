@@ -61,6 +61,9 @@ pub struct WorkflowRow {
     pub title: String,
     /// Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.
     pub error: Option<String>,
+    /// Its tags, in the order they were added.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

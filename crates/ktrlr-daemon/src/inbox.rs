@@ -134,6 +134,11 @@ impl InboxState {
         self.store.has_inbox(id).unwrap_or(false)
     }
 
+    /// A workflow file counts while it is listed, also when its newest text failed to read: `workflow.list` still shows it.
+    pub(crate) fn has_workflow(&self, id: &str) -> bool {
+        self.workflows.contains_key(id) || self.errors.contains_key(id)
+    }
+
     pub(crate) fn has_folder(&self, id: &str) -> bool {
         self.store.has_folder(id).unwrap_or(false)
     }
@@ -808,6 +813,15 @@ fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError
 }
 
 fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
+    let tags: BTreeMap<String, Vec<String>> = state
+        .sessions
+        .tagged(ItemKind::Workflow)
+        .map_err(session_error)?
+        .into_iter()
+        .filter(|(machine, _, _)| machine == LOCAL_MACHINE)
+        .map(|(_, id, tags)| (id, tags))
+        .collect();
+    let tags_of = |id: &str| tags.get(id).cloned().unwrap_or_default();
     let inbox = &state.inbox;
     let mut workflows: Vec<WorkflowRow> = inbox
         .workflows
@@ -817,6 +831,7 @@ fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOu
             machine: LOCAL.to_owned(),
             title: workflow.name.clone(),
             error: inbox.errors.get(&workflow.id).cloned(),
+            tags: tags_of(&workflow.id),
         })
         .collect();
     // A file that never read has no workflow; it still shows with its error.
@@ -830,6 +845,7 @@ fn workflow_list(state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOu
                 machine: LOCAL.to_owned(),
                 title: id.clone(),
                 error: Some(error.clone()),
+                tags: tags_of(id),
             }),
     );
     workflows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -943,6 +959,18 @@ fn workflow_delete(
         }
     }
     reload(inner);
+    {
+        let mut state = inner.state();
+        state
+            .sessions
+            .set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, id), &[])
+            .map_err(session_error)?;
+        state.hub.publish(
+            Topic::Tags,
+            "tag.changed",
+            json!({ "kind": "workflow", "id": id, "tags": Vec::<String>::new() }),
+        );
+    }
     Ok(WorkflowDeleteOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),

@@ -4944,7 +4944,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let workflows = conn.call("workflow.list", json!({})).unwrap();
     assert_eq!(
         workflows["workflows"],
-        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null}])
+        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "tags": []}])
     );
     let source = &workflows["sources"][0];
     assert_eq!(
@@ -5908,7 +5908,7 @@ fn workflow_create_makes_an_empty_workflow_with_a_generated_id() {
     );
     wait_until("the workflow to list", || {
         conn.call("workflow.list", json!({})).unwrap()["workflows"]
-            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null}])
+            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null, "tags": []}])
     });
     assert_eq!(
         kind(
@@ -5951,6 +5951,41 @@ fn workflow_rename_changes_the_title_and_keeps_the_rest_of_the_file() {
         kind(&conn.call("workflow.rename", json!({"workflow": "work", "title": "  "})).unwrap_err()),
         "invalid"
     );
+}
+
+#[test]
+fn tag_edit_workflow_shows_on_the_list_survives_a_rename_and_goes_with_the_delete() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    write_workflow(&h, "work", "name: Work\nnodes: []\n");
+    wait_until("the workflow to list", || {
+        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
+    });
+    let tags_of = |conn: &mut Conn| conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["tags"].clone();
+    let edited = conn
+        .call("tag.edit", json!({"kind": "workflow", "id": "work", "add": ["Team", "ui"]}))
+        .unwrap();
+    assert_eq!(edited["tags"], json!(["Team", "ui"]));
+    assert_eq!(edited["id"], "local/work");
+    let counted = conn.call("tag.list", json!({})).unwrap();
+    let team = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "Team").unwrap();
+    assert_eq!(team["workflows"], 1, "{counted}");
+    assert_eq!(tags_of(&mut conn), json!(["Team", "ui"]));
+    conn.call("tag.set", json!({"kind": "workflow", "id": "local/work", "tags": ["ui"]})).unwrap();
+    assert_eq!(tags_of(&mut conn), json!(["ui"]), "a local/ id is this machine's");
+    assert_eq!(
+        kind(&conn.call("tag.edit", json!({"kind": "workflow", "id": "nowhere", "add": ["x"]})).unwrap_err()),
+        "not_found"
+    );
+    conn.call("workflow.rename", json!({"workflow": "work", "title": "Next"})).unwrap();
+    assert_eq!(tags_of(&mut conn), json!(["ui"]), "a rename keeps the tags");
+
+    conn.call("workflow.delete", json!({"workflow": "work"})).unwrap();
+    write_workflow(&h, "work", "name: Work\nnodes: []\n");
+    wait_until("the workflow to list again", || {
+        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
+    });
+    assert_eq!(tags_of(&mut conn), json!([]), "a deleted workflow takes its tags");
 }
 
 const OLD_SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n  - id: mine\n    type: inbox\n    title: My PRs\n    folder: Pull requests\n  - id: other\n    type: inbox\n    title: Loose\nwires:\n  - { from: prs, to: mine }\n";

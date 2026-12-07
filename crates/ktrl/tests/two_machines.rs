@@ -3161,7 +3161,7 @@ fn two_machines_workflow_list() {
     let all = machines.local.json(&["workflow", "list"]);
     assert_eq!(
         all["workflows"],
-        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null}, {"id": "box/work", "machine": REMOTE, "title": "Work", "error": null}]),
+        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null, "tags": []}, {"id": "box/work", "machine": REMOTE, "title": "Work", "error": null, "tags": []}]),
         "{all}"
     );
     let sources: Vec<(&str, &str, &str)> = all["sources"]
@@ -3975,6 +3975,44 @@ fn two_machines_inbox_item_archive() {
     ]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
     let missing = machines.local.run(&["inbox", "item", "archive", "box/i-nothere0"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
+fn two_machines_tag_a_workflow_on_the_machine_that_keeps_it() {
+    let machines = inbox_machines();
+    let edited = machines.local.json(&["tag", "edit", "workflow", "box/work", "--add", "urgent"]);
+    assert_eq!(
+        (edited["id"].as_str(), edited["tags"].clone()),
+        (Some("box/work"), json!(["urgent"])),
+        "{edited}"
+    );
+    let local = machines.local.json(&["tag", "set", "workflow", "work", "--tag", "mine"]);
+    assert_eq!(
+        (local["id"].as_str(), local["tags"].clone()),
+        (Some("local/work"), json!(["mine"])),
+        "a bare id is local: {local}"
+    );
+
+    let all = machines.local.json(&["workflow", "list"]);
+    let rows: Vec<(&str, Value)> = all["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["machine"].as_str().unwrap(), r["tags"].clone()))
+        .collect();
+    assert_eq!(rows, [("local", json!(["mine"])), (REMOTE, json!(["urgent"]))], "{all}");
+    let own = machines.remote.json(&["workflow", "list"]);
+    assert_eq!(own["workflows"][0]["tags"], json!(["urgent"]), "box holds its own tags");
+
+    let counted = machines.local.json(&["tag", "list"]);
+    let urgent = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "urgent").unwrap();
+    assert_eq!(
+        (urgent["machine"].as_str(), urgent["workflows"].as_u64()),
+        (Some(REMOTE), Some(1)),
+        "{counted}"
+    );
+    let missing = machines.local.run(&["tag", "edit", "workflow", "box/nowhere", "--add", "x"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 

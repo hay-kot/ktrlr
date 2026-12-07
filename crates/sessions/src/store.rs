@@ -132,6 +132,16 @@ CREATE TABLE item_tags_next (
 INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
+",
+// Tags on workflows. Same rebuild as above, and the same rule: a tag stays here when its workflow file goes, until the delete op clears it.
+"
+CREATE TABLE item_tags_next (
+  machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder','workflow')), target TEXT NOT NULL,
+  tag TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (machine, kind, target, tag));
+INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
+DROP TABLE item_tags;
+ALTER TABLE item_tags_next RENAME TO item_tags;
 "];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -1151,10 +1161,37 @@ mod tests {
     }
 
     #[test]
-    fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
+    fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
         let before = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'docker', 0), ('local', 'inbox', 'w/mine', 'ci', 1), ('box', 'folder', 'fo-1', 'ui', 0);").unwrap();
+            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'x', 0)", []).is_err(), "the old table refuses the workflow kind");
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.item_tags(("local", ItemKind::Inbox, "w/mine")).unwrap(), ["docker", "ci"], "old rows keep their order");
+        assert_eq!(store.item_tags(("box", ItemKind::Folder, "fo-1")).unwrap(), ["ui"]);
+        let workflow = ("local", ItemKind::Workflow, "wf-1");
+        store.edit_item_tags(workflow, &TagChanges { add: vec!["Work".into(), "ui".into()], remove: vec![] }).unwrap();
+        assert_eq!(store.item_tags(workflow).unwrap(), ["Work", "ui"]);
+        store.set_item_tags(workflow, &["Work".into()]).unwrap();
+        let counts = store.tag_counts().unwrap();
+        let work = counts.iter().find(|c| c.tag == "Work").unwrap();
+        assert_eq!((work.workflows, work.inboxes), (1, 0));
+        assert_eq!(store.tagged(ItemKind::Workflow).unwrap(), [("local".to_string(), "wf-1".to_string(), vec!["Work".to_string()])]);
+    }
+
+    #[test]
+    fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = MIGRATIONS.len() - 2;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {

@@ -31,6 +31,8 @@ pub enum TagKind {
     Inbox,
     /// An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.
     Folder,
+    /// A workflow, by its id: `wf-3k9x0abq` or `box/wf-3k9x0abq`.
+    Workflow,
 }
 
 // No doc comment: clap would show it as the about text of every tag subcommand.
@@ -39,7 +41,7 @@ pub struct TagItem {
     /// What kind of item it is.
     #[arg(index = 1, value_enum)]
     pub kind: TagKind,
-    /// Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`).
+    /// Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`, `wf-3k9x0abq`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`, `box/wf-3k9x0abq`).
     #[arg(index = 2)]
     pub id: String,
 }
@@ -100,11 +102,12 @@ impl Op for TagEdit {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Add or remove tags on a session, chat, terminal, task, inbox or inbox folder",
+        summary: "Add or remove tags on a session, chat, terminal, task, inbox, inbox folder or workflow",
         guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
                    Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. \
                    A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. \
                    An inbox or folder must exist on its machine; its tags go when it is deleted. Tagging a folder tags it for every inbox in it. \
+                   A workflow must be loaded on its machine; its tags go when workflow.delete removes it, and workflow.rename keeps them. \
                    A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
     };
     type In = TagEditIn;
@@ -137,7 +140,7 @@ impl Op for TagSet {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Replace the tags of a session, chat, terminal, task, inbox or inbox folder",
+        summary: "Replace the tags of a session, chat, terminal, task, inbox, inbox folder or workflow",
         guidance: "Replace the item's tags with tags: repeats that differ only in case keep the first. This is for an editor that shows the whole list; \
                    an agent that adds or removes a tag uses tag.edit, so it never drops a tag someone else just added. Answer with the item's tags.",
     };
@@ -178,6 +181,9 @@ pub struct TagRow {
     /// Inbox folders that carry it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub folders: u32,
+    /// Workflows that carry it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub workflows: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
