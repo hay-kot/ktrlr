@@ -622,6 +622,22 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("ci_pass", "working"),
     ("ci_fail", "danger"),
     ("ci_pending", "blocked"),
+    // Code (markdown::highlight::SYNTAX_TOKENS): the palette hues the shipped editors used, and a storage word
+    // (`let`, `pub`) as a keyword. Punctuation is a step quieter than the code and a variable keeps the code's ink.
+    ("syntax_keyword", "ansi5"),
+    ("syntax_storage", "syntax_keyword"),
+    ("syntax_string", "ansi2"),
+    ("syntax_escape", "ansi6"),
+    ("syntax_comment", "dim"),
+    ("syntax_function", "ansi4"),
+    ("syntax_type", "ansi3"),
+    ("syntax_constant", "ansi6"),
+    ("syntax_number", "ansi1"),
+    ("syntax_operator", "ansi6"),
+    ("syntax_punctuation", "muted"),
+    ("syntax_tag", "ansi1"),
+    ("syntax_attribute", "ansi3"),
+    ("syntax_variable", "code_foreground"),
     // A GitHub alert in Markdown (`> [!NOTE]`): its border and title, in GitHub's hues.
     ("alert_note", "info"),
     ("alert_tip", "git_added"),
@@ -1147,6 +1163,24 @@ fn every_theme_draws_a_switch_knob_apart_from_its_track() {
             let (track, knob) = (&t[track_token(on)], &t[knob_token(on)]);
             assert_ne!(track, knob, "{name}: the knob vanishes into its track (on: {on})");
         }
+    }
+}
+
+/// t-xrwyv1on: code takes every scope's colour from the theme, so each syntax token resolves in every theme and
+/// the words a reader scans for (keywords, strings, comments, names) do not share one colour.
+#[test]
+fn every_theme_colours_each_syntax_scope() {
+    use crate::markdown::highlight::SYNTAX_TOKENS;
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        for (_, token) in SYNTAX_TOKENS {
+            assert!(t.contains_key(*token), "{name} has no {token}");
+        }
+        let apart = ["syntax_keyword", "syntax_string", "syntax_comment", "syntax_function"].map(|token| &t[token]);
+        let distinct: std::collections::HashSet<_> = apart.iter().collect();
+        assert_eq!(distinct.len(), apart.len(), "{name}: keyword, string, comment and function share a colour");
     }
 }
 

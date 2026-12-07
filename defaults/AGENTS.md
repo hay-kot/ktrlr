@@ -557,7 +557,11 @@ applies today), so the root sets the layout's look:
   writing hex when a layout should work light and dark.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
-  colors are derived from these, `colors` overrides them. Ktrlr ships
+  colors are derived from these, `colors` overrides them. Code in Markdown,
+  Drive and diffs takes `syntax_keyword`, `syntax_storage`, `syntax_string`,
+  `syntax_escape`, `syntax_comment`, `syntax_function`, `syntax_type`,
+  `syntax_constant`, `syntax_number`, `syntax_operator`, `syntax_punctuation`,
+  `syntax_tag`, `syntax_attribute` and `syntax_variable`. Ktrlr ships
   `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
   are upgraded to readable terminal colors; edited theme files are kept.
   A theme named like a layout (`themes/win98.json`) is

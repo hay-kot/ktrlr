@@ -180,8 +180,14 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "boolean"
     } else if scope.starts_with("keyword.operator") {
         "operator"
-    } else if scope.starts_with("keyword") || scope.starts_with("storage") {
+    } else if scope.starts_with("keyword") {
         "keyword"
+    } else if scope.starts_with("storage") {
+        "storage"
+    } else if scope.starts_with("entity.name.tag") {
+        "tag"
+    } else if scope.starts_with("entity.other.attribute-name") {
+        "attribute"
     } else if scope.starts_with("entity.name.function") || scope.starts_with("support.function") {
         "function"
     } else if scope.starts_with("entity.name.type")
@@ -313,7 +319,8 @@ pub struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>);
 impl HighlightStyleResolver for SyntaxStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         let root = name.split('.').next()?;
-        let fallback = markup_fallback(root);
+        // HERDR: `storage` was part of `keyword`, so a resolver that names only `keyword` colours both alike.
+        let fallback = markup_fallback(root).or((root == "storage").then_some("keyword"));
         let color = self
             .0
             .get(name)
@@ -426,6 +433,17 @@ mod tests {
         assert!(find_syntax("rust").is_some());
         assert!(find_syntax("rs").is_some());
         assert!(find_syntax("unknown-language").is_none());
+    }
+
+    #[test]
+    fn storage_tags_and_attributes_have_their_own_names() {
+        let names = highlight_names("rust", "pub fn f() { let x = 1; }\n");
+        assert!(names.contains(&("pub", "storage")) && names.contains(&("let", "storage")), "{names:?}");
+        let names = highlight_names("html", "<a href=\"x\">y</a>\n");
+        assert!(names.contains(&("a", "tag")) && names.contains(&("href", "attribute")), "{names:?}");
+        let keyword = gpui::rgb(0xc678dd).into();
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword)]));
+        assert_eq!(styles.style("storage").unwrap().color, Some(keyword), "storage falls back to keyword");
     }
 
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {

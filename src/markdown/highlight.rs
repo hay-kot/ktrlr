@@ -10,12 +10,29 @@ use gpui_base::text::CodeBlock;
 
 use crate::settings::color as c;
 
-/// Syntax colors from the theme, as the shipped `files` mod gives its editor.
+/// The highlighter's scope names and the theme token each one takes. Every token is derived in
+/// `add_component_tokens`, so a theme can set any of them and a theme that sets none still colours them.
+pub const SYNTAX_TOKENS: &[(&str, &str)] = &[
+    ("keyword", "syntax_keyword"),
+    ("storage", "syntax_storage"),
+    ("string", "syntax_string"),
+    ("string.escape", "syntax_escape"),
+    ("comment", "syntax_comment"),
+    ("function", "syntax_function"),
+    ("type", "syntax_type"),
+    ("constant", "syntax_constant"),
+    ("boolean", "syntax_constant"),
+    ("number", "syntax_number"),
+    ("operator", "syntax_operator"),
+    ("punctuation", "syntax_punctuation"),
+    ("tag", "syntax_tag"),
+    ("attribute", "syntax_attribute"),
+    ("variable", "syntax_variable"),
+];
+
+/// Syntax colors from the theme: Markdown code blocks, the Drive code viewer and the diff.
 pub fn syntax_colors() -> HashMap<String, Hsla> {
-    [("keyword", "ansi5"), ("string", "ansi2"), ("comment", "dim"), ("function", "ansi4"), ("type", "ansi3"), ("number", "ansi1"), ("constant", "ansi6")]
-        .into_iter()
-        .map(|(scope, token)| (scope.to_owned(), c(token)))
-        .collect()
+    SYNTAX_TOKENS.iter().map(|(scope, token)| ((*scope).to_owned(), c(token))).collect()
 }
 
 pub type FenceHighlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
