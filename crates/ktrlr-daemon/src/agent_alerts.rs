@@ -132,7 +132,7 @@ impl Tracker {
                 EventKind::Finished { .. } | EventKind::Removed => {
                     self.terminals.remove(&event.terminal);
                 }
-                EventKind::Turn { .. } | EventKind::Lost | EventKind::Other { .. } | EventKind::Labels { .. } => {}
+                EventKind::Turn { .. } | EventKind::Lost | EventKind::Other { .. } => {}
             },
             Change::Closed => {}
         }

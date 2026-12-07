@@ -456,6 +456,7 @@ pub(crate) fn own_event(line: &mut Value) {
 }
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
+#[cfg(test)]
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "conversation.show",
     "conversation.switch",
