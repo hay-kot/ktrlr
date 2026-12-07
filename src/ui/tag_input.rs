@@ -112,7 +112,7 @@ impl Tags {
 
 /// The tags on the sessions, chats, tasks, inboxes, folders and workflows the daemon has sent, every machine's.
 pub fn known_tags() -> Vec<String> {
-    let of = |item: &serde_json::Value| -> Vec<String> { item["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect() };
+    let of = |item: &serde_json::Value| crate::session_tags::tags_of(&item["tags"]);
     let mut known: Vec<String> = crate::daemon::with_sessions(|d| d.items.values().flat_map(of).collect());
     known.extend(crate::daemon::with_tasks(|t| t.items.values().flat_map(of).collect::<Vec<_>>()));
     known.extend(crate::daemon::with_inbox_tags(<[String]>::to_vec));

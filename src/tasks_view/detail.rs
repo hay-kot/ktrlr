@@ -36,7 +36,7 @@ impl TasksView {
             kids
         };
         let comments = self.detail.as_ref().filter(|d| d.id == id).map(|d| d.comments.clone()).unwrap_or_default();
-        let tags: Vec<String> = item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let tags = crate::session_tags::tags_of(&item["tags"]);
         let props = item["props"].as_object().filter(|p| !p.is_empty()).map(|p| serde_json::to_string_pretty(p).unwrap_or_default());
         let status_open = self.menu.as_ref().is_some_and(|m| m.kind == MenuFor::Status(id.clone()));
 

@@ -419,7 +419,7 @@ impl TerminalTags {
             return;
         }
         let Some(id) = row["id"].as_str() else { return };
-        let tags: Vec<String> = row["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+        let tags = crate::session_tags::tags_of(&row["tags"]);
         let address = Self::app_address(machine, id);
         if tags.is_empty() {
             self.by_address.remove(&address);

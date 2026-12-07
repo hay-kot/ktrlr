@@ -256,7 +256,7 @@ impl Item {
             archived_at: row["archived_at"].as_i64(),
             unread: row["unread"].as_bool().unwrap_or(false) && row["archived_at"].is_null(),
             archived_reason: row["archived_reason"].as_str().map(str::to_owned),
-            tags: row["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
+            tags: crate::session_tags::tags_of(&row["tags"]),
             payload: row["payload"].clone(),
         })
     }
