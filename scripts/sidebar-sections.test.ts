@@ -13,7 +13,7 @@ async function sections(root: unknown, off: string[] = []) {
   const overlays: unknown[] = [];
   const heights: number[] = [];
   const { findNode } = await loadUi();
-  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight"], {
+  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight", "groupedSections"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),
     setSectionHeight: (px: number) => heights.push(px),
@@ -30,6 +30,32 @@ test("the Code page's sidebar sections are its titled blocks, without the ones a
   expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "agents", "terminals", "sessions", "chats"]);
   expect(s.sidebarSections().every((x: { shown: boolean }) => x.shown)).toBe(true);
   expect(s.sidebarSections()[0]).toMatchObject({ id: "pinned", title: "Pinned", icon: "pin" });
+});
+
+test("the Sections menu groups sections under headings: Pinned alone, then Work, Planning, Automation, Files, and a mod's section under Other", async () => {
+  const s = await sections(await page("code"));
+  const ids = ["pinned", "terminals", "drive", "runs", "inbox", "sessions", "workflows", "tasks", "schedules", "agents", "chats", "notes"];
+  const all = ids.map((id, index) => ({ id, title: id, icon: "square", shown: true, index }));
+  const groups = s.groupedSections(all).map((g: { heading: string | null; sections: { id: string }[] }) => [g.heading, g.sections.map(x => x.id)]);
+  expect(groups).toEqual([
+    [null, ["pinned"]],
+    ["Work", ["terminals", "sessions", "agents", "chats"]],
+    ["Planning", ["inbox", "tasks"]],
+    ["Automation", ["runs", "workflows", "schedules"]],
+    ["Files", ["drive"]],
+    ["Other", ["notes"]],
+  ]);
+  expect(s.groupedSections(all.filter(x => x.id === "drive")).map((g: { heading: string }) => g.heading)).toEqual(["Files"]);
+});
+
+test("Workflows has its own icon, not the Sessions branch", async () => {
+  const root = { id: "sidebar-lists", type: "column", children: [
+    { id: "sessions", type: "block", title: "Sessions" },
+    { id: "workflows", type: "block", title: "Workflows" },
+  ] };
+  const [sessions, workflows] = (await sections(root)).sidebarSections();
+  expect(workflows.icon).toBe("workflow");
+  expect(workflows.icon).not.toBe(sessions.icon);
 });
 
 test("a hidden section shows unchecked, and toggling it is a layout click", async () => {

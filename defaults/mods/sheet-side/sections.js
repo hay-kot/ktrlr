@@ -4,13 +4,31 @@ import { findNode } from "ktrlr-ui";
 // The sidebar's sections are the titled children of this column. A layout or
 // a mod adds one by putting a block with a `title` there; nothing else lists them.
 export const SECTIONS = "sidebar-lists";
-const ICONS = { pinned: "pin", sessions: "git-branch", terminals: "terminal", agents: "circle-check", spaces: "layers", inbox: "inbox", workflows: "git-branch", tasks: "check", schedules: "clock", runs: "play", drive: "files", chats: "message-square" };
+const ICONS = { pinned: "pin", sessions: "git-branch", terminals: "terminal", agents: "circle-check", spaces: "layers", inbox: "inbox", workflows: "workflow", tasks: "check", schedules: "clock", runs: "play", drive: "files", chats: "message-square" };
+// The Sections menu's headings, in order (Hayden, t-bf4kgf4q). Pinned stands alone at the top; a
+// section a mod adds goes under Other, after these.
+const GROUPS = [
+  [null, ["pinned"]],
+  ["Work", ["agents", "sessions", "terminals", "chats", "spaces"]],
+  ["Planning", ["inbox", "tasks"]],
+  ["Automation", ["workflows", "schedules", "runs"]],
+  ["Files", ["drive"]],
+];
+const OTHER = "Other";
 
 export function sidebarSections(root = layout()) {
   return (findNode(root, SECTIONS)?.children ?? [])
     .map((node, index) => ({ node, index }))
     .filter(({ node }) => node.title && nodeEnabled(node.id))
     .map(({ node, index }) => ({ id: node.id, title: node.title, icon: ICONS[node.id] ?? "square", shown: !node.hidden, index }));
+}
+
+// The sections under their menu headings: groups in GROUPS order, sections in sidebar order within one.
+export function groupedSections(sections) {
+  const groupOf = id => { const group = GROUPS.find(([, ids]) => ids.includes(id)); return group ? group[0] : OTHER; };
+  return [...GROUPS.map(([heading]) => heading), OTHER]
+    .map(heading => ({ heading, sections: sections.filter(s => groupOf(s.id) === heading) }))
+    .filter(group => group.sections.length > 0);
 }
 
 // Where `id` goes to swap places with the next shown section above (by -1) or

@@ -1,9 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, spaces, window, shell } from "ktrlr";
+import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, spaces, window, shell, SectionLabel } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
-import { canAuto, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
+import { canAuto, groupedSections, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -175,7 +175,10 @@ export class SidebarMenu {
   // Stays open, so several sections can be turned on or off in one go.
   sectionItems() {
     const sections = sidebarSections();
-    const items = sections.map(s => ({ label: s.title, icon: s.icon, checked: s.shown, action: () => toggleSection(s.id) }));
+    const items = groupedSections(sections).flatMap(({ heading, sections: group }, g) => group.map((s, i) => ({
+      label: s.title, icon: s.icon, checked: s.shown, action: () => toggleSection(s.id),
+      ...(i === 0 ? { heading, separated: g > 0 } : {}),
+    })));
     const id = this.options.section;
     // Both belong to the header the menu opened from; neither shows from the toolbar button.
     const auto = id && canAuto(id) ? [{ label: "Auto height", icon: "unfold-vertical", checked: isAuto(id), separated: true, action: () => toggleAuto(id) }] : [];
@@ -236,7 +239,12 @@ export class SidebarMenu {
           .when(item.checked, el => el.child(icon("check", 14)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)))
           .when(notify, el => el.child(icon(`chevron-${this.notifyOpen ? "down" : "right"}`, 11).text_color(t.dim)));
-        if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
+        if (item.separated || item.heading) {
+          return [v_flex().flex_none()
+            .when(Boolean(item.separated), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(Boolean(item.heading), el => el.child(div().px(8).pt(2).pb(2).child(SectionLabel.new(`menu-heading-${i}`, { text: item.heading }))))
+            .child(row)];
+        }
         if (notify && this.notifyOpen) {
           const mode = this.options.notify ?? spaces().find(s => s.id === this.options.space)?.notify ?? "default";
           return [row, h_flex().h(33).px(6).gap(3).items_center().children(NOTIFY_MODES.map(([value, label, tip]) =>

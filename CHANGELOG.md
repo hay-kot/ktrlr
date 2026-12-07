@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- The sidebar's Sections menu groups its sections under headings: Pinned on top, then Work, Planning, Automation and Files. Workflows has its own icon instead of the Sessions branch.
 - A session's right-click menu no longer lists Open diff. The + menu's Diff view, the status bar's branch and the palette still open it.
 
 ## [0.1.127] - 2026-12-07
