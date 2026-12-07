@@ -2778,8 +2778,12 @@ impl AppWindow {
         if showing == view {
             return Ok(json!({ "session": session, "pane": pane, "view": view }));
         }
-        if !supports_conversation(&session) {
-            return Err("This session's agent has no conversation view.".into());
+        // Only the way in needs a supported agent: a session in the conversation view has no agent terminal to check,
+        // and the way back must always work.
+        if view == "conversation"
+            && let Some(why) = conversation_refusal(&session)
+        {
+            return Err(why);
         }
         self.require_document(self.machine_of(&session).as_deref())?;
         let terminal = self.model.address_of(&pane);
@@ -4432,7 +4436,7 @@ impl AppWindow {
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": program,
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, addr),
-                        "conversation": (agent_terminal(&pr.id).as_deref() == Some(addr) && supports_conversation(&pr.id)).then_some("terminal"),
+                        "conversation": (agent_terminal(&pr.id).as_deref() == Some(addr) && conversation_refusal(&pr.id).is_none()).then_some("terminal"),
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -11035,13 +11039,23 @@ fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<String
 
 /// Whether the session's agent has a structured mode, as the daemon decides it (`conversation.show` answers an empty agent otherwise):
 /// claude and pi, and codex in a code session.
-fn supports_conversation(session: &str) -> bool {
+/// Why a session's agent cannot move to the conversation view, naming the session and its agent; None when it can.
+/// The agent terminal's name is the agent's program, the same word the daemon picks its adapter by.
+fn conversation_refusal(session: &str) -> Option<String> {
+    const SUPPORTED: &str = "The conversation view supports Claude Code and Pi, and Codex in code sessions.";
     crate::daemon::with_sessions(|d| {
-        let item = d.items.get(session)?;
-        let name = item["terminals"].as_array()?.iter().find(|t| t["role"] == "agent")?["name"].as_str()?.to_lowercase();
-        Some(matches!(name.as_str(), "claude" | "pi") || (name == "codex" && item["kind"] == "code"))
+        let Some(item) = d.items.get(session) else { return Some(format!("Session {session} is not known here yet.")) };
+        let name = item["name"].as_str().unwrap_or(session);
+        let agent = item["terminals"].as_array().and_then(|ts| ts.iter().find(|t| t["role"] == "agent")).and_then(|t| t["name"].as_str());
+        let Some(agent) = agent.map(str::to_lowercase) else { return Some(format!("{name} has no agent running to show as a conversation. Start it first.")) };
+        let chat = item["kind"] != "code";
+        match agent.as_str() {
+            "claude" | "pi" => None,
+            "codex" if !chat => None,
+            "codex" => Some(format!("{name} is a Codex chat. {SUPPORTED}")),
+            _ => Some(format!("{name} runs {agent}. {SUPPORTED}")),
+        }
     })
-    .unwrap_or(false)
 }
 
 /// The address of a session's agent terminal.
@@ -20018,5 +20032,29 @@ export default class Probe extends View { render() { return div().child("probe")
         view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa", "force": true }), false, window, cx));
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "conversation", "force": true }))]);
+
+        // In the conversation view the agent terminal is gone; the way back still reaches the daemon.
+        crate::daemon::set_sessions_for_test(vec![json!({ "id": "s-1", "name": "app", "kind": "chat", "state": "active", "path": "/ws", "terminals": [] })]);
+        view.update(cx, |this, _| this.set_pane_content("pa", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1" }) }));
+        fake.calls.lock().unwrap().clear();
+        let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa", "view": "terminal" }), false, window, cx));
+        cx.run_until_parked();
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "terminal", "force": false }))]);
+
+        // An agent the view cannot drive is refused before the daemon, naming the session, its agent and what works.
+        crate::daemon::set_sessions_for_test(vec![json!({
+            "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws",
+            "terminals": [{"name": "aider", "role": "agent", "address": "t1"}],
+        })]);
+        view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
+        fake.calls.lock().unwrap().clear();
+        let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
+        assert_eq!(reply["error"], "app runs aider. The conversation view supports Claude Code and Pi, and Codex in code sessions.", "{reply}");
+        assert!(fake.calls.lock().unwrap().is_empty());
+        view.update(cx, |this, cx| this.publish_model(cx));
+        let panes = crate::mods::panes_for_test();
+        let offered = panes.as_array().unwrap().iter().find(|p| p["pane"] == "pa").unwrap();
+        assert_eq!(offered["conversation"], serde_json::Value::Null, "the pane menu does not offer Conversation View");
     }
 }
