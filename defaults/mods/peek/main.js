@@ -10,6 +10,7 @@ import { agents, terminals, panes, spaces, run, theme, props, closeOverlay, shel
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // The icon from the app's program table: a one-color glyph or a picture.
@@ -58,7 +59,7 @@ export default class Peek extends View {
       .id(id)
       .px(8)
       .py(2)
-      .rounded(5)
+      .rounded(RADIUS.controlSm)
       .text_color(t.muted)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))

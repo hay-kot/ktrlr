@@ -2491,7 +2491,7 @@ impl DiffView {
                     cx.notify();
                 }))
             });
-        div().flex().flex_none().items_center().h(z(28.0)).rounded(z(7.0)).border_1().border_color(tint(0.4)).bg(tint(0.14)).overflow_hidden().when(count == 0 || self.sending, |d| d.opacity(tokens::fade::DISABLED)).child(main).child(more)
+        div().flex().flex_none().items_center().h(z(28.0)).rounded(z(tokens::radius::CONTROL)).border_1().border_color(tint(0.4)).bg(tint(0.14)).overflow_hidden().when(count == 0 || self.sending, |d| d.opacity(tokens::fade::DISABLED)).child(main).child(more)
     }
 
     fn send_menu_entries(&self, targets: &data::SendTargets) -> Vec<ui::MenuEntry> {

@@ -6,6 +6,7 @@ import { panes, spaces, props, run, home, openOverlay, theme, shell } from "ktrl
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // Only a session's pane offers a chooser (agents, Tasks): anywhere else the
 // split icons make a terminal at once, as in any terminal app.
@@ -39,7 +40,7 @@ export default class TerminalsPane extends View {
     return div()
       .id(id)
       .p(4)
-      .rounded(5)
+      .rounded(RADIUS.controlSm)
       .text_color(theme().dim)
       .cursor_pointer()
       .hover((s) => s.bg(theme().hover).text_color(theme().foreground))

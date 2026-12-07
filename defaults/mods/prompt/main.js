@@ -5,6 +5,7 @@ import { run, props, closeOverlay, theme, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 export default class Prompt extends View {
   init(_props, cx) {
@@ -35,7 +36,7 @@ export default class Prompt extends View {
     const t = theme();
     const p = props() ?? {};
     const label = (text) => div().pt(16).pb(7).text_size(TEXT.detail).text_color(t.dim).child(text);
-    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
+    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(RADIUS.lg)
       .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(TEXT.body).font_medium().cursor_pointer()
       .hover(s => s.opacity(0.88)).on_click(action).child(text);

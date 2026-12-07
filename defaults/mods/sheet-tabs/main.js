@@ -6,6 +6,7 @@ import { newTab, newMenu, newTip } from "./new.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const STATUS = shell().status.agent;
 
@@ -238,7 +239,7 @@ export default class Tabs extends View {
     this.syncPanel(space, panel, body, enabled, cx);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
-      return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
+      return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(RADIUS.control)
         .accessibility_label(label).when(!panelLabels, el => el.tooltip(label))
         .text_size(TEXT.body).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
@@ -256,7 +257,7 @@ export default class Tabs extends View {
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
+        .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.md)
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))

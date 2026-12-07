@@ -9,6 +9,7 @@ import { newTab, newMenu, newTip } from "./new.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const STATUS = shell().status.agent;
 
@@ -49,7 +50,7 @@ export default class SessionTabs extends View {
     };
     // Every tab keeps its X's place; the X shows on the shown tab and on hover,
     // so hovering never shifts the row.
-    const close = (id, shown, label, command, args) => div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded(4)
+    const close = (id, shown, label, command, args) => div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded(RADIUS.sm)
       .text_color(t.dim).opacity(shown ? 1 : 0).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(label)
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run(command, args); })
       .child(svg("mods/pane/close.svg").size(10));
@@ -92,7 +93,7 @@ export default class SessionTabs extends View {
       // The session's color, as its row in the sessions tree shows it.
       .when(Boolean(space?.color), el => el.child(div().size(8).mr(4).flex_none().rounded(2).bg(t[space.color] ?? space.color)))
       .children(tabs.map(item))
-      .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted)
+      .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.control).text_color(t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(newTip(space))
         .on_mouse_down("left", stop)
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); newMenu(space, 420); })

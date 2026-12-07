@@ -8,6 +8,7 @@ import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // The space a pane is in.
 function spaceOf(pane) {
@@ -218,7 +219,7 @@ export default class Menu extends View {
             .h(31)
             .px(8)
             .gap(9)
-            .rounded(7)
+            .rounded(RADIUS.control)
             .items_center()
             .justify_between()
             .text_color(t.foreground)

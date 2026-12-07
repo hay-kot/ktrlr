@@ -4,6 +4,7 @@ import { theme, spaces, panes, knownAgents, viewKinds, run, closeOverlay, props,
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -87,7 +88,7 @@ export default class NewMenu extends View {
   }
   row(i, id, icon, name, action, hint = "") {
     const t = theme();
-    return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
+    return h_flex().id(id).h(31).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
       .text_color(t.foreground)
       .when(i === this.at, el => el.bg(t.selected))
       .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))

@@ -4,6 +4,7 @@ import { spaces, panes, focused, daemonCall, watchFolder, theme, settings, windo
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 // A file's change letter in the app's colours (src/status.rs); U is a merge conflict here.
 const changeInk = (t, letter) => letter === "U" ? t.danger : t[shell().status.file[letter]?.token ?? "git_modified"];
 
@@ -282,7 +283,7 @@ export default class Changes extends View {
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const bare = props()?.bare === true;
     return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(TEXT.field)
-      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .when(!bare, el => el.rounded(RADIUS.xl).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
@@ -291,13 +292,13 @@ export default class Changes extends View {
         .when(bare, el => el.text_size(TEXT.body))
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Changes"))
-        .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.muted).child(`${this.files.length} files`))
+        .child(div().px(5).py(1).rounded(RADIUS.sm).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(TEXT.caption).text_color(t.git_added).child(`+${add}`)).child(div().text_size(TEXT.caption).text_color(t.git_removed).child(`−${del}`)))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {
         const parts = f.path.split("/"), name = parts.pop();
-        return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer().when(this.open === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
+        return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().when(this.open === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
           .child(div().w(14).text_size(TEXT.caption).text_color(changeInk(t, f.status)).child(f.status))
           .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))
           .when(f.add > 0, (e) => e.child(div().text_size(TEXT.caption).text_color(t.git_added).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(TEXT.caption).text_color(t.git_removed).child(`−${f.del}`)));
@@ -312,7 +313,7 @@ export default class Changes extends View {
         .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(TEXT.caption).text_color(t.dim).child("Select a file to view its changes"))))
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(TEXT.caption).text_color(t.danger).child(this.note)))
       .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
-        .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(TEXT.body).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
+        .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(RADIUS.lg).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(TEXT.body).text_color(t.foreground)))
+        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(RADIUS.lg).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(TEXT.body).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
   }
 }

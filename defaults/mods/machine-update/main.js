@@ -12,6 +12,7 @@ import { daemonMachines, daemonCall, updates, appHome, readTextFile, writeTextFi
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const LINK_LABELS = { connected: "connected", incompatible: "needs an update", not_installed: "ktrl not installed" };
 const ENDED = ["succeeded", "failed", "cancelled"];
@@ -105,7 +106,7 @@ export default class MachineUpdate extends View {
   }
 
   button(t, id, label, primary, enabled, onClick) {
-    const b = h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(8).border_1()
+    const b = h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.lg).border_1()
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground).child(label);
     return enabled ? b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick) : b.opacity(0.4);
   }
@@ -141,7 +142,7 @@ export default class MachineUpdate extends View {
         else return;
         cx.stop_propagation();
       })
-      .size_full().min_h(0).p(18).gap(12).rounded(8).bg(t.popover).text_size(TEXT.field)
+      .size_full().min_h(0).p(18).gap(12).rounded(RADIUS.lg).bg(t.popover).text_size(TEXT.field)
       .child(h_flex().items_center()
         .child(div().flex_1().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Update your machines"))
         .child(div().text_size(TEXT.caption).text_color(t.dim).child("Esc")))

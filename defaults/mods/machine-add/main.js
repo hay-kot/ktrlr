@@ -12,6 +12,7 @@ import { daemonMachines, daemonCall, hc, exec, run, home, readTextFile, theme, p
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
 // What a failed add leaves a person to answer in a terminal: core's own words
@@ -208,7 +209,7 @@ export default class MachineAdd extends View {
 
   logoutCard(t, m) {
     const command = `sudo loginctl enable-linger -- ${shellArg(this.linger[m.name]?.logout_linger_user ?? "<user>")}`;
-    return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
+    return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(RADIUS.xl)
       .bg(tint(t.blocked, "wash")).border_1().border_color(tint(t.blocked, "edge"))
       .child(div().text_size(TEXT.field).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
       .child(div().text_size(TEXT.body).line_height("18px").text_color(t.muted)
@@ -216,7 +217,7 @@ export default class MachineAdd extends View {
       .child(div().text_size(TEXT.body).text_color(t.muted).child(`Run this on ${m.name} once:`))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).text_size(TEXT.body).text_color(t.foreground).child(command))
-        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
+        .child(div().id(`ma-logout-copy-${m.name}`).px(10).py(4).rounded(RADIUS.md).bg(t.raised).text_color(t.foreground)
           .text_size(TEXT.body).cursor_pointer().hover(s => s.bg(t.hover))
           .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
           .child(this.copiedCommand === command ? "Copied" : "Copy")));
@@ -229,7 +230,7 @@ export default class MachineAdd extends View {
       .mb(8)
       .p(12)
       .gap(8)
-      .rounded(10)
+      .rounded(RADIUS.xl)
       .bg(tint(t.blocked, "wash"))
       .border_1()
       .border_color(tint(t.blocked, "edge"))
@@ -241,7 +242,7 @@ export default class MachineAdd extends View {
           .text_color(t.muted)
           .child("macOS asks on the Mac's own screen before an agent reads Desktop, Documents or Downloads, and waits until someone answers. Give herdr-core Full Disk Access there and it never asks again: in the list, press + and pick this file:"),
       )
-      .child(div().px(8).py(4).rounded(6).bg(t.background).border_1().border_color(t.border).text_size(TEXT.body).text_color(t.foreground).child(mac.core))
+      .child(div().px(8).py(4).rounded(RADIUS.md).bg(t.background).border_1().border_color(t.border).text_size(TEXT.body).text_color(t.foreground).child(mac.core))
       .child(
         h_flex()
           .gap(8)
@@ -253,7 +254,7 @@ export default class MachineAdd extends View {
               .px(12)
               .flex()
               .items_center()
-              .rounded(7)
+              .rounded(RADIUS.control)
               .bg(t.solid)
               .text_color(t.solid_foreground)
               .text_size(TEXT.body)
@@ -280,7 +281,7 @@ export default class MachineAdd extends View {
   }
 
   logButton(t, target) {
-    return div().id(`ma-log-${target}`).px(8).py(3).rounded(6).bg(t.raised).text_color(t.foreground)
+    return div().id(`ma-log-${target}`).px(8).py(3).rounded(RADIUS.md).bg(t.raised).text_color(t.foreground)
       .text_size(TEXT.body).cursor_pointer().hover(s => s.bg(t.hover))
       .on_click(() => run("run.open", { id: this.runIds[target] })).child("Log");
   }
@@ -293,7 +294,7 @@ export default class MachineAdd extends View {
     return v_flex().gap(5)
       .child(div().text_size(TEXT.body).text_color(ink).child(TextView.html(`ma-message-${target}`, `<span>${text}</span>`).selectable(true)))
       .when(this.pending.has(target), (el) => el.child(h_flex().child(div()
-        .id(`ma-copy-${target}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
+        .id(`ma-copy-${target}`).px(10).py(4).rounded(RADIUS.md).bg(t.raised).text_color(t.foreground)
         .text_size(TEXT.body).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
         .child(this.copiedCommand === command ? "Copied" : "Copy"))))
@@ -315,7 +316,7 @@ export default class MachineAdd extends View {
               .h(26)
               .flex()
               .items_center()
-              .rounded(7)
+              .rounded(RADIUS.control)
               .border_1()
               .border_color(t.input)
               .bg(t.raised)
@@ -335,7 +336,7 @@ export default class MachineAdd extends View {
           .px(10)
           .gap(10)
           .items_center()
-          .rounded(8)
+          .rounded(RADIUS.lg)
           .hover((s) => s.bg(t.hover))
           .when(idle, (el) => el.cursor_pointer().on_click((_e, cx) => this.add(target, cx)))
           .child(svg(I("server")).size(15).text_color(t.muted))
@@ -360,7 +361,7 @@ export default class MachineAdd extends View {
       .p(18)
       .bg(t.popover)
       .text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(TEXT.title).font_semibold().child("Add a machine")).child(div().id("ma-esc").px(6).py(2).rounded(5).text_size(TEXT.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().items_center().child(div().flex_1().text_size(TEXT.title).font_semibold().child("Add a machine")).child(div().id("ma-esc").px(6).py(2).rounded(RADIUS.controlSm).text_size(TEXT.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(
         div()
           .pt(6)
@@ -396,7 +397,7 @@ export default class MachineAdd extends View {
               .px(10)
               .gap(6)
               .items_center()
-              .rounded(8)
+              .rounded(RADIUS.lg)
               .border_1()
               .border_color(this.inputFocused ? t.accent : t.input)
               .bg(t.background)
@@ -410,7 +411,7 @@ export default class MachineAdd extends View {
               .px(14)
               .flex()
               .items_center()
-              .rounded(8)
+              .rounded(RADIUS.lg)
               .bg(t.solid)
               .text_color(t.solid_foreground)
               .text_size(TEXT.body)

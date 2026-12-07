@@ -221,7 +221,7 @@ fn action(id: &'static str, label: &'static str, enabled: bool) -> Stateful<Div>
         .items_center()
         .h(z(28.0))
         .px(z(11.0))
-        .rounded(z(7.0))
+        .rounded(z(tokens::radius::CONTROL))
         .border_1()
         .border_color(c("border"))
         .text_size(z(tokens::text::BODY))

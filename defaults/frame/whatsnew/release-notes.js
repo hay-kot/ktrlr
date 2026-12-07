@@ -8,6 +8,7 @@ import { settings, Chip, SectionLabel, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 export function versionHeader(t, note) {
   const [year, month, day] = note.date.split("-");
@@ -39,7 +40,7 @@ function item(t, note, it, index, mediaWidth) {
   line.child(div().flex_1().min_w(0).text_size(TEXT.field).text_color(t.foreground).child(TextView.markdown(id, it.markdown)));
   const block = v_flex().gap(8).child(line);
   for (const media of it.media) {
-    block.child(image(media.path).ml(16).rounded(8).w_full().h(Math.max(1, mediaWidth - 16) * media.height / media.width).flex_none());
+    block.child(image(media.path).ml(16).rounded(RADIUS.lg).w_full().h(Math.max(1, mediaWidth - 16) * media.height / media.width).flex_none());
   }
   return block;
 }

@@ -6,6 +6,7 @@ import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fon
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // The Alerts page's control column: as wide as the widest control there (an option picker, 256).
 const CONTROL_COLUMN = 260;
@@ -316,7 +317,7 @@ export default class Settings extends View {
       .h(28)
       .px(12)
       .items_center()
-      .rounded(7)
+      .rounded(RADIUS.control)
       .border_1()
       .border_color(t.ring)
       .text_size(TEXT.field)
@@ -343,7 +344,7 @@ export default class Settings extends View {
         .child(label);
     return h_flex()
       .items_center()
-      .rounded(7)
+      .rounded(RADIUS.control)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -358,7 +359,7 @@ export default class Settings extends View {
       .id(id)
       .w(36)
       .h(20)
-      .rounded(10)
+      .rounded(RADIUS.xl)
       .p(2)
       .cursor_pointer()
       // Off: a `ring` track that shows on both a dark and a light card, and a `dim` knob.
@@ -366,13 +367,13 @@ export default class Settings extends View {
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.dim));
+      .child(div().w(16).h(16).rounded(RADIUS.lg).bg(on ? t.accent_foreground : t.dim));
   }
 
   // Look -----------------------------------------------------------------
 
   pickerTile(t, selected) {
-    return v_flex().gap(4).p(3).rounded(8).border_2()
+    return v_flex().gap(4).p(3).rounded(RADIUS.lg).border_2()
       .border_color(selected ? t.focus : "#00000000")
       .cursor_pointer()
       .hover((s) => s.bg(t.hover));
@@ -439,7 +440,7 @@ export default class Settings extends View {
       .flex_wrap()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -453,7 +454,7 @@ export default class Settings extends View {
             .tooltip(label)
             .px(12)
             .py(4)
-            .rounded(6)
+            .rounded(RADIUS.md)
             .text_size(TEXT.field)
             .when(selected === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
@@ -470,7 +471,7 @@ export default class Settings extends View {
     return h_flex()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -480,7 +481,7 @@ export default class Settings extends View {
             .id(`st-ap-${label}`)
             .px(12)
             .py(4)
-            .rounded(6)
+            .rounded(RADIUS.md)
             .text_size(TEXT.field)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
@@ -529,7 +530,7 @@ export default class Settings extends View {
                 .p(5)
                 .justify_end()
                 .gap(3)
-                .rounded(6)
+                .rounded(RADIUS.md)
                 .border_1()
                 .border_color(t.border)
                 .bg(c.background)
@@ -552,7 +553,7 @@ export default class Settings extends View {
       .max_w_full()
       .px(12)
       .py(6)
-      .rounded(7)
+      .rounded(RADIUS.control)
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
@@ -588,7 +589,7 @@ export default class Settings extends View {
         .id(id)
         .px(10)
         .py(5)
-        .rounded(6)
+        .rounded(RADIUS.md)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click(onClick)
@@ -601,7 +602,7 @@ export default class Settings extends View {
         this.handle.focus();
         cx.notify();
       })
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -791,7 +792,7 @@ export default class Settings extends View {
 
   setupRow(t, id, title, about, marker, control) {
     return h_flex().id(id).w_full().min_h(52).px(16).py(12).gap(10).items_center().flex_wrap()
-      .child(div().w(7).h(7).flex_none().rounded(4).bg(marker))
+      .child(div().w(7).h(7).flex_none().rounded(RADIUS.sm).bg(marker))
       .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
         .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
         .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about))))
@@ -985,7 +986,7 @@ export default class Settings extends View {
       .child(this.button(t, `st-m-rm-${m.name}`, "Remove", () => run("machine.remove", { machine: m.name }), Boolean(busy)));
     const row = v_flex().w_full().min_h(52).px(16).py(12).gap(8)
       .child(h_flex().gap(10).items_center().flex_wrap()
-        .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
+        .child(div().w(7).h(7).flex_none().rounded(RADIUS.sm).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
           .child(div().text_size(TEXT.field).text_color(t.foreground).child(m.name))
           .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(facts)))
@@ -1014,7 +1015,7 @@ export default class Settings extends View {
       row.child(v_flex().gap(6)
         .child(div().text_size(TEXT.body).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(h_flex().gap(8).items_center()
@@ -1049,7 +1050,7 @@ export default class Settings extends View {
       .gap(8)
       .items_center()
       .justify_between()
-      .rounded(7)
+      .rounded(RADIUS.control)
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
@@ -1076,7 +1077,7 @@ export default class Settings extends View {
       .min_w(140)
       .mt(4)
       .p(4)
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(t.border)
       .bg(t.popover)
@@ -1091,7 +1092,7 @@ export default class Settings extends View {
             .gap(12)
             .items_center()
             .justify_between()
-            .rounded(6)
+            .rounded(RADIUS.md)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
@@ -1114,7 +1115,7 @@ export default class Settings extends View {
       .id("st-wsl-restart")
       .px(12)
       .py(5)
-      .rounded(7)
+      .rounded(RADIUS.control)
       .cursor_pointer()
       .bg(t.accent)
       .text_color(t.accent_foreground)
@@ -1123,7 +1124,7 @@ export default class Settings extends View {
       .hover((s) => s.opacity(0.9))
       .on_click(() => run("app.restart"))
       .child("Restart");
-    const statusDot = div().w(7).h(7).rounded(4).bg(t.ansi2);
+    const statusDot = div().w(7).h(7).rounded(RADIUS.sm).bg(t.ansi2);
     const localControl = hasWsl
       ? h_flex()
           .gap(8)
@@ -1181,7 +1182,7 @@ export default class Settings extends View {
       choices.map(([value, label]) => {
         const on = selected.includes(value);
         return h_flex().id(`${id}-${value}`).gap(7).items_center().cursor_pointer().on_click((_e, cx) => toggle(value, !on, cx))
-          .child(div().w(16).h(16).rounded(4).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
+          .child(div().w(16).h(16).rounded(RADIUS.sm).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
             .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.accent_foreground))))
           .child(div().text_size(TEXT.field).text_color(t.foreground).child(label));
       }),
@@ -1189,7 +1190,7 @@ export default class Settings extends View {
   }
 
   clockField(t, state, faded) {
-    return Input.new(state).w(64).h(28).px(8).rounded(7).border_1().border_color(this.quietFocused === state ? t.accent : t.input).bg(t.background)
+    return Input.new(state).w(64).h(28).px(8).rounded(RADIUS.control).border_1().border_color(this.quietFocused === state ? t.accent : t.input).bg(t.background)
       .text_size(TEXT.field).text_color(t.foreground).when(faded, (el) => el.opacity(0.4));
   }
 
@@ -1308,7 +1309,7 @@ export default class Settings extends View {
                 cx.notify();
               });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(TEXT.field).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(12).py(5).rounded(RADIUS.control).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(TEXT.field).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready
@@ -1370,7 +1371,7 @@ export default class Settings extends View {
           .w_full()
           .min_w(0)
           .p(10)
-          .rounded(8)
+          .rounded(RADIUS.lg)
           .border_1()
           .border_color(t.border)
           .bg(t.background)
@@ -1395,7 +1396,7 @@ export default class Settings extends View {
                 .h(20)
                 .flex()
                 .items_center()
-                .rounded(6)
+                .rounded(RADIUS.md)
                 .border_1()
                 .border_color(t.border)
                 .text_size(TEXT.detail)
@@ -1482,7 +1483,7 @@ export default class Settings extends View {
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.focus : t.dim))
             .child(div().flex_1().text_size(TEXT.field).text_color(on ? t.focus : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
+            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(RADIUS.sm).bg(t.accent)));
         }),
       );
     return h_flex()

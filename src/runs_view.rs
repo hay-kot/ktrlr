@@ -280,7 +280,7 @@ impl Render for RunsView {
                 .gap(z(6.0))
                 .h(z(28.0))
                 .px(z(9.0))
-                .rounded(z(7.0))
+                .rounded(z(tokens::radius::CONTROL))
                 .border_1()
                 .border_color(c("border"))
                 .text_size(z(tokens::text::BODY))

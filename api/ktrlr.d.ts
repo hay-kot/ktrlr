@@ -705,7 +705,9 @@ export function shell(): {
   /** Text sizes, smallest first: `body` for rows, menus and buttons, `field` for what a person types,
    *  `title` for a dialog's title. Name a step instead of writing a number. */
   text: { caption: number; detail: number; body: number; field: number; title: number; heading: number };
-  radius: { sm: number; md: number; lg: number; xl: number };
+  /** Corner radii, smallest first: `controlSm` for a 20 px control (a row button, a menu item), `control`
+   *  for a 28 px one (a button, a field), `dialog` for a dialog or a float. Name a step instead of a number. */
+  radius: { sm: number; controlSm: number; md: number; control: number; lg: number; xl: number; dialog: number };
   /** Opacity for something that stays in place but steps back: `disabled` for a control that can't
    *  act now (with a tooltip that says why), `inactive` for an offline machine's or a stale row,
    *  `held` for a row in hand during a drag. */

@@ -14,6 +14,7 @@ import { Rename } from "./rename.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // pageKinds() names a shipped icon or "page" (features::page_icon).
 const icon = name => `mods/page-bar/${name}.svg`;
@@ -93,7 +94,7 @@ export default class PageBar extends View {
       ? (root.traffic_lights[0] + 84) / settings().zoom
       : 8;
 
-    const button = (id, path, label, action, enabled = true) => div().id(id).size(28).flex_none().flex().items_center().justify_center().rounded(8)
+    const button = (id, path, label, action, enabled = true) => div().id(id).size(28).flex_none().flex().items_center().justify_center().rounded(RADIUS.lg)
       .text_color(enabled ? t.muted : t.dim).accessibility_label(label).tooltip(label)
       .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
       .on_mouse_down("left", stop).on_click(() => { if (enabled) action(); })
@@ -105,7 +106,7 @@ export default class PageBar extends View {
       else if (this.hovered === id) this.hovered = null;
       cx.notify();
     };
-    const close = p => div().id(`page-close-${p.id}`).size(16).ml(2).flex_none().flex().items_center().justify_center().rounded(4)
+    const close = p => div().id(`page-close-${p.id}`).size(16).ml(2).flex_none().flex().items_center().justify_center().rounded(RADIUS.sm)
       .opacity(p.active || this.hovered === p.id ? 1 : 0)
       .text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(`Close ${p.title}`)
@@ -151,7 +152,7 @@ export default class PageBar extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "page-menu", kind: "popup", width: 220, props: { sidebar: true } }); })
       : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
     // A dev build says so, and whose: the installed app and a session's build otherwise look the same.
-    const devChip = d => div().id("page-dev").flex_none().ml(8).h(20).px(7).flex().items_center().rounded(6)
+    const devChip = d => div().id("page-dev").flex_none().ml(8).h(20).px(7).flex().items_center().rounded(RADIUS.md)
       .border_1().border_color(t.blocked).text_color(t.blocked).text_size(TEXT.detail).max_w(260).truncate()
       .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
       .child(d.label);

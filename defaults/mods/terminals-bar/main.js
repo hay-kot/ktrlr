@@ -6,6 +6,7 @@ import { spaces, panes, run, theme, home, openOverlay, window as win, shell } fr
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // The bar's roles, read from the theme on each use, so it follows the theme (the
 // Terminals layout's own colors block gives it its dark look there).
@@ -43,7 +44,7 @@ function tile(t, p) {
     .flex_none()
     .w(26)
     .h(26)
-    .rounded(7)
+    .rounded(RADIUS.control)
     .border_1()
     .border_color(C.tabEdge)
     .bg(g?.tile ?? C.chip)
@@ -89,7 +90,7 @@ function iconButton(id, icon, onClick) {
     .id(id)
     .flex_none()
     .p(7)
-    .rounded(8)
+    .rounded(RADIUS.lg)
     .text_color(C.dim)
     .cursor_pointer()
     .hover((s) => s.bg(C.chip).text_color(C.text))

@@ -16,6 +16,7 @@ import { props, closeOverlay, daemonCall, run, shell, theme, tint } from "ktrlr"
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 export default class Toast extends View {
   init(_props, cx) {
@@ -50,7 +51,7 @@ export default class Toast extends View {
       .relative()
       .bg(t.popover)
       // The frame's content mask is square: the tint keeps its rounded corners, and the bar stops where they start.
-      .when(loud, (el) => el.child(div().id("toast-tint").absolute().inset_0().rounded(7).bg(wash)))
+      .when(loud, (el) => el.child(div().id("toast-tint").absolute().inset_0().rounded(RADIUS.control).bg(wash)))
       .when(loud, (el) => el.child(div().id("toast-bar").absolute().left(0).top(8).bottom(8).w(2).bg(ink)))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -63,7 +64,7 @@ export default class Toast extends View {
       .child(h_flex().flex_1().min_w(0).gap(12).items_start()
       // The title's line height, whatever the font: the mark sits level with the title however many lines follow.
       .child(h_flex().id("toast-mark").flex_none().items_center().text_size(TEXT.field).child("\u200b")
-        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(ink)))
+        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(RADIUS.sm).flex_none().bg(ink)))
       .child(
         v_flex()
           .flex_1()
@@ -72,7 +73,7 @@ export default class Toast extends View {
           .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(TEXT.body).text_color(t.muted)))
           .when(!login && Boolean(p.detail), (el) => el.child(text(p.detail).mt(2).text_size(TEXT.detail).text_color(t.dim)))
           .when(Boolean(p.actions?.length), (el) => el.child(h_flex().gap(6).mt(8).children((p.actions ?? []).map((a, i) =>
-            div().id(`toast-action-${i}`).flex_none().px(8).py(3).rounded(4).bg(t.raised)
+            div().id(`toast-action-${i}`).flex_none().px(8).py(3).rounded(RADIUS.sm).bg(t.raised)
               .text_size(TEXT.body).text_color(a.name ? t.foreground : t.muted).cursor_pointer().hover(s => s.bg(t.hover))
               .on_click((_e, cx) => {
                 cx.stop_propagation();
@@ -82,13 +83,13 @@ export default class Toast extends View {
               .child(a.label)))))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(TEXT.body).text_color(t.muted).child(command))
-            .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(4).bg(t.raised)
+            .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(RADIUS.sm).bg(t.raised)
               .text_size(TEXT.body).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
       ))
       // Faded in on hover but always there, so the text never reflows and Tab still reaches it.
-      .child(div().id("toast-close").absolute().top(8).right(8).size(18).flex().items_center().justify_center().rounded(4)
+      .child(div().id("toast-close").absolute().top(8).right(8).size(18).flex().items_center().justify_center().rounded(RADIUS.sm)
         .track_focus(this.closeFocus).tab_index(0)
         .accessibility_label("Dismiss")
         .opacity(this.hovered || this.closeFocus.is_focused() ? 1 : 0)

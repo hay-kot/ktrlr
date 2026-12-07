@@ -237,21 +237,6 @@ fn a_planted_status_colour_fails_the_guard() {
 const SCALE_LINES: &[(&str, &str, &str)] = &[
     ("src/setup.rs", "px(22.0)", "the setup window's welcome title is display type, outside the app's chrome"),
     ("src/drive_view/typography.rs", ".rounded(px(7.0))", "inline code in a document; documents keep their own type (drive typography)"),
-    ("src/ui/button.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/ui/mod.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/ui/sidebar_icons.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/ui/tag_input.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/window/session_tree.rs", ".rounded(z(5.0))", "a 20 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/diff_view/mod.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/drive_view/comments.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/run_view.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/runs_view.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/tasks_view/detail.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/ui/mod.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/ui/select.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/window/session_tree.rs", ".rounded(z(7.0))", "a 28 px control's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/ui/dialog.rs", ".rounded(z(12.0))", "a dialog's corner; radius steps wait on t-fjjhir18's DECISION"),
-    ("src/window/floats.rs", ".rounded(settings::z(12.0))", "a float's corner, as a dialog's; radius steps wait on t-fjjhir18's DECISION"),
     ("src/window/session_tree.rs", ".rounded(z(2.0))", "a session's 8 px colour swatch stays nearly square"),
     ("src/window/session_tree.rs", ".rounded(z(3.0))", "the age chip's tight corner"),
     ("src/drive_view/mermaid/card.rs", "danger.opacity(", "a colour's alpha, not an element's fade"),
@@ -264,7 +249,7 @@ const SCALE_LINES: &[(&str, &str, &str)] = &[
     ("src/window/pane_drag.rs", ".opacity(", "drag overlays: colours' alpha, not element fades"),
     ("src/window.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the brand mark"),
     ("src/setup.rs", ".hover(|s| s.opacity(0.9))", "a hover lift on the setup window's primary button"),
-    ("src/setup.rs", ".rounded(px(9.0))", "the setup window's 38 px button; radius steps wait on t-fjjhir18's DECISION"),
+    ("src/setup.rs", ".rounded(px(9.0))", "the setup window's 38 px button, off the radius scale (no shell there)"),
 ];
 
 fn scale_literal() -> Regex {
@@ -297,6 +282,35 @@ fn mod_text_strays(file: &str, source: &str) -> Vec<String> {
     }
     let re = Regex::new(r"\.text_size\([0-9]+(?:\.[0-9]+)?\)").unwrap();
     source.lines().enumerate().filter(|(_, line)| re.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
+}
+
+/// A shipped mod's corner radius that sits on the scale comes from `shell().radius`. Off-scale corners
+/// (a 2 or 3 px swatch, a 9 px setup button) stay numbers until they get a step of their own.
+fn mod_radius_strays(file: &str, source: &str) -> Vec<String> {
+    let skipped = LEGACY_MODS.iter().chain(&["confirm", "win98"]).any(|m| file.starts_with(&format!("defaults/mods/{m}/")));
+    if skipped || !file.ends_with(".js") {
+        return Vec::new();
+    }
+    let re = Regex::new(r"\.rounded\((?:4|5|6|7|8|10|12)\)").unwrap();
+    source.lines().enumerate().filter(|(_, line)| re.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
+}
+
+#[test]
+fn shipped_mods_take_radii_from_the_shell() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("defaults/mods"), "js", &mut paths);
+    files(&root.join("defaults/frame"), "js", &mut paths);
+    let found: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            mod_radius_strays(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    assert!(found.is_empty(), "a mod names a step from shell().radius (rounded(RADIUS.control)), not a number. Found:\n{}", found.join("\n"));
+    assert_eq!(mod_radius_strays("defaults/mods/x/main.js", "div().rounded(7)").len(), 1, "the guard catches a planted radius");
+    assert!(mod_radius_strays("defaults/mods/x/main.js", "div().rounded(RADIUS.control).rounded(3)").is_empty());
 }
 
 #[test]

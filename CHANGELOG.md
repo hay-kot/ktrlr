@@ -7,13 +7,17 @@
 - Errors in Settings, the welcome window, Add machine and the sidebar's machine rows show in red. They showed in amber, the colour for something that waits on you.
 - Pinned and Sessions say "Loading…" until the daemon sends them. Before, Pinned showed a blank strip and Sessions said "No sessions yet." while they loaded.
 
+### Improvements
+
+- Mods get three more corner radius steps in `shell().radius`: `controlSm` (5) for a 20 px control, `control` (7) for a 28 px control and `dialog` (12) for a dialog. The shipped mods use them.
+- A selected task in the Tasks list shows the same way as a selected run, inbox item or session: a bar on its left edge and accent text, instead of a filled row.
+
 ## [0.1.104] - 2026-12-06
 
 ### Improvements
 
 - Inboxes, folders and workflows have one Edit... entry in their menu, which opens the same Edit dialog as sessions, terminals and tasks: an inbox's or a folder's name and tags change together, and a workflow's name (workflow tags come later). The separate Rename and Edit tags entries are gone.
 - Drive documents read larger and brighter: 15 pt text in full-strength ink, 1.6 line spacing, a shorter line and more room between paragraphs, after comparing Hive, Tailwind's prose and GitHub. Inline code is a tinted chip in its own ink, so it stands out in both light and dark themes. Settings > Drive sets the text size, line spacing, paragraph spacing and line length, and a change shows at once in open documents. Try it: `drive.reader.text_size` in settings.json.
-- A selected task in the Tasks list shows the same way as a selected run, inbox item or session: a bar on its left edge and accent text, instead of a filled row.
 - The + in a workflow's or an inbox's tab bar makes a new workflow or inbox instead of a terminal. Right-click + for the other kinds of tab, such as a terminal.
 - The shipped mods and the settings, welcome, palette and What's New windows use the same text sizes as the rest of the app.
 - A workflow's script nodes read `node.workflow` instead of `node.sheet`, as the word sheet leaves the app.

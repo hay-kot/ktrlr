@@ -9,6 +9,7 @@ import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, 
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const LIMIT = 200;
 // The tab and the Unread switch outlive the popup: shared() keeps them across opens and restarts.
@@ -126,7 +127,7 @@ export default class Notifications extends View {
   pill(t, f, count) {
     const on = this.filter === f.key;
     const usable = count > 0 || on;
-    return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded(12).text_size(TEXT.detail)
+    return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded_full().text_size(TEXT.detail)
       .bg(on ? t.accent : "#00000000").text_color(on ? t.accent_foreground : t.muted)
       .opacity(usable ? 1 : 0.4)
       .when(usable, el => el.cursor_pointer().when(!on, el => el.hover(s => s.bg(t.hover))).on_click((_e, cx) => {
@@ -138,10 +139,10 @@ export default class Notifications extends View {
   }
   // The settings frame's switch, shrunk so it fits beside the pills in a 360 px popup.
   toggle(t, id, on, onClick) {
-    return div().id(id).w(28).h(16).rounded(8).p(2).flex_none().cursor_pointer()
+    return div().id(id).w(28).h(16).rounded(RADIUS.lg).p(2).flex_none().cursor_pointer()
       .bg(on ? t.accent : t.hover).flex().when(on, el => el.justify_end())
       .on_click(onClick)
-      .child(div().w(12).h(12).rounded(6).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(12).h(12).rounded(RADIUS.md).bg(on ? t.accent_foreground : t.muted));
   }
   icon(t, n, program) {
     if (program?.icon) {
@@ -164,7 +165,7 @@ export default class Notifications extends View {
     const count = entry.rows.length;
     const id = entry.rows.map(m => m.id).join("-");
     // Faded in, not added, so hovering never shifts the row; a keyboard focus shows it too.
-    const dismiss = div().id(`notif-dismiss-${id}`).size(18).flex_none().flex().items_center().justify_center().rounded(5)
+    const dismiss = div().id(`notif-dismiss-${id}`).size(18).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
       .text_color(t.dim).opacity(this.hovered === id ? 1 : 0)
       .hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.opacity(1).bg(t.hover))
       .tab_index(0).accessibility_label("Dismiss").tooltip("Dismiss")
@@ -180,7 +181,7 @@ export default class Notifications extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(titleColor).when(unread, el => el.font_medium()).child(n.title))
-          .when(count > 1, el => el.child(div().flex_none().px(5).rounded(7).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
+          .when(count > 1, el => el.child(div().flex_none().px(5).rounded(RADIUS.control).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
           .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(relativeTime(parse(n.at), now)))
           .child(dismiss))
         .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail))));
@@ -214,7 +215,7 @@ export default class Notifications extends View {
     }
 
     const canMark = state.unread > 0;
-    const markAll = h_flex().id("notif-mark-all").h(24).px(6).items_center().rounded(6).flex_none().text_size(TEXT.detail)
+    const markAll = h_flex().id("notif-mark-all").h(24).px(6).items_center().rounded(RADIUS.md).flex_none().text_size(TEXT.detail)
       .text_color(t.dim).opacity(canMark ? 1 : 0.4)
       .when(canMark, el => el.cursor_pointer().hover(s => s.text_color(t.foreground)).on_click((_e, cx) => {
         daemonCall("notification.read", { all: true });
@@ -240,7 +241,7 @@ export default class Notifications extends View {
         .child(unreadSwitch))
       // ui::search_field's look: a 28 px outlined box on canvas with the magnifier, as in Drive and Tasks.
       .child(div().px(12).pb(8).flex_none()
-        .child(h_flex().h(28).px(9).gap(6).items_center().rounded(7).border_1().border_color(t.border).bg(t.canvas)
+        .child(h_flex().h(28).px(9).gap(6).items_center().rounded(RADIUS.control).border_1().border_color(t.border).bg(t.canvas)
           .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(TEXT.body).text_color(t.foreground))))
       .child(div().h(1).bg(t.border).flex_none())

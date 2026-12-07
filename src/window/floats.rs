@@ -201,7 +201,7 @@ impl AppWindow {
                     .bg(c("popover"))
                     .border_1()
                     .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(12.0))
+                    .rounded(settings::z(tokens::radius::DIALOG))
                     .shadow_lg()
             })
             .when_some(cut.zip(natural), |b, (c, n)| {

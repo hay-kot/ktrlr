@@ -12,6 +12,7 @@ import { CHEVRON, CHROME_BUTTON, CHROME_ICON, HEADER_BUTTON, HEADER_ICON } from 
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // `ui::section_header`'s band (`tokens::size::SECTION_HEADER`), so both sidebars' headers are one height.
 const HEADER_HEIGHT = shell().row.sectionHeader;
@@ -36,7 +37,7 @@ export default class SheetSide extends View {
   }
 
   button(t, id, glyph, label, action) {
-    return h_flex().id(id).size(CHROME_BUTTON).flex_none().items_center().justify_center().rounded(7)
+    return h_flex().id(id).size(CHROME_BUTTON).flex_none().items_center().justify_center().rounded(RADIUS.control)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, CHROME_ICON));
   }
@@ -44,17 +45,17 @@ export default class SheetSide extends View {
   // A section header's action, on the sidebar icon spec. `button` is the
   // larger top-bar and footer control, which is chrome, not a section.
   headerButton(t, id, glyph, label, action) {
-    return h_flex().id(id).size(HEADER_BUTTON).flex_none().items_center().justify_center().rounded(6)
+    return h_flex().id(id).size(HEADER_BUTTON).flex_none().items_center().justify_center().rounded(RADIUS.md)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, HEADER_ICON));
   }
 
   search(t, mac, width) {
     const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
-    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(RADIUS.control)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/ktrlr.png").size(16).rounded(4).flex_none())
+      .child(image("frame/welcome/ktrlr.png").size(16).rounded(RADIUS.sm).flex_none())
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).child("Search or run"))
       .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(TEXT.caption).child(hint)));
   }
@@ -119,7 +120,7 @@ export default class SheetSide extends View {
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
+      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(RADIUS.control)
         .text_size(TEXT.body).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(scopeIcon, CHROME_ICON))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", CHEVRON)))

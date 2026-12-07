@@ -7,6 +7,7 @@ import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 /** The agents on the machines the shown Code tab is scoped to: every agent with no scope. */
 export function agents() {
@@ -74,7 +75,7 @@ export function appIcon(program, size, t) {
 
 export function mark(t, status, compact = false) {
   const s = STATUS[status];
-  if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
+  if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(RADIUS.controlSm)
     .bg(tint(s.token, "fill")).text_color(t[s.token]).text_size(TEXT.caption).font_semibold().child(compact ? "!" : s.label);
   const slot = h_flex().w(ROW_ICON).flex_none().items_center().justify_center();
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(shell().motion.spin));
@@ -169,7 +170,7 @@ export class AgentList {
       .when(Boolean(machine), el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
         .text_size(TEXT.detail).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
-        .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
+        .when(!forced, btn => btn.h(18).px(3).rounded(RADIUS.sm).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON))
@@ -178,7 +179,7 @@ export class AgentList {
       // re-truncates (Rust's ui::hidden_on_hover, done with the row's hover state here).
       .child(div().relative().flex_none().h(ROW_BUTTON).flex().items_center()
         .child(div().text_size(TEXT.detail).text_color(t.dim).opacity(hovered ? 0 : 1).child(duration))
-        .child(h_flex().id(`pin-${a.address}`).absolute().right(0).top(0).size(ROW_BUTTON).items_center().justify_center().rounded(5).text_color(t.dim)
+        .child(h_flex().id(`pin-${a.address}`).absolute().right(0).top(0).size(ROW_BUTTON).items_center().justify_center().rounded(RADIUS.controlSm).text_color(t.dim)
           .opacity(hovered ? 1 : 0)
           .when(hovered, btn => btn.cursor_pointer()
             .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -242,7 +243,7 @@ export class AgentList {
     if (this.filter) setSectionEmpty(waiting.length === 0);
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
     if (rail) return waiting.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
-      .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+      .rounded(RADIUS.md).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", a.pane ? { pane: a.pane } : { terminal: a.address }))
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, ROW_ICON, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
       .child(mark(t, a.status, true))));

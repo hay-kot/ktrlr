@@ -523,7 +523,7 @@ pub(crate) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Statef
         .min_h(z(36.0))
         .px(z(10.0))
         .py(z(7.0))
-        .rounded(z(7.0))
+        .rounded(z(tokens::radius::CONTROL))
         .when(at, |d| d.bg(c("selected")))
         .when(!at && hoverable, |d| d.hover(|s| s.bg(c("hover"))))
 }

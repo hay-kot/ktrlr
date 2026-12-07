@@ -682,7 +682,7 @@ impl DriveView {
             .h(z(28.0))
             .pl(z(9.0))
             .pr(z(10.0))
-            .rounded(z(7.0))
+            .rounded(z(tokens::radius::CONTROL))
             .border_1()
             .border_color(tint(0.4))
             .bg(tint(0.14))

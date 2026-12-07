@@ -370,7 +370,7 @@ impl Render for TagInput {
                                 .id(("tag-suggestion", i))
                                 .px(z(8.0))
                                 .py(z(4.0))
-                                .rounded(z(5.0))
+                                .rounded(z(tokens::radius::CONTROL_SM))
                                 .text_size(z(tokens::text::BODY))
                                 .cursor_pointer()
                                 .when(self.highlighted == Some(i), |d| d.bg(c("selected")))

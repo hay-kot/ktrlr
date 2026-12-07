@@ -16,6 +16,7 @@ import { inkOn, appHome, commands, pages, pageKinds, layouts, keys, run, theme, 
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -531,7 +532,7 @@ export default class Palette extends View {
   // A session's tile and name, with its repo and branch dim, over its tabs.
   sessionHead(t, w) {
     return h_flex().gap(8).items_center().text_size(TEXT.detail).font_semibold().text_color(t.muted)
-      .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, w)).items_center().justify_center().text_size(TEXT.caption).font_bold().text_color(inkOn(spaceColor(t, w))).child(avatar(spaceTitle(w))))
+      .child(h_flex().size(16).flex_none().rounded(RADIUS.sm).bg(spaceColor(t, w)).items_center().justify_center().text_size(TEXT.caption).font_bold().text_color(inkOn(spaceColor(t, w))).child(avatar(spaceTitle(w))))
       .child(div().flex_none().child(spaceTitle(w)))
       .when(Boolean(w.repo || w.branch), (el) => el.child(div().min_w(0).truncate().font_normal().text_color(t.dim).child([w.repo, w.branch].filter(Boolean).join(" · "))));
   }
@@ -542,12 +543,12 @@ export default class Palette extends View {
     const glyph = e.place?.tab.view ? svg(`mods/page-bar/${e.place.tab.view.icon}.svg`).size(14).text_color(ink)
       : e.place && program?.icon ? (program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))
       : svg(e.place ? "mods/workspace-chrome/terminal.svg" : iconOf(e)).size(14).text_color(ink);
-    return h_flex().size(26).flex_none().rounded(6).bg(t.raised).items_center().justify_center().child(glyph);
+    return h_flex().size(26).flex_none().rounded(RADIUS.md).bg(t.raised).items_center().justify_center().child(glyph);
   }
 
   status(t, st) {
     if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
-    if (st === "blocked" || st === "done") return div().size(7).flex_none().rounded(4).bg(t[st]);
+    if (st === "blocked" || st === "done") return div().size(7).flex_none().rounded(RADIUS.sm).bg(t[st]);
     return null;
   }
 
@@ -603,7 +604,7 @@ export default class Palette extends View {
           .px(10)
           .gap(12)
           .items_center()
-          .rounded(8)
+          .rounded(RADIUS.lg)
           .cursor_pointer()
           .text_size(TEXT.field)
           .when(on, (el) => el.bg(t.selected))
@@ -618,7 +619,7 @@ export default class Palette extends View {
           .when(Boolean(r.e.place && this.status(t, r.e.place.tab.status)), (el) => el.child(this.status(t, r.e.place.tab.status)))
           .when(Boolean(k), (el) => el.child(div().flex_none().text_size(TEXT.detail).text_color(t.dim).child(formatShortcut(k, mac))))
           // The Enter chip keeps its place on every row, so moving the selection shifts nothing.
-          .child(h_flex().w(30).h(20).flex_none().rounded(5).items_center().justify_center().bg(t.accent).text_color(t.accent_foreground)
+          .child(h_flex().w(30).h(20).flex_none().rounded(RADIUS.controlSm).items_center().justify_center().bg(t.accent).text_color(t.accent_foreground)
             .text_size(TEXT.body).font_semibold().opacity(on ? 1 : 0).child("↵")),
       );
     });
@@ -672,7 +673,7 @@ export default class Palette extends View {
           .border_color(t.border)
           .child(svg("mods/workspace-chrome/search.svg").size(17).text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(TEXT.title).text_color(t.foreground))
-          .child(div().id("palette-esc").flex_none().px(6).py(1).rounded(5).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.dim)
+          .child(div().id("palette-esc").flex_none().px(6).py(1).rounded(RADIUS.controlSm).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.dim)
             .cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => this.close()).child("esc")),
       )
       .child(

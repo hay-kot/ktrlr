@@ -4,6 +4,7 @@ import { spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings,
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // The shown session's status bar under its panes, ported from Hive's
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
@@ -28,7 +29,7 @@ const rule = (t) => div().mx(8).h(14).w(1).flex_none().bg(t.border);
 
 function hostBadge(t, machine) {
   const hue = hostHue(t, machine);
-  return h_flex().id("status-host").flex_none().mx(4).h(18).px(6).gap(4).items_center().rounded(4)
+  return h_flex().id("status-host").flex_none().mx(4).h(18).px(6).gap(4).items_center().rounded(RADIUS.sm)
     .bg(hue + "24").text_color(hue).font_family(mono()).text_size(TEXT.caption).font_medium()
     .tooltip(machine)
     .child(svg(icon("server")).size(12).flex_none())
@@ -84,7 +85,7 @@ export default class SessionStatus extends View {
     const checks = CHECKS[pr.checks];
     const tip = [prState(pr), checks?.label].filter(Boolean).join(" · ");
     const tone = pr.state === "merged" ? t.accent : pr.state === "closed" ? t.dim : t.muted;
-    return h_flex().id("status-pr").flex_none().h(24).px(6).gap(4).items_center().rounded(8).cursor_pointer()
+    return h_flex().id("status-pr").flex_none().h(24).px(6).gap(4).items_center().rounded(RADIUS.lg).cursor_pointer()
       .text_color(tone).hover((s) => s.bg(t.chip))
       .tooltip(tip)
       .on_click((_e, cx) => cx.open_url(pr.url))
@@ -97,7 +98,7 @@ export default class SessionStatus extends View {
 
   copyButton(t, pr, repo) {
     const copied = this.copied === pr.url;
-    return div().id("status-copy").flex_none().size(24).flex().items_center().justify_center().rounded(5)
+    return div().id("status-copy").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.controlSm)
       .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Copy link to this pull request")
       .on_click((_e, cx) => {
@@ -114,7 +115,7 @@ export default class SessionStatus extends View {
   }
 
   tagsChip(t, space) {
-    return h_flex().id("status-tags").min_w(0).h(24).px(6).gap(4).items_center().rounded(4).cursor_pointer()
+    return h_flex().id("status-tags").min_w(0).h(24).px(6).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Edit tags")
       .on_click(() => run("session.edit", { id: space.id }))
@@ -140,7 +141,7 @@ export default class SessionStatus extends View {
       .bg(t.background).border_t(1).border_color(t.border).text_size(TEXT.body)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
         .when(Boolean(space.machine), (el) => el.child(hostBadge(t, space.machine)))
-        .when(gitGroup, (el) => el.child(h_flex().id("status-git").min_w(0).gap(4).items_center().rounded(4).cursor_pointer()
+        .when(gitGroup, (el) => el.child(h_flex().id("status-git").min_w(0).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("diff.open", { session: space.id }))
           .when(Boolean(space.branch), (el) => el.child(branchChip(t, space.branch)))

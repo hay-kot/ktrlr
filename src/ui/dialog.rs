@@ -116,7 +116,7 @@ impl RenderOnce for Dialog {
             .flex_col()
             .w(z(if narrow { NARROW_WIDTH } else { FORM_WIDTH }))
             .max_w(relative(0.94))
-            .rounded(z(12.0))
+            .rounded(z(tokens::radius::DIALOG))
             .border_1()
             .border_color(c("panel_border"))
             .bg(c("popover"))

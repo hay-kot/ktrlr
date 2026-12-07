@@ -7,6 +7,7 @@ import { keys, props, closeOverlay, theme, window, shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const GROUPS = [
   ["sessions", /^space\./],
@@ -110,7 +111,7 @@ export default class Help extends View {
           .items_center()
           .justify_between()
           .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Keybinds"))
-          .child(div().id("help-esc").px(6).py(2).rounded(5).text_size(TEXT.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
+          .child(div().id("help-esc").px(6).py(2).rounded(RADIUS.controlSm).text_size(TEXT.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
       )
       .child(Input.new(this.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
       .child(
@@ -130,7 +131,7 @@ export default class Help extends View {
                     h_flex()
                       .h(32)
                       .px(8)
-                      .rounded(7)
+                      .rounded(RADIUS.control)
                       .items_center()
                       .child(div().w(190).text_color(t.accent).child(k.shortcut + (k.section !== "global" ? `  (${k.section})` : "")))
                       .child(div().text_color(t.foreground).child(label(k.action))),

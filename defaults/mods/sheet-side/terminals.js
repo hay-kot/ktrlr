@@ -9,6 +9,7 @@ import { scopeOf } from "./menus.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
 // that the shown page tab's filter lists (`listed` on the space and the pane), in tab
@@ -107,7 +108,7 @@ export class TerminalRows {
 
   close(t, p, shown) {
     // Hidden by opacity, not removed, so hovering never shifts the row.
-    return div().id(`plain-close-${p.pane}`).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(5)
+    return div().id(`plain-close-${p.pane}`).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
       .text_color(t.dim).opacity(shown ? 1 : 0).hover(s => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Close terminal")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -126,7 +127,7 @@ export class TerminalRows {
         .when(!rail, el => el.mt(ROW_GAP))
         .when(p.focused, el => quietSelection(el, t))
         .hover(s => s.bg(t.row_step)).cursor_pointer()
-        .when(rail, el => el.rounded(7).tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · ")))
+        .when(rail, el => el.rounded(RADIUS.control).tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · ")))
         .on_hover(this.hover(p.pane))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();

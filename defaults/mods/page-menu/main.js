@@ -9,6 +9,7 @@ import { pageKinds, views, run, theme, closeOverlay, props, layout, shell } from
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 // pageKinds() names a shipped icon or "page" (features::page_icon).
 const icon = name => `mods/page-bar/${name}.svg`;
@@ -25,7 +26,7 @@ export default class PageMenu extends View {
   row(id, lead, name, action, tip) {
     const t = theme();
     const i = this.actions.push(action) - 1;
-    return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
+    return h_flex().id(id).h(31).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
       .text_color(t.foreground).cursor_pointer()
       .when(i === this.at, el => el.bg(t.selected))
       .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))

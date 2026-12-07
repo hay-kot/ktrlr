@@ -34,12 +34,18 @@ pub mod text {
 pub mod radius {
     /// A key chip, a drop line's end, a small mark.
     pub const SM: f32 = 4.0;
+    /// A 20 px control: a row button, a menu item, a tag suggestion, a key hint.
+    pub const CONTROL_SM: f32 = 5.0;
     /// Row buttons, chips, segments, fields.
     pub const MD: f32 = 6.0;
+    /// A 28 px control: a button, a field, a text area, a select.
+    pub const CONTROL: f32 = 7.0;
     /// Tabs, bar buttons, menus, cards.
     pub const LG: f32 = 8.0;
-    /// Popovers and dialogs.
+    /// Popovers.
     pub const XL: f32 = 10.0;
+    /// Dialogs and floats.
+    pub const DIALOG: f32 = 12.0;
 }
 
 /// Opacity for something that stays in its place but steps back. Never hide what can come back:
@@ -136,7 +142,7 @@ pub fn spec() -> Value {
             "caption": text::CAPTION, "detail": text::DETAIL, "body": text::BODY,
             "field": text::FIELD, "title": text::TITLE, "heading": text::HEADING,
         },
-        "radius": { "sm": radius::SM, "md": radius::MD, "lg": radius::LG, "xl": radius::XL },
+        "radius": { "sm": radius::SM, "controlSm": radius::CONTROL_SM, "md": radius::MD, "control": radius::CONTROL, "lg": radius::LG, "xl": radius::XL, "dialog": radius::DIALOG },
         "fade": { "disabled": fade::DISABLED, "inactive": fade::INACTIVE, "held": fade::HELD },
         "tint": tints,
         "row": {
@@ -159,7 +165,7 @@ mod tests {
     fn the_scales_climb() {
         let texts = [text::CAPTION, text::DETAIL, text::BODY, text::FIELD, text::TITLE, text::HEADING];
         assert!(texts.windows(2).all(|w| w[0] < w[1]), "text sizes go smallest first: {texts:?}");
-        let radii = [radius::SM, radius::MD, radius::LG, radius::XL];
+        let radii = [radius::SM, radius::CONTROL_SM, radius::MD, radius::CONTROL, radius::LG, radius::XL, radius::DIALOG];
         assert!(radii.windows(2).all(|w| w[0] < w[1]), "radii go smallest first: {radii:?}");
         let tints = Tint::ALL.map(Tint::alpha);
         assert!(tints.windows(2).all(|w| w[0] < w[1]), "tints go faintest first: {tints:?}");

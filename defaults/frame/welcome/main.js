@@ -6,6 +6,7 @@ import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, rea
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -564,7 +565,7 @@ export default class Welcome extends View {
     return h_flex()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(t.border)
       .bg(t.chrome)
@@ -574,7 +575,7 @@ export default class Welcome extends View {
             .id(`w-seg-${label}`)
             .px(11)
             .py(4)
-            .rounded(6)
+            .rounded(RADIUS.md)
             .text_size(TEXT.body)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.popover).text_color(t.foreground).border_1().border_color(t.border).shadow_sm())
@@ -592,7 +593,7 @@ export default class Welcome extends View {
         .id(id)
         .w(28)
         .h(26)
-        .rounded(6)
+        .rounded(RADIUS.md)
         .flex()
         .items_center()
         .justify_center()
@@ -607,7 +608,7 @@ export default class Welcome extends View {
       .p(2)
       .gap(2)
       .items_center()
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(t.border)
       .bg(t.chrome)
@@ -621,7 +622,7 @@ export default class Welcome extends View {
     return v_flex()
       .gap(10)
       .p(12)
-      .rounded(10)
+      .rounded(RADIUS.xl)
       .bg(t.background)
       .border_1()
       .border_color(t.input)
@@ -632,7 +633,7 @@ export default class Welcome extends View {
             .id(id)
             .px(12)
             .py(5)
-            .rounded(7)
+            .rounded(RADIUS.control)
             .cursor_pointer()
             .text_size(TEXT.body)
             .font_medium()
@@ -729,7 +730,7 @@ export default class Welcome extends View {
       .flex_none()
       .w(16)
       .h(16)
-      .rounded(4)
+      .rounded(RADIUS.sm)
       .border_1()
       .border_color(on ? t.accent : t.ring)
       .when(on, (el) => el.bg(t.accent))
@@ -747,7 +748,7 @@ export default class Welcome extends View {
       .flex_none()
       .w(16)
       .h(16)
-      .rounded(8)
+      .rounded(RADIUS.lg)
       .border_1()
       .border_color(on ? t.accent : t.ring)
       .flex()
@@ -756,7 +757,7 @@ export default class Welcome extends View {
       .opacity(enabled ? 1 : 0.4)
       .tooltip(enabled ? "Default for new sessions" : "Pick this agent first")
       .when(enabled, (el) => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => onPick(cx)))
-      .when(on, (el) => el.child(div().w(8).h(8).rounded(4).bg(t.accent)));
+      .when(on, (el) => el.child(div().w(8).h(8).rounded(RADIUS.sm).bg(t.accent)));
   }
 
   agentRow(t, machine, state, r) {
@@ -795,7 +796,7 @@ export default class Welcome extends View {
         div()
           .flex_none()
           .when(!levels, (el) => el.tooltip(`No permission levels for ${r.name}`))
-          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).text_size(TEXT.body).text_color(t.dim).child("No levels")),
+          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(RADIUS.lg).border_1().border_color(t.border).text_size(TEXT.body).text_color(t.dim).child("No levels")),
       );
   }
 
@@ -904,7 +905,7 @@ export default class Welcome extends View {
               .px(10)
               .gap(6)
               .items_center()
-              .rounded(8)
+              .rounded(RADIUS.lg)
               .border_1()
               .border_color(this.repoInputFocused ? t.accent : t.input)
               .bg(t.background)
@@ -925,7 +926,7 @@ export default class Welcome extends View {
       .child(this.title(t, "What do you want to see?", "Turn off what you won't use. Nothing is deleted, and you can turn it back on any time."))
       .child(
         v_flex()
-          .rounded(12)
+          .rounded(RADIUS.dialog)
           .border_1()
           .border_color(t.border)
           .bg(t.background)
@@ -970,7 +971,7 @@ export default class Welcome extends View {
       .flex_none()
       .w(36)
       .h(20)
-      .rounded(10)
+      .rounded(RADIUS.xl)
       .p(2)
       .cursor_pointer()
       .bg(on ? t.accent : t.hover)
@@ -978,7 +979,7 @@ export default class Welcome extends View {
       .when(on, (el) => el.justify_end())
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(16).h(16).rounded(RADIUS.lg).bg(on ? t.accent_foreground : t.muted));
   }
 
 
@@ -1007,7 +1008,7 @@ export default class Welcome extends View {
           .items_center()
           .h(56)
           .px(12)
-          .rounded(10)
+          .rounded(RADIUS.xl)
           .border_1()
           .border_color(t.border)
           .bg(t.raised)
@@ -1043,7 +1044,7 @@ export default class Welcome extends View {
       .gap(10)
       .items_center()
       .opacity(loading ? 0.5 : 1)
-      .child(div().w(7).h(7).flex_none().rounded(4).bg(colors[c.state] ?? t.dim))
+      .child(div().w(7).h(7).flex_none().rounded(RADIUS.sm).bg(colors[c.state] ?? t.dim))
       .child(div().flex_none().w(150).truncate().text_size(TEXT.field).text_color(t.foreground).child(c.title))
       .child(div().id(`w-check-detail-${machine}-${c.key}`).flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).when(Boolean(c.detail), (el) => el.tooltip(c.detail)).child(c.detail ?? ""))
       .when(Boolean(c.fix), (el) =>
@@ -1153,9 +1154,9 @@ export default class Welcome extends View {
           .items_center()
           .border_b(1)
           .border_color(t.border)
-          .child(image("frame/welcome/ktrlr.png").w(24).h(24).rounded(6).flex_none())
+          .child(image("frame/welcome/ktrlr.png").w(24).h(24).rounded(RADIUS.md).flex_none())
           .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Welcome to Ktrlr"))
-          .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(TEXT.caption).font_semibold().child("BETA"))
+          .child(div().px(6).py(0.5).rounded(RADIUS.controlSm).border_1().border_color(t.input).text_color(t.muted).text_size(TEXT.caption).font_semibold().child("BETA"))
           .child(div().flex_1())
           .child(div().text_size(TEXT.detail).text_color(t.dim).child("Drag to move"))
           .child(
@@ -1163,7 +1164,7 @@ export default class Welcome extends View {
               .id("w-close")
               .w(26)
               .h(26)
-              .rounded(7)
+              .rounded(RADIUS.control)
               .flex()
               .items_center()
               .justify_center()

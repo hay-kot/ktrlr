@@ -68,7 +68,7 @@ pub fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(z(5.0))
+        .rounded(z(tokens::radius::CONTROL_SM))
         .group(BUTTON)
         .hover(|s| s.bg(c("selected")))
 }

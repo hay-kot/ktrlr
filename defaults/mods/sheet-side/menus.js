@@ -6,6 +6,7 @@ import { canAuto, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, 
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
+const RADIUS = shell().radius;
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -245,7 +246,7 @@ export class SidebarMenu {
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
         const notify = item.label === "Notify me";
-        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
+        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(RADIUS.control).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
           .when(!item.disabled && Boolean(item.tip), el => el.tooltip(item.tip))
@@ -263,23 +264,23 @@ export class SidebarMenu {
         if (notify && this.notifyOpen) {
           const mode = this.options.notify ?? spaces().find(s => s.id === this.options.space)?.notify ?? "default";
           return [row, h_flex().h(33).px(6).gap(3).items_center().children(NOTIFY_MODES.map(([value, label, tip]) =>
-            h_flex().id(`notify-${value}`).tooltip(tip).h(28).px(10).items_center().rounded(5).text_color(mode === value ? t.foreground : t.muted)
+            h_flex().id(`notify-${value}`).tooltip(tip).h(28).px(10).items_center().rounded(RADIUS.controlSm).text_color(mode === value ? t.foreground : t.muted)
               .cursor_pointer().hover(s => s.bg(t.hover)).when(mode === value, el => el.bg(t.selected))
               .on_click(() => { run("session.notify", { id: this.options.space, mode: value }); closeOverlay(props().overlay); })
               .child(label)))];
         }
         if (!color || !this.colors) return [row];
         return [row, h_flex().h(33).px(6).gap(3).items_center().children(swatches().map(([token, name], j) =>
-          h_flex().id(`swatch-${token ?? "none"}`).size(28).items_center().justify_center().rounded(5)
+          h_flex().id(`swatch-${token ?? "none"}`).size(28).items_center().justify_center().rounded(RADIUS.controlSm)
             .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
             .on_click(() => this.chooseColor(token))
             .child(token === null
               // No color: an empty swatch with a slash, checked by its selected ring when nothing is set.
-              ? h_flex().size(16).items_center().justify_center().rounded(4).border_1()
+              ? h_flex().size(16).items_center().justify_center().rounded(RADIUS.sm).border_1()
                 .border_color(token === selected ? t.foreground : t.border).text_color(token === selected ? t.foreground : t.dim)
                 .child(icon("ban", 12))
-              : h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
+              : h_flex().size(16).items_center().justify_center().rounded(RADIUS.sm).bg(markFill(t, token))
                 .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
       }));
   }
