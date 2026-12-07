@@ -573,28 +573,19 @@ mod tests {
     }
 
     #[test]
-    fn haydens_command_renders_fresh_without_a_prompt() {
-        assert_eq!(
-            render(HAYDEN, false, ""),
-            "claude --dangerously-skip-permissions --strict-mcp-config --mcp-config '/w/home lab/.mcp.json' --session-id abc-123"
-        );
-    }
-
-    #[test]
-    fn haydens_command_renders_a_resume_with_a_prompt() {
-        assert_eq!(
-            render(HAYDEN, true, "Do the thing"),
-            "claude --dangerously-skip-permissions --strict-mcp-config --mcp-config '/w/home lab/.mcp.json' --resume abc-123 -- 'Do the thing'"
-        );
-    }
-
-    #[test]
-    fn single_quotes_in_a_prompt_are_closed_escaped_and_reopened() {
-        let prompt = if cfg!(windows) { "'it''s a ''test'''" } else { "'it'\\''s a '\\''test'\\'''" };
-        assert_eq!(
-            render(HAYDEN, false, "it's a 'test'"),
-            format!("claude --dangerously-skip-permissions --strict-mcp-config --mcp-config '/w/home lab/.mcp.json' --session-id abc-123 -- {prompt}")
-        );
+    fn haydens_command_renders_each_resume_and_prompt_case() {
+        let quoted = if cfg!(windows) { "'it''s a ''test'''" } else { "'it'\\''s a '\\''test'\\'''" };
+        for (resume, prompt, tail) in [
+            (false, "", "--session-id abc-123".to_string()),
+            (true, "Do the thing", "--resume abc-123 -- 'Do the thing'".to_string()),
+            (false, "it's a 'test'", format!("--session-id abc-123 -- {quoted}")),
+        ] {
+            assert_eq!(
+                render(HAYDEN, resume, prompt),
+                format!("claude --dangerously-skip-permissions --strict-mcp-config --mcp-config '/w/home lab/.mcp.json' {tail}"),
+                "resume {resume}, prompt {prompt:?}"
+            );
+        }
         assert_eq!(shq(""), "''");
     }
 
