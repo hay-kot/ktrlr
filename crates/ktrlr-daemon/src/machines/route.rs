@@ -472,7 +472,7 @@ fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &R
 }
 
 /// `inbox.*`, `inbox_folder.*` and `workflow.*`: every machine runs its own inboxes and workflows, so the lists merge them and every other
-/// op goes to the machine its target id names (`inbox`, `folder`, `item` or `workflow`, as `<machine>/<id>`), else to its `machine` input,
+/// op goes to the machine its target id names (`inbox`, `folder`, `parent`, `item` or `workflow`, as `<machine>/<id>`), else to its `machine` input,
 /// else here. A machine input that disagrees with the id is refused. A create op has no id yet: it goes to `machine`, else here, and a
 /// `folder` of `inbox.create` that names another machine is a mismatch like any other. The remote runs the op as its own
 /// (`machine: local`, ids as `local/...`).
@@ -518,8 +518,9 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
         return Routed::Done(Err(not_linked(&machine)));
     }
     params["machine"] = json!(LOCAL);
+    // An empty `folder` or `parent` means none (out of a folder, to the top) and stays empty.
     for key in ID_KEYS {
-        if let Some(rest) = params[*key].as_str().map(str::to_owned) {
+        if let Some(rest) = params[*key].as_str().filter(|rest| !rest.is_empty()).map(str::to_owned) {
             params[*key] = json!(format!("{LOCAL}/{rest}"));
         }
     }
@@ -527,7 +528,7 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
 }
 
 /// The inputs of the inbox and workflow ops that name a record by id.
-const ID_KEYS: &[&str] = &["inbox", "folder", "item", "workflow"];
+const ID_KEYS: &[&str] = &["inbox", "folder", "parent", "item", "workflow"];
 
 /// `inbox.list` and `workflow.list`: the inboxes and folders, or the workflows and their nodes, of this daemon and every linked machine,
 /// each row naming its machine. A machine that cannot answer shows in `machines` with no rows: its records are its own, and the hub

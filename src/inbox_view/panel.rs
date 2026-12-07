@@ -74,6 +74,8 @@ pub struct FolderEntry {
     pub id: String,
     pub machine: String,
     pub name: String,
+    /// The folder it sits in, `<machine>/<id>`. None at the top.
+    pub parent: Option<String>,
     pub position: i64,
     pub tags: Vec<String>,
 }
@@ -109,7 +111,7 @@ impl Listing {
                 .collect(),
             folders: list("folders")
                 .into_iter()
-                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
+                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), parent: qualified(f, "parent"), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
                 .collect(),
         }
     }
@@ -150,15 +152,16 @@ impl Listing {
 pub enum PanelRow {
     /// `unreachable` dims the heading; the reason is in the connection strip.
     Machine { name: String, unreachable: bool },
-    Folder { name: String, id: String, tags: Vec<String> },
+    Folder { name: String, id: String, depth: usize, tags: Vec<String> },
     Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
 }
 
 /// The rows top to bottom: per machine its label, then the inboxes with no folder, then each folder with
-/// its inboxes, each in position order. A machine with rows that `machines` does not list still shows.
+/// its inboxes and then its folders, the same way down to any depth, each in position order. A machine with
+/// rows that `machines` does not list still shows. A folder whose parent is not listed shows at the top.
 ///
-/// With a filter, only the inboxes it matches show, and a folder or machine with none of them left goes
-/// too. An unreachable machine stays while its machine and the inbox kind pass, because hiding it would
+/// With a filter, only the inboxes it matches show, and a folder or machine with none of them left below
+/// it goes too. An unreachable machine stays while its machine and the inbox kind pass, because hiding it would
 /// hide why an inbox is missing. Without a filter an empty folder shows, so it can be filled.
 pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     let filtering = !filter.is_empty();
@@ -181,21 +184,48 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         }
         mine.sort_by_key(|i| i.position);
         out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
-        let inbox = |i: &InboxEntry, depth| PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() };
-        let known_folder = |i: &&&InboxEntry| i.folder.as_ref().is_some_and(|f| listing.folders.iter().any(|folder| &folder.id == f));
-        out.extend(mine.iter().filter(|i| !known_folder(i)).map(|i| inbox(i, 0)));
         let mut folders: Vec<&FolderEntry> = listing.folders.iter().filter(|f| f.machine == name).collect();
         folders.sort_by_key(|f| f.position);
-        for folder in folders {
-            let inside: Vec<&&InboxEntry> = mine.iter().filter(|i| i.folder.as_deref() == Some(folder.id.as_str())).collect();
-            if filtering && inside.is_empty() {
-                continue;
-            }
-            out.push(PanelRow::Folder { name: folder.name.clone(), id: folder.id.clone(), tags: folder.tags.clone() });
-            out.extend(inside.into_iter().map(|i| inbox(i, 1)));
-        }
+        Tree { folders, inboxes: mine, filtering }.push_level(None, 0, &mut out);
     }
     out
+}
+
+/// One machine's folders and the inboxes that pass the filter, laid out as a tree.
+struct Tree<'a> {
+    folders: Vec<&'a FolderEntry>,
+    inboxes: Vec<&'a InboxEntry>,
+    filtering: bool,
+}
+
+impl Tree<'_> {
+    /// The folder `id` names when it is listed: an unknown folder is the top.
+    fn known<'b>(&self, id: Option<&'b str>) -> Option<&'b str> {
+        id.filter(|id| self.folders.iter().any(|f| f.id == *id))
+    }
+
+    /// Whether an inbox that passes sits in `folder` or below it. `depth` stops a loop in the rows.
+    fn holds_an_inbox(&self, folder: &str, depth: usize) -> bool {
+        depth <= self.folders.len()
+            && (self.inboxes.iter().any(|i| i.folder.as_deref() == Some(folder))
+                || self.folders.iter().any(|f| f.parent.as_deref() == Some(folder) && self.holds_an_inbox(&f.id, depth + 1)))
+    }
+
+    fn push_level(&self, parent: Option<&str>, depth: usize, out: &mut Vec<PanelRow>) {
+        if depth > self.folders.len() {
+            return;
+        }
+        for i in self.inboxes.iter().filter(|i| self.known(i.folder.as_deref()) == parent) {
+            out.push(PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() });
+        }
+        for folder in self.folders.iter().filter(|f| self.known(f.parent.as_deref()) == parent && Some(f.id.as_str()) != parent) {
+            if self.filtering && !self.holds_an_inbox(&folder.id, 0) {
+                continue;
+            }
+            out.push(PanelRow::Folder { name: folder.name.clone(), id: folder.id.clone(), depth, tags: folder.tags.clone() });
+            self.push_level(Some(&folder.id), depth + 1, out);
+        }
+    }
 }
 
 pub enum PanelEvent {
@@ -225,8 +255,8 @@ pub struct InboxPanel {
 impl ui::list_nav::NavItem for PanelRow {
     fn depth(&self) -> usize {
         match self {
-            PanelRow::Machine { .. } | PanelRow::Folder { .. } => 0,
-            PanelRow::Inbox { depth, .. } => *depth,
+            PanelRow::Machine { .. } => 0,
+            PanelRow::Folder { depth, .. } | PanelRow::Inbox { depth, .. } => *depth,
         }
     }
 
@@ -365,9 +395,10 @@ impl InboxPanel {
         folders
     }
 
-    /// The inboxes that sit in `folder`, for the words of its delete confirm.
-    pub fn inbox_count_in(&self, folder: &str) -> usize {
-        self.listing.iter().flat_map(|l| l.inboxes.iter()).filter(|i| i.folder.as_deref() == Some(folder)).count()
+    /// The inboxes and the folders that sit right in `folder`, for the words of its delete confirm.
+    pub fn contents_of(&self, folder: &str) -> (usize, usize) {
+        let Some(listing) = &self.listing else { return (0, 0) };
+        (listing.inboxes.iter().filter(|i| i.folder.as_deref() == Some(folder)).count(), listing.folders.iter().filter(|f| f.parent.as_deref() == Some(folder)).count())
     }
 
     /// The strip's lines: the machines that do not answer, or the whole call's failure when no machine answered.
@@ -422,11 +453,11 @@ impl InboxPanel {
                 .when(unreachable, |d| d.opacity(tokens::fade::INACTIVE))
                 .child(ui::section_label(machine_label(&name).to_owned()))
                 .into_any_element(),
-            PanelRow::Folder { name, id, tags } => {
+            PanelRow::Folder { name, id, depth, tags } => {
                 let selector = format!("inbox-panel-folder-{id}");
                 let menu = id.clone();
                 ui::tree::SESSIONS
-                    .row(0, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
+                    .row(depth, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .when(cursor, ui::keyboard_focus)
@@ -505,12 +536,12 @@ pub fn inbox_menu(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
     rows
 }
 
-/// The folders an inbox can move to, then No folder while it sits in one. The folder it is in is no choice.
+/// The folders an inbox can move to, each named by its path, then No folder while it sits in one. The folder it is in is no choice.
 pub fn folder_choices(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
-    let mut rows: Vec<MenuRow> = folders
-        .iter()
-        .filter(|f| f.machine == inbox.machine && inbox.folder.as_deref() != Some(f.id.as_str()))
-        .map(|f| (f.name.clone(), "folder", "inbox.move", json!({ "inbox": inbox.id, "folder": f.id }), false))
+    let mut rows: Vec<MenuRow> = in_tree_order(folders, &inbox.machine)
+        .into_iter()
+        .filter(|f| inbox.folder.as_deref() != Some(f.id.as_str()))
+        .map(|f| (folder_path(folders, &f.id), "folder", "inbox.move", json!({ "inbox": inbox.id, "folder": f.id }), false))
         .collect();
     if inbox.folder.is_some() {
         rows.push(("No folder".to_owned(), "x", "inbox.move", json!({ "inbox": inbox.id, "folder": "" }), !rows.is_empty()));
@@ -518,11 +549,70 @@ pub fn folder_choices(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRo
     rows
 }
 
-pub fn folder_menu(folder: &FolderEntry) -> Vec<MenuRow> {
-    vec![
+/// The folders `folder` can move into: every folder of its machine but itself, the folders inside it and the one it is in, then
+/// Top level while it sits in one.
+pub fn folder_move_choices(folder: &FolderEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = in_tree_order(folders, &folder.machine)
+        .into_iter()
+        .filter(|f| folder.parent.as_deref() != Some(f.id.as_str()) && !is_within(folders, &f.id, &folder.id))
+        .map(|f| (folder_path(folders, &f.id), "folder", "inbox_folder.move", json!({ "folder": folder.id, "parent": f.id }), false))
+        .collect();
+    if folder.parent.is_some() {
+        rows.push(("Top level".to_owned(), "x", "inbox_folder.move", json!({ "folder": folder.id, "parent": "" }), !rows.is_empty()));
+    }
+    rows
+}
+
+pub fn folder_menu(folder: &FolderEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = vec![
         ("Edit...".to_owned(), "square-pen", "inbox.edit", json!({ "kind": "folder", "id": folder.id }), false),
-        ("Delete folder".to_owned(), "x", "inbox_folder.delete", json!({ "folder": folder.id }), true),
-    ]
+        ("New folder inside...".to_owned(), "folder", "inbox_folder.new", json!({ "parent": folder.id }), false),
+    ];
+    if !folder_move_choices(folder, folders).is_empty() {
+        rows.push(("Move to folder...".to_owned(), "folder", "inbox_folder.move", json!({ "folder": folder.id }), false));
+    }
+    rows.push(("Delete folder".to_owned(), "x", "inbox_folder.delete", json!({ "folder": folder.id }), true));
+    rows
+}
+
+/// Whether `id` is `ancestor` or sits somewhere inside it. A loop in the rows ends the walk.
+fn is_within(folders: &[FolderEntry], id: &str, ancestor: &str) -> bool {
+    let mut at = Some(id);
+    for _ in 0..=folders.len() {
+        match at {
+            Some(id) if id == ancestor => return true,
+            Some(id) => at = folders.iter().find(|f| f.id == id).and_then(|f| f.parent.as_deref()),
+            None => return false,
+        }
+    }
+    false
+}
+
+/// A folder's name with the names of the folders around it: `Work / PRs`.
+pub fn folder_path(folders: &[FolderEntry], id: &str) -> String {
+    let mut names = Vec::new();
+    let mut at = folders.iter().find(|f| f.id == id);
+    while let Some(folder) = at {
+        if names.len() > folders.len() {
+            break;
+        }
+        names.push(folder.name.as_str());
+        at = folder.parent.as_deref().and_then(|p| folders.iter().find(|f| f.id == p));
+    }
+    names.reverse();
+    names.join(" / ")
+}
+
+/// One machine's folders top to bottom as the panel lists them, parents before their children.
+fn in_tree_order<'a>(folders: &'a [FolderEntry], machine: &str) -> Vec<&'a FolderEntry> {
+    let listing = Listing { folders: folders.iter().filter(|f| f.machine == machine).cloned().collect(), ..Listing::default() };
+    rows(&listing, &Filter::default())
+        .into_iter()
+        .filter_map(|row| match row {
+            PanelRow::Folder { id, .. } => folders.iter().find(|f| f.id == id),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The tag glyph's slot, as a session row has it: it keeps its width while the item has no tags, so a row does not shift when the first one is added.
@@ -581,7 +671,21 @@ mod tests {
     }
 
     fn folder(machine: &str, id: &str, name: &str, position: i64) -> FolderEntry {
-        FolderEntry { id: format!("{machine}/{id}"), machine: machine.into(), name: name.into(), position, tags: Vec::new() }
+        FolderEntry { id: format!("{machine}/{id}"), machine: machine.into(), name: name.into(), parent: None, position, tags: Vec::new() }
+    }
+
+    fn inside(mut entry: FolderEntry, parent: &str) -> FolderEntry {
+        entry.parent = Some(format!("{}/{parent}", entry.machine));
+        entry
+    }
+
+    /// local: Work > (PRs > Bots), Later; an inbox in Bots and one in Work.
+    fn nested() -> Listing {
+        Listing {
+            machines: vec![machine("local", "connected", None)],
+            inboxes: vec![inbox("local", "in-bot", "Renovate", Some("fo-bots"), 1, 0), inbox("local", "in-work", "Work mail", Some("fo-work"), 0, 0)],
+            folders: vec![inside(folder("local", "fo-bots", "Bots", 0), "fo-prs"), folder("local", "fo-work", "Work", 1), inside(folder("local", "fo-prs", "PRs", 2), "fo-work"), folder("local", "fo-later", "Later", 3)],
+        }
     }
 
     fn tagged(mut entry: InboxEntry, own: &[&str], folder: &[&str]) -> InboxEntry {
@@ -610,7 +714,7 @@ mod tests {
     fn at(row: &PanelRow) -> String {
         match row {
             PanelRow::Machine { name, .. } => format!("machine {name}"),
-            PanelRow::Folder { name, .. } => format!("folder {name}"),
+            PanelRow::Folder { name, depth, .. } => format!("{depth} folder {name}"),
             PanelRow::Inbox { id, depth, .. } => format!("{depth} {id}"),
         }
     }
@@ -631,7 +735,7 @@ mod tests {
         let shown: Vec<String> = rows(&listing(), &Filter::default()).iter().map(at).collect();
         assert_eq!(
             shown,
-            ["machine local", "0 local/in-mine", "folder Pull requests", "1 local/in-team", "1 local/in-review", "folder Later", "machine box", "0 box/in-mine", "machine gone"],
+            ["machine local", "0 local/in-mine", "0 folder Pull requests", "1 local/in-team", "1 local/in-review", "0 folder Later", "machine box", "0 box/in-mine", "machine gone"],
             "no workflow headings, position order, and an empty folder still shows"
         );
     }
@@ -649,7 +753,7 @@ mod tests {
         let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "A", "folder": "local/fo-prs", "position": 0, "unread": 0, "tags": ["work"], "folder_tags": ["Work", "mail"]}], "folders": [{"id": "local/fo-prs", "machine": "local", "name": "PRs", "position": 0, "tags": ["Work", "mail"]}]}"#).unwrap();
         let listing = Listing::from_reply(&reply);
         assert_eq!(listing.inboxes[0].all_tags(), ["work", "mail"], "its own tags, then its folder's that it does not repeat");
-        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), position: 0, tags: vec!["Work".into(), "mail".into()] }]);
+        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), parent: None, position: 0, tags: vec!["Work".into(), "mail".into()] }]);
         assert_eq!(listing.known_tags(), ["work", "mail"]);
         let shown = rows(&listing, &Filter::default());
         assert!(matches!(&shown[1], PanelRow::Folder { id, tags, .. } if id == "local/fo-prs" && tags.len() == 2), "{shown:?}");
@@ -663,12 +767,12 @@ mod tests {
         l.inboxes[3] = tagged(l.inboxes[3].clone(), &["work"], &[]);
         l.folders[0].tags = vec!["work".into()];
         let shown = |q: &str| rows(&l, &Filter::parse(q)).iter().map(at).collect::<Vec<_>>();
-        assert_eq!(shown("tag:work machine:local"), ["machine local", "folder Pull requests", "1 local/in-review"], "a folder's tag reaches its inboxes; Mine, Team and the empty folder drop");
-        assert_eq!(shown("tag:work kind:inbox"), ["machine local", "folder Pull requests", "1 local/in-review", "machine box", "0 box/in-mine", "machine gone"]);
+        assert_eq!(shown("tag:work machine:local"), ["machine local", "0 folder Pull requests", "1 local/in-review"], "a folder's tag reaches its inboxes; Mine, Team and the empty folder drop");
+        assert_eq!(shown("tag:work kind:inbox"), ["machine local", "0 folder Pull requests", "1 local/in-review", "machine box", "0 box/in-mine", "machine gone"]);
         assert_eq!(shown("tag:work machine:box"), ["machine box", "0 box/in-mine"]);
         assert_eq!(shown("tag:nothing"), ["machine gone"], "only the unreachable machine stays when nothing matches");
         assert!(shown("kind:session").is_empty(), "a filter that leaves out the inbox kind hides every heading, problems too");
-        assert_eq!(shown("review"), ["machine local", "folder Pull requests", "1 local/in-review", "machine gone"], "words match titles");
+        assert_eq!(shown("review"), ["machine local", "0 folder Pull requests", "1 local/in-review", "machine gone"], "words match titles");
     }
 
     #[test]
@@ -725,10 +829,61 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_menu_has_edit_and_delete() {
-        let rows = super::folder_menu(&listing().folders[0]);
-        assert_eq!(commands(&rows), [("Edit...", "inbox.edit"), ("Delete folder", "inbox_folder.delete")]);
+    fn a_folder_menu_has_edit_new_folder_inside_move_and_delete() {
+        let l = listing();
+        let rows = super::folder_menu(&l.folders[0], &l.folders);
+        assert_eq!(commands(&rows), [("Edit...", "inbox.edit"), ("New folder inside...", "inbox_folder.new"), ("Move to folder...", "inbox_folder.move"), ("Delete folder", "inbox_folder.delete")]);
         assert_eq!(rows[0].3, serde_json::json!({ "kind": "folder", "id": "local/fo-prs" }));
+        assert_eq!(rows[1].3, serde_json::json!({ "parent": "local/fo-prs" }));
+        let alone = &l.folders[..1];
+        assert!(!commands(&super::folder_menu(&alone[0], alone)).iter().any(|(_, c)| *c == "inbox_folder.move"), "a lone top folder has nowhere to go");
+    }
+
+    #[test]
+    fn nested_folders_list_their_inboxes_then_their_folders_one_level_deeper() {
+        let shown: Vec<String> = rows(&nested(), &Filter::default()).iter().map(at).collect();
+        assert_eq!(shown, ["machine local", "0 folder Work", "1 local/in-work", "1 folder PRs", "2 folder Bots", "3 local/in-bot", "0 folder Later"]);
+    }
+
+    #[test]
+    fn a_filter_keeps_the_folders_on_the_way_to_a_matching_inbox() {
+        let filter = Filter::parse("Renovate");
+        let shown: Vec<String> = rows(&nested(), &filter).iter().map(at).collect();
+        assert_eq!(shown, ["machine local", "0 folder Work", "1 folder PRs", "2 folder Bots", "3 local/in-bot"]);
+    }
+
+    #[test]
+    fn a_folder_whose_parent_is_gone_shows_at_the_top_and_a_loop_does_not_hang() {
+        let mut l = nested();
+        l.folders.retain(|f| f.name != "PRs");
+        let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
+        assert_eq!(shown, ["machine local", "0 folder Bots", "1 local/in-bot", "0 folder Work", "1 local/in-work", "0 folder Later"]);
+        let mut l = nested();
+        l.folders[1].parent = Some("local/fo-bots".into());
+        let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
+        assert!(!shown.iter().any(|r| r.contains("Work")), "a loop has no way in from the top: {shown:?}");
+    }
+
+    #[test]
+    fn a_folder_moves_into_any_folder_but_itself_its_own_and_where_it_is() {
+        let l = nested();
+        let choices = |id: &str| {
+            let folder = l.folders.iter().find(|f| f.id == id).unwrap();
+            super::folder_move_choices(folder, &l.folders).iter().map(|r| (r.0.clone(), r.3["parent"].clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(choices("local/fo-work"), [("Later".to_owned(), serde_json::json!("local/fo-later"))], "not into PRs or Bots, which sit inside it");
+        assert_eq!(
+            choices("local/fo-bots"),
+            [("Work".to_owned(), serde_json::json!("local/fo-work")), ("Later".to_owned(), serde_json::json!("local/fo-later")), ("Top level".to_owned(), serde_json::json!(""))],
+            "not PRs, where it already is"
+        );
+    }
+
+    #[test]
+    fn an_inbox_picks_a_nested_folder_by_its_path() {
+        let l = nested();
+        let names: Vec<String> = super::folder_choices(&l.inboxes[1], &l.folders).into_iter().map(|r| r.0).collect();
+        assert_eq!(names, ["Work / PRs", "Work / PRs / Bots", "Later", "No folder"]);
     }
 
     #[test]
@@ -740,7 +895,7 @@ mod tests {
         assert_eq!((l.inboxes[1].id.as_str(), l.inboxes[1].folder.as_deref()), ("box/in-b", Some("box/fo-2")));
         assert_eq!(l.folders[0].id, "local/fo-1");
         let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
-        assert_eq!(&shown[..3], ["machine local", "folder One", "1 local/in-a"], "the inbox is found under its folder");
+        assert_eq!(&shown[..3], ["machine local", "0 folder One", "1 local/in-a"], "the inbox is found under its folder");
     }
 
     #[gpui::test]

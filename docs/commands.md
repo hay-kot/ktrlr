@@ -729,16 +729,26 @@ Delete an inbox (`inbox.delete` of the daemon) with its memberships, seen mark a
 
 ## `inbox_folder.new`
 
-Make an inbox folder (`inbox_folder.create` of the daemon) named name on machine (default: this one). A person's call without name opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs name. The folder button of the Inbox section does the same. Needs the inbox feature.
+Make an inbox folder (`inbox_folder.create` of the daemon) named name on machine (default: this one; the parent's machine when parent is given), inside parent (`<machine>/<id>` of a folder, default none: at the top). Folders nest to any depth. A person's call without name opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs name. The folder button of the Inbox section does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `name` | no |
 | `machine` | no |
+| `parent` | no |
+
+## `inbox_folder.move`
+
+Move an inbox folder into another folder (`inbox_folder.update` of the daemon): parent is `<machine>/<id>` of a folder on the same machine, not the folder itself or one inside it, or an empty text for the top. A person's call without parent opens a menu of the folders it can go into and Top level; an agent's call needs parent. A folder row's menu in the Inbox section has Move to folder... and New folder inside... (`inbox_folder.new {parent}`). Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `folder` | yes |
+| `parent` | no |
 
 ## `inbox_folder.delete`
 
-Delete an inbox folder (`inbox_folder.delete` of the daemon): its inboxes stay, with no folder, and its tags go. folder is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Inbox section does the same. Needs the inbox feature.
+Delete an inbox folder (`inbox_folder.delete` of the daemon): its inboxes and folders stay and move up into its parent (to the top when it has none), and its tags go. folder is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Inbox section does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|

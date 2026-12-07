@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Inbox folders nest. A folder's menu has New folder inside... and Move to folder..., and the Inbox section indents each folder's inboxes and folders under it. Deleting a folder moves what it held up one level instead of out of every folder. `ktrl inbox folder create|update` take a parent.
+
 ## [0.1.138] - 2026-12-07
 
 ### Features

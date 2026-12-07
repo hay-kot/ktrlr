@@ -209,10 +209,19 @@ impl AppWindow {
 
     // ---- folders
 
+    /// `inbox_folder.new`: a `parent` makes it inside that folder, on the parent's machine.
     pub(super) fn folder_new(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let machine = text_arg(a, "machine");
+        let parent = text_arg(a, "parent").map(|p| normalize_folder(&p)).transpose()?;
+        let machine = text_arg(a, "machine").or_else(|| parent.as_deref().map(|p| machine_of(p).to_owned()));
+        let args = move |name: &str, machine: Option<String>| {
+            let mut args = with_machine(json!({ "name": name }), machine);
+            if let Some(parent) = &parent {
+                args["parent"] = json!(parent);
+            }
+            args
+        };
         if let Some(name) = text_arg(a, "name") {
-            self.section_write("inbox_folder.create", with_machine(json!({ "name": name }), machine), "Couldn't make the folder", window, cx);
+            self.section_write("inbox_folder.create", args(&name, machine), "Couldn't make the folder", window, cx);
             return Ok(json!({ "creating": name }));
         }
         if !person {
@@ -220,8 +229,33 @@ impl AppWindow {
         }
         let machines = if machine.is_none() { machine_rows() } else { Vec::new() };
         let spec = CreateSpec { title: "New folder".to_owned(), icon: Icon::Folder, label: "folder", value: String::new(), placeholder: "Folder name".to_owned(), machines };
-        self.ask_title(spec, move |this, name, picked, window, cx| this.run("inbox_folder.new", with_machine(json!({ "name": name }), picked.or_else(|| machine.clone())), window, cx), window, cx);
+        self.ask_title(spec, move |this, name, picked, window, cx| {
+            let mut again = args(&name, picked.or_else(|| machine.clone()));
+            again.as_object_mut().expect("args are an object").insert("name".to_owned(), json!(name));
+            this.run("inbox_folder.new", again, window, cx)
+        }, window, cx);
         Ok(json!({ "asked": "name" }))
+    }
+
+    /// `inbox_folder.move`: an agent names the parent (an empty text means the top), a person without one gets the menu of choices.
+    pub(super) fn folder_move(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let folder = normalize_folder(&text_arg(a, "folder").ok_or("inbox_folder.move needs folder")?)?;
+        if let Some(parent) = a.get("parent").and_then(Value::as_str) {
+            self.section_write("inbox_folder.update", json!({ "folder": folder, "parent": parent.trim() }), "Couldn't move the folder", window, cx);
+            return Ok(json!({ "moving": folder }));
+        }
+        if !person {
+            return Err("inbox_folder.move needs parent (`<machine>/<id>`, or an empty text for the top)".to_owned());
+        }
+        let Some((panel, _)) = &self.inbox_panel else { return Err("the inbox is not ready yet".to_owned()) };
+        let panel = panel.read(cx);
+        let entry = panel.folder(&folder).ok_or_else(|| format!("no folder {folder:?}"))?;
+        let rows = crate::inbox_view::panel::folder_move_choices(&entry, &panel.folders_on(&entry.machine));
+        if rows.is_empty() {
+            return Err("there is no other folder to move it to".to_owned());
+        }
+        self.open_row_menu_of(&rows, None, window, cx);
+        Ok(json!({ "asked": "parent" }))
     }
 
     pub(super) fn folder_delete(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
@@ -229,11 +263,15 @@ impl AppWindow {
         if person && a.get("confirmed").and_then(Value::as_bool) != Some(true) {
             let panel = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx));
             let name = panel.and_then(|p| p.folder(&folder)).map_or_else(|| folder.clone(), |f| f.name);
-            let inboxes = panel.map_or(0, |p| p.inbox_count_in(&folder));
-            let stays = match inboxes {
-                0 => "It holds no inbox.".to_owned(),
-                1 => "Its inbox stays and moves out of the folder.".to_owned(),
-                n => format!("Its {n} inboxes stay and move out of the folder."),
+            let (inboxes, folders) = panel.map_or((0, 0), |p| p.contents_of(&folder));
+            let up = if panel.and_then(|p| p.folder(&folder)).and_then(|f| f.parent).is_some() { "into the folder around it" } else { "out of the folder" };
+            let stays = match (inboxes, folders) {
+                (0, 0) => "It holds nothing.".to_owned(),
+                (1, 0) => format!("Its inbox stays and moves {up}."),
+                (0, 1) => format!("Its folder stays and moves {up}."),
+                (i, 0) => format!("Its {i} inboxes stay and move {up}."),
+                (0, f) => format!("Its {f} folders stay and move {up}."),
+                (i, f) => format!("Its {} and {} stay and move {up}.", count(i, "inbox", "inboxes"), count(f, "folder", "folders")),
             };
             let detail = format!("{name} is removed from {}. {stays}", machine_label(machine_of(&folder)));
             self.ask("Delete folder?", &detail, "Delete folder", "inbox_folder.delete", json!({ "folder": folder, "confirmed": true }), window, cx);
@@ -277,4 +315,8 @@ mod tests {
         assert_eq!(delete_refused(true, true, &fed), DeleteRefused::Notice, "a forced delete that still fails is a plain error");
         assert_eq!(delete_refused(true, false, &RpcError::new(ErrorKind::NotFound, "no inbox in-1")), DeleteRefused::Notice, "only the fed refusal offers force");
     }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }

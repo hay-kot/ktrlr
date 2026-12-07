@@ -365,7 +365,9 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 set_machine(slot, machine);
             }
             qualify_field(machine, data, "folder");
+            qualify_id_field(machine, data, "parent");
             qualify_ids(machine, data, "moved");
+            qualify_ids(machine, data, "moved_folders");
         }
         "action.changed" => {
             if let Some(slot) = data.get_mut("machine") {
@@ -718,6 +720,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
                     set_machine(&mut row["machine"], machine);
                     qualify_field(machine, row, "id");
                     qualify_id_field(machine, row, "folder");
+                    qualify_id_field(machine, row, "parent");
                 }
             }
         }
@@ -725,9 +728,11 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
             qualify_field(machine, reply, "id");
             qualify_id_field(machine, reply, "folder");
         }
+        "inbox_folder.create" | "inbox_folder.update" => {
+            qualify_field(machine, reply, "id");
+            qualify_id_field(machine, reply, "parent");
+        }
         "inbox.delete"
-        | "inbox_folder.create"
-        | "inbox_folder.update"
         | "workflow.create"
         | "workflow.delete"
         | "workflow.get"
@@ -738,6 +743,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
         "inbox_folder.delete" => {
             qualify_field(machine, reply, "id");
             qualify_ids(machine, reply, "moved");
+            qualify_ids(machine, reply, "moved_folders");
         }
         "workflow.list" => {
             for key in ["workflows", "sources"] {

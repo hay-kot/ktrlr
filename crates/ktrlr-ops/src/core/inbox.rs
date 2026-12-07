@@ -87,17 +87,20 @@ pub struct InboxRow {
     pub open: u64,
     /// The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.
     pub tags: Vec<String>,
-    /// The tags of the inbox's folder, empty when it has none.
+    /// The tags of the inbox's folder and of the folders around it, each once, empty when it sits in none.
     pub folder_tags: Vec<String>,
 }
 
-/// A named group of inboxes on one machine.
+/// A named group of inboxes and folders on one machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderRow {
     /// `<machine>/<id>`: `local/fo-3k9x0abq`. It is the id `tag.edit folder` takes.
     pub id: String,
     pub machine: String,
     pub name: String,
+    /// The folder it sits in (`<machine>/fo-...`), None at the top.
+    pub parent: Option<String>,
+    /// Where it sits among the folders of its parent: lower first.
     pub position: i64,
     pub tags: Vec<String>,
 }
@@ -284,7 +287,11 @@ pub struct InboxFolderCreateIn {
     /// The folder's name.
     #[arg(index = 1)]
     pub name: String,
-    /// The machine that keeps the folder. Default: `local`.
+    /// The folder to make it in, as `<machine>/<id>` or `<id>`. Default: none, at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// The machine that keeps the folder. Default: the machine the parent names, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -296,7 +303,7 @@ impl Validate for InboxFolderCreateIn {
         if self.name.trim().is_empty() {
             return Err(invalid("a folder needs a name"));
         }
-        Ok(())
+        self.parent.as_deref().map_or(Ok(()), check_folder)
     }
 }
 
@@ -306,6 +313,8 @@ pub struct InboxFolderOut {
     pub id: String,
     pub machine: String,
     pub name: String,
+    /// The folder it sits in, None at the top.
+    pub parent: Option<String>,
     pub position: i64,
 }
 
@@ -318,7 +327,7 @@ impl Op for InboxFolderCreate {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Make an inbox folder with a generated id",
-        guidance: "A folder exists on its own and stays when it is empty. Put an inbox in it with inbox.create or inbox.update.",
+        guidance: "A folder exists on its own and stays when it is empty. Folders nest: give parent to make one inside another. Put an inbox in it with inbox.create or inbox.update.",
     };
     type In = InboxFolderCreateIn;
     type Out = InboxFolderOut;
@@ -333,7 +342,11 @@ pub struct InboxFolderUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub name: Option<String>,
-    /// Where it sits among the folders: lower first.
+    /// The folder to move it into, as `<machine>/<id>` or `<id>`. An empty text moves it to the top. Not itself or a folder inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub parent: Option<String>,
+    /// Where it sits among the folders of its parent: lower first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub position: Option<i64>,
@@ -347,8 +360,11 @@ impl Validate for InboxFolderUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_folder(&self.folder)?;
-        if self.name.is_none() && self.position.is_none() {
-            return Err(invalid("give a name or a position"));
+        if self.name.is_none() && self.parent.is_none() && self.position.is_none() {
+            return Err(invalid("give a name, a parent or a position"));
+        }
+        if let Some(parent) = self.parent.as_deref().filter(|p| !p.is_empty()) {
+            check_folder(parent)?;
         }
         if self
             .name
@@ -369,8 +385,8 @@ impl Op for InboxFolderUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Rename an inbox folder or change its position",
-        guidance: "",
+        summary: "Rename an inbox folder, move it into another folder or change its position",
+        guidance: "Only the name, parent and position change. The id never does. A parent must be on the same machine as the folder.",
     };
     type In = InboxFolderUpdateIn;
     type Out = InboxFolderOut;
@@ -398,8 +414,10 @@ impl Validate for InboxFolderDeleteIn {
 pub struct InboxFolderDeleteOut {
     pub id: String,
     pub machine: String,
-    /// The inboxes that sat in the folder and have none now, as `<machine>/<id>`.
+    /// The inboxes that sat in the folder and moved up into its parent (or to no folder), as `<machine>/<id>`.
     pub moved: Vec<String>,
+    /// The folders that sat in it and moved up the same way, as `<machine>/<id>`.
+    pub moved_folders: Vec<String>,
 }
 
 pub struct InboxFolderDelete;
@@ -410,8 +428,8 @@ impl Op for InboxFolderDelete {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Delete an inbox folder and move its inboxes out of it",
-        guidance: "The inboxes stay, with no folder. The folder's tags go with it.",
+        summary: "Delete an inbox folder and move what it holds up one level",
+        guidance: "Its inboxes and folders stay and move into the deleted folder's parent, or to the top when it had none. The folder's tags go with it.",
     };
     type In = InboxFolderDeleteIn;
     type Out = InboxFolderDeleteOut;

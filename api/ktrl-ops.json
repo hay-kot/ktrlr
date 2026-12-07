@@ -8190,7 +8190,7 @@
       "output_schema": {
         "$defs": {
           "FolderRow": {
-            "description": "A named group of inboxes on one machine.",
+            "description": "A named group of inboxes and folders on one machine.",
             "properties": {
               "id": {
                 "description": "`<machine>/<id>`: `local/fo-3k9x0abq`. It is the id `tag.edit folder` takes.",
@@ -8202,7 +8202,15 @@
               "name": {
                 "type": "string"
               },
+              "parent": {
+                "description": "The folder it sits in (`<machine>/fo-...`), None at the top.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "position": {
+                "description": "Where it sits among the folders of its parent: lower first.",
                 "format": "int64",
                 "type": "integer"
               },
@@ -8232,7 +8240,7 @@
                 ]
               },
               "folder_tags": {
-                "description": "The tags of the inbox's folder, empty when it has none.",
+                "description": "The tags of the inbox's folder and of the folders around it, each once, empty when it sits in none.",
                 "items": {
                   "type": "string"
                 },
@@ -8561,12 +8569,12 @@
     },
     {
       "effect": "write",
-      "guidance": "A folder exists on its own and stays when it is empty. Put an inbox in it with inbox.create or inbox.update.",
+      "guidance": "A folder exists on its own and stays when it is empty. Folders nest: give parent to make one inside another. Put an inbox in it with inbox.create or inbox.update.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "machine": {
-            "description": "The machine that keeps the folder. Default: `local`.",
+            "description": "The machine that keeps the folder. Default: the machine the parent names, else `local`.",
             "type": [
               "string",
               "null"
@@ -8575,6 +8583,13 @@
           "name": {
             "description": "The folder's name.",
             "type": "string"
+          },
+          "parent": {
+            "description": "The folder to make it in, as `<machine>/<id>` or `<id>`. Default: none, at the top.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -8598,6 +8613,13 @@
           "name": {
             "type": "string"
           },
+          "parent": {
+            "description": "The folder it sits in, None at the top.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "position": {
             "format": "int64",
             "type": "integer"
@@ -8617,7 +8639,7 @@
     },
     {
       "effect": "write",
-      "guidance": "The inboxes stay, with no folder. The folder's tags go with it.",
+      "guidance": "Its inboxes and folders stay and move into the deleted folder's parent, or to the top when it had none. The folder's tags go with it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -8651,7 +8673,14 @@
             "type": "string"
           },
           "moved": {
-            "description": "The inboxes that sat in the folder and have none now, as `<machine>/<id>`.",
+            "description": "The inboxes that sat in the folder and moved up into its parent (or to no folder), as `<machine>/<id>`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "moved_folders": {
+            "description": "The folders that sat in it and moved up the same way, as `<machine>/<id>`.",
             "items": {
               "type": "string"
             },
@@ -8661,17 +8690,18 @@
         "required": [
           "id",
           "machine",
-          "moved"
+          "moved",
+          "moved_folders"
         ],
         "title": "InboxFolderDeleteOut",
         "type": "object"
       },
-      "summary": "Delete an inbox folder and move its inboxes out of it",
+      "summary": "Delete an inbox folder and move what it holds up one level",
       "toolset": "inbox"
     },
     {
       "effect": "write",
-      "guidance": "",
+      "guidance": "Only the name, parent and position change. The id never does. A parent must be on the same machine as the folder.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -8693,8 +8723,15 @@
               "null"
             ]
           },
+          "parent": {
+            "description": "The folder to move it into, as `<machine>/<id>` or `<id>`. An empty text moves it to the top. Not itself or a folder inside it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "position": {
-            "description": "Where it sits among the folders: lower first.",
+            "description": "Where it sits among the folders of its parent: lower first.",
             "format": "int64",
             "type": [
               "integer",
@@ -8723,6 +8760,13 @@
           "name": {
             "type": "string"
           },
+          "parent": {
+            "description": "The folder it sits in, None at the top.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "position": {
             "format": "int64",
             "type": "integer"
@@ -8737,7 +8781,7 @@
         "title": "InboxFolderOut",
         "type": "object"
       },
-      "summary": "Rename an inbox folder or change its position",
+      "summary": "Rename an inbox folder, move it into another folder or change its position",
       "toolset": "inbox"
     },
     {

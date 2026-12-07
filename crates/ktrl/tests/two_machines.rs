@@ -3703,6 +3703,8 @@ fn two_machines_inbox_folder_update() {
     let folder = folder_on_box(&machines, "Reviews");
     let moved = machines.local.json(&["inbox", "update", "box/in-same0001", "--folder", &folder]);
     assert_eq!(moved["folder"], folder.as_str(), "{moved}");
+    let out = machines.local.json(&["inbox", "update", "box/in-same0001", "--folder", ""]);
+    assert!(out["folder"].is_null(), "an empty folder takes it out on the other machine too: {out}");
     let renamed = machines.local.json(&["inbox", "folder", "update", &folder, "--name", "Reviewing"]);
     assert_eq!((renamed["id"].as_str(), renamed["name"].as_str()), (Some(folder.as_str()), Some("Reviewing")), "{renamed}");
     let clash = machines.local.run(&["inbox", "folder", "update", &folder, "--machine", "local", "--name", "x"]);
@@ -3720,6 +3722,25 @@ fn two_machines_inbox_folder_delete() {
     assert!(after["inboxes"][0]["folder"].is_null() && after["folders"] == json!([]), "{after}");
     let missing = machines.local.run(&["inbox", "folder", "delete", &folder]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
+fn two_machines_inbox_folders_nest() {
+    let machines = inbox_machines();
+    let outer = folder_on_box(&machines, "Work");
+    let inner = machines.local.json(&["inbox", "folder", "create", "PRs", "--parent", &outer]);
+    assert_eq!((inner["machine"].as_str(), inner["parent"].as_str()), (Some(REMOTE), Some(outer.as_str())), "the parent names the machine: {inner}");
+    let inner = inner["id"].as_str().unwrap().to_owned();
+    let listed = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
+    let row = listed["folders"].as_array().unwrap().iter().find(|f| f["id"] == inner.as_str()).cloned().unwrap();
+    assert_eq!(row["parent"], outer.as_str(), "{listed}");
+    let top = machines.local.json(&["inbox", "folder", "update", &inner, "--parent", ""]);
+    assert!(top["parent"].is_null(), "{top}");
+    machines.local.json(&["inbox", "folder", "update", &inner, "--parent", &outer]);
+    let deleted = machines.local.json(&["inbox", "folder", "delete", &outer]);
+    assert_eq!(deleted["moved_folders"], json!([inner]), "{deleted}");
+    let clash = machines.local.run(&["inbox", "folder", "create", "X", "--parent", &outer, "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
 }
 
 const NOTIFY_WORKFLOW: &str = "name: Work\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr author:@me\"}\n  - {id: mine, type: deliver, inbox: in-same0001}\n  - {id: ping, type: notify}\nwires:\n  - {from: prs, to: mine}\n  - {from: prs, to: ping}\n";

@@ -5897,6 +5897,42 @@ fn an_inbox_and_a_folder_take_tags_through_the_tag_ops_and_inbox_list_shows_them
 }
 
 #[test]
+fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
+    let id = |v: &Value| v["id"].as_str().unwrap().to_owned();
+
+    let work = id(&conn.call("inbox_folder.create", json!({"name": "Work"})).unwrap());
+    let prs = conn.call("inbox_folder.create", json!({"name": "PRs", "parent": work})).unwrap();
+    assert_eq!(prs["parent"], work.as_str(), "{prs}");
+    let prs = id(&prs);
+    sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == prs.as_str() && data["parent"] == work.as_str());
+    let bots = id(&conn.call("inbox_folder.create", json!({"name": "Bots", "parent": prs})).unwrap());
+    conn.call("tag.edit", json!({"kind": "folder", "id": work, "add": ["work"]})).unwrap();
+    let inbox = id(&conn.call("inbox.create", json!({"title": "Renovate", "folder": bots})).unwrap());
+
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let parent_of = |listed: &Value, folder: &str| listed["folders"].as_array().unwrap().iter().find(|f| f["id"] == folder).unwrap()["parent"].clone();
+    assert_eq!((parent_of(&listed, &work), parent_of(&listed, &bots)), (Value::Null, json!(prs)), "{listed}");
+    assert_eq!(listed["inboxes"][0]["folder_tags"], json!(["work"]), "an inbox gets the tags of every folder around it");
+
+    assert_eq!(kind(&conn.call("inbox_folder.update", json!({"folder": work, "parent": bots})).unwrap_err()), "invalid", "no loops");
+    assert_eq!(kind(&conn.call("inbox_folder.update", json!({"folder": work, "parent": "fo-nowhere0"})).unwrap_err()), "not_found");
+    let top = conn.call("inbox_folder.update", json!({"folder": bots, "parent": ""})).unwrap();
+    assert_eq!(top["parent"], Value::Null, "an empty parent moves it to the top: {top}");
+    conn.call("inbox_folder.update", json!({"folder": bots, "parent": prs.trim_start_matches("local/")})).unwrap();
+
+    let deleted = conn.call("inbox_folder.delete", json!({"folder": prs})).unwrap();
+    assert_eq!((deleted["moved"].clone(), deleted["moved_folders"].clone()), (json!([]), json!([bots])), "{deleted}");
+    sub.event_until(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == prs.as_str() && data["moved_folders"] == json!([bots]));
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    assert_eq!(parent_of(&listed, &bots), json!(work), "its folder moved up into the deleted folder's parent: {listed}");
+    assert_eq!(listed["inboxes"][0]["folder"], bots.as_str(), "the inbox stays in its folder");
+}
+
+#[test]
 fn inboxes_and_folders_are_made_changed_and_deleted_through_their_ops_and_say_so_on_the_inbox_topic()
  {
     let h = Harness::start();

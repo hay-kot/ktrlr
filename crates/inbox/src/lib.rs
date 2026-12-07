@@ -14,7 +14,7 @@ mod store;
 pub mod workflow;
 
 pub use store::{
-    ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderRecord, InboxError,
+    ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderDelete, FolderRecord, InboxError,
     InboxMove, InboxRecord, InboxStore, Item, ItemEvent, ItemRow, Migration, MigrationCounts,
     NOTIFY_OCCURRENCE_RETENTION_MS, NotifyHistory, Observation, Outcome, Pruned, SheetMove, new_folder_id, new_id, new_inbox_id, new_workflow_id,
 };

@@ -250,6 +250,7 @@ fn to_migration(plan: &Plan) -> Migration {
             .map(|(position, folder)| FolderRecord {
                 id: folder.id.clone(),
                 name: folder.name.clone(),
+                parent: None,
                 position: position as i64,
             })
             .collect(),

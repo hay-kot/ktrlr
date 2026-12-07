@@ -66,6 +66,8 @@ CREATE TABLE notify_occurrences (
   seen_at INTEGER NOT NULL, fired_at INTEGER,
   PRIMARY KEY (machine, workflow, node, item, occurrence));
 CREATE INDEX notify_occurrences_seen ON notify_occurrences(seen_at);
+", "
+ALTER TABLE folders ADD COLUMN parent TEXT;
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -162,7 +164,16 @@ pub struct InboxRecord {
 pub struct FolderRecord {
     pub id: String,
     pub name: String,
+    /// The folder it sits in. None at the top.
+    pub parent: Option<String>,
     pub position: i64,
+}
+
+/// What a folder delete moved up to the deleted folder's parent.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderDelete {
+    pub inboxes: Vec<String>,
+    pub folders: Vec<String>,
 }
 
 /// A sheet file that becomes the workflow `workflow`: the rows that name the sheet by its file name name the workflow now.
@@ -454,16 +465,32 @@ impl InboxStore {
     /// The folders of this machine, in the order people put them.
     pub fn folders(&self) -> Result<Vec<FolderRecord>, InboxError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, name, position FROM folders WHERE machine = ? ORDER BY position, name, id",
+            "SELECT id, name, parent, position FROM folders WHERE machine = ? ORDER BY position, name, id",
         )?;
         let rows = statement.query_map(params![LOCAL], |row| {
             Ok(FolderRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                position: row.get(2)?,
+                parent: row.get(2)?,
+                position: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Refuses a parent that does not exist, and one that is `folder` itself or sits inside it, which would make a loop.
+    fn check_parent(&self, folder: Option<&str>, parent: Option<&str>) -> Result<(), InboxError> {
+        let Some(parent) = parent else { return Ok(()) };
+        let folders = self.folders()?;
+        let parent_of = |id: &str| folders.iter().find(|f| f.id == id).map(|f| f.parent.as_deref());
+        let mut at = Some(parent);
+        while let Some(id) = at {
+            if Some(id) == folder {
+                return Err(InboxError::Invalid("a folder cannot go inside itself or a folder in it".into()));
+            }
+            at = parent_of(id).ok_or_else(|| no_folder(id))?;
+        }
+        Ok(())
     }
 
     pub fn has_folder(&self, id: &str) -> Result<bool, InboxError> {
@@ -478,11 +505,12 @@ impl InboxStore {
             .is_some())
     }
 
-    pub fn create_folder(&mut self, name: &str) -> Result<FolderRecord, InboxError> {
+    pub fn create_folder(&mut self, name: &str, parent: Option<&str>) -> Result<FolderRecord, InboxError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(InboxError::Invalid("a folder needs a name".into()));
         }
+        self.check_parent(None, parent)?;
         let id = new_folder_id();
         let position: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(position) + 1, 0) FROM folders WHERE machine = ?",
@@ -490,20 +518,23 @@ impl InboxStore {
             |row| row.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO folders (machine, id, name, position) VALUES (?, ?, ?, ?)",
-            params![LOCAL, id, name, position],
+            "INSERT INTO folders (machine, id, name, parent, position) VALUES (?, ?, ?, ?, ?)",
+            params![LOCAL, id, name, parent, position],
         )?;
         Ok(FolderRecord {
             id,
             name: name.to_owned(),
+            parent: parent.map(str::to_owned),
             position,
         })
     }
 
+    /// Changes a folder's name, parent (`Some(None)` moves it to the top) or position. The id stays.
     pub fn update_folder(
         &mut self,
         id: &str,
         name: Option<&str>,
+        parent: Option<Option<&str>>,
         position: Option<i64>,
     ) -> Result<FolderRecord, InboxError> {
         let current = self
@@ -515,39 +546,58 @@ impl InboxStore {
         if name.is_empty() {
             return Err(InboxError::Invalid("a folder needs a name".into()));
         }
+        let parent = match parent {
+            None => current.parent,
+            Some(parent) => {
+                self.check_parent(Some(id), parent)?;
+                parent.map(str::to_owned)
+            }
+        };
         let position = position.unwrap_or(current.position);
         self.conn.execute(
-            "UPDATE folders SET name = ?, position = ? WHERE machine = ? AND id = ?",
-            params![name, position, LOCAL, id],
+            "UPDATE folders SET name = ?, parent = ?, position = ? WHERE machine = ? AND id = ?",
+            params![name, parent, position, LOCAL, id],
         )?;
         Ok(FolderRecord {
             id: id.to_owned(),
             name,
+            parent,
             position,
         })
     }
 
-    /// Deletes a folder and moves its inboxes out of it. Returns the inboxes that moved.
-    pub fn delete_folder(&mut self, id: &str) -> Result<Vec<String>, InboxError> {
+    /// Deletes a folder. Its inboxes and folders move up into its parent, or to the top when it had none.
+    pub fn delete_folder(&mut self, id: &str) -> Result<FolderDelete, InboxError> {
         let tx = self.conn.transaction()?;
-        let moved: Vec<String> = {
-            let mut statement = tx.prepare(
-                "SELECT id FROM inboxes WHERE machine = ? AND folder = ? ORDER BY position, id",
-            )?;
-            statement
+        let parent: Option<String> = tx
+            .query_row(
+                "SELECT parent FROM folders WHERE machine = ? AND id = ?",
+                params![LOCAL, id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| no_folder(id))?;
+        let ids = |sql: &str| -> Result<Vec<String>, InboxError> {
+            let mut statement = tx.prepare(sql)?;
+            Ok(statement
                 .query_map(params![LOCAL, id], |row| row.get(0))?
-                .collect::<Result<_, _>>()?
+                .collect::<Result<_, _>>()?)
         };
-        if tx.execute(
+        let moved = FolderDelete {
+            inboxes: ids("SELECT id FROM inboxes WHERE machine = ? AND folder = ? ORDER BY position, id")?,
+            folders: ids("SELECT id FROM folders WHERE machine = ? AND parent = ? ORDER BY position, id")?,
+        };
+        tx.execute(
             "DELETE FROM folders WHERE machine = ? AND id = ?",
             params![LOCAL, id],
-        )? == 0
-        {
-            return Err(no_folder(id));
-        }
+        )?;
         tx.execute(
-            "UPDATE inboxes SET folder = NULL WHERE machine = ? AND folder = ?",
-            params![LOCAL, id],
+            "UPDATE inboxes SET folder = ? WHERE machine = ? AND folder = ?",
+            params![parent, LOCAL, id],
+        )?;
+        tx.execute(
+            "UPDATE folders SET parent = ? WHERE machine = ? AND parent = ?",
+            params![parent, LOCAL, id],
         )?;
         tx.commit()?;
         Ok(moved)
@@ -709,8 +759,8 @@ impl InboxStore {
         let tx = self.conn.transaction()?;
         for folder in &migration.folders {
             tx.execute(
-                "INSERT OR IGNORE INTO folders (machine, id, name, position) VALUES (?, ?, ?, ?)",
-                params![LOCAL, folder.id, folder.name, folder.position],
+                "INSERT OR IGNORE INTO folders (machine, id, name, parent, position) VALUES (?, ?, ?, ?, ?)",
+                params![LOCAL, folder.id, folder.name, folder.parent, folder.position],
             )?;
         }
         for (position, inbox) in migration.inboxes.iter().enumerate() {
@@ -1114,10 +1164,41 @@ mod tests {
     }
 
     #[test]
+    fn folders_nest_to_any_depth_and_a_delete_moves_what_it_held_up_one_level() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let work = store.create_folder("Work", None).unwrap();
+        let prs = store.create_folder("PRs", Some(&work.id)).unwrap();
+        let bots = store.create_folder("Bots", Some(&prs.id)).unwrap();
+        assert_eq!((work.parent.as_deref(), prs.parent.as_deref(), bots.parent.as_deref()), (None, Some(work.id.as_str()), Some(prs.id.as_str())));
+        assert!(matches!(store.create_folder("X", Some("fo-nope")), Err(InboxError::NotFound(_))));
+
+        for loop_parent in [&work.id, &prs.id, &bots.id] {
+            assert!(matches!(store.update_folder(&work.id, None, Some(Some(loop_parent)), None), Err(InboxError::Invalid(_))), "{loop_parent}");
+        }
+        let top = store.update_folder(&bots.id, None, Some(None), None).unwrap();
+        assert_eq!(top.parent, None, "Some(None) moves it to the top");
+        let back = store.update_folder(&bots.id, Some("Renovate"), None, None).unwrap();
+        assert_eq!((back.name.as_str(), back.parent), ("Renovate", None), "no parent input keeps it where it is");
+        store.update_folder(&bots.id, None, Some(Some(&prs.id)), None).unwrap();
+
+        let inbox = store.create_inbox("Mine", Some(&prs.id), 1).unwrap();
+        let moved = store.delete_folder(&prs.id).unwrap();
+        assert_eq!(moved, FolderDelete { inboxes: vec![inbox.id.clone()], folders: vec![bots.id.clone()] });
+        assert_eq!(store.inbox(&inbox.id).unwrap().folder.as_deref(), Some(work.id.as_str()), "the inbox moves into the deleted folder's parent");
+        let parents: Vec<_> = store.folders().unwrap().into_iter().map(|f| (f.id, f.parent)).collect();
+        assert_eq!(parents, [(work.id.clone(), None), (bots.id.clone(), Some(work.id.clone()))]);
+
+        store.delete_folder(&work.id).unwrap();
+        assert_eq!(store.inbox(&inbox.id).unwrap().folder, None, "a top folder's contents go to the top");
+        assert_eq!(store.folders().unwrap()[0].parent, None);
+        assert!(matches!(store.delete_folder(&work.id), Err(InboxError::NotFound(_))));
+    }
+
+    #[test]
     fn inboxes_and_folders_are_records_with_generated_ids_and_a_delete_takes_the_inbox_with_its_rows()
      {
         let mut store = InboxStore::open_in_memory().unwrap();
-        let folder = store.create_folder(" Work ").unwrap();
+        let folder = store.create_folder(" Work ", None).unwrap();
         assert!(
             folder.id.starts_with("fo-") && folder.id.len() == 11 && folder.name == "Work",
             "{folder:?}"
@@ -1158,7 +1239,7 @@ mod tests {
         store
             .update_inbox(&mine.id, None, Some(Some(&folder.id)), Some(5))
             .unwrap();
-        assert_eq!(store.delete_folder(&folder.id).unwrap(), [mine.id.clone()]);
+        assert_eq!(store.delete_folder(&folder.id).unwrap().inboxes, [mine.id.clone()]);
         assert_eq!(
             store.inbox(&mine.id).unwrap().folder,
             None,
@@ -1267,6 +1348,7 @@ mod tests {
             folders: vec![FolderRecord {
                 id: "fo-bbbbbbbb".into(),
                 name: "PRs".into(),
+                parent: None,
                 position: 0,
             }],
             inboxes: vec![InboxMove {

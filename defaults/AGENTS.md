@@ -3618,8 +3618,10 @@ workflows by title, and a row shows an alert mark with the error on hover when t
 nodes fails (otherwise the hover says when it last polled). Its + button makes a workflow (`workflow.new`), a click opens it, and a
 row's menu (the ⋮ button or a right-click) has Edit..., Refresh and Delete. The Inbox section's header has a + button
 (`inbox.new`) and a folder button (`inbox_folder.new`). An inbox row's menu has Edit..., Move to folder (only when its machine has a
-folder, or it sits in one; the choices are that machine's folders and No folder) and Delete. A folder's menu has Edit... and
-Delete (its inboxes stay, with no folder). When the app knows other machines, a create asks which one in the same dialog as the
+folder, or it sits in one; the choices are that machine's folders and No folder) and Delete. Folders nest to any depth,
+each one's inboxes, then its folders, indented under it. A folder's menu has Edit..., New folder inside..., Move to folder...
+(the folders it can go into, never itself or one inside it, and Top level) and Delete (its inboxes and folders stay and move
+up into its parent, or to the top). When the app knows other machines, a create asks which one in the same dialog as the
 name (this computer first, a machine that is not connected is listed faded); with only this computer there is no picker. Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
@@ -3714,8 +3716,12 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   `inbox.delete {inbox, confirmed?, force?}` deletes an inbox with `inbox.delete` and closes its tabs. A person is asked first
   unless `confirmed` is true. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person
   then gets a second dialog that deletes anyway, and an agent's call fails with the daemon's words unless it passed `force: true`.
-  `inbox_folder.new {name?, machine?}` and `inbox_folder.delete {folder, confirmed?}` do the
-  same for folders with `inbox_folder.create|delete` (deleting a folder keeps its inboxes, with no folder).
+  `inbox_folder.new {name?, machine?, parent?}` and `inbox_folder.delete {folder, confirmed?}` do the
+  same for folders with `inbox_folder.create|delete`: `parent` (`<machine>/<id>` of a folder) makes it inside that folder,
+  and deleting a folder keeps its inboxes and folders and moves them up into its parent (to the top when it has none).
+  `inbox_folder.move {folder, parent?}` moves a folder into `parent` (a folder on the same machine, not the folder itself
+  or one inside it) or, with an empty text, to the top, with `inbox_folder.update`; a person's call without `parent` opens
+  a menu of the choices, an agent's call needs it.
 - `workflow.open {workflow}` opens a workflow as a tab in its own space (`workflow:<machine>/<id>`): the workflow view
   (view kind `workflow`, props `{ "workflow": "<machine>/<id>" }`), a graph of its
   nodes and wires. `workflow` is `<machine>/<id>` (`ktrl workflow list`),

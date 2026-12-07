@@ -7257,6 +7257,10 @@ impl AppWindow {
                 let r = self.folder_new(a, person, window, cx);
                 self.answer(r);
             }
+            "inbox_folder.move" => {
+                let r = self.folder_move(a, person, window, cx);
+                self.answer(r);
+            }
             "inbox_folder.delete" => {
                 let r = self.folder_delete(a, person, window, cx);
                 self.answer(r);
@@ -16360,7 +16364,8 @@ mod tests {
             "inboxes": [
                 {"id": "local/in-a", "machine": "local", "title": "Alpha", "folder": null, "position": 0, "unread": 0},
                 {"id": "local/in-b", "machine": "local", "title": "Beta", "folder": "local/fo-1", "position": 1, "unread": 0}],
-            "folders": [{"id": "local/fo-1", "machine": "local", "name": "Work", "position": 0}]}"#;
+            "folders": [{"id": "local/fo-1", "machine": "local", "name": "Work", "position": 0},
+                {"id": "local/fo-2", "machine": "local", "name": "Later", "position": 1}]}"#;
         let ops = |this: &super::AppWindow| this.sent_ops.clone();
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
@@ -16415,6 +16420,15 @@ mod tests {
             assert_eq!(ops(this).last().cloned(), Some(("inbox.update".to_owned(), json!({ "inbox": "local/in-b", "folder": "" }))));
             assert_eq!(this.run_as("inbox.move", json!({ "inbox": "in-a" }), true, window, cx), json!({ "asked": "folder" }));
             assert!(this.run_as("inbox.move", json!({ "inbox": "box/in-z" }), true, window, cx)["error"].is_string(), "an inbox the panel does not list has no choices");
+
+            // A folder moves the same way: the parent names a folder, an empty text the top.
+            assert!(this.run_as("inbox_folder.move", json!({ "folder": "fo-2" }), false, window, cx)["error"].as_str().unwrap().contains("needs parent"));
+            this.run_as("inbox_folder.move", json!({ "folder": "fo-2", "parent": "local/fo-1" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox_folder.update".to_owned(), json!({ "folder": "local/fo-2", "parent": "local/fo-1" }))));
+            this.run_as("inbox_folder.move", json!({ "folder": "local/fo-2", "parent": " " }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox_folder.update".to_owned(), json!({ "folder": "local/fo-2", "parent": "" }))));
+            assert_eq!(this.run_as("inbox_folder.move", json!({ "folder": "fo-2" }), true, window, cx), json!({ "asked": "parent" }));
+            assert!(this.run_as("inbox_folder.move", json!({ "folder": "fo-nope" }), true, window, cx)["error"].is_string(), "a folder the panel does not list has no choices");
         });
 
         // Other machines are known: the create dialogs gain the picker, an agent's call still goes straight through.

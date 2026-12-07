@@ -274,6 +274,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             id: folder.id,
             machine: LOCAL.to_owned(),
             name: folder.name,
+            parent: folder.parent,
             position: folder.position,
             tags,
         });
@@ -285,12 +286,7 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             .sessions
             .item_tags((LOCAL_MACHINE, ItemKind::Inbox, &inbox.id))
             .map_err(session_error)?;
-        let folder_tags = inbox
-            .folder
-            .as_ref()
-            .and_then(|id| folders.iter().find(|folder| folder.id == *id))
-            .map(|folder| folder.tags.clone())
-            .unwrap_or_default();
+        let folder_tags = enclosing_tags(&folders, inbox.folder.as_deref());
         inboxes.push(InboxRow {
             id: inbox.id,
             machine: LOCAL.to_owned(),
@@ -409,13 +405,47 @@ fn delete_inbox(inner: &Arc<Inner>, input: &InboxDeleteIn) -> Result<InboxDelete
     })
 }
 
+/// The tags of `folder` and every folder around it, innermost first, each once. A loop in the rows ends the walk.
+fn enclosing_tags(folders: &[FolderRow], folder: Option<&str>) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    let mut at = folder;
+    let mut walked = 0;
+    while let Some(row) = at.and_then(|id| folders.iter().find(|f| f.id == id)) {
+        for tag in &row.tags {
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                tags.push(tag.clone());
+            }
+        }
+        walked += 1;
+        if walked > folders.len() {
+            break;
+        }
+        at = row.parent.as_deref();
+    }
+    tags
+}
+
 fn folder_out(folder: ::inbox::FolderRecord) -> InboxFolderOut {
     InboxFolderOut {
         id: folder.id,
         machine: LOCAL.to_owned(),
         name: folder.name,
+        parent: folder.parent,
         position: folder.position,
     }
+}
+
+fn publish_folder(state: &mut State, folder: &::inbox::FolderRecord) {
+    state.hub.publish(
+        Topic::Inbox,
+        "inbox.folder.changed",
+        json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name, "parent": folder.parent }),
+    );
+}
+
+/// A folder input's bare id: `""` (and `local/`) is no folder.
+fn own_parent(parent: Option<&str>) -> Option<Option<&str>> {
+    parent.map(own_id).map(|id| (!id.is_empty()).then_some(id))
 }
 
 fn create_folder(
@@ -425,13 +455,9 @@ fn create_folder(
     let folder = state
         .inbox
         .store
-        .create_folder(&input.name)
+        .create_folder(&input.name, own_parent(input.parent.as_deref()).flatten())
         .map_err(store_error)?;
-    state.hub.publish(
-        Topic::Inbox,
-        "inbox.folder.changed",
-        json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name }),
-    );
+    publish_folder(state, &folder);
     Ok(folder_out(folder))
 }
 
@@ -442,13 +468,14 @@ fn update_folder(
     let folder = state
         .inbox
         .store
-        .update_folder(own_id(&input.folder), input.name.as_deref(), input.position)
+        .update_folder(
+            own_id(&input.folder),
+            input.name.as_deref(),
+            own_parent(input.parent.as_deref()),
+            input.position,
+        )
         .map_err(store_error)?;
-    state.hub.publish(
-        Topic::Inbox,
-        "inbox.folder.changed",
-        json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name }),
-    );
+    publish_folder(state, &folder);
     Ok(folder_out(folder))
 }
 
@@ -470,12 +497,13 @@ fn delete_folder(
     state.hub.publish(
         Topic::Inbox,
         "inbox.folder.deleted",
-        json!({ "machine": LOCAL, "folder": id, "moved": moved }),
+        json!({ "machine": LOCAL, "folder": id, "moved": moved.inboxes, "moved_folders": moved.folders }),
     );
     Ok(InboxFolderDeleteOut {
         id: id.to_owned(),
         machine: LOCAL.to_owned(),
-        moved,
+        moved: moved.inboxes,
+        moved_folders: moved.folders,
     })
 }
 
