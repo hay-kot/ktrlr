@@ -40,6 +40,8 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
 /// The gaps between the parts of a group row and of a terminal row; a session row takes the tree's.
 const GROUP_GAP: f32 = 7.0;
+/// A repo or workspace group's letter mark (D1), larger than a session's square so the group leads.
+const GROUP_MARK: f32 = 16.0;
 const TERMINAL_GAP: f32 = 6.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
@@ -355,7 +357,7 @@ impl AppWindow {
                 .flex()
                 .flex_col()
                 .child(div().flex_none().h(px(span.above)))
-                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), place, None, cx)))
+                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), ruled(&rows, i), place, None, cx)))
                 .child(div().flex_none().h(px(span.below)))
         };
         let focus_on_click = focus.clone();
@@ -475,7 +477,7 @@ impl AppWindow {
                     heads += 1;
                     PinSlot { at: heads - 1, keys: keys.clone() }
                 });
-                self.tree_row(row, cursor == Some(i), Place::Pinned, slot, cx)
+                self.tree_row(row, cursor == Some(i), false, Place::Pinned, slot, cx)
             });
             div().flex().flex_col().children(items.collect::<Vec<_>>())
         };
@@ -906,7 +908,8 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn tree_row(&self, row: &Row, cursor: bool, place: Place, pin: Option<PinSlot>, cx: &mut Context<Self>) -> AnyElement {
+    /// `rule`: a hairline above the row, between one group and the one before it.
+    fn tree_row(&self, row: &Row, cursor: bool, rule: bool, place: Place, pin: Option<PinSlot>, cx: &mut Context<Self>) -> AnyElement {
         let clicked = row.clone();
         let key = place.key(&row.id);
         let el = div()
@@ -940,7 +943,7 @@ impl AppWindow {
                 cx.notify();
             }));
         let el = match &row.id {
-            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, cx),
+            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, rule, cx),
             NodeId::Session(_) => {
                 let el = self.session_row(el, row, place, cx);
                 self.row_actions(el, row, place, cx)
@@ -1335,7 +1338,13 @@ impl AppWindow {
     /// quiet label, and the count, what needs the person and a chevron only
     /// while it is folded. Keep the two in step. Its box is a row's (`session_row`,
     /// sheet-side/rows.js): square, full bleed, the same height and inset.
-    fn group_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+    ///
+    /// A repo or workspace group leads with its letter mark in the group's colour, its name bright
+    /// (a repo's owner dim) and its count, and a hairline parts it from the group above (D1,
+    /// t-f8twf973, `.hive/design-docs/sessions-hierarchy-d-2026-12-07.html`). A session's own colour
+    /// stays a plain small square, so the two colours rank instead of compete.
+    fn group_row(&self, el: Stateful<Div>, row: &Row, rule: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let marked = matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_));
         let open = row.expanded == Some(true);
         let offline = row.offline.as_ref().map(Offline::reason);
         let new = match &row.id {
@@ -1366,8 +1375,10 @@ impl AppWindow {
                     this.open_row_menu(&node, window, cx);
                 }))
             })
+            .when(rule, |d| d.child(div().absolute().left_0().right_0().top(-z(tree::SESSIONS.gap_above() / 2.0)).h(px(1.0)).bg(c("border"))))
+            .when(marked, |d| d.child(group_mark(row)))
             .child(self.group_label(row, cx))
-            .when(!open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
+            .when(marked || (!open && !fold), |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
             .when_some(new, |d, (key, command, input)| d.child(self.band_new(key, command, input, offline.clone(), cx)))
             .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
@@ -1376,7 +1387,15 @@ impl AppWindow {
 
     /// A group's name. A workspace's name opens its editor and the rest of the row folds it.
     fn group_label(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone());
+        let label = div().min_w_0().truncate().font_weight(FontWeight::MEDIUM);
+        let label = match &row.id {
+            NodeId::Repo { repo: Some(_), .. } => match row.label.rsplit_once('/') {
+                Some((owner, name)) => label.child(StyledText::new(format!("{owner}/{name}")).with_highlights([(owner.len() + 1..row.label.len(), HighlightStyle { color: Some(c("foreground")), ..Default::default() })])),
+                None => label.text_color(c("foreground")).child(row.label.clone()),
+            },
+            NodeId::Workspace(_) => label.text_color(c("foreground")).child(row.label.clone()),
+            _ => label.child(row.label.clone()),
+        };
         let NodeId::Workspace(id) = &row.id else { return label.into_any_element() };
         let node = row.id.clone();
         let key = format!("sessions-band-edit-{id}");
@@ -1763,6 +1782,35 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
 /// The box a group, session or missing-pin row shares (`tree::SESSIONS`): `tree::ROW_HEIGHT` tall with the
 /// tree's gap above it, indented `depth` levels. It is built here rather than with `Tree::row` because the
 /// callers' rows are already a `Stateful` with their own parts.
+/// A group gets a rule above it when the row before it ends another group: not the first group of
+/// the list, nor the first under a machine heading.
+fn ruled(rows: &[Row], i: usize) -> bool {
+    rule_between(i.checked_sub(1).map(|before| &rows[before].id), &rows[i].id)
+}
+
+fn rule_between(before: Option<&NodeId>, id: &NodeId) -> bool {
+    matches!(id, NodeId::Repo { .. } | NodeId::Workspace(_)) && before.is_some_and(|b| !matches!(b, NodeId::Machine(_)))
+}
+
+/// A repo's or workspace's mark: its initial (a repo's after its owner) on its colour; "Other folders" has none and wears `dim`.
+fn group_mark(row: &Row) -> Div {
+    let fill = row.color.as_deref().map_or(c("dim"), c);
+    let name = row.label.rsplit('/').next().unwrap_or(&row.label);
+    let letter = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
+    div()
+        .size(z(GROUP_MARK))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(z(tokens::radius::SM))
+        .bg(fill)
+        .text_color(ui::button::ink_on(fill))
+        .text_size(z(tokens::text::CAPTION))
+        .font_weight(FontWeight::BOLD)
+        .child(letter)
+}
+
 fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
     el.relative()
         .mt(z(tree::SESSIONS.gap_above()))
@@ -1808,8 +1856,24 @@ fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::drive_open_args;
+    use super::{drive_open_args, rule_between};
+    use crate::sessions::tree::NodeId;
     use serde_json::json;
+
+    /// D1 (t-f8twf973): a hairline parts each repo or workspace group from the rows above it,
+    /// but not the first group of the list or of a machine, and never a session or terminal.
+    #[test]
+    fn a_rule_parts_groups_after_the_first() {
+        let repo = |name: &str| NodeId::Repo { machine: None, repo: Some(name.into()) };
+        let session = NodeId::Session("s-1".into());
+        assert!(!rule_between(None, &repo("acme/api")), "the first group");
+        assert!(!rule_between(Some(&NodeId::Machine(Some("box".into()))), &repo("acme/api")), "first under a machine");
+        assert!(rule_between(Some(&session), &repo("acme/docs")), "after another group's rows");
+        assert!(rule_between(Some(&repo("acme/api")), &repo("acme/docs")), "after a folded group");
+        assert!(rule_between(Some(&session), &NodeId::Workspace("local/workspace/ops".into())));
+        assert!(!rule_between(Some(&repo("acme/api")), &session), "a session row never");
+        assert!(!rule_between(Some(&session), &NodeId::Machine(None)), "a machine heading never");
+    }
 
     #[test]
     fn a_tagged_drive_document_opens_in_its_project_and_a_folder_opens_the_project() {

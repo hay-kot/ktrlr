@@ -244,6 +244,15 @@ fn older_row(id: NodeId, chats: &[&Session], depth: usize, open: bool) -> Row {
     row
 }
 
+/// The swatch a repo or workspace group wears until someone picks one: its name hashed onto the palette,
+/// so every group has a colour without a click and keeps it across restarts and machines. FNV-1a, not
+/// std's hasher, whose output may change between Rust releases.
+pub fn group_color(name: &str) -> &'static str {
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let swatches = crate::settings::SWATCHES;
+    swatches[hash as usize % swatches.len()].0
+}
+
 /// A machine or workspace heading over `members`.
 fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], open: bool, offline: Option<Offline>) -> Row {
     Row {
@@ -397,7 +406,9 @@ impl TreeState {
                 let id = NodeId::Workspace(id);
                 let open = self.is_expanded(&id);
                 let offline = group.offline.clone().or_else(|| all_offline(&group.chats));
-                rows.push(heading_row(id, group.label.clone(), depth, &group.chats, open, offline));
+                let mut row = heading_row(id, group.label.clone(), depth, &group.chats, open, offline);
+                row.color = Some(group_color(&group.label).to_owned());
+                rows.push(row);
                 if !open {
                     continue;
                 }
@@ -503,6 +514,7 @@ impl TreeState {
                 list.sort_by(|a, b| natural(&a.name, &b.name));
                 let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
                 let open = self.is_expanded(&id);
+                let color = repo.as_ref().map(|(_, name)| group_color(name).to_owned());
                 rows.push(Row {
                     label: repo.map_or_else(|| "Other folders".into(), |(_, name)| name),
                     status: rollup(list.iter().map(|s| s.status())),
@@ -512,7 +524,7 @@ impl TreeState {
                     last: false,
                     agent: false,
                     icon: None,
-                    color: None,
+                    color,
                     tags: Vec::new(),
                     stopped: false,
                     note: None,
@@ -904,6 +916,26 @@ mod tests {
             "    p4",
         ]);
         assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
+    }
+
+    /// t-f8twf973: a repo or workspace group wears its name's swatch until someone picks one.
+    #[test]
+    fn a_group_wears_its_names_swatch_and_other_folders_none() {
+        assert_eq!(group_color("acme/api"), group_color("acme/api"), "the same name, the same colour, every time");
+        assert!(crate::settings::SWATCHES.iter().any(|(token, ..)| *token == group_color("acme/api")));
+        let spread: std::collections::HashSet<_> = ["acme/api", "acme/docs", "globex/billing", "homelab", "orchestrator", "ops", "growth"].map(group_color).into();
+        assert!(spread.len() >= 4, "names spread over the palette: {spread:?}");
+        let rows = TreeState::default().rows(&sample());
+        for row in &rows {
+            match &row.id {
+                NodeId::Repo { repo: Some(_), .. } => assert_eq!(row.color.as_deref(), Some(group_color(&row.label)), "{}", row.label),
+                NodeId::Repo { repo: None, .. } => assert_eq!(row.color, None, "Other folders has no colour of its own"),
+                _ => {}
+            }
+        }
+        let workspaces = [workspace("local/workspace/homelab", "homelab", None)];
+        let rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &workspaces, NOW);
+        assert_eq!(rows[0].color.as_deref(), Some(group_color("homelab")));
     }
 
     #[test]

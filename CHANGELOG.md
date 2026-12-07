@@ -5,6 +5,7 @@
 ### Features
 
 - A session's Color menu offers 14 colours in two rows: red, orange, yellow, lime, green, teal, cyan, sky, blue, indigo, violet, magenta, pink and slate. Each theme has a dark and a light shade of each. Colours picked before still show.
+- Repo groups in the Sessions section and workspace groups in Chats lead with a letter mark in the group's colour, the name in full brightness (a repo's owner dimmed) and a count. A thin rule parts each group from the one above. Each group's colour comes from its name until you pick one.
 
 ### Fixes
 
