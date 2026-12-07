@@ -2535,6 +2535,8 @@ mod tests {
         comment_calls: Mutex<Vec<String>>,
         /// What `drive.send_comments` refuses with, until it is cleared.
         send_error: Mutex<Option<super::data::SendCommentsError>>,
+        /// `drive.comments` fails, as it does before the daemon answers.
+        comments_fail: std::sync::atomic::AtomicBool,
     }
 
     impl Shelf {
@@ -2606,6 +2608,9 @@ mod tests {
         }
 
         fn comments(&self, _: &str, _: &str) -> Result<super::data::DocComments, WriteError> {
+            if self.comments_fail.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(WriteError { kind: ktrlr_proto::ErrorKind::Unavailable, message: "no ktrl daemon answers".into() });
+            }
             Ok(self.comments.lock().unwrap().clone())
         }
 
@@ -3755,6 +3760,21 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("drive-comments").is_some(), "a drive.comments_changed for the shown document reads them again");
         assert_eq!(cx.debug_bounds("drive-send-comments").unwrap().origin.y, before.origin.y);
+    }
+
+    #[gpui::test]
+    fn a_failed_comment_read_tries_again_on_the_next_news(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "# Plan\n", vec![], vec![]);
+        shelf.comments_fail.store(true, std::sync::atomic::Ordering::Relaxed);
+        // The daemon's counts are shared by every test, so this one reads a document no other test counts.
+        view.update_in(cx, |v, window, cx| v.read("plans/retry.md".into(), window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.comments.failed));
+        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![] };
+        shelf.comments_fail.store(false, std::sync::atomic::Ordering::Relaxed);
+        view.update_in(cx, |v, window, cx| v.comments_event(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!((v.comments.data.draft.len(), v.comments.failed), (1, false), "no comment changed, but the failed read tried again"));
     }
 
     #[gpui::test]

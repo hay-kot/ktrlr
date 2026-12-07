@@ -212,8 +212,10 @@ pub struct DiffView {
     base_picker: Entity<Select>,
     /// The second pick: the ref a branch diff compares with, or the commit to show.
     ref_picker: Entity<Select>,
-    /// The checkout's branch refs, read once when the pane opens.
+    /// The checkout's branch refs, read when the pane opens.
     refs: Vec<String>,
+    /// The last read of the refs failed: the next daemon news reads them again.
+    refs_failed: bool,
     focus: FocusHandle,
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -393,6 +395,7 @@ impl DiffView {
             base_picker,
             ref_picker,
             refs: Vec::new(),
+            refs_failed: false,
             focus: cx.focus_handle(),
             _watch: watch,
             _subscriptions: subscriptions,
@@ -412,9 +415,10 @@ impl DiffView {
         let task = cx.background_executor().spawn(async move { source.branches(&session) });
         cx.spawn(async move |this, cx| {
             // No refs only leaves the default branch to pick; the diff itself says what failed.
-            let refs = task.await.unwrap_or_default();
+            let refs = task.await;
             this.update(cx, |this, cx| {
-                this.refs = refs;
+                this.refs_failed = refs.is_err();
+                this.refs = refs.unwrap_or_default();
                 this.sync_pickers(cx);
             })
             .ok();
@@ -493,6 +497,9 @@ impl DiffView {
         }
         if crate::daemon::review_changes(&self.session) != self.reviews_seen || self.reviews_failed {
             self.on_review_changed(cx);
+        }
+        if self.refs_failed {
+            self.read_branches(cx);
         }
     }
 
@@ -2981,6 +2988,9 @@ mod tests {
             Ok((from..=to.min(12)).map(|n| Row { kind: RowKind::Context, old_line: n, new_line: n, text: format!("line {n}") }).collect())
         }
         fn branches(&self, _: &str) -> Result<Vec<String>, String> {
+            if *self.no_daemon.lock().unwrap() {
+                return Err("no ktrl daemon answers".into());
+            }
             Ok(vec!["refs/remotes/origin/dev".into()])
         }
         fn viewed(&self, _: &str) -> Result<super::data::ViewedMarks, String> {
@@ -3515,6 +3525,19 @@ mod tests {
             let v = view.read(cx);
             assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
         });
+    }
+
+    #[gpui::test]
+    fn branch_refs_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        *fake.no_daemon.lock().unwrap() = true;
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| assert_eq!((view.read(cx).refs.len(), view.read(cx).refs_failed), (0, true)));
+        *spare.no_daemon.lock().unwrap() = false;
+        view.update(cx, |v, cx| v.on_daemon_news(cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!((view.read(cx).refs.clone(), view.read(cx).refs_failed), (vec!["refs/remotes/origin/dev".to_owned()], false)));
     }
 
     #[gpui::test]

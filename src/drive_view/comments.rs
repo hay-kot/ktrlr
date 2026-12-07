@@ -143,6 +143,8 @@ pub(super) struct Comments {
     pub(super) active: Option<String>,
     /// The `drive.comments_changed` count when the comments were last read.
     seen: u64,
+    /// The last read of the comments failed: the next daemon news reads them again.
+    pub(super) failed: bool,
     /// The marks must be set again even for the text they were set for.
     dirty: bool,
     /// The rendered text the marks were last set for.
@@ -163,6 +165,7 @@ impl Comments {
             pick: None,
             active: None,
             seen: 0,
+            failed: false,
             dirty: true,
             painted: None,
             scroll: ScrollHandle::new(),
@@ -174,6 +177,7 @@ impl Comments {
 
     fn reset(&mut self, key: Option<(String, String)>) {
         self.key = key;
+        self.failed = false;
         self.data = DocComments::default();
         self.composer = None;
         self.pick = None;
@@ -230,10 +234,11 @@ impl DriveView {
         self.paint_marks(cx);
     }
 
-    /// Reads the shown document's comments again when the daemon has said they changed.
+    /// Reads the shown document's comments again when the daemon has said they changed, and on any news while the
+    /// last read failed: the daemon's answer to the app's connect is news.
     pub(super) fn comments_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, path)) = &self.comments.key else { return };
-        if crate::daemon::drive_comment_changes(project, path) != self.comments.seen {
+        if crate::daemon::drive_comment_changes(project, path) != self.comments.seen || self.comments.failed {
             self.fetch_comments(window, cx);
         }
     }
@@ -246,7 +251,8 @@ impl DriveView {
             if this.comments.key.as_ref() != Some(&asked) {
                 return;
             }
-            // A failed read keeps what is shown: the next event or document change tries again.
+            // A failed read keeps what is shown: the next daemon news tries again.
+            this.comments.failed = result.is_err();
             match result {
                 Ok(data) => this.set_comments(data, cx),
                 Err(e) => tracing::debug!(project = %asked.0, path = %asked.1, error = %e.message, "cannot read the document's comments"),
