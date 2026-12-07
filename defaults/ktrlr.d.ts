@@ -205,6 +205,10 @@ export interface TabInfo {
   name: string;
   /** Someone named it (tab.rename, tab.new {name}). The default name "shell" is not a name: show the lead pane's `display` instead. */
   named: boolean;
+  /** The name a tab bar shows, computed by the app: the tab's name when someone gave one, else its lead pane's `display`
+   *  (first agent, else first pane), else its program's name, else "Terminal". An agent's live session title replaces it
+   *  when the tab is unnamed or carries the program's name. Draw this; do not rebuild it from `panes()`. */
+  label: string;
   /** The one its space shows. */
   active: boolean;
   /** Most urgent agent status in it, or null. */

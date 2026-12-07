@@ -34,7 +34,7 @@ const store: Record<string, string> = {};
 const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element, shell: () => shellStub(),
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
-  spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
+  spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a", label: "a" }, { id: "t2", name: "b", label: "b", active: true }, { id: "t3", name: "c", label: "c" }] }],
   panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }), modEnabled: () => true,
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
@@ -108,11 +108,9 @@ test("each wheel notch switches one tab", () => {
   expect(commands).toEqual(["tab.next", "tab.next", "tab.prev"]);
 });
 
-const label = new Function(...Object.keys(values), `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(...Object.values(values));
-
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
 
-test("opening an agent from the + menu leaves the tab label free to follow the shell and the next agent", async () => {
+test("opening an agent from the + menu starts the tab unnamed, so its label can follow the agent", async () => {
   const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
   const launches: { name?: string; space: string; argv: string[] }[] = [];
   const globals = {
@@ -133,45 +131,6 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
   for (const launch of launches) {
     expect(launch.space).toBe("s1");
     expect(launch.argv).toEqual(["claude"]);
-    const tab = { name: launch.name || "2", named: Boolean(launch.name) };
-    expect(label(tab, { program: claude.program })).toBe("Claude Code");
-    expect(label(tab, { program: { name: "bash" } })).toBe("bash");
-    expect(label(tab, { program: { key: "codex", name: "Codex", agent: true } })).toBe("Codex");
+    expect(launch.name ?? "").toBe("");
   }
-});
-
-test("a tab Ktrlr named after its agent follows the agent's session title", () => {
-  expect(label({ name: "Claude Code", named: true }, claude)).toBe("my-task");
-  expect(label({ name: "", named: false }, claude)).toBe("my-task");
-  expect(label({ name: "", named: false }, { ...claude, title: "✦ [web] login" })).toBe("[web] login");
-  expect(label({ name: "Claude Code", named: true }, { ...claude, title: "renamed-task" })).toBe("renamed-task");
-});
-
-test("an empty OSC title published as the terminal address keeps the program label", () => {
-  for (const terminal of ["t2", "remote/t2"]) {
-    const lead = { ...claude, terminal, title: terminal };
-    expect(label({ name: "2", named: false }, lead)).toBe("Claude Code");
-    expect(label({ name: "Claude Code", named: true }, lead)).toBe("Claude Code");
-    expect(label({ name: "fix login", named: true }, lead)).toBe("fix login");
-    expect(label({ name: "2", named: false }, { ...lead, title: "renamed-task" })).toBe("renamed-task");
-  }
-});
-
-test("a name the person gave stays", () => {
-  expect(label({ name: "fix login", named: true }, claude)).toBe("fix login");
-});
-
-test("a title that says nothing new keeps the tab's own name", () => {
-  expect(label({ name: "Claude Code", named: true }, { ...claude, title: "Claude Code" })).toBe("Claude Code");
-  expect(label({ name: "Claude Code", named: true }, { ...claude, title: "me@build-box" })).toBe("Claude Code");
-  expect(label({ name: "", named: false }, { ...claude, title: "" })).toBe("Claude Code");
-  expect(label({ name: "", named: false }, { ...claude, title: "~/src/api" })).toBe("Claude Code");
-  expect(label({ name: "", named: false }, { ...claude, title: "✦ /tmp" })).toBe("Claude Code");
-});
-
-test("a shell's title never replaces its tab's name", () => {
-  const shell = { program: { name: "zsh", key: "zsh" }, title: "vim notes.md" };
-  expect(label({ name: "", named: false }, shell)).toBe("zsh");
-  expect(label({ name: "notes", named: true }, shell)).toBe("notes");
-  expect(label({ name: "", named: false }, undefined)).toBe("Terminal");
 });

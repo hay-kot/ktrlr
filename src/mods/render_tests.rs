@@ -183,8 +183,8 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     ]);
     if populated {
         values.insert("spaces".into(), json!([
-            {"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":[{"id":"tab1","index":1,"name":"Build","active":true,"status":"working","panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":1700000000000i64,"working_since":1700000000000i64}]},
-            {"id":"s2","index":2,"name":"Remote","folder":"/remote/project","machine":"remote","branch":null,"active":false,"status":"done","tabs":[{"id":"tab2","index":1,"name":"Done","active":true,"status":"done","panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null}]}
+            {"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":[{"id":"tab1","index":1,"name":"Build","label":"Build","active":true,"status":"working","panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":1700000000000i64,"working_since":1700000000000i64}]},
+            {"id":"s2","index":2,"name":"Remote","folder":"/remote/project","machine":"remote","branch":null,"active":false,"status":"done","tabs":[{"id":"tab2","index":1,"name":"Done","label":"Done","active":true,"status":"done","panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null}]}
         ]));
         values.insert("panes".into(), json!([{"pane":"p1","terminal":"t1","tab":"tab1","title":"Build","cwd":"/fixture/project","branch":"main","status":"working","app":"pi","program":program,"focused":true,"zoomed":false}, {"pane":"p2","terminal":"t2","tab":"tab2","title":"Remote task","cwd":"/remote/project","branch":null,"status":"done","app":"pi","program":program,"focused":false,"zoomed":false}]));
         values.insert("terminals".into(), json!([{"address":"t1","name":"Build","title":"Build","argv":["pi"],"parent":null,"labels":{},"state":"running","status":"working","report":{"app":"pi"},"program":program,"cwd":"/fixture/project"}, {"address":"t2","name":"Remote task","title":"Remote task","argv":["pi"],"parent":null,"labels":{},"state":"running","status":"done","report":{"app":"pi"},"program":program,"cwd":"/remote/project"}]));
@@ -1229,11 +1229,11 @@ fn a_described_mod_leaves_no_folder_behind(cx: &mut TestAppContext) {
 fn session_tabs_name_unnamed_terminal_tabs_like_the_sidebar(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    let tab = |id: &str, name: &str, named: bool| json!({"id":id,"index":1,"name":name,"named":named,"active":id == "tab1","status":null,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null});
+    let tab = |id: &str, name: &str, named: bool, label: &str| json!({"id":id,"index":1,"name":name,"label":label,"named":named,"active":id == "tab1","status":null,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null});
     let shell = json!({"key":"zsh","name":"zsh","icon":null,"tint":false,"shell":true,"agent":false});
     let pane = |id: &str, tab: &str, display: &str| json!({"pane":id,"terminal":format!("t-{id}"),"tab":tab,"title":"zsh","name":null,"display":display,"program":shell,"focused":false,"zoomed":false});
     let mut values = fixture(true, props(), updates("current", "current"));
-    values.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"branch":null,"active":true,"status":null,"tabs":[tab("tab1", "shell", false), tab("tab2", "shell", false), tab("tab3", "logs", true)]}]));
+    values.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"branch":null,"active":true,"status":null,"tabs":[tab("tab1", "shell", false, "api"), tab("tab2", "shell", false, "~"), tab("tab3", "logs", true, "logs")]}]));
     values.insert("panes".into(), json!([pane("p1", "tab1", "api"), pane("p2", "tab2", "~"), pane("p3", "tab3", "web")]));
     let tree = describe_with_values(cx, &staged, "mods/session-tabs", values, None).unwrap();
     for want in ["\"api\"", "\"~\"", "\"logs\""] {
@@ -1246,7 +1246,7 @@ fn session_tabs_name_unnamed_terminal_tabs_like_the_sidebar(cx: &mut TestAppCont
 fn session_tabs_show_a_dot_only_for_an_unseen_tab_without_a_status(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    let tabs = |unseen: bool, status: Value| json!([{"id":"tab1","index":1,"name":"Docs","named":true,"active":true,"status":status,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":unseen,"changed_at":null,"working_since":null}]);
+    let tabs = |unseen: bool, status: Value| json!([{"id":"tab1","index":1,"name":"Docs","label":"Docs","named":true,"active":true,"status":status,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":unseen,"changed_at":null,"working_since":null}]);
     let render = |cx: &mut TestAppContext, unseen: bool, status: Value| {
         let mut values = fixture(true, props(), updates("current", "current"));
         values.insert("spaces".into(), json!([{"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":null,"active":true,"status":null,"tabs":tabs(unseen, status)}]));

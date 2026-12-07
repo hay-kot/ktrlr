@@ -4194,7 +4194,7 @@ impl AppWindow {
         let pins = crate::daemon::with_pins(|p| p.clone());
         let filter = self.code_filter();
         let terminal_tags = crate::daemon::with_terminal_tags(|t| t.clone());
-        let spaces: Vec<Value> = m
+        let mut spaces: Vec<Value> = m
             .spaces
             .iter()
             .enumerate()
@@ -4320,6 +4320,10 @@ impl AppWindow {
         changed |= mods::publish_workspaces(startable_workspaces());
         changed |= mods::publish_notifications(self.notifications_value());
         changed |= mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
+        for tab in spaces.iter_mut().flat_map(|space| space["tabs"].as_array_mut().into_iter().flatten()) {
+            let lead = crate::tab_label::lead_of(&panes, tab["id"].as_str().unwrap_or_default()).map(crate::tab_label::Lead::of);
+            tab["label"] = json!(crate::tab_label::label(tab["named"] == true, tab["name"].as_str().unwrap_or_default(), lead.as_ref()));
+        }
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         let named: Vec<usize> = (0..panes.len()).filter(|&i| panes[i].get("display").is_some()).collect();

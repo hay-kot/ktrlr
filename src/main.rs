@@ -69,6 +69,7 @@ mod ui;
 mod telemetry;
 mod features;
 mod terminal;
+mod tab_label;
 mod terminal_name;
 mod update;
 mod update_notes;

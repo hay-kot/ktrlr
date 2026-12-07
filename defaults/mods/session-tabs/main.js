@@ -15,19 +15,6 @@ const STATUS = shell().status.agent;
 
 const GAP = 2;
 
-// Same as sheet-tabs: drops a status glyph, keeps a leading bracket or quote.
-const clean = s => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
-
-function label(tab, lead) {
-  const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : lead?.display ?? prog ?? "Terminal";
-  if (!lead?.program?.agent || tab.named) return base;
-  const live = clean(lead.title);
-  // A title that only restates the program ("Claude Code" for Claude) says nothing new.
-  const restates = prog && live.toLowerCase().startsWith(prog.toLowerCase());
-  return live && live !== lead.terminal && !restates && !/^[~/]/.test(live) ? live : base;
-}
-
 export default class SessionTabs extends View {
   init() {
     this.reorder = new Reorder("tab.move", "tab.drag");
@@ -61,7 +48,7 @@ export default class SessionTabs extends View {
       const ink = shown ? t.foreground : t.muted;
       const editing = this.rename.editing(c.id);
       // A tab that is one view pane (Tasks) goes by the view, as the + menu names it.
-      const name = c.view && !c.named ? c.view.title : label(c, lead);
+      const name = c.view && !c.named ? c.view.title : c.label;
       return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
         .h(shell().tab.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(shell().tab.radius).text_size(TEXT.body)
         .text_color(ink).when(shown, el => el.bg(t.tab_selected))

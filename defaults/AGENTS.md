@@ -128,7 +128,10 @@ the highlighted line shows where it will land.
   that machine's home. Explicit invalid folders still fail.
 - A **tab** is a piece of work in a space: its terminals and how they're
   split right and down. One nobody named is called by its place (1, 2,
-  ...), as in Ktrlr; `tab.rename` names it ("fix login"). A space
+  ...), as in Ktrlr; `tab.rename` names it ("fix login"). A tab bar draws
+  `spaces()[].tabs[].label`, the name Ktrlr computes: the given name, else
+  its lead pane's `display`, else the program's name, else "Terminal"; an
+  agent's live title replaces that on an unnamed tab. A space
   has one or more; closing the last one closes the space (it stays in
   `recent`).
   The + menu opens agents in unnamed tabs. The tab bar's + makes the kind

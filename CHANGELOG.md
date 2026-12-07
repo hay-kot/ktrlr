@@ -10,6 +10,7 @@
 ### Improvements
 
 - The Code sidebar's sessions, chats, terminals, agents and other sections are back to the earlier look, with connector lines and a small gap between rows. Drive and other file trees keep their indent guides.
+- The session tab bar names a tab the same way the sheet tab bar does: a tab named after its agent follows the agent's live title, and a title with a `@` or the agent's key is ignored.
 
 ## [0.1.119] - 2026-12-07
 
