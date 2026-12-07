@@ -774,6 +774,39 @@
             ],
             "type": "string"
           },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -1111,6 +1144,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -1265,6 +1305,92 @@
     },
     {
       "effect": "read",
+      "guidance": "List the files and folders under the session's folder on the machine that runs the session, best match first: git's tracked and untracked files (ignored ones left out) in a repository, else a bounded walk that skips hidden folders. query is fuzzy: its letters in order, with a word start, the file name and a changed file ranking higher. An empty query answers changed files first, then the rest by path. Paths are relative to the session's folder; a folder ends in /. The composer inserts one as @path.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "The most entries to answer (1-200).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "query": {
+            "default": "",
+            "description": "Fuzzy words to match against the paths; empty lists changed files first.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ConversationFilesIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.files",
+      "output_schema": {
+        "$defs": {
+          "ConversationFile": {
+            "properties": {
+              "changed": {
+                "default": false,
+                "description": "git reports changes in it (for a folder: in a file under it).",
+                "type": "boolean"
+              },
+              "dir": {
+                "default": false,
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Relative to the session's folder, `/` separated; a folder ends in `/`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/$defs/ConversationFile"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "description": "More entries matched than `limit`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "files"
+        ],
+        "title": "ConversationFilesOut",
+        "type": "object"
+      },
+      "summary": "Find files and folders in a session's folder for an @ mention (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer the bytes (base64) and media type of an image an item of conversation.show names in its images: one the person attached or a tool answered. The daemon of the session's machine reads it, from the agent's own record or the file the agent named. Fails with kind not_found when the conversation holds no such image or its file is gone.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1348,6 +1474,39 @@
               "conversation"
             ],
             "type": "string"
+          },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
           },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
@@ -1686,6 +1845,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -1806,6 +1972,39 @@
             ],
             "type": "string"
           },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -2143,6 +2342,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -2272,6 +2478,39 @@
             ],
             "type": "string"
           },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -2609,6 +2848,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -2736,6 +2982,39 @@
             ],
             "type": "string"
           },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -3073,6 +3352,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -3188,6 +3474,39 @@
             ],
             "type": "string"
           },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -3525,6 +3844,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -3659,6 +3985,39 @@
             ],
             "type": "string"
           },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command` or `skill`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -3996,6 +4355,13 @@
               "string",
               "null"
             ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",

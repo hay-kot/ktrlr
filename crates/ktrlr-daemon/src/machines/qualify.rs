@@ -475,6 +475,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "conversation.mode",
     "conversation.model",
     "conversation.attach",
+    "conversation.files",
     "conversation.image",
     "action.list",
     "action.run",

@@ -13,6 +13,7 @@
 pub(crate) mod attachments;
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod files;
 pub(crate) mod images;
 pub(crate) mod pi;
 
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationAnswerIn, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, ItemKind, ModelChoice, ToolStatus, EFFORT_PROP, MODE_PROP, MODEL_PROP, VIEW_PROP};
+use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationAnswerIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, CommandChoice, ItemKind, ModelChoice, ToolStatus, EFFORT_PROP, MODE_PROP, MODEL_PROP, VIEW_PROP};
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
@@ -88,6 +89,8 @@ pub(crate) enum Signal {
 pub(crate) struct ModelNews {
     /// The models the agent offers.
     pub(crate) models: Option<Vec<ModelChoice>>,
+    /// The slash commands and skills the agent offers.
+    pub(crate) commands: Option<Vec<CommandChoice>>,
     /// The model and effort the agent runs with.
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
@@ -427,6 +430,8 @@ struct Conversation {
     model_before: Option<String>,
     /// The models the agent listed. They stay across a restart of its process: the list is the same.
     models: Vec<ModelChoice>,
+    /// The commands and skills the agent listed, kept across a restart like the models.
+    commands: Vec<CommandChoice>,
     /// The model and effort the running agent reported, for a session that never chose any.
     seen_model: Option<String>,
     seen_effort: Option<String>,
@@ -583,6 +588,7 @@ fn view_of(state: &State, session: &Session, agent: &str, with_items: bool) -> C
         model: settings.model.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_model.clone())),
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
+        commands: conversation.map(|c| c.commands.clone()).unwrap_or_default(),
     }
 }
 
@@ -856,6 +862,13 @@ fn attach(inner: &Arc<Inner>, input: ConversationAttachIn) -> Result<Conversatio
     attachments::store(&attachments_folder(inner), &session.id, &session.machine, &input.name, &input.data)
 }
 
+/// The session's own folder is the one its agent runs in, so `@path` means the same file to the agent.
+fn list_files(inner: &Arc<Inner>, input: ConversationFilesIn) -> Result<ConversationFilesOut, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    let (files, truncated) = files::find(&session.path, &input.query, input.limit as usize);
+    Ok(ConversationFilesOut { session: session.id, machine: session.machine, files, truncated })
+}
+
 fn attachments_folder(inner: &Inner) -> std::path::PathBuf {
     inner.options.paths.data_home.join("attachments")
 }
@@ -998,6 +1011,10 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
     let mut moved = false;
     if let Some(models) = news.models {
         conversation.models = models;
+        moved = true;
+    }
+    if let Some(commands) = news.commands {
+        conversation.commands = commands;
         moved = true;
     }
     for (seen, new) in [(&mut conversation.seen_model, news.model), (&mut conversation.seen_effort, news.effort)] {
@@ -1435,6 +1452,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationMode>(|inner, _, input| set_mode(inner, input));
     router.bind_free::<ConversationModel>(|inner, _, input| set_model(inner, input));
     router.bind_free::<ConversationAttach>(|inner, _, input| attach(inner, input));
+    router.bind_free::<ConversationFiles>(|inner, _, input| list_files(inner, input));
     router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
 }
 

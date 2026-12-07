@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::attachments::Attachments;
@@ -66,6 +66,26 @@ fn levels_of(model: &Value) -> Vec<String> {
 
 fn model_value(model: &Value) -> Option<String> {
     Some(format!("{}/{}", model["provider"].as_str()?, model["id"].as_str()?))
+}
+
+/// pi's `get_commands`: extension commands, prompt templates and skills (named `skill:...`), each run as `/name`
+/// through `prompt`. pi leaves out its TUI-only built-ins itself.
+fn commands_of(data: &Value) -> Vec<CommandChoice> {
+    data["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let name = c["name"].as_str()?;
+            Some(CommandChoice {
+                name: name.to_owned(),
+                description: c["description"].as_str().unwrap_or_default().to_owned(),
+                hint: None,
+                kind: if c["source"] == "skill" { "skill" } else { "command" }.to_owned(),
+                insert: format!("/{name}"),
+            })
+        })
+        .collect()
 }
 
 fn models_of(data: &Value) -> Vec<ModelChoice> {
@@ -277,7 +297,7 @@ pub(crate) struct Fold {
 impl Fold {
     /// The records that ask pi for its model and its models.
     pub(crate) fn start(&mut self) -> Vec<Value> {
-        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" })]
+        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), json!({ "id": "commands-1", "type": "get_commands" })]
     }
 
     /// The records that switch pi's model and thinking level, which it does at once. `model` is `provider/id`.
@@ -340,6 +360,10 @@ impl Fold {
             }
             "response" if record["success"] == true && record["command"] == "get_available_models" => {
                 self.news.models = Some(models_of(&record["data"]));
+                (Vec::new(), Signal::None)
+            }
+            "response" if record["success"] == true && record["command"] == "get_commands" => {
+                self.news.commands = Some(commands_of(&record["data"]));
                 (Vec::new(), Signal::None)
             }
             "extension_ui_request" => {
@@ -511,6 +535,17 @@ mod tests {
         assert_eq!((list[1].value.as_str(), list[1].efforts.is_empty()), ("a/plain", true));
         let sent = fold.choose(Some("a/plain"), Some("off"));
         assert_eq!((sent[0]["type"].clone(), sent[0]["modelId"].clone(), sent[1]["level"].clone()), (json!("set_model"), json!("plain"), json!("off")));
+    }
+
+    #[test]
+    fn get_commands_lists_skills_and_commands_run_with_a_slash() {
+        let data = json!({"commands": [
+            {"name": "fix-tests", "description": "Fix failing tests", "source": "prompt"},
+            {"name": "skill:review", "description": "Review", "source": "skill"},
+        ]});
+        let commands = commands_of(&data);
+        assert_eq!((commands[0].insert.as_str(), commands[0].kind.as_str()), ("/fix-tests", "command"));
+        assert_eq!((commands[1].insert.as_str(), commands[1].kind.as_str()), ("/skill:review", "skill"));
     }
 
     fn run(records: &[Value]) -> (Transcript, Vec<Signal>, Vec<Value>) {

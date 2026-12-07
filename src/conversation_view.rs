@@ -13,6 +13,7 @@ use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
+use crate::conversation_completions as completions;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -37,6 +38,10 @@ impl EventEmitter<ConversationViewEvent> for ConversationView {}
 const OUTPUT_LINES: usize = 40;
 /// The hover group of the whole pane, whose drop zone shows while files are dragged over it.
 const DROP_GROUP: &str = "conversation-drop";
+/// The composer box's key in `anchors`: the completions hang from it.
+const COMPOSER_ANCHOR: &str = "conversation-composer";
+/// The completions show this many rows' height, then scroll.
+const COMPLETION_HEIGHT: f32 = 8.0 * 36.0 + 8.0;
 /// A thumbnail's box, in design px: every image takes the same room, so a row never moves while its images load.
 const THUMB_WIDTH: f32 = 160.0;
 const THUMB_HEIGHT: f32 = 104.0;
@@ -97,6 +102,12 @@ pub struct ConversationView {
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
+    /// The `@` or `/` completions open at the composer's cursor.
+    completion: Option<Completion>,
+    /// The text Esc closed the completions for; they come back once it changes.
+    completion_closed: Option<String>,
+    /// Numbers each `conversation.files` call, so only the newest answer shows.
+    files_asked: u64,
     /// Tool rows the person opened.
     open: HashSet<String>,
     /// Picks on open question cards: request, then question id, then the picked labels.
@@ -355,6 +366,13 @@ fn duration_between<'a>(items: impl IntoIterator<Item = &'a Value> + Clone) -> O
     Some(duration_words(end.saturating_sub(start)))
 }
 
+/// The completions open in the composer: the word that asked, its rows, and the keyboard's row.
+struct Completion {
+    trigger: completions::Trigger,
+    rows: Vec<completions::Row>,
+    at: usize,
+}
+
 /// The run's one line.
 #[derive(Debug, PartialEq)]
 struct RunLine {
@@ -562,6 +580,7 @@ impl ConversationView {
                 if std::mem::replace(&mut this.composer_empty, empty) != empty {
                     cx.notify();
                 }
+                this.refresh_completion(cx);
             }
             _ => {}
         });
@@ -584,6 +603,10 @@ impl ConversationView {
                     return;
                 }
                 if !composer_focus.is_focused(window) {
+                    return;
+                }
+                if this.read(cx).completion.as_ref().is_some_and(|c| !c.rows.is_empty()) && this.update(cx, |this, cx| this.completion_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
                     return;
                 }
                 if is_backspace(&event.keystroke) && this.read(cx).composer.read(cx).value().is_empty() && this.update(cx, |this, cx| this.drop_last_file(cx)) {
@@ -629,7 +652,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -1583,6 +1606,132 @@ impl ConversationView {
         self.call("conversation.interrupt", json!({}), cx);
     }
 
+    /// Finds the word at the composer's cursor that asks for completions and fills the rows: commands at once from
+    /// the view, files from the session's machine. Draws again only when what shows can change.
+    fn refresh_completion(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let composer = self.composer.read(cx);
+            (composer.value().to_string(), composer.cursor())
+        };
+        if self.completion_closed.as_deref().is_some_and(|closed| closed != text) {
+            self.completion_closed = None;
+        }
+        let found = if self.completion_closed.is_some() { None } else { completions::trigger(&text, cursor) };
+        let Some(trigger) = found else {
+            if self.completion.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        if self.completion.as_ref().is_some_and(|c| c.trigger == trigger) {
+            return;
+        }
+        let kept = self.completion.take().filter(|c| c.trigger.kind == trigger.kind).map(|c| c.rows).unwrap_or_default();
+        match trigger.kind {
+            completions::Kind::Commands(mark) => {
+                let rows = daemon::with_conversation(&self.session, |c| c.map(|c| completions::command_rows(&c.view["commands"], mark, &trigger.query))).unwrap_or_default();
+                self.completion = Some(Completion { trigger, rows, at: 0 });
+            }
+            completions::Kind::Files => {
+                self.files_asked += 1;
+                let (asked, query) = (self.files_asked, trigger.query.clone());
+                self.completion = Some(Completion { trigger, rows: kept, at: 0 });
+                let params = json!({ "session": self.session, "query": query, "limit": completions::MAX_ROWS });
+                cx.spawn(async move |this, cx| {
+                    let reply = cx.background_executor().spawn(async move { daemon::call("conversation.files", params) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.files_asked != asked {
+                            return;
+                        }
+                        if let (Ok(answer), Some(completion)) = (reply, this.completion.as_mut()) {
+                            completion.rows = completions::file_rows(&answer);
+                            completion.at = 0;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Up and Down move (wrapping), Tab and Enter accept, Esc closes until the text changes. Letters stay with the
+    /// composer, which narrows the list. A modified key is left to the composer.
+    fn completion_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = keystroke.modifiers;
+        if m.platform || m.control || m.alt || m.shift {
+            return false;
+        }
+        let Some(completion) = self.completion.as_mut() else { return false };
+        let key = match keystroke.key.as_str() {
+            "up" => ui::list_nav::NavKey::Up,
+            "down" => ui::list_nav::NavKey::Down,
+            "tab" | "enter" => {
+                let at = completion.at.min(completion.rows.len().saturating_sub(1));
+                self.accept_completion(at, window, cx);
+                return true;
+            }
+            "escape" => {
+                self.completion = None;
+                self.completion_closed = Some(self.composer.read(cx).value().to_string());
+                cx.notify();
+                return true;
+            }
+            _ => return false,
+        };
+        if let ui::list_nav::Nav::Move(to) = ui::list_nav::step(Some(completion.at), key, &ui::list_nav::flat(completion.rows.len()), ui::list_nav::PAGE, ui::list_nav::Edge::Wrap) {
+            completion.at = to;
+            cx.notify();
+        }
+        true
+    }
+
+    fn accept_completion(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(completion) = self.completion.take() else { return };
+        let Some(row) = completion.rows.get(at) else { return };
+        let text = self.composer.read(cx).value().to_string();
+        let (next, caret) = completions::accept(&text, &completion.trigger.range, row);
+        self.composer.update(cx, |s, cx| {
+            s.set_value(next, window, cx);
+            s.set_selected_range(caret..caret, cx);
+        });
+        let focus = self.composer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.refresh_completion(cx);
+        cx.notify();
+    }
+
+    /// The completions over the composer, at its width: each row's label, its detail dimmed, and its tag.
+    fn completion_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let completion = self.completion.as_ref().filter(|c| !c.rows.is_empty())?;
+        let anchor = self.anchors.bounds(COMPOSER_ANCHOR)?;
+        let at = completion.at.min(completion.rows.len() - 1);
+        let rows: Vec<AnyElement> = completion
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(n, row)| {
+                ui::select::row(SharedString::from(format!("conversation-complete-{n}")), n == at, true)
+                    .cursor_pointer()
+                    .text_size(z(tokens::text::BODY))
+                    .child(div().flex_none().max_w(relative(0.6)).truncate().text_color(c("foreground")).child(row.label.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(row.detail.clone()))
+                    .when(!row.tag.is_empty(), |d| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("muted")).child(row.tag)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.accept_completion(n, window, cx);
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let list = ui::select::popover_chrome("conversation-completions").w(anchor.size.width).max_h(z(COMPLETION_HEIGHT)).overflow_y_scroll().p(z(4.0)).children(rows);
+        Some(deferred(ui::popover::place(ui::MenuAt::Below(anchor)).child(list)).with_priority(40).into_any_element())
+    }
+
     /// The input: one line that grows as the person writes, with the send button inside its right edge and the
     /// attached files' chips above the text.
     fn composer_box(&self, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1594,6 +1743,8 @@ impl ConversationView {
             .pl(z(14.0))
             .pr(z(6.0))
             .py(z(6.0))
+            .relative()
+            .child(self.anchors.track(COMPOSER_ANCHOR))
             .rounded(z(tokens::radius::XL))
             .border_1()
             .border_color(c("border"))
@@ -2257,6 +2408,7 @@ impl Render for ConversationView {
                     ),
             )
             .children(self.chip_menu(&view, cx))
+            .children(self.completion_popup(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
             .into_any_element()
     }

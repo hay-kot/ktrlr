@@ -32,7 +32,7 @@ use super::tasks;
 use crate::{Caller, Inner, State, op_ids};
 
 /// Ops whose target is a session reference under `session`.
-const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate", "conversation.show", "conversation.switch", "conversation.send", "conversation.answer", "conversation.interrupt", "conversation.mode", "conversation.attach", "conversation.model", "conversation.image"];
+const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate", "conversation.show", "conversation.switch", "conversation.send", "conversation.answer", "conversation.interrupt", "conversation.mode", "conversation.attach", "conversation.files", "conversation.model", "conversation.image"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[

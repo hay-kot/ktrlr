@@ -115,10 +115,18 @@ MODELS = [
     {"value": "haiku", "resolvedModel": "claude-haiku-demo", "displayName": "Haiku 4", "supportsEffort": False},
 ]
 
+COMMANDS = [
+    {"name": "compact", "description": "Clear the conversation but keep a summary in context", "argumentHint": "<optional instructions>", "builtin": True},
+    {"name": "context", "description": "Show how the context window is used", "builtin": True},
+    {"name": "review", "description": "Review the open pull request (user)", "descriptionEnding": " (user)", "argumentHint": "[PR_NUMBER]"},
+    {"name": "release-notes", "description": "Draft release notes from the commits since the last tag (project)", "descriptionEnding": " (project)"},
+    {"name": "retry-banner", "description": "Check the rate-limit banner against the API's Retry-After (project)", "descriptionEnding": " (project)"},
+]
+
 
 def answer_request(record):
     request = record.get("request", {})
-    response = {"models": MODELS} if request.get("subtype") == "initialize" else {}
+    response = {"models": MODELS, "commands": COMMANDS} if request.get("subtype") == "initialize" else {}
     out({"type": "control_response", "response": {"subtype": "success", "request_id": record.get("request_id"), "response": response}})
 
 

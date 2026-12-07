@@ -5181,6 +5181,15 @@ fn two_machines_conversation_model() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_conversation_files() {
+    let c = Conversations::new();
+    std::fs::write(c.f.folder.path().join("notes.md"), "x").unwrap();
+    let found = c.ktrl("files", &[&Fixture::qualified(), "note"]);
+    assert_eq!((found["session"].as_str(), found["machine"].as_str()), (Some("box/s-same0001"), Some(REMOTE)), "the box answered: {found}");
+    assert_eq!(found["files"][0]["path"], "notes.md", "{found}");
+}
+
+#[test]
 fn two_machines_conversation_attach() {
     let c = Conversations::new();
     c.switch("conversation");

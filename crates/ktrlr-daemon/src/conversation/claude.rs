@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::attachments::Attachments;
@@ -116,6 +116,32 @@ fn models_of(response: &Value) -> Vec<ModelChoice> {
         .collect()
 }
 
+/// The commands `initialize` lists are the ones claude runs in stream-json mode: its built-ins (`/compact`, `/context`)
+/// and its skills. MCP prompts (`server:prompt (MCP)`) stay out: none of their spellings ran as a command under
+/// stream-json (claude 2.1.337); the model got them as plain text. `__` names are claude's own internals.
+fn commands_of(response: &Value) -> Vec<CommandChoice> {
+    response["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let name = c["name"].as_str()?;
+            if name.starts_with("__") || name.ends_with("(MCP)") {
+                return None;
+            }
+            let description = c["description"].as_str().unwrap_or_default();
+            let description = c["descriptionEnding"].as_str().and_then(|end| description.strip_suffix(end)).unwrap_or(description);
+            Some(CommandChoice {
+                name: name.to_owned(),
+                description: description.trim().to_owned(),
+                hint: c["argumentHint"].as_str().filter(|h| !h.is_empty()).map(str::to_owned),
+                kind: if c["builtin"] == true { "command" } else { "skill" }.to_owned(),
+                insert: format!("/{name}"),
+            })
+        })
+        .collect()
+}
+
 /// The paths go in the prompt text, as claude's own paste and drop put them; claude reads an image from a path.
 pub(crate) fn user_message(text: &str, attachments: &Attachments) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": attachments.in_text(text) } })
@@ -212,6 +238,7 @@ impl Fold {
             }
             "control_response" if record["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(INITIALIZE_REQUEST)) && record["response"]["subtype"] == "success" => {
                 self.news.models = Some(models_of(&record["response"]["response"]));
+                self.news.commands = Some(commands_of(&record["response"]["response"]));
                 (Vec::new(), Signal::None)
             }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
@@ -823,6 +850,20 @@ mod tests {
         assert_eq!(with_mode("claude", Some("plan"), true), "claude --permission-mode plan --allow-dangerously-skip-permissions");
         assert_eq!(with_mode("claude --dangerously-skip-permissions", None, true), "claude --dangerously-skip-permissions --allow-dangerously-skip-permissions");
         assert_eq!(with_mode("claude", None, false), "claude");
+    }
+
+    #[test]
+    fn initialize_lists_built_ins_as_commands_and_the_rest_as_skills_without_mcp_prompts_or_internals() {
+        let answer = json!({"commands": [
+            {"name": "compact", "description": "Clear history but keep a summary", "argumentHint": "<instructions>", "builtin": true},
+            {"name": "review", "description": "Review a PR (user)", "descriptionEnding": " (user)", "argumentHint": ""},
+            {"name": "solidcraft:model-part (MCP)", "description": "Model a part"},
+            {"name": "__remote-workflow", "description": "internal", "builtin": true},
+        ]});
+        let commands = commands_of(&answer);
+        assert_eq!(commands.len(), 2, "{commands:?}");
+        assert_eq!((commands[0].kind.as_str(), commands[0].insert.as_str(), commands[0].hint.as_deref()), ("command", "/compact", Some("<instructions>")));
+        assert_eq!((commands[1].kind.as_str(), commands[1].description.as_str(), commands[1].hint.as_deref()), ("skill", "Review a PR", None));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::claude::clip;
@@ -192,12 +192,15 @@ pub(crate) fn answer_questions(request: &Value, answers: Option<&std::collection
 /// The id of the `model/list` request. It sits outside the counter that numbers the rest, so the ids of the thread and
 /// its turns do not depend on it.
 const MODELS_REQUEST: u64 = 0;
+/// The id of the `skills/list` request, outside the counter for the same reason.
+const SKILLS_REQUEST: u64 = u64::MAX;
 
 /// What a reply of ours answers.
 enum Pending {
     Initialize,
     Thread { resumed: bool },
     Models,
+    Skills,
     Turn,
     Other,
 }
@@ -219,6 +222,8 @@ pub(crate) struct Fold {
     effort: Option<String>,
     /// What codex said about its models since the runtime last took it.
     pub(crate) news: ModelNews,
+    /// Each skill's name to its SKILL.md path, from `skills/list`: a turn that names `$name` sends the skill too.
+    skills: HashMap<String, String>,
 }
 
 impl Fold {
@@ -226,7 +231,7 @@ impl Fold {
         let mut settings = thread_settings(command);
         settings["cwd"] = json!(cwd);
         let (model, effort) = command_choice(command);
-        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), settings, model, effort, news: ModelNews::default() }
+        Fold { next: 1, pending: HashMap::new(), resume, thread: None, turn: None, queued: Vec::new(), settings, model, effort, news: ModelNews::default(), skills: HashMap::new() }
     }
 
     /// The model and effort the next turns ask for. codex takes them with each `turn/start`, so no restart is needed.
@@ -274,7 +279,9 @@ impl Fold {
     }
 
     fn turn_start(&mut self, thread: &str, text: &str, attachments: &Attachments) -> Value {
-        let mut params = json!({ "threadId": thread, "input": input_items(text, attachments) });
+        let mut input = input_items(text, attachments);
+        input.extend(skill_items(text, &self.skills));
+        let mut params = json!({ "threadId": thread, "input": input });
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }
@@ -312,7 +319,7 @@ impl Fold {
                     self.resume = None;
                     (Vec::new(), Signal::None, vec![self.open_thread()])
                 }
-                Pending::Other | Pending::Models => (Vec::new(), Signal::None, Vec::new()),
+                Pending::Other | Pending::Models | Pending::Skills => (Vec::new(), Signal::None, Vec::new()),
                 _ => (Vec::new(), Signal::TurnDone { error: Some(message) }, Vec::new()),
             };
         }
@@ -322,10 +329,18 @@ impl Fold {
                 let thread = self.open_thread();
                 self.pending.insert(MODELS_REQUEST, Pending::Models);
                 let models = json!({ "id": MODELS_REQUEST, "method": "model/list", "params": {} });
-                (Vec::new(), Signal::None, vec![json!({ "method": "initialized", "params": {} }), thread, models])
+                self.pending.insert(SKILLS_REQUEST, Pending::Skills);
+                let skills = json!({ "id": SKILLS_REQUEST, "method": "skills/list", "params": {} });
+                (Vec::new(), Signal::None, vec![json!({ "method": "initialized", "params": {} }), thread, models, skills])
             }
             Pending::Models => {
                 self.news.models = Some(models_of(result));
+                (Vec::new(), Signal::None, Vec::new())
+            }
+            Pending::Skills => {
+                let (commands, paths) = skills_of(result);
+                self.skills = paths;
+                self.news.commands = Some(commands);
                 (Vec::new(), Signal::None, Vec::new())
             }
             Pending::Thread { resumed } => {
@@ -520,6 +535,36 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
 
 /// `turn/start`'s input items: an image is a `localImage` item (codex reads the file), any other file a path in the
 /// text. A message of images alone has no text item.
+/// codex's app server lists skills (its slash commands are the TUI's own), each run as `$name` in the text plus a
+/// `skill` input item naming its file. A disabled skill stays out.
+fn skills_of(result: &Value) -> (Vec<CommandChoice>, HashMap<String, String>) {
+    let mut commands = Vec::new();
+    let mut paths = HashMap::new();
+    for entry in result["data"].as_array().into_iter().flatten() {
+        for skill in entry["skills"].as_array().into_iter().flatten().filter(|s| s["enabled"] != false) {
+            let (Some(name), Some(path)) = (skill["name"].as_str(), skill["path"].as_str()) else { continue };
+            if paths.insert(name.to_owned(), path.to_owned()).is_some() {
+                continue;
+            }
+            let description = skill["shortDescription"].as_str().or(skill["description"].as_str()).unwrap_or_default();
+            commands.push(CommandChoice { name: name.to_owned(), description: description.to_owned(), hint: None, kind: "skill".to_owned(), insert: format!("${name}") });
+        }
+    }
+    (commands, paths)
+}
+
+/// A `skill` item for each listed skill the text names as a `$name` word, once each.
+fn skill_items(text: &str, skills: &HashMap<String, String>) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix('$'))
+        .map(|name| name.trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')')))
+        .filter_map(|name| skills.get_key_value(name))
+        .filter(|(name, _)| seen.insert(name.as_str()))
+        .map(|(name, path)| json!({ "type": "skill", "name": name, "path": path }))
+        .collect()
+}
+
 fn input_items(text: &str, attachments: &Attachments) -> Vec<Value> {
     let words = attachments.files_in_text(text);
     let mut items: Vec<Value> = if words.trim().is_empty() { Vec::new() } else { vec![json!({ "type": "text", "text": words })] };
@@ -664,6 +709,27 @@ mod tests {
         assert!(fold.send("one", &Attachments::default())[0]["params"].get("model").is_none());
         fold.choose(Some("gpt-6"), Some("high"));
         assert_eq!((fold.send("two", &Attachments::default())[0]["params"]["model"].clone(), fold.send("two", &Attachments::default())[0]["params"]["effort"].clone()), (json!("gpt-6"), json!("high")));
+    }
+
+    #[test]
+    fn skills_list_fills_the_commands_and_a_turn_naming_one_sends_its_skill_item() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        fold.start();
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        assert_eq!(out[3]["method"], "skills/list");
+        let listed = json!({"data": [{"cwd": "/w", "errors": [], "skills": [
+            {"name": "review", "description": "Review the diff in depth", "shortDescription": "Review the diff", "path": "/s/review/SKILL.md", "enabled": true},
+            {"name": "off", "description": "x", "path": "/s/off/SKILL.md", "enabled": false}
+        ]}]});
+        run(&mut fold, &mut items, json!({"id": out[3]["id"], "result": listed}));
+        let commands = fold.news.commands.take().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!((commands[0].insert.as_str(), commands[0].kind.as_str(), commands[0].description.as_str()), ("$review", "skill", "Review the diff"));
+        run(&mut fold, &mut items, json!({"id": out[1]["id"], "result": {"thread": {"id": "th-1", "turns": []}}}));
+        let input = fold.send("run $review, then $review again and $nope", &Attachments::default())[0]["params"]["input"].clone();
+        assert_eq!(input.as_array().unwrap().len(), 2, "{input}");
+        assert_eq!(input[1], json!({"type": "skill", "name": "review", "path": "/s/review/SKILL.md"}));
     }
 
     #[test]

@@ -1771,7 +1771,12 @@ a time.
   image, which is first saved to a file in the app's own `attachments` folder).
   Each file is a chip above the text: images show a thumbnail, other files a
   file icon and the name, and the x removes it. Backspace in an empty composer
-  removes the last chip. A file over 8 MB or a folder is refused with a note.
+  removes the last chip. A file over 8 MiB or a folder is refused with a note.
+  Typing `@` in the composer lists the session folder's files and folders
+  (fuzzy, changed files first) and accepting one inserts `@path`; `/` as the
+  first word lists the agent's own commands and skills with their
+  descriptions (codex has skills only, run as `$name`, which `$` also lists).
+  Up and Down move, Tab or Enter accepts, Esc closes.
   On send, the app uploads each file with `conversation.attach {session, name,
   data}`, which writes it in the `attachments` folder of the data home of the
   session's machine (also for a session on another machine) and answers its
@@ -3034,7 +3039,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `modes`), which the session keeps across switches. `ktrl conversation model
   <session> [--model <model>] [--effort <level>]` sets the agent's model, its
   effort or both, from the view's `models`. `send`, `answer`,
-  `interrupt`, `mode` and `model` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
+  `interrupt`, `mode` and `model` refuse a session in its terminal view with a `conflict`.
+  `ktrl conversation files <session> [query] [--limit N]` finds files and
+  folders under the session's folder on its machine for an `@` mention (git's
+  tracked and untracked files; changed ones first when the query is empty).
+  The view's `commands` are the agent's slash commands and skills as its CLI
+  lists them (`name`, `description`, `hint`, `kind` command or skill, and
+  `insert`, the text that runs it: `/compact`, or `$review` for a codex
+  skill). A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
 - The new-session dialog (`session.new`) is the person's way to make one. It is

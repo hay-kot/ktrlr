@@ -43,6 +43,22 @@ pub struct ModelChoice {
     pub efforts: Vec<String>,
 }
 
+/// A slash command or skill the agent offers, as its own CLI listed it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandChoice {
+    /// The name as the agent lists it, without its prefix (`compact`, `skill:review`).
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// What the command takes after its name (`[PR_NUMBER]`), when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// `command` or `skill`.
+    pub kind: String,
+    /// The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).
+    pub insert: String,
+}
+
 /// Where a session's agent runs: its terminal (the default) or the conversation runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -262,6 +278,10 @@ pub struct ConversationView {
     /// agent that cannot list them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelChoice>,
+    /// The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex
+    /// `skills/list`, pi `get_commands`); empty until it has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -550,6 +570,72 @@ impl Op for ConversationAttach {
     };
     type In = ConversationAttachIn;
     type Out = ConversationAttached;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationFilesIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// Fuzzy words to match against the paths; empty lists changed files first.
+    #[arg(index = 2, default_value = "")]
+    #[serde(default)]
+    pub query: String,
+    /// The most entries to answer (1-200).
+    #[arg(long, default_value_t = default_files_limit())]
+    #[serde(default = "default_files_limit")]
+    pub limit: u32,
+}
+
+fn default_files_limit() -> u32 {
+    50
+}
+
+impl Validate for ConversationFilesIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if !(1..=200).contains(&self.limit) {
+            return Err(RpcError::new(ErrorKind::Invalid, "limit must be 1-200"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationFile {
+    /// Relative to the session's folder, `/` separated; a folder ends in `/`.
+    pub path: String,
+    #[serde(default)]
+    pub dir: bool,
+    /// git reports changes in it (for a folder: in a file under it).
+    #[serde(default)]
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationFilesOut {
+    pub session: String,
+    pub machine: String,
+    pub files: Vec<ConversationFile>,
+    /// More entries matched than `limit`.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+pub struct ConversationFiles;
+
+impl Op for ConversationFiles {
+    const SPEC: Spec = Spec {
+        name: "conversation.files",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Find files and folders in a session's folder for an @ mention (experimental)",
+        guidance: "List the files and folders under the session's folder on the machine that runs the session, best match first: git's tracked and untracked files (ignored ones left out) in a repository, else a bounded walk that skips hidden folders. \
+                   query is fuzzy: its letters in order, with a word start, the file name and a changed file ranking higher. An empty query answers changed files first, then the rest by path. \
+                   Paths are relative to the session's folder; a folder ends in /. The composer inserts one as @path.",
+    };
+    type In = ConversationFilesIn;
+    type Out = ConversationFilesOut;
 }
 
 pub struct ConversationInterrupt;

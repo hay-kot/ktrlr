@@ -13,6 +13,7 @@
 
 - The Memories page gives a person the controls agents have: edit a memory in place, approve it as verified, retire or restore it, and delete it after a confirm.
 - A person can approve a memory as verified, in the Memories page or with `ktrl memory approve <id>` (`--remove` takes it back). Agents cannot approve. An approved memory shows Verified everywhere it is listed and `approved` in lists, search, recall and show, and recall ranks it above unapproved ones.
+- The conversation view's composer completes as you type: `@` lists the session's files and folders (changed ones first), and `/` lists the agent's own commands and skills with their descriptions, for claude, codex and pi. (Experimental.)
 
 ## [0.1.149] - 2026-12-07
 
