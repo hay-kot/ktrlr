@@ -11,6 +11,7 @@
 ### Improvements
 
 - The Tasks list no longer draws vertical guide lines under an open epic. Rows keep their indent and fold chevrons.
+- `ktrl file list <path> [--machine box]` lists a folder of any machine (`file.list`). The Files panel lists folders through it, and falls back to its own shell listing where no daemon runs, such as Windows.
 
 ## [0.1.128] - 2026-12-07
 
@@ -22,7 +23,6 @@
 
 - The sidebar's Sections menu groups its sections under headings: Pinned on top, then Work, Planning, Automation and Files. Workflows has its own icon instead of the Sessions branch.
 - A session's right-click menu no longer lists Open diff. The + menu's Diff view, the status bar's branch and the palette still open it.
-- `ktrl file list <path> [--machine box]` lists a folder of any machine (`file.list`). The Files panel lists folders through it, and falls back to its own shell listing where no daemon runs, such as Windows.
 
 ## [0.1.127] - 2026-12-07
 
