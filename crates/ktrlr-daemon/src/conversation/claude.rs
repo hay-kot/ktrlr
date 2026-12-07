@@ -86,6 +86,10 @@ pub(crate) struct Fold {
     stream_message: Option<String>,
     /// Blocks seen per message id: claude sends each content block of a message as its own `assistant` record.
     blocks: std::collections::HashMap<String, usize>,
+    /// The tool call each streaming `tool_use` block writes, by block id, and its input JSON so far: claude streams a
+    /// tool's input as partial JSON, which parses only once the block stops.
+    tool_blocks: std::collections::HashMap<String, String>,
+    partial_input: std::collections::HashMap<String, String>,
 }
 
 impl Fold {
@@ -104,7 +108,7 @@ impl Fold {
                 let request = &record["request"];
                 let Some(request_id) = record["request_id"].as_str() else { return (Vec::new(), Signal::None) };
                 let tool_id = request["tool_use_id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ask-{request_id}"));
-                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false });
+                let item = items.entry(&tool_id, || Item { id: tool_id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None });
                 if let Some(tool) = item.tool.as_mut() {
                     tool.status = ToolStatus::Asking;
                     tool.request = Some(request_id.to_owned());
@@ -119,25 +123,65 @@ impl Fold {
     }
 
     fn stream(&mut self, items: &mut Transcript, event: &Value) -> Vec<String> {
-        match event["type"].as_str().unwrap_or_default() {
-            "message_start" => {
+        let block = &event["content_block"];
+        match (event["type"].as_str().unwrap_or_default(), block["type"].as_str().or(event["delta"]["type"].as_str()).unwrap_or_default()) {
+            ("message_start", _) => {
                 self.stream_message = event["message"]["id"].as_str().map(str::to_owned);
                 Vec::new()
             }
-            "content_block_start" if event["content_block"]["type"] == "text" => {
-                let Some(id) = self.stream_block_id(event) else { return Vec::new() };
-                items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: true });
-                vec![id]
+            ("content_block_start", "text") => self.grow(items, event, ItemKind::Assistant, ""),
+            ("content_block_start", "thinking") => self.grow(items, event, ItemKind::Thinking, ""),
+            ("content_block_start", "tool_use") => {
+                let (Some(block_id), Some(id)) = (self.stream_block_id(event), block["id"].as_str()) else { return Vec::new() };
+                let tool = ToolCall { name: block["name"].as_str().unwrap_or_default().to_owned(), input: Value::Null, ..ToolCall::default() };
+                items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(tool), streaming: true, started_at: None, ended_at: None });
+                self.tool_blocks.insert(block_id, id.to_owned());
+                vec![id.to_owned()]
             }
-            "content_block_delta" if event["delta"]["type"] == "text_delta" => {
-                let Some(id) = self.stream_block_id(event) else { return Vec::new() };
-                let delta = event["delta"]["text"].as_str().unwrap_or_default();
-                let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: true });
-                item.text.push_str(delta);
-                vec![id]
+            ("content_block_delta", "text_delta") => self.grow(items, event, ItemKind::Assistant, event["delta"]["text"].as_str().unwrap_or_default()),
+            ("content_block_delta", "thinking_delta") => self.grow(items, event, ItemKind::Thinking, event["delta"]["thinking"].as_str().unwrap_or_default()),
+            ("content_block_delta", "input_json_delta") => {
+                let Some(id) = self.stream_block_id(event).and_then(|b| self.tool_blocks.get(&b)).cloned() else { return Vec::new() };
+                let raw = self.partial_input.entry(id.clone()).or_default();
+                raw.push_str(event["delta"]["partial_json"].as_str().unwrap_or_default());
+                let input = partial_fields(raw);
+                let Some(tool) = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None }).tool.as_mut() else { return Vec::new() };
+                if tool.input != input {
+                    tool.input = input;
+                    return vec![id];
+                }
+                Vec::new()
+            }
+            ("content_block_stop", _) => {
+                let Some(block_id) = self.stream_block_id(event) else { return Vec::new() };
+                if let Some(id) = self.tool_blocks.remove(&block_id) {
+                    let raw = self.partial_input.remove(&id).unwrap_or_default();
+                    let item = items.entry(&id, || Item { id: id.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: true, started_at: None, ended_at: None });
+                    item.streaming = false;
+                    if let (Some(tool), Ok(input)) = (item.tool.as_mut(), serde_json::from_str::<Value>(if raw.trim().is_empty() { "{}" } else { &raw })) {
+                        tool.input = input;
+                    }
+                    return vec![id];
+                }
+                // A thought is done when its block stops; an answer's text waits for its `assistant` record, which settles it.
+                match items.get_mut(&block_id).filter(|i| i.kind == ItemKind::Thinking && i.streaming) {
+                    Some(item) => {
+                        item.streaming = false;
+                        vec![block_id]
+                    }
+                    None => Vec::new(),
+                }
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Opens or grows the streaming text or thought of the event's block.
+    fn grow(&self, items: &mut Transcript, event: &Value, kind: ItemKind, delta: &str) -> Vec<String> {
+        let Some(id) = self.stream_block_id(event) else { return Vec::new() };
+        let item = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None });
+        item.text.push_str(delta);
+        vec![id]
     }
 
     fn stream_block_id(&self, event: &Value) -> Option<String> {
@@ -155,25 +199,30 @@ impl Fold {
             match block["type"].as_str().unwrap_or_default() {
                 "text" => {
                     let text = block["text"].as_str().unwrap_or_default().to_owned();
-                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false });
+                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Assistant, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None });
                     item.text = text;
                     item.streaming = false;
                     changed.push(block_id);
                 }
                 "thinking" => {
                     let text = block["thinking"].as_str().unwrap_or_default();
-                    if text.trim().is_empty() {
+                    if text.trim().is_empty() && items.get(&block_id).is_none() {
                         continue;
                     }
-                    items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: text.to_owned(), tool: None, streaming: false });
+                    let item = items.entry(&block_id, || Item { id: block_id.clone(), kind: ItemKind::Thinking, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None });
+                    if !text.trim().is_empty() {
+                        item.text = text.to_owned();
+                    }
+                    item.streaming = false;
                     changed.push(block_id);
                 }
                 "tool_use" => {
                     let Some(id) = block["id"].as_str() else { continue };
-                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false });
+                    let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None });
                     let tool = item.tool.get_or_insert_with(ToolCall::default);
                     tool.name = block["name"].as_str().unwrap_or_default().to_owned();
                     tool.input = block["input"].clone();
+                    item.streaming = false;
                     changed.push(id.to_owned());
                 }
                 _ => {}
@@ -197,7 +246,7 @@ fn user(items: &mut Transcript, record: &Value) -> Vec<String> {
         match block["type"].as_str().unwrap_or_default() {
             "tool_result" => {
                 let Some(id) = block["tool_use_id"].as_str() else { continue };
-                let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false });
+                let item = items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall::default()), streaming: false, started_at: None, ended_at: None });
                 let tool = item.tool.get_or_insert_with(ToolCall::default);
                 tool.output = clip(&result_text(&block["content"]));
                 tool.request = None;
@@ -225,8 +274,29 @@ fn user_text(items: &mut Transcript, record: &Value, text: &str) -> Vec<String> 
         return Vec::new();
     }
     let Some(id) = record["uuid"].as_str() else { return Vec::new() };
-    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: text.to_owned(), tool: None, streaming: false });
+    items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::User, text: text.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None });
     vec![id.to_owned()]
+}
+
+/// The fields of a tool's input that are already whole in its partial JSON, for a row that names what the tool is
+/// about to touch ("Writing src/lib.rs") before claude has finished writing the input.
+fn partial_fields(raw: &str) -> Value {
+    let mut fields = serde_json::Map::new();
+    for key in ["command", "description", "file_path", "notebook_path", "path", "pattern", "url", "query", "prompt"] {
+        let Some(at) = raw.find(&format!("\"{key}\"")) else { continue };
+        let rest = raw[at + key.len() + 2..].trim_start();
+        let Some(rest) = rest.strip_prefix(':').map(str::trim_start).and_then(|r| r.strip_prefix('"')) else { continue };
+        let mut escaped = false;
+        let Some(end) = rest.char_indices().find(|&(_, c)| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        }).map(|(i, _)| i) else { continue };
+        if let Ok(value) = serde_json::from_str::<String>(&format!("\"{}\"", &rest[..end])) {
+            fields.insert(key.to_owned(), Value::String(value));
+        }
+    }
+    Value::Object(fields)
 }
 
 fn result_text(content: &Value) -> String {
@@ -290,8 +360,56 @@ mod tests {
         ]);
         assert_eq!((items.items.len(), items.items[0].text.as_str(), items.items[0].streaming), (1, "Hello", true));
         let mut items = items;
-        Fold { stream_message: None, blocks: Default::default() }.apply(&mut items, &json!({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello."}]}}));
+        Fold::default().apply(&mut items, &json!({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello."}]}}));
         assert_eq!((items.items.len(), items.items[0].text.as_str(), items.items[0].streaming), (1, "Hello.", false));
+    }
+
+    fn stream(index: u64, event: Value) -> Value {
+        let mut event = event;
+        event["index"] = json!(index);
+        json!({"type": "stream_event", "event": event})
+    }
+
+    #[test]
+    fn a_thought_streams_and_ends_when_its_block_stops() {
+        let (items, _) = fold(&[
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}),
+            stream(0, json!({"type":"content_block_start","content_block":{"type":"thinking","thinking":""}})),
+            stream(0, json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Look at "}})),
+            stream(0, json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"the route"}})),
+        ]);
+        assert_eq!((items.items[0].kind, items.items[0].text.as_str(), items.items[0].streaming), (ItemKind::Thinking, "Look at the route", true));
+        let mut items = items;
+        let mut fold = Fold { stream_message: Some("m1".into()), ..Fold::default() };
+        fold.apply(&mut items, &stream(0, json!({"type":"content_block_stop"})));
+        assert!(!items.items[0].streaming);
+        fold.apply(&mut items, &json!({"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"","signature":"s"}]}}));
+        assert_eq!((items.items.len(), items.items[0].text.as_str()), (1, "Look at the route"), "a record without the text keeps the streamed thought");
+    }
+
+    #[test]
+    fn a_tool_row_opens_at_its_block_start_and_names_its_file_before_the_input_is_whole() {
+        let mut items = Transcript::default();
+        let mut fold = Fold::default();
+        fold.apply(&mut items, &json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}));
+        let (changed, _) = fold.apply(&mut items, &stream(1, json!({"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_1","name":"Write","input":{}}})));
+        assert_eq!(changed, ["toolu_1"]);
+        assert_eq!((items.items[0].kind, items.items[0].streaming, items.items[0].tool.as_ref().unwrap().name.as_str()), (ItemKind::Tool, true, "Write"));
+        for part in [r#"{"file_pa"#, r#"th": "src/lo"#, r#"gin.ts", "content": "export "#] {
+            fold.apply(&mut items, &stream(1, json!({"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json": part}})));
+        }
+        assert_eq!(items.items[0].tool.as_ref().unwrap().input, json!({"file_path": "src/login.ts"}), "only whole fields, never the half-written content");
+        fold.apply(&mut items, &stream(1, json!({"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json": r#"const x = \"y\";"}"#}})));
+        fold.apply(&mut items, &stream(1, json!({"type":"content_block_stop"})));
+        let item = &items.items[0];
+        assert_eq!((item.streaming, &item.tool.as_ref().unwrap().input), (false, &json!({"file_path": "src/login.ts", "content": "export const x = \"y\";"})));
+    }
+
+    #[test]
+    fn partial_input_keeps_escapes_and_skips_open_strings() {
+        assert_eq!(partial_fields(r#"{"command": "echo \"hi\" && ls", "descr"#), json!({"command": "echo \"hi\" && ls"}));
+        assert_eq!(partial_fields(r#"{"command": "echo \"#), json!({}));
+        assert_eq!(partial_fields(r#"{"path":"a\\b"}"#), json!({"path": "a\\b"}));
     }
 
     #[test]

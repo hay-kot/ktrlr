@@ -7810,9 +7810,15 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     let tool = asking["items"].as_array().unwrap().iter().find(|i| i["kind"] == "tool").unwrap().clone();
     assert_eq!((tool["tool"]["name"].as_str(), tool["tool"]["status"].as_str(), tool["tool"]["request"].as_str()), (Some("Write"), Some("asking"), Some("r1")));
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["status"], "blocked", "the session shows the conversation's status");
+    assert_eq!(asking["activity"], "Waiting for your answer", "{asking}");
+    assert!(asking["turn_started_at"].as_u64().is_some(), "a running turn says when it started: {asking}");
+    assert!(tool["started_at"].as_u64().is_some() && tool["ended_at"].is_null(), "an asking tool has started, not ended: {tool}");
 
     conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
     let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    assert!(done["activity"].is_null() && done["turn_started_at"].is_null(), "an idle conversation has no live line: {done}");
+    let finished = done["items"].as_array().unwrap().iter().find(|i| i["kind"] == "tool").unwrap();
+    assert!(finished["ended_at"].as_u64() >= finished["started_at"].as_u64(), "{finished}");
     let items: Vec<(String, String)> = done["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().to_owned(), i["text"].as_str().unwrap_or_default().to_owned())).collect();
     assert_eq!(items, [("user".into(), "make a file".into()), ("tool".into(), String::new()), ("assistant".into(), "done".into())]);
     let agent_session_id = done["agent_session_id"].as_str().unwrap().to_owned();
@@ -7828,6 +7834,46 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
     assert!(agent.argv.iter().any(|a| a.contains(&format!("claude --resume {agent_session_id}"))), "{:?}", agent.argv);
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
+}
+
+/// A `claude` that streams one answer as a quick burst of deltas, then is quiet for a while before the turn ends.
+const STUB_CLAUDE_BURST: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}'
+      printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+      for part in a b c d; do
+        printf '%s\n' "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$part\"}}}"
+      done
+      sleep 2
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"abcd"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("burst");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE_BURST).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "burst", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
+    let whole = sub.event_until(|kind, data| kind == "conversation.item" && data["item"]["text"] == "abcd");
+    assert_eq!(whole["item"]["streaming"], true, "the whole burst went out while the answer still streams: {whole}");
+    let settled = sub.event_until(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "assistant" && data["item"]["streaming"].is_null());
+    assert_eq!(settled["item"]["text"], "abcd", "the turn's end settles the answer for clients too: {settled}");
 }
 
 /// codex's app server as far as the conversation view uses it. Our request ids are 1 (initialize), 2 (the thread)

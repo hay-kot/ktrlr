@@ -123,9 +123,16 @@ pub struct Item {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolCall>,
-    /// The text still grows.
+    /// The text still grows, or a tool's input is still being written.
     #[serde(default, skip_serializing_if = "is_false")]
     pub streaming: bool,
+    /// When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's
+    /// own history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    /// When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -145,6 +152,13 @@ pub struct ConversationView {
     /// Why the last start or turn failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_started_at: Option<u64>,
+    /// What the agent does right now, in words for a live status line ("Thinking", "Running cargo test",
+    /// "Writing lib.rs"); absent while no turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

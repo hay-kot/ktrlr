@@ -791,14 +791,32 @@
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
               },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "streaming": {
-                "description": "The text still grows.",
+                "description": "The text still grows, or a tool's input is still being written.",
                 "type": "boolean"
               },
               "text": {
@@ -907,6 +925,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent": {
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
@@ -941,6 +966,15 @@
           },
           "status": {
             "$ref": "#/$defs/ConversationStatus"
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -1018,14 +1052,32 @@
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
               },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "streaming": {
-                "description": "The text still grows.",
+                "description": "The text still grows, or a tool's input is still being written.",
                 "type": "boolean"
               },
               "text": {
@@ -1134,6 +1186,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent": {
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
@@ -1168,6 +1227,15 @@
           },
           "status": {
             "$ref": "#/$defs/ConversationStatus"
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -1250,14 +1318,32 @@
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
               },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "streaming": {
-                "description": "The text still grows.",
+                "description": "The text still grows, or a tool's input is still being written.",
                 "type": "boolean"
               },
               "text": {
@@ -1366,6 +1452,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent": {
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
@@ -1400,6 +1493,15 @@
           },
           "status": {
             "$ref": "#/$defs/ConversationStatus"
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -1477,14 +1579,32 @@
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
               },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "streaming": {
-                "description": "The text still grows.",
+                "description": "The text still grows, or a tool's input is still being written.",
                 "type": "boolean"
               },
               "text": {
@@ -1593,6 +1713,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent": {
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
@@ -1627,6 +1754,15 @@
           },
           "status": {
             "$ref": "#/$defs/ConversationStatus"
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "view": {
             "$ref": "#/$defs/AgentView"
@@ -1723,14 +1859,32 @@
           "Item": {
             "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
             "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
               "kind": {
                 "$ref": "#/$defs/ItemKind"
               },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "streaming": {
-                "description": "The text still grows.",
+                "description": "The text still grows, or a tool's input is still being written.",
                 "type": "boolean"
               },
               "text": {
@@ -1839,6 +1993,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "agent": {
             "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
             "type": "string"
@@ -1873,6 +2034,15 @@
           },
           "status": {
             "$ref": "#/$defs/ConversationStatus"
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "view": {
             "$ref": "#/$defs/AgentView"

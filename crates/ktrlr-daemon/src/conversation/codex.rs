@@ -239,7 +239,7 @@ impl Fold {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let Some(tool) = params["itemId"].as_str().map(str::to_owned) else { return (Vec::new(), Signal::None, vec![answer(id, false)]) };
                 let request = id.to_string();
-                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false });
+                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
@@ -280,7 +280,7 @@ impl Fold {
 /// A streamed piece of an answer or a reasoning summary.
 fn grow(items: &mut Transcript, params: &Value, kind: ItemKind) -> Vec<String> {
     let Some(id) = params["itemId"].as_str() else { return Vec::new() };
-    let item = items.entry(id, || Item { id: id.to_owned(), kind, text: String::new(), tool: None, streaming: true });
+    let item = items.entry(id, || Item { id: id.to_owned(), kind, text: String::new(), tool: None, streaming: true, started_at: None, ended_at: None });
     item.text.push_str(params["delta"].as_str().unwrap_or_default());
     item.streaming = true;
     vec![id.to_owned()]
@@ -348,7 +348,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
         "webSearch" => (ItemKind::Tool, String::new(), Some(ToolCall { name: "WebSearch".into(), input: json!({ "query": item["query"] }), status: ToolStatus::Done, ..ToolCall::default() })),
         _ => return None,
     };
-    let held = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: false });
+    let held = items.entry(&id, || Item { id: id.clone(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None });
     if !text.is_empty() || held.tool.is_none() {
         held.text = text;
     }

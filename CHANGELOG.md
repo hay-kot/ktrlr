@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- The Conversation view streams more of claude's turn: a thought shows while claude thinks, and a tool row opens as soon as claude starts writing the call, naming its file or command before the input is complete. The last words of a burst of text no longer wait for the next record, and an answer settles for every client when the turn ends.
+
 ## [0.1.134] - 2026-12-07
 
 ### Fixes
@@ -304,7 +308,6 @@
 
 - Workflows have a `notify` node: wire a source or script to it and each new item raises a notification, with `title` and `body` templates, a level and a cooldown. Its first poll only records what is there, so adding one to a busy workflow stays quiet, and more than three at once become one summary.
 
-
 ### Fixes
 
 - Views that open with the window before the daemon answers load once it does, instead of keeping an error or an empty list until you reopen them: the workspace editor, the Inbox and Workflows panels and their tabs, the Runs list and a run, a diff pane's branch picker, Drive comments and a task's comments.
@@ -316,7 +319,6 @@
 - The app and the Drive reader are set in Inter, as Hive is, and medium, semibold and bold text now draws at its weight instead of regular. Terminals and code keep their monospace font, and a `ui_font` in settings.json or a layout still wins.
 - The workspace editor is laid out in sections: Workspace, Tools (MCP servers and skill packages), Instructions and Schedules, each with its title and a short description on the left. In a narrow pane the title moves above its fields.
 - On/off settings are switches instead of checkboxes: the workspace editor's MCP servers, skill packages and a schedule's Disabled, Diff's Hide viewed and the New Session pin. Settings, Notifications and the welcome window share the same switch. Tab reaches a switch and Space or Enter flips it.
-
 
 ### Fixes
 

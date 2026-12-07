@@ -14,7 +14,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod pi;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -58,8 +58,12 @@ impl Transcript {
         &mut self.items[at]
     }
 
-    fn get(&self, id: &str) -> Option<&Item> {
+    pub(crate) fn get(&self, id: &str) -> Option<&Item> {
         self.index.get(id).map(|at| &self.items[*at])
+    }
+
+    pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut Item> {
+        self.index.get(id).map(|at| &mut self.items[*at])
     }
 }
 
@@ -180,6 +184,88 @@ struct Conversation {
     asking: BTreeMap<String, Value>,
     /// When each streaming item last went out.
     sent_at: HashMap<String, Instant>,
+    /// Streaming items that changed since they last went out, and whether a flush for them is on its way: the last
+    /// deltas of a burst would otherwise wait for the item's next change.
+    unsent: HashSet<String>,
+    flush_due: bool,
+    /// When the running turn started (ms since the epoch), and the live line's words as last published.
+    turn_started_at: Option<u64>,
+    activity: Option<String>,
+}
+
+impl Conversation {
+    fn end_turn(&mut self) {
+        self.turn_started_at = None;
+        self.activity = None;
+    }
+
+    /// The live line's words now; whether they changed since they last went out.
+    fn refresh_activity(&mut self) -> bool {
+        let words = activity(self.status, self.agent, &self.transcript.items);
+        let moved = words != self.activity;
+        self.activity = words;
+        moved
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Marks when an item started and when it settled, as the daemon sees them happen.
+fn stamp(item: &mut Item, now: u64) {
+    item.started_at.get_or_insert(now);
+    let settled = !item.streaming && item.tool.as_ref().is_none_or(|t| !matches!(t.status, ToolStatus::Running | ToolStatus::Asking));
+    if settled {
+        item.ended_at.get_or_insert(now);
+    }
+}
+
+/// What the agent does now, in words for the live status line; None while no turn runs.
+fn activity(status: ConversationStatus, agent: Option<Agent>, items: &[Item]) -> Option<String> {
+    match status {
+        ConversationStatus::Stopped | ConversationStatus::Idle => None,
+        ConversationStatus::Starting => Some(format!("Starting {}", agent.map_or("the agent", Agent::as_str))),
+        ConversationStatus::Blocked => Some("Waiting for your answer".to_owned()),
+        ConversationStatus::Working => Some(items.iter().rev().take_while(|i| i.kind != ItemKind::User).find_map(live_step).unwrap_or_else(|| "Working".to_owned())),
+    }
+}
+
+fn live_step(item: &Item) -> Option<String> {
+    match item.kind {
+        ItemKind::Thinking if item.streaming => Some("Thinking".to_owned()),
+        ItemKind::Assistant if item.streaming => Some("Writing the answer".to_owned()),
+        ItemKind::Tool => item.tool.as_ref().filter(|t| item.streaming || t.status == ToolStatus::Running).map(|t| tool_step(&t.name, &t.input)),
+        _ => None,
+    }
+}
+
+/// "Running cargo test", "Editing lib.rs": the tool's verb and what it works on, across claude's, codex's and pi's names.
+fn tool_step(name: &str, input: &Value) -> String {
+    let field = |key: &str| input[key].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let file = || field("file_path").or_else(|| field("path")).or_else(|| field("notebook_path")).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned());
+    let (verb, subject) = match name.to_lowercase().as_str() {
+        "bash" | "shell" => ("Running", field("command").and_then(|c| c.lines().next()).map(str::to_owned)),
+        "read" => ("Reading", file()),
+        "write" => ("Writing", file()),
+        "edit" | "multiedit" | "notebookedit" => ("Editing", file()),
+        "grep" | "glob" | "find" | "ls" => ("Searching", field("pattern").or_else(|| field("path")).map(str::to_owned)),
+        "webfetch" => ("Fetching", field("url").map(str::to_owned)),
+        "websearch" => ("Searching the web for", field("query").map(str::to_owned)),
+        "task" | "agent" => ("Running a subagent:", field("description").map(str::to_owned)),
+        _ => return format!("Running {name}"),
+    };
+    match subject {
+        Some(subject) => format!("{verb} {}", clip_words(&subject, 80)),
+        None => format!("{verb} {}", if name.is_empty() { "a tool" } else { name }),
+    }
+}
+
+fn clip_words(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}\u{2026}", &text[..at]),
+        None => text.to_owned(),
+    }
 }
 
 /// Every session's conversation runtime on this machine, under the state lock.
@@ -250,6 +336,8 @@ fn view_of(state: &State, session: &Session, agent: &str, with_items: bool) -> C
         agent_session_id: session.agent_session_id.clone(),
         items: if with_items { conversation.map(|c| c.transcript.items.clone()).unwrap_or_default() } else { Vec::new() },
         error: conversation.and_then(|c| c.error.clone()),
+        turn_started_at: conversation.and_then(|c| c.turn_started_at),
+        activity: conversation.and_then(|c| c.activity.clone()),
     }
 }
 
@@ -397,6 +485,7 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
         conversation.driver = None;
         conversation.status = ConversationStatus::Stopped;
         conversation.asking.clear();
+        conversation.end_turn();
         drop(state);
         stop_process(process);
     }
@@ -460,9 +549,15 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let mut state = inner.state();
         let id = format!("local-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
         let conversation = entry(&mut state, &session.id, agent);
-        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false }).clone();
+        let now = now_ms();
+        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false, started_at: Some(now), ended_at: Some(now) }).clone();
+        // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
+        if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
+            conversation.turn_started_at = Some(now);
+        }
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
+        conversation.refresh_activity();
         let records = conversation.driver.as_mut().map(|d| d.send(&input.text)).unwrap_or_default();
         publish_item(&mut state, &session.id, &item);
         publish_changed(&mut state, &session);
@@ -549,9 +644,11 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
             let tool = item.tool.as_mut().expect("found by its tool");
             tool.request = None;
             tool.status = if input.allow { ToolStatus::Running } else { ToolStatus::Denied };
+            stamp(item, now_ms());
             item.clone()
         });
         conversation.status = if conversation.asking.is_empty() { ConversationStatus::Working } else { ConversationStatus::Blocked };
+        conversation.refresh_activity();
         if let Some(item) = changed {
             publish_item(&mut state, &session.id, &item);
         }
@@ -647,6 +744,7 @@ fn ensure_process(inner: &Arc<Inner>, session: &Session, command: &str, agent: A
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
         conversation.asking.clear();
+        conversation.refresh_activity();
     }
     for record in &opening {
         write_record(&stdin, record)?;
@@ -693,6 +791,7 @@ fn read_stdout(inner: &Arc<Inner>, session_id: &str, generation: u64, stdout: im
     let failed = status.map_or(true, |s| !s.success());
     let was = conversation.status;
     conversation.status = ConversationStatus::Stopped;
+    conversation.end_turn();
     if failed && was != ConversationStatus::Idle {
         let tail = lock(tail).trim().to_owned();
         conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail });
@@ -706,15 +805,19 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_session.get_mut(session_id).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     let Some(driver) = conversation.driver.as_mut() else { return };
-    let (changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
+    let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
     let codex = matches!(driver, Driver::Codex(_));
     let mut status_moved = false;
     let mut adopted = None;
     match signal {
         Signal::TurnDone { error } => {
+            let now = now_ms();
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
+                stamp(item, now);
+                changed.push(item.id.clone());
             }
+            conversation.end_turn();
             conversation.status = ConversationStatus::Idle;
             conversation.error = error;
             status_moved = true;
@@ -742,16 +845,26 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
         }
     }
     let stdin = (!replies.is_empty()).then(|| conversation.process.as_ref().map(|p| Arc::clone(&p.stdin))).flatten();
+    let wall = now_ms();
+    for id in &changed {
+        if let Some(item) = conversation.transcript.get_mut(id) {
+            stamp(item, wall);
+        }
+    }
+    status_moved |= conversation.refresh_activity();
     let now = Instant::now();
-    let due: Vec<Item> = changed
+    let (due, held): (Vec<&Item>, Vec<&Item>) = changed
         .iter()
         .filter_map(|id| conversation.transcript.get(id))
-        .filter(|item| !item.streaming || conversation.sent_at.get(&item.id).is_none_or(|at| now.duration_since(*at) >= STREAM_PUBLISH))
-        .cloned()
-        .collect();
+        .partition(|item| !item.streaming || conversation.sent_at.get(&item.id).is_none_or(|at| now.duration_since(*at) >= STREAM_PUBLISH));
+    let due: Vec<Item> = due.into_iter().cloned().collect();
+    let held: Vec<String> = held.into_iter().map(|i| i.id.clone()).collect();
     for item in &due {
         conversation.sent_at.insert(item.id.clone(), now);
+        conversation.unsent.remove(&item.id);
     }
+    conversation.unsent.extend(held);
+    let flush = !conversation.unsent.is_empty() && !std::mem::replace(&mut conversation.flush_due, true);
     for item in &due {
         publish_item(&mut state, session_id, item);
     }
@@ -771,6 +884,33 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
         && let Err(e) = update_record(inner, session_id, None, move |s| s.agent_session_id = Some(id))
     {
         tracing::warn!(session = session_id, "cannot keep the agent's conversation id: {}", e.message);
+    }
+    if flush {
+        let (flusher, id) = (Arc::clone(inner), session_id.to_owned());
+        let spawned = std::thread::Builder::new().name("conversation-flush".into()).spawn(move || {
+            std::thread::sleep(STREAM_PUBLISH);
+            flush_unsent(&flusher, &id);
+        });
+        // Without the thread, the held items go out now rather than wait for the item's next change.
+        if let Err(e) = spawned {
+            tracing::warn!(session = session_id, "cannot schedule the stream flush: {e}");
+            flush_unsent(inner, session_id);
+        }
+    }
+}
+
+/// Sends the streaming items the throttle held back, once their window is over.
+fn flush_unsent(inner: &Arc<Inner>, session_id: &str) {
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_session.get_mut(session_id) else { return };
+    conversation.flush_due = false;
+    let now = Instant::now();
+    let items: Vec<Item> = std::mem::take(&mut conversation.unsent).iter().filter_map(|id| conversation.transcript.get(id)).cloned().collect();
+    for item in &items {
+        conversation.sent_at.insert(item.id.clone(), now);
+    }
+    for item in &items {
+        publish_item(&mut state, session_id, item);
     }
 }
 
@@ -799,4 +939,50 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationSend>(|inner, _, input| send(inner, input));
     router.bind_free::<ConversationAnswer>(|inner, _, input| answer(inner, input));
     router.bind_free::<ConversationInterrupt>(|inner, _, input| interrupt(inner, &input.session));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ktrlr_ops::agent::conversation::ToolCall;
+
+    fn item(kind: ItemKind, streaming: bool, tool: Option<ToolCall>) -> Item {
+        Item { id: "i".into(), kind, text: String::new(), tool, streaming, started_at: None, ended_at: None }
+    }
+
+    fn tool(name: &str, input: Value, status: ToolStatus) -> Option<ToolCall> {
+        Some(ToolCall { name: name.into(), input, status, ..ToolCall::default() })
+    }
+
+    #[test]
+    fn the_live_line_names_what_the_agent_does_in_the_running_turn() {
+        let working = |items: &[Item]| activity(ConversationStatus::Working, Some(Agent::Claude), items);
+        assert_eq!(activity(ConversationStatus::Idle, Some(Agent::Claude), &[]), None);
+        assert_eq!(activity(ConversationStatus::Starting, Some(Agent::Pi), &[]).as_deref(), Some("Starting pi"));
+        assert_eq!(activity(ConversationStatus::Blocked, Some(Agent::Claude), &[]).as_deref(), Some("Waiting for your answer"));
+        assert_eq!(working(&[item(ItemKind::User, false, None)]).as_deref(), Some("Working"));
+        assert_eq!(working(&[item(ItemKind::Thinking, true, None)]).as_deref(), Some("Thinking"));
+        assert_eq!(working(&[item(ItemKind::Tool, false, tool("Bash", json!({"command": "cargo test\n--all"}), ToolStatus::Running))]).as_deref(), Some("Running cargo test"));
+        assert_eq!(working(&[item(ItemKind::Tool, true, tool("Write", json!({"file_path": "/w/src/lib.rs"}), ToolStatus::Running))]).as_deref(), Some("Writing lib.rs"));
+        assert_eq!(working(&[item(ItemKind::Tool, true, tool("Edit", json!({}), ToolStatus::Running))]).as_deref(), Some("Editing Edit"));
+        assert_eq!(working(&[item(ItemKind::Tool, false, tool("mcp__x__y", json!({}), ToolStatus::Running))]).as_deref(), Some("Running mcp__x__y"));
+        let finished = item(ItemKind::Tool, false, tool("Bash", json!({"command": "ls"}), ToolStatus::Done));
+        assert_eq!(working(&[finished.clone()]).as_deref(), Some("Working"), "a finished tool is no longer what happens");
+        let earlier_turn = [item(ItemKind::Thinking, true, None), item(ItemKind::User, false, None)];
+        assert_eq!(working(&earlier_turn).as_deref(), Some("Working"), "only the running turn counts");
+    }
+
+    #[test]
+    fn an_item_starts_once_and_ends_when_it_settles() {
+        let mut thought = item(ItemKind::Thinking, true, None);
+        stamp(&mut thought, 10);
+        assert_eq!((thought.started_at, thought.ended_at), (Some(10), None));
+        thought.streaming = false;
+        stamp(&mut thought, 25);
+        stamp(&mut thought, 40);
+        assert_eq!((thought.started_at, thought.ended_at), (Some(10), Some(25)));
+        let mut asking = item(ItemKind::Tool, false, tool("Bash", json!({}), ToolStatus::Asking));
+        stamp(&mut asking, 5);
+        assert_eq!(asking.ended_at, None, "a tool that waits for an answer has not ended");
+    }
 }

@@ -136,7 +136,7 @@ fn text_of(content: &Value) -> String {
 }
 
 fn new_item(id: &str, kind: ItemKind) -> Item {
-    Item { id: id.to_owned(), kind, text: String::new(), tool: (kind == ItemKind::Tool).then(ToolCall::default), streaming: false }
+    Item { id: id.to_owned(), kind, text: String::new(), tool: (kind == ItemKind::Tool).then(ToolCall::default), streaming: false, started_at: None, ended_at: None }
 }
 
 /// Settles one whole message into items. `with_user` keeps the person's messages: the file has them, but live, the
