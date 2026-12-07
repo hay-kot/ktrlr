@@ -2844,6 +2844,98 @@
       "toolset": "drive"
     },
     {
+      "effect": "write",
+      "guidance": "Make a link (default .hive) at the top of a checkout to its Drive project folder, so files written under it land in Drive. The checkout is the session's (session, else the calling session from KTRLR_SESSION), and the call runs on the session's machine, with that machine's Drive. With neither, it is the git checkout on this machine that holds cwd, and the project is owner/repo of its origin remote. The project is owner/repo for a session of a repo, workspaces/<name> for a chat; a session with neither is invalid. The project folder is made when it is missing. A second call changes nothing (state kept). A link that points elsewhere is a conflict; force replaces it (state replaced) and leaves its old target alone. A folder or file in the link's place is a conflict, even with force: it is never replaced. On Windows the link is a folder symlink, which needs Developer Mode on.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cwd": {
+            "description": "A folder on the daemon's machine, for a caller outside any session: the link goes in the top of the git checkout that holds it, for the project of its origin remote. ktrl fills it with its working directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "force": {
+            "description": "Replace a link that points somewhere else. A folder or file in the link's place is never replaced.",
+            "type": "boolean"
+          },
+          "link": {
+            "default": ".hive",
+            "description": "The link's name in the checkout: one plain name.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session whose checkout gets the link: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION), else the git checkout that holds cwd.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "DriveInitIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.init",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "oneOf": [
+              {
+                "const": "created",
+                "description": "The link was missing and the call made it.",
+                "type": "string"
+              },
+              {
+                "const": "kept",
+                "description": "The link already pointed at the project folder; nothing changed.",
+                "type": "string"
+              },
+              {
+                "const": "replaced",
+                "description": "The link pointed elsewhere and force replaced it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "created": {
+            "description": "The project folder was missing and this call made it.",
+            "type": "boolean"
+          },
+          "link": {
+            "description": "The link's absolute path on that machine.",
+            "type": "string"
+          },
+          "project": {
+            "description": "`<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "root": {
+            "description": "The project folder's absolute path on its machine: the link's target.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/LinkState"
+          }
+        },
+        "required": [
+          "project",
+          "root",
+          "link",
+          "state",
+          "created"
+        ],
+        "title": "DriveInitOut",
+        "type": "object"
+      },
+      "summary": "Link a checkout to its Drive project folder",
+      "toolset": "drive"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with every folder and file under the project, at any depth, with paths relative to the project. Folders that start with a dot, node_modules and symlinks are left out. kind is dir, markdown, html or other; title is set for Markdown and HTML. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
@@ -3063,6 +3155,59 @@
         "type": "object"
       },
       "summary": "Move or rename a folder or document of a Drive project",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answer with the absolute path of a Drive project's folder on its machine, and make the folder first when it is missing. Without project, the project is the session's own: owner/repo for a session of a repo, workspaces/<name> for a chat in a workspace folder of the Drive. session defaults to the calling session (KTRLR_SESSION), and the call runs on the session's machine. With project, the call runs on the machine the id names; a new project must be <owner>/<repo>, shared or workspaces/<name>. The path is for programs of that machine: another machine cannot open it. `ktrl drive path` prints the path alone, for `$(ktrl drive path)`; add --json for the whole answer.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "project": {
+            "description": "A project id from drive.projects (`<machine>/drive/<project>`), or one to make: `<machine>/drive/<owner>/<repo>`. Takes the place of the session's project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session whose project to give: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "DrivePathIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.path",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "created": {
+            "description": "The folder was missing and this call made it.",
+            "type": "boolean"
+          },
+          "project": {
+            "description": "`<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "root": {
+            "description": "The project folder's absolute path on its own machine, as that machine's OS writes it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "root",
+          "created"
+        ],
+        "title": "DrivePathOut",
+        "type": "object"
+      },
+      "summary": "Give the folder of a Drive project, making it when missing",
       "toolset": "drive"
     },
     {

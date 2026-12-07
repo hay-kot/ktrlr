@@ -72,6 +72,134 @@ impl Op for DriveShow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DrivePathIn {
+    /// The session whose project to give: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// A project id from drive.projects (`<machine>/drive/<project>`), or one to make: `<machine>/drive/<owner>/<repo>`. Takes the place of the session's project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub project: Option<String>,
+}
+
+impl Validate for DrivePathIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DrivePathOut {
+    /// `<machine>/drive/<project>`.
+    pub project: String,
+    /// The project folder's absolute path on its own machine, as that machine's OS writes it.
+    pub root: String,
+    /// The folder was missing and this call made it.
+    pub created: bool,
+}
+
+pub struct DrivePath;
+
+impl Op for DrivePath {
+    const SPEC: Spec = Spec {
+        name: "drive.path",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Give the folder of a Drive project, making it when missing",
+        guidance: "Answer with the absolute path of a Drive project's folder on its machine, and make the folder first when it is missing. \
+                   Without project, the project is the session's own: owner/repo for a session of a repo, workspaces/<name> for a chat in a workspace folder of the Drive. \
+                   session defaults to the calling session (KTRLR_SESSION), and the call runs on the session's machine. \
+                   With project, the call runs on the machine the id names; a new project must be <owner>/<repo>, shared or workspaces/<name>. \
+                   The path is for programs of that machine: another machine cannot open it. \
+                   `ktrl drive path` prints the path alone, for `$(ktrl drive path)`; add --json for the whole answer.",
+    };
+    type In = DrivePathIn;
+    type Out = DrivePathOut;
+}
+
+/// The link's default name: Hive's, so the skills that write `.hive/<kind>/` keep working.
+pub const DEFAULT_LINK: &str = ".hive";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveInitIn {
+    /// The session whose checkout gets the link: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION), else the git checkout that holds cwd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// A folder on the daemon's machine, for a caller outside any session: the link goes in the top of the git checkout that holds it, for the project of its origin remote. ktrl fills it with its working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub cwd: Option<String>,
+    /// The link's name in the checkout: one plain name.
+    #[serde(default = "default_link")]
+    #[arg(long, default_value = DEFAULT_LINK)]
+    pub link: String,
+    /// Replace a link that points somewhere else. A folder or file in the link's place is never replaced.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub force: bool,
+}
+
+fn default_link() -> String {
+    DEFAULT_LINK.to_owned()
+}
+
+impl Validate for DriveInitIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let name = self.link.as_str();
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{name:?} is not a link name")).hint("give one plain name, such as .hive"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    /// The link was missing and the call made it.
+    Created,
+    /// The link already pointed at the project folder; nothing changed.
+    Kept,
+    /// The link pointed elsewhere and force replaced it.
+    Replaced,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveInitOut {
+    /// `<machine>/drive/<project>`.
+    pub project: String,
+    /// The project folder's absolute path on its machine: the link's target.
+    pub root: String,
+    /// The link's absolute path on that machine.
+    pub link: String,
+    pub state: LinkState,
+    /// The project folder was missing and this call made it.
+    pub created: bool,
+}
+
+pub struct DriveInit;
+
+impl Op for DriveInit {
+    const SPEC: Spec = Spec {
+        name: "drive.init",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Link a checkout to its Drive project folder",
+        guidance: "Make a link (default .hive) at the top of a checkout to its Drive project folder, so files written under it land in Drive. \
+                   The checkout is the session's (session, else the calling session from KTRLR_SESSION), and the call runs on the session's machine, with that machine's Drive. \
+                   With neither, it is the git checkout on this machine that holds cwd, and the project is owner/repo of its origin remote. \
+                   The project is owner/repo for a session of a repo, workspaces/<name> for a chat; a session with neither is invalid. \
+                   The project folder is made when it is missing. \
+                   A second call changes nothing (state kept). \
+                   A link that points elsewhere is a conflict; force replaces it (state replaced) and leaves its old target alone. \
+                   A folder or file in the link's place is a conflict, even with force: it is never replaced. \
+                   On Windows the link is a folder symlink, which needs Developer Mode on.",
+    };
+    type In = DriveInitIn;
+    type Out = DriveInitOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveCommentsIn {
     /// The project's id from drive.projects: `<machine>/drive/<project>`.
     #[arg(index = 1)]

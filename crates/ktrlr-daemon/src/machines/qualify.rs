@@ -749,7 +749,7 @@ pub(crate) fn review_summary(machine: &str, row: &mut Value) {
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" => drive_project_id(machine, reply, "project"),
+        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" => drive_project_id(machine, reply, "project"),
         "drive.show" | "drive.send_comments" => {
             qualify_field(machine, reply, "session");
             drive_project_id(machine, reply, "project");

@@ -252,6 +252,8 @@ impl Catalog {
                 info::<agent::schedules::ScheduleRun>(),
                 info::<agent::schedules::ScheduleOwn>(),
                 info::<agent::drive::DriveShow>(),
+                info::<agent::drive::DrivePath>(),
+                info::<agent::drive::DriveInit>(),
                 info::<agent::drive::DriveComments>(),
                 info::<agent::drive::DriveComment>(),
                 info::<agent::drive::DriveUncomment>(),

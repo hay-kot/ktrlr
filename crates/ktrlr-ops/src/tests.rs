@@ -215,10 +215,10 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        73
+        75
     );
     assert_eq!(catalog.layer(Layer::Core).iter().count(), 67);
-    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 73);
+    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 75);
 }
 
 #[test]

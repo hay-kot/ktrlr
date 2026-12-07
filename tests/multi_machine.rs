@@ -70,6 +70,8 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("tag.set", "the item id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.wait", "each id carries the machine (`box/s-1a2b`); the hub watches every machine's sessions itself"),
     ("drive.show", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("drive.path", "the project id or the session id carries the machine; the hub routes it"),
+    ("drive.init", "the session id carries the machine (`box/s-1a2b`); without one, cwd is a folder of the daemon ktrl talks to"),
     ("diff.changes", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("diff.files", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("diff.context", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),

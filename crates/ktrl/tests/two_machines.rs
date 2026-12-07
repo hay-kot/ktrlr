@@ -2357,6 +2357,61 @@ fn two_machines_drive_show() {
     assert!(events.next_line(Duration::from_millis(500), |line| line["method"] == "event" && line["params"]["type"] == "drive.show").is_none(), "the refused calls published nothing and the shown one published once");
 }
 
+/// `drive_machines` with the same session id on both machines, each in its own checkout of hay-kot/ktrlr: (machines, this machine's checkout, the box's).
+fn drive_session_machines() -> (Machines, tempfile::TempDir, tempfile::TempDir) {
+    let machines = drive_machines();
+    let (here_dir, there_dir) = (common::folder("ktrl-here-"), common::folder("ktrl-there-"));
+    let path = |dir: &tempfile::TempDir| dir.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let remote_url = "https://github.com/hay-kot/ktrlr.git";
+    machines.remote.seed_session_of(SAME_ID, SAME_NAME, &path(&there_dir), remote_url, State::Active);
+    machines.local.seed_session_of(SAME_ID, SAME_NAME, &path(&here_dir), remote_url, State::Active);
+    (machines, here_dir, there_dir)
+}
+
+#[test]
+fn two_machines_drive_path() {
+    let (machines, _here, _there) = drive_session_machines();
+    let session = Fixture::qualified();
+    let local = &machines.local;
+    let box_project = machines.remote.path("data/drive/hay-kot/ktrlr");
+
+    let plain = local.run(&["drive", "path", "--session", &session]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(String::from_utf8_lossy(&plain.stdout), format!("{}\n", box_project.display()), "the path alone, of the box's Drive");
+    let full = local.json(&["drive", "path", "--session", &session, "--json"]);
+    assert_eq!(full, json!({"project": "box/drive/hay-kot/ktrlr", "root": box_project.to_string_lossy(), "created": false}));
+
+    let made = local.json(&["drive", "path", "--project", "box/drive/acme/new", "--json"]);
+    assert_eq!((made["project"].as_str(), made["created"].as_bool()), (Some("box/drive/acme/new"), Some(true)), "{made}");
+    assert!(machines.remote.path("data/drive/acme/new").is_dir() && !local.path("data/drive/acme/new").exists(), "made on the box only");
+
+    let own = local.run_as(SAME_ID, &["drive", "path"]);
+    assert_eq!(String::from_utf8_lossy(&own.stdout), format!("{}\n", local.path("data/drive/hay-kot/ktrlr").display()), "{}", stderr(&own));
+}
+
+#[test]
+fn two_machines_drive_init() {
+    let (machines, here_dir, there_dir) = drive_session_machines();
+    let session = Fixture::qualified();
+    let local = &machines.local;
+    let box_project = machines.remote.path("data/drive/hay-kot/ktrlr");
+
+    let linked = local.json(&["drive", "init", "--session", &session]);
+    assert_eq!((linked["project"].as_str(), linked["state"].as_str()), (Some("box/drive/hay-kot/ktrlr"), Some("created")), "{linked}");
+    assert_eq!(std::fs::read_link(there_dir.path().join(".hive")).unwrap(), box_project, "the box's checkout links to the box's Drive");
+    assert!(!here_dir.path().join(".hive").exists(), "this machine's checkout is untouched");
+    assert_eq!(local.json(&["drive", "init", "--session", &session])["state"], "kept");
+
+    std::fs::create_dir_all(there_dir.path().join("docs")).unwrap();
+    let refused = local.run(&["drive", "init", "--session", &session, "--link", "docs", "--force"]);
+    assert_eq!(refused.status.code(), Some(4), "a folder is a conflict: {}", stderr(&refused));
+    assert!(stderr(&refused).contains("is a folder, not a link"), "{}", stderr(&refused));
+
+    let own = local.run_as(SAME_ID, &["drive", "init"]);
+    assert_eq!(own.status.code(), Some(0), "{}", stderr(&own));
+    assert_eq!(std::fs::read_link(here_dir.path().join(".hive")).unwrap(), local.path("data/drive/hay-kot/ktrlr"), "the calling session's checkout links to this machine's Drive");
+}
+
 // ---- workspace ops through the hub ------------------------------------------
 //
 // Both machines hold a workspace with the same key and different names and

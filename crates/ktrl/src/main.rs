@@ -87,6 +87,11 @@ fn root() -> Command {
         .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
         .mut_subcommand("task", |task| task.mut_subcommand("create", input::add_task_input_flag))
         .mut_subcommand("review", |review| review.mut_subcommand("put", input::add_review_input_flag))
+        .mut_subcommand("drive", |drive| {
+            drive.mut_subcommand("path", |path| {
+                path.arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue).help("Print the whole answer as JSON (default: the folder's path alone)"))
+            })
+        })
         .mut_subcommand("run", |run| {
         run.mut_subcommand("logs", |logs| {
             logs.arg(
@@ -110,6 +115,15 @@ fn with_op_id(command: Command, path: &[&'static str]) -> Command {
         ),
         Some((name, rest)) => command.mut_subcommand(*name, |sub| with_op_id(sub, rest)),
     }
+}
+
+/// A flag of the command line's innermost subcommand; false where that subcommand has no such flag.
+fn leaf_flag(matches: &clap::ArgMatches, flag: &str) -> bool {
+    let mut leaf = matches;
+    while let Some((_, sub)) = leaf.subcommand() {
+        leaf = sub;
+    }
+    leaf.try_get_one::<bool>(flag).ok().flatten().copied().unwrap_or(false)
 }
 
 /// The `--op-id` of the command line's innermost subcommand.
@@ -238,12 +252,18 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let (op, mut input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     // A person's shell outside any session finds its session by the folder it stands in; ktrl runs on the daemon's machine, so the path means the same there.
-    if op.spec.name == "session.show" && input.get("session").is_none_or(Value::is_null) && input.get("cwd").is_none_or(Value::is_null)
+    if matches!(op.spec.name, "session.show" | "drive.init") && input.get("session").is_none_or(Value::is_null) && input.get("cwd").is_none_or(Value::is_null)
         && let Ok(cwd) = std::env::current_dir()
     {
         input["cwd"] = json!(cwd.to_string_lossy());
     }
-    connect(&paths, caller)?.call(op.spec.name, with_key(input, matches)).map(Some)
+    let reply = connect(&paths, caller)?.call(op.spec.name, with_key(input, matches))?;
+    // `$(ktrl drive path)` wants the bare path, not a JSON string.
+    if op.spec.name == "drive.path" && !leaf_flag(matches, "json") {
+        println!("{}", reply["root"].as_str().unwrap_or_default());
+        return Ok(None);
+    }
+    Ok(Some(reply))
 }
 
 fn with_key(mut input: Value, matches: &clap::ArgMatches) -> Value {

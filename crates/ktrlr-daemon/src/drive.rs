@@ -15,7 +15,7 @@ use ktrlr_drive::{DriveError, Index, Located, Root};
 use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
-use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
+use ktrlr_ops::agent::drive::{DriveInit, DriveInitIn, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
 use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -257,6 +257,7 @@ pub(crate) fn error(error: DriveError) -> RpcError {
     match error {
         DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("drive.list shows the documents of a project"),
         DriveError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
+        DriveError::Conflict(message) => RpcError::new(ErrorKind::Conflict, message),
         DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, error.to_string()),
         DriveError::Io { .. } | DriveError::Index(_) => {
             tracing::error!(%error, "drive read failed");
@@ -304,15 +305,39 @@ pub(crate) fn project_id(project: &str) -> String {
     format!("{LOCAL}/drive/{project}")
 }
 
-/// The session `drive.show` is for: the one named, else the caller's. A caller of another machine
+/// The session `op` is for: the one named, else the caller's. A caller of another machine
 /// has no session here, so it must name one.
-fn show_target(inner: &Inner, caller: Option<&Caller>, session: Option<&str>) -> Result<sessions::Session, RpcError> {
+fn session_target(inner: &Inner, caller: Option<&Caller>, session: Option<&str>, op: &str) -> Result<sessions::Session, RpcError> {
     let reference = match (session, caller) {
         (Some(reference), _) => reference,
         (None, Some(caller)) => caller.assignee().map_err(|e| RpcError::new(ErrorKind::Invalid, e.message).hint("name the session: --session <session>"))?,
-        (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "drive.show needs a session").hint("run it from a session's terminal, or pass --session")),
+        (None, None) => return Err(RpcError::new(ErrorKind::Invalid, format!("{op} needs a session")).hint("run it from a session's terminal, or pass --session")),
     };
     resolve(&inner.state(), reference)
+}
+
+/// The checkout `drive.init` links and the Drive project it links to: the session's, else the git
+/// checkout that holds `cwd` with the project of its origin remote.
+fn init_target(inner: &Inner, caller: Option<&Caller>, input: &DriveInitIn) -> Result<(PathBuf, String), RpcError> {
+    if input.session.is_some() || caller.is_some() || input.cwd.is_none() {
+        let session = session_target(inner, caller, input.session.as_deref(), "drive.init")?;
+        let project = default_project(&session)?;
+        let folder = local_project(&project)?.to_owned();
+        if session.path.is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("session {} has no checkout", session.id)));
+        }
+        return Ok((PathBuf::from(&session.path), folder));
+    }
+    use sessions::git::GitRunner as _;
+    let cwd = input.cwd.as_deref().unwrap_or_default();
+    let run = |args: &[&str]| sessions::git::SYSTEM.run(Some(Path::new(cwd)), args).map(|out| out.trim().to_owned());
+    let top = run(&["rev-parse", "--show-toplevel"]).map_err(|_| RpcError::new(ErrorKind::Invalid, format!("{cwd} is in no git checkout")).hint("run it in a checkout, or name a session: --session <session>"))?;
+    let remote = run(&["remote", "get-url", "origin"]).unwrap_or_default();
+    let repo = sessions::remote::owner_repo(&remote);
+    if repo.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{top} has no origin remote of the form owner/repo, so it has no Drive project")));
+    }
+    Ok((PathBuf::from(top), repo))
 }
 
 /// The Drive project of a session: `<owner>/<repo>`, or `workspaces/<name>` for a chat.
@@ -574,8 +599,30 @@ pub fn drive_handlers(router: &mut Router) {
         Ok(DriveResolveOut { names: targets(input.names, resolved.names), paths: targets(input.paths, resolved.paths) })
     });
 
+    router.bind_free::<DrivePath>(|inner, caller, input| {
+        let project = match input.project {
+            Some(project) => project,
+            None => default_project(&session_target(inner, caller, input.session.as_deref(), "drive.path")?)?,
+        };
+        let folder = local_project(&project)?;
+        let (path, created) = root(inner).project_folder(folder).map_err(error)?;
+        Ok(DrivePathOut { project: project_id(folder), root: path.to_string_lossy().into_owned(), created })
+    });
+
+    router.bind_free::<DriveInit>(|inner, caller, input| {
+        let (checkout, project) = init_target(inner, caller, &input)?;
+        let (target, created) = root(inner).project_folder(&project).map_err(error)?;
+        let state = match ktrlr_drive::link_folder(&checkout, &input.link, &target, input.force).map_err(error)? {
+            ktrlr_drive::LinkState::Created => LinkState::Created,
+            ktrlr_drive::LinkState::Kept => LinkState::Kept,
+            ktrlr_drive::LinkState::Replaced => LinkState::Replaced,
+        };
+        let link = checkout.join(&input.link).to_string_lossy().into_owned();
+        Ok(DriveInitOut { project: project_id(&project), root: target.to_string_lossy().into_owned(), link, state, created })
+    });
+
     router.bind_free::<DriveShow>(|inner, caller, input| {
-        let session = show_target(inner, caller, input.session.as_deref())?;
+        let session = session_target(inner, caller, input.session.as_deref(), "drive.show")?;
         let project = match input.project {
             Some(project) => project,
             None => default_project(&session)?,

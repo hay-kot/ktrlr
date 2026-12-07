@@ -32,6 +32,9 @@ pub enum DriveError {
     NotFound(String),
     #[error("{0}")]
     Invalid(String),
+    /// Something already in the way that the call will not replace.
+    #[error("{0}")]
+    Conflict(String),
     #[error("{path} is {size} bytes; the limit is {limit}")]
     TooLarge { path: String, size: u64, limit: u64 },
     #[error("{path}: {source}")]
@@ -559,9 +562,11 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
 }
 
 mod index;
+mod link;
 mod resolve;
 mod write;
 pub use index::{Hit, Index, Synced};
+pub use link::{LinkState, link_folder};
 pub use resolve::{Found, ProjectFiles, Resolved, resolve_name, resolve_path};
 pub use write::{Deleted, Moved};
 

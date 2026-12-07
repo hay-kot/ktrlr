@@ -4120,6 +4120,86 @@ fn drive_show_errors_publish_nothing() {
     assert_eq!(first["path"], "plans/x.md", "the first event is the successful call: {first}");
 }
 
+#[test]
+fn drive_path_gives_the_sessions_project_folder_and_makes_a_missing_one() {
+    let (h, id) = drive_show_harness();
+    let vault = h.dir.path().join("vault");
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), None);
+
+    let own = agent.call("drive.path", json!({})).unwrap();
+    assert_eq!(own, json!({"project": "local/drive/acme/app", "root": vault.join("acme/app").to_string_lossy(), "created": false}));
+
+    let new = h.conn().call("drive.path", json!({"project": "local/drive/acme/new"})).unwrap();
+    assert_eq!((new["root"].as_str(), new["created"].as_bool()), (vault.join("acme/new").to_str(), Some(true)), "{new}");
+    assert!(vault.join("acme/new").is_dir());
+    assert_eq!(h.conn().call("drive.path", json!({"project": "local/drive/acme/new"})).unwrap()["created"], false);
+
+    let mut conn = h.conn();
+    let mut fails = |params: Value, want: &str| {
+        let error = conn.call("drive.path", params.clone()).unwrap_err();
+        assert_eq!(kind(&error), want, "{params}: {error}");
+    };
+    fails(json!({}), "invalid");
+    fails(json!({"project": "acme/app"}), "invalid");
+    fails(json!({"project": "local/drive/acme"}), "invalid");
+    fails(json!({"project": "local/drive/../x"}), "invalid");
+    fails(json!({"session": "nope"}), "not_found");
+}
+
+#[test]
+fn drive_init_links_the_session_checkout_once_and_never_replaces_a_folder() {
+    let (h, id) = drive_show_harness();
+    let vault = h.dir.path().join("vault");
+    let checkout = PathBuf::from(h.conn().call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap());
+    let link = checkout.join(".hive");
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), None);
+
+    let made = agent.call("drive.init", json!({})).unwrap();
+    let want = json!({"project": "local/drive/acme/app", "root": vault.join("acme/app").to_string_lossy(), "link": link.to_string_lossy(), "state": "created", "created": false});
+    assert_eq!(made, want);
+    assert_eq!(std::fs::read_link(&link).unwrap(), vault.join("acme/app"));
+    assert!(link.join("plans/x.md").is_file(), "the Drive's documents show through the link");
+    assert_eq!(agent.call("drive.init", json!({})).unwrap()["state"], "kept");
+
+    let elsewhere = h.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let refused = agent.call("drive.init", json!({})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert_eq!(std::fs::read_link(&link).unwrap(), elsewhere, "a refusal changes nothing");
+    assert_eq!(agent.call("drive.init", json!({"force": true})).unwrap()["state"], "replaced");
+    assert_eq!(std::fs::read_link(&link).unwrap(), vault.join("acme/app"));
+
+    std::fs::create_dir_all(checkout.join("docs/kept")).unwrap();
+    for force in [false, true] {
+        let refused = h.conn().call("drive.init", json!({"session": "s", "link": "docs", "force": force})).unwrap_err();
+        assert_eq!(kind(&refused), "conflict", "{refused}");
+    }
+    assert!(checkout.join("docs/kept").is_dir(), "the folder is never replaced");
+    assert_eq!(kind(&h.conn().call("drive.init", json!({"session": "s", "link": "../x"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&h.conn().call("drive.init", json!({})).unwrap_err()), "invalid", "no session and no cwd");
+}
+
+#[test]
+fn drive_init_outside_a_session_links_the_checkout_that_holds_cwd() {
+    let (h, _) = drive_show_harness();
+    let vault = h.dir.path().join("vault");
+    let folder = PathBuf::from(h.folder("mine"));
+    git(&folder, &["remote", "add", "origin", "git@github.com:acme/fresh.git"]);
+    std::fs::create_dir_all(folder.join("src/deep")).unwrap();
+
+    let made = h.conn().call("drive.init", json!({"cwd": folder.join("src/deep")})).unwrap();
+    assert_eq!((made["project"].as_str(), made["state"].as_str(), made["created"].as_bool()), (Some("local/drive/acme/fresh"), Some("created"), Some(true)), "{made}");
+    assert_eq!(std::fs::read_link(folder.join(".hive")).unwrap(), vault.join("acme/fresh"), "the link goes at the top of the checkout");
+    assert!(!folder.join("src/deep/.hive").exists());
+
+    let bare = PathBuf::from(h.folder("bare"));
+    assert_eq!(kind(&h.conn().call("drive.init", json!({"cwd": bare})).unwrap_err()), "invalid", "no origin remote");
+    let outside = tempfile::tempdir().unwrap();
+    assert_eq!(kind(&h.conn().call("drive.init", json!({"cwd": outside.path()})).unwrap_err()), "invalid", "no checkout");
+}
+
 fn add_terminal(h: &Harness, argv: &[&str], labels: &[(&str, &str)]) -> String {
     let mut core = h.fake.core.lock().unwrap();
     core.next += 1;

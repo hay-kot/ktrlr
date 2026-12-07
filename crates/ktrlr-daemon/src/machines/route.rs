@@ -104,6 +104,9 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
         "terminal.hc" => terminal_hc(inner, params),
+        // A project names its machine and wins over the session; without one the session's machine answers.
+        "drive.path" if params.get("project").is_some_and(|p| !p.is_null()) => super::drive_route::by_project(inner, method, params),
+        "drive.path" | "drive.init" => by_reference(inner, method, "session", params),
         "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "kv.list" | "session.prune" | "task.prune" | "file.read" | "file.bytes" | "file.watch" => by_machine(inner, method, params),
         _ if method.starts_with("review.") => reviews(inner, caller, method, params),
         _ if method.starts_with("inbox.")

@@ -41,6 +41,9 @@ pub fn translate(yaml: &str) -> Result<Translation, String> {
     Ok(out)
 }
 
+const HIVE_DRIVE_INIT: &str = "hive drive init";
+const KTRL_DRIVE_INIT: &str = "ktrl drive init";
+
 fn translate_agents(agents: &Value, out: &mut Translation) {
     let Some(map) = agents.as_mapping() else {
         out.dropped.push("agents is not a mapping".into());
@@ -98,6 +101,11 @@ fn translate_rule(index: usize, rule: &Value, dropped: &mut Vec<String>, prefix_
             "agent" => out.agent = value.as_str().map(str::to_owned),
             "commands" => {
                 out.setup = strings(value);
+                for command in out.setup.iter_mut().filter(|c| c.contains(HIVE_DRIVE_INIT)) {
+                    let imported = command.replace(HIVE_DRIVE_INIT, KTRL_DRIVE_INIT);
+                    note(format!("setup command {command:?} imported as {imported:?}: ktrl makes the same .hive link without the hive binary"));
+                    *command = imported;
+                }
                 for command in out.setup.iter().filter(|c| c.contains(".config/hive")) {
                     note(format!("setup command {command:?} uses a path under ~/.config/hive: kept, but check the script stays there"));
                 }
@@ -247,6 +255,7 @@ rules:
   - pattern: ".*[:/]acme/web"
     commands:
       - bun install
+      - if git remote get-url origin >/dev/null 2>&1; then hive drive init; fi
       - bun run prepare
     windows:
       - name: dev
@@ -276,7 +285,7 @@ rules:
         assert_eq!(got.rules[0].setup, ["setup all"]);
         assert_eq!(got.rules[0].terminals, None, "the agent window is the agent terminal");
         assert_eq!(got.rules[2].clone_strategy, Some(CloneStrategy::Worktree));
-        assert_eq!(got.rules[4].setup, ["bun install", "bun run prepare"]);
+        assert_eq!(got.rules[4].setup, ["bun install", "if git remote get-url origin >/dev/null 2>&1; then ktrl drive init; fi", "bun run prepare"], "hive drive init becomes ktrl drive init");
         assert_eq!(got.rules[4].terminals, Some(vec![RuleTerminal { name: "dev".into(), command: Some("bun run dev".into()) }]));
         let report = got.dropped.join("\n");
         assert!(report.contains("max_recycled: 3"), "{report}");
@@ -285,6 +294,7 @@ rules:
         assert!(report.contains("starts with them"), "{report}");
         assert!(report.contains("\".*[:/]acme/web\""), "{report}");
         assert!(report.contains("~/.config/hive"), "{report}");
+        assert!(report.contains("imported as \"if git remote get-url origin >/dev/null 2>&1; then ktrl drive init; fi\""), "{report}");
         let prefix_line = got.dropped.iter().find(|d| d.starts_with("patterns without")).unwrap();
         assert!(!prefix_line.contains("acme/tool"), "an anchored pattern is exact in both: {prefix_line}");
     }

@@ -2928,6 +2928,28 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is saved: an app that is not running, or has no tab of that session, never
   shows it. The `drive` topic sends it as `drive.show` with `machine`,
   `session`, `project`, `path` and `title`.
+  `ktrl drive path [--session <id>] [--project <id>] [--json]` prints the
+  absolute path of a Drive project's folder, one line, for
+  `cd "$(ktrl drive path)"`; it makes the folder when it is missing.
+  Without `--project` the project is the session's own (`--session`, default
+  the calling session) and the path is on the session's machine; `--project`
+  goes to the machine its id names, and a new `<owner>/<repo>` id makes that
+  project. `--json` prints `{project, root, created}`. The path belongs to
+  that machine: never open it from another one.
+  `ktrl drive init [--session <id>] [--link .hive] [--force]` links a checkout
+  to its Drive project folder, so files written under `.hive/` land in Drive:
+  it makes the project folder if needed and a symlink named `--link` (default
+  `.hive`) at the top of the checkout. The checkout is the session's
+  (`--session`, else the calling session) on the session's machine; outside
+  any session it is the git checkout around the working folder, for the
+  `<owner>/<repo>` of its origin remote. It answers `{project, root, link,
+  state, created}`, `state` being `created`, `kept` (a second run changes
+  nothing) or `replaced`. A link that points elsewhere is a `conflict` until
+  `--force` replaces it; a folder or file in its place is a `conflict` even
+  with `--force` and is never touched. Use it as a rule's setup command
+  (`"setup": ["ktrl drive init"]`) to give every session a `.hive` link; `ktrl
+  hive import` turns Hive's `hive drive init` into it. On Windows the link is
+  a folder symlink, which needs Developer Mode on.
   `ktrl drive comments <id> [path]` reads the comments a person wrote on
   Markdown documents, kept as reviews on the document's machine: with a path,
   that document's unsent `draft` and its sent `reviews`; without, every

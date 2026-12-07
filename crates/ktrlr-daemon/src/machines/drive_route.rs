@@ -63,7 +63,7 @@ pub(super) fn split(id: &str) -> Option<(&str, &str)> {
     Some((machine, project))
 }
 
-fn by_project(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
+pub(super) fn by_project(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
     let Some(id) = params.get("project").and_then(Value::as_str).map(str::to_owned) else { return Routed::Here(params) };
     let Some((machine, project)) = split(&id) else { return Routed::Here(params) };
     if machine == LOCAL {
