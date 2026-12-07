@@ -443,10 +443,6 @@ pub(crate) fn stop(inner: &Inner) {
     inner.machines.stop();
 }
 
-fn no_machine(name: &str) -> RpcError {
-    RpcError::new(ErrorKind::NotFound, format!("no machine {name:?} in core's list")).hint("ktrl machine list shows them; ktrl machine add adds one")
-}
-
 fn needs_core(inner: &Inner) -> Result<Arc<dyn MachineCatalog>, RpcError> {
     inner.machines.catalog.clone().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "this daemon has no herdr-core to keep a machine list"))
 }
@@ -478,7 +474,7 @@ fn settle_timeout(inner: &Inner) -> Duration {
 }
 
 fn view_of(inner: &Inner, name: &str) -> Result<MachineView, RpcError> {
-    inner.state().links.entries.get(name).map(|e| view(name, e)).ok_or_else(|| no_machine(name))
+    inner.state().links.entries.get(name).map(|e| view(name, e)).ok_or_else(|| route::not_linked(name))
 }
 
 fn cancelled() -> RpcError {
@@ -527,7 +523,7 @@ fn session_step(inner: &Arc<Inner>, catalog: &dyn MachineCatalog, run: &RunHandl
     in_step(run, "Check the core session", |step| {
         let want = core_client::pin::SESSION;
         let listed = sync(inner)?;
-        let m = listed.iter().find(|m| m.name == name).ok_or_else(|| no_machine(name))?;
+        let m = listed.iter().find(|m| m.name == name).ok_or_else(|| route::not_linked(name))?;
         if m.session.as_deref() == Some(want) {
             step.log(&format!("core reaches {name} in session {want}"));
             return Ok(());
@@ -585,7 +581,7 @@ fn attempts_so_far(inner: &Inner, name: &str) -> u64 {
 
 fn open_link_step(inner: &Arc<Inner>, run: &RunHandle, name: &str, before: u64, kick: bool) -> Result<(), RpcError> {
     in_step(run, "Open the link", |step| {
-        let progress = inner.machines.progress(name).ok_or_else(|| no_machine(name))?;
+        let progress = inner.machines.progress(name).ok_or_else(|| route::not_linked(name))?;
         if kick && let Some(worker) = lock(&inner.machines.workers).get(name) {
             worker.wake.kick(false);
         }
@@ -685,7 +681,7 @@ fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineU
 /// Refreshes core's list and refuses a name it does not hold.
 fn require_listed(inner: &Arc<Inner>, name: &str) -> Result<(), RpcError> {
     let listed = sync(inner)?;
-    if listed.iter().any(|m| m.name == name) { Ok(()) } else { Err(no_machine(name)) }
+    if listed.iter().any(|m| m.name == name) { Ok(()) } else { Err(route::not_linked(name)) }
 }
 
 fn remove(inner: &Arc<Inner>, input: MachineRemoveIn) -> Result<MachineRemoveOut, RpcError> {
@@ -704,7 +700,7 @@ fn connect(inner: &Arc<Inner>, input: MachineConnectIn) -> Result<MachineConnect
     if inner.machines.progress(&input.machine).is_none() {
         require_listed(inner, &input.machine)?;
     }
-    let progress = inner.machines.progress(&input.machine).ok_or_else(|| no_machine(&input.machine))?;
+    let progress = inner.machines.progress(&input.machine).ok_or_else(|| route::not_linked(&input.machine))?;
     let before = progress.started.load(std::sync::atomic::Ordering::SeqCst);
     if let Some(worker) = lock(&inner.machines.workers).get(&input.machine) {
         worker.wake.kick(input.accept);
