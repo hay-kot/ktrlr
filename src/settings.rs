@@ -595,6 +595,12 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("ci_pass", "working"),
     ("ci_fail", "danger"),
     ("ci_pending", "blocked"),
+    // A GitHub alert in Markdown (`> [!NOTE]`): its border and title, in GitHub's hues.
+    ("alert_note", "info"),
+    ("alert_tip", "git_added"),
+    ("alert_important", "ansi5"),
+    ("alert_warning", "warning"),
+    ("alert_caution", "danger"),
 ];
 
 /// The theme token every drag affordance uses: a resizable edge under the

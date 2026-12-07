@@ -374,9 +374,9 @@ impl MarkdownExtensions {
     /// copy is quoted under the marker line, as a blockquote's is quoted.
     ///
     /// Only a blockquote at the top level of a Markdown view, with a registered
-    /// name, is a surface. A nested one stays a blockquote, and so does one with
-    /// text after the marker on its line, such as Obsidian's `> [!note] Title`:
-    /// the container shows its own title. Surfaces do not nest. The marker is
+    /// name, is a surface. A nested one stays a blockquote. HERDR: text after
+    /// the marker on its line, as in `> [!NOTE] Text`, is the first line of
+    /// the body, not a title. Surfaces do not nest. The marker is
     /// markup, so escape text you don't control, as with any other Markdown.
     ///
     /// A surface is one row of a scrollable view, so keep it to what fits a few

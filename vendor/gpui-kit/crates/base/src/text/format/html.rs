@@ -403,7 +403,8 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("u") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().underline()));
             }
-            local_name!("code") => {
+            // HERDR: GitHub draws `<kbd>` like inline code.
+            local_name!("code") | local_name!("kbd") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().code()));
             }
             local_name!("mark") => {

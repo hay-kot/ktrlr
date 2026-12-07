@@ -63,6 +63,9 @@ fn a_registered_marker_alone_on_the_first_line_makes_a_surface() {
         ("> [!summary]\nlazy", "lazy"),
         ("> [!summary]\n> - one\n> - two", "- one\n- two"),
         ("> [!summary]", ""),
+        ("> [!summary] Title\n> one", "Title one"),
+        ("> [!summary]   Title *one*", "Title *one*"),
+        ("> [!summary] [one](http://x)", "[one](http://x)"),
     ] {
         assert_eq!(
             surface(source),
@@ -80,13 +83,21 @@ fn a_registered_marker_alone_on_the_first_line_makes_a_surface() {
     };
     assert_eq!(paragraph.span.unwrap().start, source.find("one").unwrap());
     assert_eq!(span.unwrap().start, 0);
+    // HERDR: text after the marker starts the body where it is written.
+    let source = "> [!summary]  one\n> two";
+    let [BlockNode::Surface { children, .. }] = &parsed(source, extensions())[..] else {
+        panic!("a surface");
+    };
+    let BlockNode::Paragraph(paragraph) = &children[0] else {
+        panic!("a paragraph");
+    };
+    assert_eq!(paragraph.span.unwrap().start, source.find("one").unwrap());
 }
 
 #[test]
 fn anything_else_parses_as_it_does_without_a_registration() {
     for source in [
         "> [!other]\n> one",
-        "> [!summary] Title\n> one",
         "> [!summary]*one*",
         "> [!summary\n> one",
         "> \\[!summary]\n> one",

@@ -282,6 +282,8 @@ fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
         "em" | "i" => TextMark::default().italic(),
         "u" => TextMark::default().underline(),
         "s" | "del" | "strike" => TextMark::default().strikethrough(),
+        // HERDR (B37): GitHub draws inline `<code>` and `<kbd>` as code.
+        "code" | "kbd" => TextMark::default().code(),
         "mark" => {
             let color = super::html::mark_color_from_values(
                 inline_html_attr(attrs, "color"),
@@ -1425,36 +1427,66 @@ fn take_surface_marker(
     if source.get(..start)?.ends_with('\\') || !source.get(start..)?.starts_with(line) {
         return None;
     }
-    let name = line.strip_prefix("[!")?.strip_suffix(']')?;
+    // HERDR: text after the marker on its line (`> [!NOTE] Renovate's note`)
+    // is the alert's first line of body. Upstream leaves such a quote a
+    // blockquote, to reserve the text for a title (Obsidian); ktrlr's alerts
+    // have no title of their own, and GitHub bodies from bots write them so.
+    let (name, after) = line.strip_prefix("[!")?.split_once(']')?;
     let name = cx.markdown_extensions.block_surface_name(name)?;
-    match rest {
-        // The next line goes on in this text, which starts after the line's
-        // blockquote marker in the source.
-        Some(rest) => {
-            let rest = rest.to_string();
-            let position = text.position.as_mut()?;
-            let line_start =
-                source[position.start.offset..].find('\n')? + position.start.offset + 1;
-            let content = source[line_start..].trim_start_matches([' ', '\t']);
-            let content = content.strip_prefix('>').unwrap_or(content);
-            let content = content.trim_start_matches([' ', '\t']);
-            let offset = source.len() - content.len();
-            position.start = Point::new(position.start.line + 1, offset - line_start + 1, offset);
-            text.value = rest;
-            if text.value.is_empty() {
-                paragraph.children.remove(0);
-            }
+    let trailing = after.trim_start_matches([' ', '\t']);
+    let blank_after = !after.is_empty();
+    if blank_after && trailing.len() == after.len() {
+        return None;
+    }
+    if !trailing.is_empty() {
+        let skipped = line.len() - trailing.len();
+        let mut value = trailing.to_string();
+        if let Some(rest) = rest {
+            value.push('\n');
+            value.push_str(rest);
         }
-        // The marker ends the paragraph or a hard break ends its line.
-        None => match paragraph.children.get(1) {
-            None => {
-                paragraph.children.clear();
+        let position = text.position.as_mut()?;
+        position.start = Point::new(
+            position.start.line,
+            position.start.column + skipped,
+            position.start.offset + skipped,
+        );
+        text.value = value;
+    } else {
+        match rest {
+            // The next line goes on in this text, which starts after the line's
+            // blockquote marker in the source.
+            Some(rest) => {
+                let rest = rest.to_string();
+                let position = text.position.as_mut()?;
+                let line_start =
+                    source[position.start.offset..].find('\n')? + position.start.offset + 1;
+                let content = source[line_start..].trim_start_matches([' ', '\t']);
+                let content = content.strip_prefix('>').unwrap_or(content);
+                let content = content.trim_start_matches([' ', '\t']);
+                let offset = source.len() - content.len();
+                position.start =
+                    Point::new(position.start.line + 1, offset - line_start + 1, offset);
+                text.value = rest;
+                if text.value.is_empty() {
+                    paragraph.children.remove(0);
+                }
             }
-            Some(Node::Break(_)) => {
-                paragraph.children.drain(..2);
-            }
-            Some(_) => return None,
-        },
+            // The marker ends the paragraph or a hard break ends its line.
+            None => match paragraph.children.get(1) {
+                None => {
+                    paragraph.children.clear();
+                }
+                Some(Node::Break(_)) => {
+                    paragraph.children.drain(..2);
+                }
+                // HERDR: blank after the marker, then inline markup on the same line.
+                Some(_) if blank_after => {
+                    paragraph.children.remove(0);
+                }
+                Some(_) => return None,
+            },
+        }
     }
     // The paragraph starts where its first remaining child does.
     match paragraph.children.first() {
@@ -3236,6 +3268,29 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// HERDR (B37): inline `<kbd>` and `<code>` carry the code mark.
+    #[test]
+    fn inline_kbd_and_code_tags_draw_as_code() {
+        let mut cx = NodeContext::default();
+        let document = parse("Press <kbd>Cmd</kbd> and <code>x</code>.", &mut cx).unwrap();
+        assert_eq!(document.text(), "Press Cmd and x.\n");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!()
+        };
+        let code: Vec<String> = paragraph
+            .children
+            .iter()
+            .flat_map(|node| {
+                node.marks
+                    .iter()
+                    .filter(|(_, mark)| mark.code)
+                    .map(|(range, _)| node.text[range.clone()].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(code, ["Cmd", "x"]);
     }
 
     #[test]

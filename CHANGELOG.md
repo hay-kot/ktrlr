@@ -5,10 +5,12 @@
 ### Features
 
 - The Conversation view shows images: a pasted screenshot, an image file you named, and an image a tool read or returned appear as thumbnails with their file name, and a click opens one full size. An image that is gone shows "Image not available" with its path on hover.
+- Markdown draws GitHub alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) as GitHub does, with the kind's icon and colour, also when the text follows the marker on the same line as in renovate's PR bodies. Inline `<kbd>` and `<code>` draw as code. This applies to inbox items, Drive, memories and the conversation.
 
 ### Fixes
 
 - Messages the agent's harness writes no longer show as your own messages in the Conversation view. A background task's end, Stop hook feedback, a compaction summary, a message from another session and a `!` command are one dim line that opens to the raw text, and a failed task is marked red. Text you pasted folds to one "Pasted text" line in your message.
+- A Markdown table no longer breaks its widest header word onto a second line when the cell padding falls between device pixels.
 
 ## [0.1.136] - 2026-12-07
 

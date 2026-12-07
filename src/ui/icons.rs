@@ -54,6 +54,10 @@ pub enum Icon {
     Inbox,
     ExternalLink,
     Archive,
+    Info,
+    Lightbulb,
+    Report,
+    Octagon,
     Stop,
     ArrowDown,
     Image,
@@ -104,6 +108,10 @@ fn body(icon: Icon) -> &'static str {
         Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
         Icon::ArrowDown => r#"<path d="M8 3v10M4 9l4 4 4-4"/>"#,
         Icon::Image => r#"<rect x="2.5" y="2.5" width="11" height="11" rx="1.8"/><circle cx="6" cy="6" r="1.1"/><path d="M13.5 10.5 10.5 7.5 3.5 13.5"/>"#,
+        Icon::Info => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 7.4v3.6M8 5v.01" stroke-width="1.6"/>"#,
+        Icon::Lightbulb => r#"<path d="M6 12.5h4M6.5 14h3M5 9.5A4 4 0 1 1 11 9.5c-.6.6-1 1.2-1 2H6c0-.8-.4-1.4-1-2Z"/>"#,
+        Icon::Report => r#"<path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H8.5L5.5 14v-2.5h-2a1 1 0 0 1-1-1Z"/><path d="M8 5.2v2.8M8 9.4v.01" stroke-width="1.6"/>"#,
+        Icon::Octagon => r#"<path d="M5.4 2.5h5.2l2.9 2.9v5.2l-2.9 2.9H5.4l-2.9-2.9V5.4Z"/><path d="M8 5.2v3.2M8 10.4v.01" stroke-width="1.6"/>"#,
         Icon::Inbox => r#"<path d="M2.5 9.5 4.2 3.8a1 1 0 0 1 1-.8h5.6a1 1 0 0 1 1 .8l1.7 5.7V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1Z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/>"#,
         Icon::Sidebar => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M6 2.7v10.6"/>"#,
         Icon::Folder => r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#,
@@ -115,7 +123,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 49] = [
+const ALL: [Icon; 53] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -162,6 +170,10 @@ const ALL: [Icon; 49] = [
     Icon::Inbox,
     Icon::ExternalLink,
     Icon::Archive,
+    Icon::Info,
+    Icon::Lightbulb,
+    Icon::Report,
+    Icon::Octagon,
     Icon::Stop,
     Icon::ArrowDown,
     Icon::Image,

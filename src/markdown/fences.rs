@@ -270,8 +270,7 @@ const COMPACT_TREE_ROWS: usize = 8;
 /// sizes a diagram card. `full_screen` shows a diagram full screen; without it the cards'
 /// full-screen control is disabled.
 pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>, density: Density) -> MarkdownExtensions {
-    MarkdownExtensions::default()
-        .wikilinks(true)
+    super::alerts::extensions(MarkdownExtensions::default().wikilinks(true))
         .block_parser(|node, cx| {
             let Md::Code(code) = node else { return None };
             // Only the reader's own header block, which it puts on line 1; the same fence further down is code.

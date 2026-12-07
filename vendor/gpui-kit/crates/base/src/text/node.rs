@@ -3609,11 +3609,17 @@ struct TableColumn {
 
 /// Horizontal padding of a table cell: `px_3` unless `style.table_cell`
 /// sets it.
-fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
+fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels, scale_factor: f32) -> f32 {
     let padding = &style.table_cell().padding;
-    let side = |length: Option<DefiniteLength>| match length {
-        Some(DefiniteLength::Absolute(length)) => f32::from(length.to_pixels(rem_size)),
-        _ => CELL_PAD_PX / 2.,
+    // HERDR (B38): the layout rounds each padding side to a device pixel, so
+    // a column sized with the unrounded padding is up to half a device pixel
+    // short of its text, which then wraps its last letter.
+    let side = |length: Option<DefiniteLength>| {
+        let logical = match length {
+            Some(DefiniteLength::Absolute(length)) => f32::from(length.to_pixels(rem_size)),
+            _ => CELL_PAD_PX / 2.,
+        };
+        ((logical * scale_factor).abs() - 0.5).ceil().copysign(logical) / scale_factor
     };
     side(padding.left) + side(padding.right)
 }
@@ -4295,11 +4301,11 @@ impl BlockNode {
         let rem_size = window.rem_size();
         let wrap_min_px = f32::from(rems(4.).to_pixels(rem_size));
         // Widths were measured with the default cell padding.
-        let padding_delta = table_cell_padding_x(style, rem_size) - CELL_PAD_PX;
+        let scale_factor = window.scale_factor();
+        let padding_delta = table_cell_padding_x(style, rem_size, scale_factor) - CELL_PAD_PX;
         // Lengths are rounded to device pixels for layout. Round the content
         // widths up, or a column can lose the fraction of a pixel that keeps
         // its text on one line.
-        let scale_factor = window.scale_factor();
         let device_ceil = |width: f32| (width * scale_factor).ceil() / scale_factor;
         let columns: Vec<TableColumn> = col_w
             .iter()
@@ -6887,6 +6893,25 @@ mod tests {
         let block = BlockNode::Table(table);
         assert_eq!(block.selected_text(SelectionFormat::Plain).trim(), "Alice");
         assert_eq!(block.selected_text(SelectionFormat::Source), "Alice\n");
+    }
+
+    #[test]
+    fn table_cell_padding_is_the_device_rounded_padding_the_layout_uses() {
+        let style = TextViewStyle::default().with_table_cell(
+            StyleRefinement::default()
+                .pl(px(0.))
+                .pr(px(16.8)),
+        );
+        let rem = px(16.);
+        assert_eq!(table_cell_padding_x(&style, rem, 1.), 17.);
+        assert_eq!(table_cell_padding_x(&style, rem, 2.), 17.);
+        let style = TextViewStyle::default()
+            .with_table_cell(StyleRefinement::default().pl(px(0.)).pr(px(16.7)));
+        assert_eq!(table_cell_padding_x(&style, rem, 2.), 16.5);
+        assert_eq!(
+            table_cell_padding_x(&TextViewStyle::default(), rem, 1.),
+            CELL_PAD_PX
+        );
     }
 
     /// A cell holding plain text, as `Table::to_markdown` and

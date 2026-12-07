@@ -4,9 +4,12 @@
 //! document links (`doc_links`), and the reader's typography (`typography`). The Drive reader is
 //! `reader`. A view that shows Markdown builds it here, never with a bare `TextView::markdown`.
 
+pub mod alerts;
 pub mod body;
 pub mod doc_links;
 pub mod fences;
+#[cfg(test)]
+mod gfm_tests;
 pub mod highlight;
 pub mod mermaid;
 pub mod reader;
