@@ -1493,7 +1493,8 @@ What's about the user, never a look:
   Each key is optional, Settings > Drive steps them (while the drive feature is
   on), and an edit shows at once in every Drive page and pane. A document's front matter shows as a small key table
   above its body (its `title` is the header instead). Fenced code gets syntax
-  colors, and any other text file opens read-only in a code view with line
+  colors under a header with its language, Copy and, when a line runs past the
+  block, Wrap (long lines scroll sideways until wrapped), and any other text file opens read-only in a code view with line
   numbers, one size smaller than `text_size`.
 - `markdown`: the Markdown text size of the other views that render it,
   `{ "inbox": 13, "memories": 13, "conversation": 14, "tasks": 13 }`: inbox

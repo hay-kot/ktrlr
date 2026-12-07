@@ -11,7 +11,6 @@ use gpui_base::TextView;
 use super::fences::{self, Density};
 use super::mermaid::card::ColumnWidth;
 use crate::settings::Reader;
-use crate::ui;
 
 /// A diagram's width before the body has been measured once.
 const FIRST_WIDTH: f32 = 480.0;
@@ -76,8 +75,8 @@ impl RenderOnce for Body {
         let view = TextView::markdown(self.id, source)
             .selectable(true)
             .markdown_extensions(fences::extensions(column, None, density))
-            .shared_code_block_highlighter(super::highlight::fences())
-            .code_block_actions(ui::copy_button::for_code_block)
+            .shared_code_block_highlighter(super::highlight::fences());
+        let view = super::code_header::with_headers(view)
             .when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
         div()
             .relative()
@@ -94,9 +93,7 @@ impl RenderOnce for Body {
 pub fn for_mods(view: TextView, _: &mut App) -> TextView {
     let column = ColumnWidth::default();
     column.set(px(FIRST_WIDTH));
-    view.markdown_extensions(fences::extensions(column, None, Density::Compact))
-        .shared_code_block_highlighter(super::highlight::fences())
-        .code_block_actions(ui::copy_button::for_code_block)
+    super::code_header::with_headers(view.markdown_extensions(fences::extensions(column, None, Density::Compact)).shared_code_block_highlighter(super::highlight::fences()))
 }
 
 /// Markdown joins single newlines into one paragraph. A comment keeps the lines it was typed with,

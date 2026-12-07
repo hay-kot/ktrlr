@@ -102,12 +102,12 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
         }
         None => view,
     };
-    view
-        .scrollable(true)
-        .selectable(true)
-        .markdown_extensions(super::fences::extensions(options.column, options.full_screen, super::fences::Density::Full))
-        .shared_code_block_highlighter(super::highlight::fences())
-        .code_block_actions(ui::copy_button::for_code_block)
+    super::code_header::with_headers(
+        view.scrollable(true)
+            .selectable(true)
+            .markdown_extensions(super::fences::extensions(options.column, options.full_screen, super::fences::Density::Full))
+            .shared_code_block_highlighter(super::highlight::fences()),
+    )
 }
 
 /// The fence language of the reader's header block. The header is part of the document's

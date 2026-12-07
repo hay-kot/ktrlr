@@ -2,7 +2,10 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gpui::{
@@ -16,7 +19,7 @@ use gpui::{
 use markdown::mdast;
 
 use crate::{
-    GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
+    ElementExt as _, GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
     scrollable_mask::horizontal_scroll_area,
     text::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
@@ -2542,6 +2545,9 @@ pub struct CodeBlock {
     meta: Option<SharedString>,
     state: Arc<Mutex<InlineState>>,
     highlight_cache: Arc<Mutex<Option<CachedCodeBlockHighlights>>>,
+    /// HERDR: B40 whether the code wraps, and whether a line ran past the block's width when it last did not.
+    wrap: Arc<AtomicBool>,
+    overflows: Arc<AtomicBool>,
     /// Rendered UTF-8 byte spans of the code paired with their exact Markdown
     /// source spans.
     pub(crate) source_segments: Vec<SourceSegment>,
@@ -2595,6 +2601,23 @@ impl CodeBlock {
         self
     }
 
+    /// HERDR: B40 whether the code wraps at the block's width. Without a header
+    /// ([`crate::TextView::code_block_header`]) it always wraps.
+    pub fn wrapped(&self) -> bool {
+        self.wrap.load(Ordering::Relaxed)
+    }
+
+    /// HERDR: B40 wraps or unwraps the code; redraw the window to show it.
+    pub fn set_wrapped(&self, wrap: bool) {
+        self.wrap.store(wrap, Ordering::Relaxed);
+    }
+
+    /// HERDR: B40 whether a line ran past the block's width the last time the
+    /// block was drawn without wrapping.
+    pub fn overflows(&self) -> bool {
+        self.overflows.load(Ordering::Relaxed)
+    }
+
     /// Get the code content of the code block.
     pub fn code(&self) -> SharedString {
         self.state
@@ -2628,6 +2651,8 @@ impl CodeBlock {
             meta: None,
             state,
             highlight_cache: Arc::new(Mutex::new(None)),
+            wrap: Arc::new(AtomicBool::new(false)),
+            overflows: Arc::new(AtomicBool::new(false)),
             source_segments: vec![],
             span: span.map(|s| s.into()),
         }
@@ -2735,6 +2760,99 @@ impl CodeBlock {
         }
     }
 
+    /// HERDR: B40 the block with a header row: the language on the left and
+    /// the caller's actions, always shown, on the right; the code below it.
+    /// Unwrapped code keeps each line whole and scrolls sideways, and only
+    /// sideways, so a vertical wheel still reaches the page.
+    fn render_with_header(
+        &self,
+        code: Inline,
+        options: &NodeRenderOptions,
+        node_cx: &NodeContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let style = &node_cx.style;
+        let frame = style.code_block();
+        // The caller's padding goes on the code, and its left edge on the
+        // header too, so the language lines up with the code under it.
+        let mut padding = StyleRefinement::default();
+        padding.padding = frame.padding.clone();
+        let mut header_inset = StyleRefinement::default();
+        header_inset.padding.left = frame.padding.left;
+        let mut outer = frame.clone();
+        outer.padding = Default::default();
+
+        let scroll = window
+            .use_keyed_state(block_element_id("codeblock-hscroll", self.span, options.ix), cx, |_, _| {
+                ScrollHandle::default()
+            })
+            .read(cx)
+            .clone();
+        let wrapped = self.wrapped();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .min_h(px(32.))
+            .pr(px(6.))
+            .border_b_1()
+            .border_color(style.border())
+            .refine_style(&header_inset)
+            .font_family(cx.theme().tokens.typography.sans)
+            .text_size(cx.theme().tokens.typography.xs.size)
+            .text_color(style.muted_foreground())
+            .child(div().truncate().children(self.lang().filter(|lang| !lang.is_empty())))
+            .children(node_cx.code_block_actions.clone().map(|actions| {
+                div().flex().flex_none().items_center().child(actions(self, window, cx))
+            }));
+        let body = div()
+            .id("code")
+            .w_full()
+            .min_w_0()
+            .refine_style(&padding)
+            .when(!wrapped, |d| {
+                d.flex()
+                    .whitespace_nowrap()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&scroll)
+            })
+            .child(div().when(!wrapped, |d| d.flex_none()).child(code));
+        let overflows = self.overflows.clone();
+        div()
+            .id(block_element_id("codeblock", self.span, options.ix))
+            .group(CODE_BLOCK_GROUP)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(style.code_background())
+            .border_1()
+            .border_color(style.border())
+            .font_family(cx.theme().tokens.typography.mono)
+            .text_size(cx.theme().tokens.typography.mono_md.size)
+            .line_height(relative(1.6))
+            .refine_style(&outer)
+            .child(header)
+            .child(body)
+            // After the code's prepaint, so the scroll handle has this frame's
+            // width: the header's wrap control follows the frame it shows on.
+            .on_prepaint(move |_, window, _| {
+                if wrapped {
+                    return;
+                }
+                let now = scroll.max_offset().x > px(0.);
+                if overflows.swap(now, Ordering::Relaxed) != now {
+                    // A refresh asked for while the frame draws is dropped.
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
+            .into_any_element()
+    }
+
     fn render(
         &self,
         options: &NodeRenderOptions,
@@ -2763,6 +2881,29 @@ impl CodeBlock {
                     .child(lang)
             });
 
+        let code = Inline::new(
+            self.state.clone(),
+            vec![],
+            fade_highlights(
+                node_cx
+                    .code_block_highlighter
+                    .as_ref()
+                    .map(|highlighter| self.highlighted_styles(highlighter))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(range, style)| (range, InlineHighlight::from(style)))
+                    .collect(),
+                node_cx.stream_fades(leaf_key),
+            ),
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len()));
+        if node_cx.code_block_header {
+            let block = self.render_with_header(code, options, node_cx, window, cx);
+            return gapped(block, if options.is_last { rems(0.) } else { style.paragraph_gap() });
+        }
+
         let block = div()
             .w_full()
             .min_w_0()
@@ -2781,26 +2922,7 @@ impl CodeBlock {
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
-            .child(
-                Inline::new(
-                    self.state.clone(),
-                    vec![],
-                    fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
-                            .collect(),
-                        node_cx.stream_fades(leaf_key),
-                    ),
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
-            );
+            .child(code);
         // HERDR: B33 the actions show only while the pointer is over the block, so they
         // cover no code otherwise. Group hover takes the innermost block of this name.
         let actions = node_cx.code_block_actions.clone().map(|actions| {
@@ -2878,6 +3000,8 @@ pub(crate) struct NodeContext {
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    /// HERDR: B40 code blocks put their language and actions in a header row.
+    pub(crate) code_block_header: bool,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     pub(crate) table_actions: Option<Arc<TableActionsFn>>,
     pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,

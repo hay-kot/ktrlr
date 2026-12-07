@@ -4,6 +4,7 @@
 
 ### Improvements
 
+- Code blocks in conversations, Drive and Markdown bodies have a header with the language, Copy and, when a line runs past the block, Wrap. Long lines scroll sideways instead of wrapping.
 - Code in conversations, Drive and diffs tells more apart: storage words, tags, attributes, escapes, operators and punctuation get their own colours, and a theme can set each one (`syntax_*` in `colors`).
 - `ktrl mcp --tools core` now serves the pin, notification and tag tools, so a client without coding agents can pin, notify and tag.
 

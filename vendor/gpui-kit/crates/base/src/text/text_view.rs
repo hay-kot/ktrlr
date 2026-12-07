@@ -301,6 +301,7 @@ pub struct TextView {
     scrollable: bool,
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    code_block_header: bool,
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     table_actions: Option<Arc<TableActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -357,6 +358,7 @@ impl TextView {
             scrollable: false,
             max_lines: None,
             code_block_actions: None,
+            code_block_header: false,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -389,6 +391,7 @@ impl TextView {
             scrollable: false,
             max_lines: None,
             code_block_actions: None,
+            code_block_header: false,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -421,6 +424,7 @@ impl TextView {
             scrollable: false,
             max_lines: None,
             code_block_actions: None,
+            code_block_header: false,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -576,6 +580,15 @@ impl TextView {
         self.code_block_actions = Some(Arc::new(move |code_block, window, cx| {
             f(&code_block, window, cx).into_any_element()
         }));
+        self
+    }
+
+    /// HERDR: B40 puts each code block's language and its actions
+    /// ([`Self::code_block_actions`], then always shown) in a header row above
+    /// the code, and lets the code keep its lines whole: it scrolls sideways
+    /// until [`CodeBlock::set_wrapped`] wraps it.
+    pub fn code_block_header(mut self, header: bool) -> Self {
+        self.code_block_header = header;
         self
     }
 
@@ -1011,6 +1024,7 @@ impl Element for TextView {
                 state.preserve_selection_for_reflow();
             }
             state.code_block_actions = self.code_block_actions.clone();
+            state.code_block_header = self.code_block_header;
             state.code_block_highlighter = code_block_highlighter;
             state.table_actions = self.table_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();
