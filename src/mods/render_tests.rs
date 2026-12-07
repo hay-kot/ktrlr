@@ -2250,7 +2250,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         let expected = ["Which agents do you use?", "Let your agents drive Ktrlr", "Where are your repos?", "What do you want to see?", "Bring your Hive setup", "Ready"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
-    for query in ["settings", "no-such-command"] {
+    for query in ["settings", "zzqxjv"] {
         let tree = describe(
             cx,
             &staged,
@@ -2262,6 +2262,8 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         )
         .unwrap();
         // The query sits in a native text field; what the list shows tells it apart.
+        // The palette matches letters in order across command descriptions, so the
+        // miss query must use letters no description has in that order.
         let expected = if query == "settings" { "Settings" } else { "Nothing matches" };
         assert!(tree.contains(expected), "palette query {query}: {tree}");
     }
