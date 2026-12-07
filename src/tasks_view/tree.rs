@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 
 use super::query::{Query, STATUSES};
+use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Segment {
@@ -132,6 +133,30 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
     out
 }
 
+/// A visible row as the keyboard cursor sees it: a task with children folds.
+struct NavRow {
+    depth: usize,
+    open: Option<bool>,
+}
+
+impl NavItem for NavRow {
+    fn depth(&self) -> usize {
+        self.depth
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        self.open
+    }
+}
+
+/// Where `key` takes the cursor on `from` (a task id) among the visible `rows`. A `from` that is
+/// no longer visible counts as no cursor.
+pub fn cursor_step(rows: &[Row], collapsed: &HashSet<String>, from: Option<&str>, key: NavKey) -> Nav {
+    let nav: Vec<NavRow> = rows.iter().map(|r| NavRow { depth: r.depth, open: (r.children > 0).then(|| !collapsed.contains(&r.id)) }).collect();
+    let at = from.and_then(|id| rows.iter().position(|r| r.id == id));
+    step(at, key, &nav, PAGE, Edge::Clamp)
+}
+
 /// One board column.
 pub struct Column {
     pub status: &'static str,
@@ -209,5 +234,24 @@ mod tests {
         assert_eq!(columns.iter().map(|c| c.ids.len()).collect::<Vec<_>>(), [2, 1, 1, 1]);
         assert_eq!(columns[0].ids, ["t-5", "t-1"], "newest update first; unknown status is open");
         assert_eq!(progress(&items)["t-1"], (2, 4));
+    }
+
+    #[test]
+    fn the_cursor_walks_the_visible_rows_and_folds_parents() {
+        let items = items(&[("t-e", "", "open"), ("t-1", "t-e", "open"), ("t-2", "t-e", "open"), ("t-z", "", "open")]);
+        let mut collapsed = HashSet::new();
+        let rows_now = |collapsed: &HashSet<String>| rows(&items, Segment::All, &Query::default(), collapsed);
+        // Roots newest first: t-z, t-e, then t-e's children.
+        let rows = rows_now(&collapsed);
+        assert_eq!(cursor_step(&rows, &collapsed, None, NavKey::Down), Nav::Move(0));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-z"), NavKey::Down), Nav::Move(1));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Left), Nav::Fold(1, false));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Left), Nav::Move(1), "Left on a leaf goes to its parent");
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-2"), NavKey::Down), Nav::Stay, "clamped at the end");
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Enter), Nav::Activate(2));
+        collapsed.insert("t-e".to_owned());
+        let rows = rows_now(&collapsed);
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-e"), NavKey::Right), Nav::Fold(1, true));
+        assert_eq!(cursor_step(&rows, &collapsed, Some("t-1"), NavKey::Down), Nav::Move(0), "a cursor on a hidden row counts as none");
     }
 }

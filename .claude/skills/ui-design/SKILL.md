@@ -41,6 +41,7 @@ A tree or list row shows where the keyboard is only when the keyboard put it the
 
 - `ui::keyboard_focus` in `src/ui/mod.rs`; the session tree tracks how it got focus in `session_tree_by_keyboard` (test: `the_session_tree_shows_its_cursor_only_for_the_keyboard`).
 - Every list, tree and menu cursor steps through `ui::list_nav::step` (one APG key table, `NavKey` from `nav_key`), and `ui::list_nav::ByKeyboard` holds focus-visible. A new view calls them instead of matching arrow keys itself; `session_tree_by_keyboard` is one.
+- Trees move a cursor and a flat list with a detail pane moves the selection (Hayden, D2): the session tree, Tasks and the Drive tree keep a `cursor` beside `selected` (Enter opens, Left and Right fold, the mark shows through `ByKeyboard`), while the Inbox and Runs move the selection itself, so the open detail follows the keys. Both scroll the row into view with `scroll_to_item`.
 
 ## Menus hang from their button
 

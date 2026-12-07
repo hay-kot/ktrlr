@@ -15,6 +15,7 @@ use crate::daemon;
 use crate::run_view::{self, RunView, RunViewEvent, text};
 use crate::settings::{self, color as c, z};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
+use crate::ui::list_nav::{self, Edge, Nav, NavKey, PAGE, nav_key, step};
 use crate::ui::{self, Icon, MenuAt, MenuEntry, time};
 
 const LIST: Spec = Spec { key: "runs.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
@@ -167,6 +168,25 @@ impl RunsView {
     /// The ids the list shows, top to bottom.
     pub fn listed(&self) -> Vec<String> {
         daemon::with_runs(|r| visible(&r.newest_first(), self.status.as_deref(), self.kind.as_deref(), self.session.as_deref()).iter().map(|r| text(r, "id").to_owned()).collect())
+    }
+
+    /// Up, Down, Home, End and the Page keys move the selection itself, as in the Inbox: the list
+    /// has a detail pane, so the row that is selected is the row that is open.
+    fn list_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if keystroke.modifiers.modified() {
+            return false;
+        }
+        let key = match nav_key(&keystroke.key) {
+            Some(key @ (NavKey::Up | NavKey::Down | NavKey::Home | NavKey::End | NavKey::PageUp | NavKey::PageDown)) => key,
+            _ => return false,
+        };
+        let ids = self.listed();
+        let at = self.selected.as_ref().and_then(|id| ids.iter().position(|i| i == id));
+        if let Nav::Move(to) = step(at, key, &list_nav::flat(ids.len()), PAGE, Edge::Clamp) {
+            self.select(ids[to].clone(), cx);
+            self.scroll.scroll_to_item(to);
+        }
+        true
     }
 
     fn deselect(&mut self) {
@@ -384,8 +404,14 @@ impl Render for RunsView {
         div()
             .id("runs-view")
             .track_focus(&self.focus)
+            // A click puts focus here so the list's keys reach it; a focused child keeps it.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.menu_key(&event.keystroke, cx) {
+                if this.menu_key(&event.keystroke, cx) || (this.menu.is_none() && this.list_key(&event.keystroke, cx)) {
                     cx.stop_propagation();
                 }
             }))
@@ -474,6 +500,29 @@ mod tests {
         open(cx);
         cx.simulate_keystrokes("escape");
         cx.read(|cx| assert!(view.read(cx).menu.is_none(), "Esc closes the menu"));
+    }
+
+    #[gpui::test]
+    fn the_list_keys_move_the_selection(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Modifiers};
+        cx.update(ktrlr_shell::init);
+        let _runs = crate::daemon::runs_test_lock();
+        crate::daemon::set_runs_for_test((1..=3).map(|n| json!({"run": run(&format!("r-{n}"), "command", "failed", "")})).collect());
+        let (view, cx) = cx.add_window_view(|_, cx| super::RunsView::new(cx));
+        cx.run_until_parked();
+        let listed = cx.read(|cx| view.read(cx).listed());
+        let first = cx.debug_bounds(Box::leak(format!("runs-row-{}", listed[0]).into_boxed_str())).expect("the first row is drawn");
+        cx.simulate_click(first.center(), Modifiers::none());
+        cx.read(|cx| assert_eq!(view.read(cx).selected(), Some(listed[0].as_str())));
+        cx.simulate_keystrokes("down");
+        cx.read(|cx| assert_eq!(view.read(cx).selected(), Some(listed[1].as_str())));
+        cx.simulate_keystrokes("end down");
+        cx.read(|cx| assert_eq!(view.read(cx).selected(), Some(listed[2].as_str()), "clamped at the last row"));
+        cx.simulate_keystrokes("home");
+        cx.read(|cx| assert_eq!(view.read(cx).selected(), Some(listed[0].as_str())));
+        view.update(cx, |v, _| v.deselect());
+        cx.simulate_keystrokes("down");
+        cx.read(|cx| assert_eq!(view.read(cx).selected(), Some(listed[0].as_str()), "with nothing selected the first key picks the first row"));
     }
 
     fn run(id: &str, kind: &str, status: &str, session: &str) -> Value {

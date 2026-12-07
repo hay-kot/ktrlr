@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::settings::{color as c, z};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
+use crate::ui::list_nav::{self, ByKeyboard, Nav, nav_key};
 use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
@@ -141,6 +142,12 @@ pub struct DriveView {
     recent_folded: bool,
     files_folded: bool,
     scroll: ScrollHandle,
+    /// Takes the tree's keys: focused only while the tree has the keyboard, so the reader, the
+    /// search field and the dialogs keep their own arrows.
+    tree_focus: FocusHandle,
+    /// The file or folder (by path) the arrow keys are on; the document follows `path`, not this.
+    cursor: Option<String>,
+    by_keyboard: ByKeyboard,
     /// The open HTML document's web view, where ktrlr can make one.
     web: Option<WebSlot>,
     web_factory: web::WebFactory,
@@ -299,6 +306,9 @@ impl DriveView {
             dialog: None,
             anchors: ui::Anchors::default(),
             focus: cx.focus_handle(),
+            tree_focus: cx.focus_handle(),
+            cursor: None,
+            by_keyboard: ByKeyboard::default(),
             seen: (0, 0),
             moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
@@ -1340,6 +1350,56 @@ impl DriveView {
         }
     }
 
+    /// An arrow, Home, End, Page or Enter key while the tree has the keyboard: moves the cursor, folds
+    /// a folder, opens a file or toggles a folder. Returns whether the key was taken.
+    fn tree_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let owns_keys = self.tree_focus.contains_focused(window, cx) && self.menu.is_none() && self.dialog.is_none() && !self.searching() && !self.files_folded;
+        if !owns_keys || keystroke.modifiers.modified() {
+            return false;
+        }
+        let (Some(key), Load::Ready(entries)) = (nav_key(&keystroke.key), &self.entries) else { return false };
+        let rows = data::tree_rows(entries, &self.folded);
+        let from = self.cursor.as_deref().or(self.path.as_deref());
+        let at = from.and_then(|path| rows.iter().position(|e| e.path == path));
+        let nav_rows: Vec<data::NavRow> = rows.iter().map(|e| data::NavRow::new(e, &self.folded)).collect();
+        let nav = list_nav::step(at, key, &nav_rows, list_nav::PAGE, list_nav::Edge::Clamp);
+        let paths: Vec<(String, bool)> = rows.iter().map(|e| (e.path.clone(), e.kind == Kind::Dir)).collect();
+        self.by_keyboard.key();
+        match nav {
+            Nav::Move(at) => {
+                self.cursor = Some(paths[at].0.clone());
+                self.scroll.scroll_to_item(self.tree_row_child(at));
+            }
+            Nav::Fold(at, open) => {
+                self.cursor = Some(paths[at].0.clone());
+                if open {
+                    self.folded.remove(&paths[at].0);
+                } else {
+                    self.folded.insert(paths[at].0.clone());
+                }
+            }
+            Nav::Activate(at) => {
+                let (path, dir) = paths[at].clone();
+                self.cursor = Some(path.clone());
+                if dir {
+                    self.toggle(&path, cx);
+                } else {
+                    self.read(path, window, cx);
+                }
+            }
+            Nav::Stay => {}
+        }
+        cx.notify();
+        true
+    }
+
+    /// The index of tree row `at` among the children of the scrolling tree: the Recent heading and
+    /// its rows, the Files heading and a spacer come first (see `render_tree`).
+    fn tree_row_child(&self, at: usize) -> usize {
+        let before = 1 + usize::from(!self.recent_folded) + 1 + 1;
+        before + at
+    }
+
     fn toggle(&mut self, dir: &str, cx: &mut Context<Self>) {
         if !self.folded.remove(dir) {
             self.folded.insert(dir.to_owned());
@@ -1388,6 +1448,11 @@ impl DriveView {
         let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
         div()
             .id("drive-tree")
+            .track_focus(&self.tree_focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.by_keyboard.pointer();
+                window.focus(&this.tree_focus, cx);
+            }))
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -1398,7 +1463,8 @@ impl DriveView {
             })))
             .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
             .child(files)
-            .when(!self.files_folded, |d| d.child(div().py(z(4.0)).children(rows.into_iter().map(|entry| self.render_row(entry, cx)))))
+            // The rows are children of the scrolling div itself, so the cursor can scroll to one.
+            .when(!self.files_folded, |d| d.child(div().h(z(4.0))).children(rows.into_iter().map(|entry| self.render_row(entry, cx))).child(div().h(z(4.0))))
             .into_any_element()
     }
 
@@ -1525,6 +1591,8 @@ impl DriveView {
         } else if menu_open {
             // The hover look holds while the row's menu is open; keyboard_focus means only the keyboard's place.
             row.bg(c("row_step"))
+        } else if self.by_keyboard.shows() && self.cursor.as_deref() == Some(entry.path.as_str()) {
+            ui::keyboard_focus(row)
         } else {
             row
         }
@@ -1816,7 +1884,7 @@ impl Render for DriveView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.menu_key(&event.keystroke, window, cx) {
+                if this.menu_key(&event.keystroke, window, cx) || this.tree_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -2884,6 +2952,38 @@ mod tests {
             assert!(v.menu.is_none(), "a pick closes the menu");
             assert!(v.dialog.is_some(), "the root's first item, New folder, opens its name dialog");
         });
+    }
+
+    #[gpui::test]
+    fn the_tree_takes_arrows_enter_and_folds_and_a_click_clears_the_keyboard_mark(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md", "plans/b.md"]);
+        draw(cx);
+        // A click on the folder folds it and gives the tree the keyboard; a second click opens it again.
+        let folder = center_of(cx, "drive-row-plans");
+        cx.simulate_click(folder, gpui::Modifiers::none());
+        cx.simulate_click(folder, gpui::Modifiers::none());
+        draw(cx);
+        view.update(cx, |v, _| assert!(v.folded.is_empty() && !v.by_keyboard.shows(), "clicks leave no keyboard mark"));
+        cx.simulate_keystrokes("down");
+        view.update(cx, |v, _| assert_eq!((v.cursor.as_deref(), v.by_keyboard.shows()), (Some("plans/b.md"), true), "Down starts from the open document"));
+        cx.simulate_keystrokes("up up left");
+        view.update(cx, |v, _| {
+            assert_eq!(v.cursor.as_deref(), Some("plans"));
+            assert!(v.folded.contains("plans"), "Left folds an open folder");
+        });
+        cx.simulate_keystrokes("right down");
+        view.update(cx, |v, _| {
+            assert!(v.folded.is_empty(), "Right opens a folded folder");
+            assert_eq!(v.cursor.as_deref(), Some("plans/a.md"));
+        });
+        cx.simulate_keystrokes("end enter");
+        view.update(cx, |v, _| assert_eq!(v.path.as_deref(), Some("plans/b.md"), "Enter opens the file under the cursor"));
+        cx.simulate_keystrokes("home enter");
+        view.update(cx, |v, _| assert!(v.folded.contains("plans") && v.path.as_deref() == Some("plans/b.md"), "Enter on a folder toggles it and keeps the document"));
+        draw(cx);
+        let folder = center_of(cx, "drive-row-plans");
+        cx.simulate_click(folder, gpui::Modifiers::none());
+        view.update(cx, |v, _| assert!(!v.by_keyboard.shows(), "a click clears the keyboard mark"));
     }
 
     #[gpui::test]

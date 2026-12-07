@@ -26,6 +26,7 @@ impl TasksView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .when(empty, |d| {
                 d.child(if items.is_empty() {
                     ui::empty_state("No tasks yet", Some("Type a title below to start an epic, or run `ktrl task create \"Ship it\" --type epic`.".into()))
@@ -84,10 +85,10 @@ impl TasksView {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .w(z(20.0))
+                .w(z(ui::sidebar_icons::CHEVRON))
                 .h_full()
                 .when(row.children > 0, |d| {
-                    d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
+                    d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ui::sidebar_icons::CHEVRON, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.toggle_fold(&id, cx);
                     }))
@@ -125,8 +126,12 @@ impl TasksView {
             }))
         };
         let finished = tree::finished(&status);
-        ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, tokens::size::LIST_ROW, selected)
-            .pl(z(8.0 + 24.0 * row.depth as f32))
+        let row_box = ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, tokens::size::LIST_ROW, selected);
+        let at_cursor = self.by_keyboard.shows() && !selected && self.cursor.as_deref() == Some(id.as_str());
+        (if at_cursor { ui::keyboard_focus(row_box) } else { row_box })
+            .relative()
+            .pl(z(ui::tree::FILES.indent(row.depth)))
+            .children(ui::tree::FILES.guides(row.depth))
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| {

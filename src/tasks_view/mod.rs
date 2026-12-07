@@ -24,6 +24,7 @@ use crate::new_session::{LOCAL, machine_label};
 use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
 use crate::status::{AgentStatus, Link};
+use crate::ui::list_nav::{ByKeyboard, Nav, nav_key};
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem};
@@ -92,6 +93,10 @@ pub struct TasksView {
     sessions: BTreeMap<String, Value>,
     collapsed: HashSet<String>,
     selected: Option<String>,
+    /// The row the arrow keys are on; the detail follows `selected`, not this, until Enter.
+    cursor: Option<String>,
+    by_keyboard: ByKeyboard,
+    scroll: ScrollHandle,
     /// The task the detail showed when it closed, for `tasks.detail` to reopen.
     last_shown: Option<String>,
     detail: Option<Detail>,
@@ -381,6 +386,9 @@ impl TasksView {
             query,
             collapsed: HashSet::new(),
             selected: None,
+            cursor: None,
+            by_keyboard: ByKeyboard::default(),
+            scroll: ScrollHandle::new(),
             last_shown: None,
             detail: None,
             focus: cx.focus_handle(),
@@ -614,6 +622,45 @@ impl TasksView {
     /// The one-step done action: finished tasks reopen.
     fn toggle_done(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_status(id, if tree::finished(status) { "open" } else { "done" }, window, cx);
+    }
+
+    /// The list rows as the keys see them: the same query, segment and folds the list draws.
+    fn visible_rows(&self, cx: &App) -> Vec<tree::Row> {
+        let items = daemon::with_tasks(|t| t.items.clone());
+        tree::rows(&items, self.segment, &query::parse(&self.query_text(cx)), &self.collapsed)
+    }
+
+    /// An arrow, Home, End, Page or Enter key on the list: moves the cursor, folds, or opens the
+    /// detail. Returns whether the key was taken.
+    fn list_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.mode != Mode::List || keystroke.modifiers.modified() {
+            return false;
+        }
+        let Some(key) = nav_key(&keystroke.key) else { return false };
+        let rows = self.visible_rows(cx);
+        let from = self.cursor.clone().or_else(|| self.selected.clone());
+        self.by_keyboard.key();
+        match tree::cursor_step(&rows, &self.collapsed, from.as_deref(), key) {
+            Nav::Move(at) => {
+                self.cursor = Some(rows[at].id.clone());
+                self.scroll.scroll_to_item(at);
+            }
+            Nav::Fold(at, open) => {
+                self.cursor = Some(rows[at].id.clone());
+                if open {
+                    self.collapsed.remove(&rows[at].id);
+                } else {
+                    self.collapsed.insert(rows[at].id.clone());
+                }
+            }
+            Nav::Activate(at) => {
+                self.cursor = Some(rows[at].id.clone());
+                self.select(rows[at].id.clone(), cx);
+            }
+            Nav::Stay => {}
+        }
+        cx.notify();
+        true
     }
 
     fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -865,6 +912,7 @@ impl Render for TasksView {
             // A click anywhere in the view puts focus here so Esc reaches it;
             // a field the click focused keeps it.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.by_keyboard.pointer();
                 if !this.focus.contains_focused(window, cx) {
                     window.focus(&this.focus, cx);
                 }
@@ -879,6 +927,8 @@ impl Render for TasksView {
                     cx.stop_propagation();
                 } else if opens_new_task(&event.keystroke, this.typing(window, cx)) {
                     this.new_title.update(cx, |input, cx| input.focus(window, cx));
+                    cx.stop_propagation();
+                } else if this.menu.is_none() && !this.typing(window, cx) && this.list_key(&event.keystroke, cx) {
                     cx.stop_propagation();
                 }
             }))

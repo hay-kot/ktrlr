@@ -634,6 +634,28 @@ pub fn tree_rows<'a>(entries: &'a [Entry], folded: &HashSet<String>) -> Vec<&'a 
     sorted.into_iter().filter(|e| !ancestors(&e.path).any(|dir| folded.contains(dir))).collect()
 }
 
+/// A tree row as the keyboard cursor sees it: a folder folds, its depth is its indent.
+pub struct NavRow {
+    depth: usize,
+    open: Option<bool>,
+}
+
+impl NavRow {
+    pub fn new(entry: &Entry, folded: &HashSet<String>) -> Self {
+        NavRow { depth: entry.depth(), open: (entry.kind == Kind::Dir).then(|| !folded.contains(&entry.path)) }
+    }
+}
+
+impl crate::ui::list_nav::NavItem for NavRow {
+    fn depth(&self) -> usize {
+        self.depth
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        self.open
+    }
+}
+
 /// Each segment as (is a file, lowercase name), so a folder sorts before a file beside it and its
 /// children follow it.
 fn sort_key(entry: &Entry) -> Vec<(bool, String)> {
