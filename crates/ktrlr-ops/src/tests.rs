@@ -76,71 +76,48 @@ fn clap_command_is_consistent() {
 }
 
 #[test]
-fn create_input_omits_unset_options() {
-    assert_eq!(
-        input(&[
-            "task", "create", "x", "--type", "epic", "--tag", "a", "--tag", "b"
-        ])
-        .unwrap(),
-        json!({ "title": "x", "type": "epic", "tags": ["a", "b"] })
-    );
-    assert_eq!(
-        input(&["task", "create", "x", "--parent-id", "t-1"]).unwrap(),
-        json!({ "title": "x", "parent_id": "t-1" })
-    );
+fn task_inputs_build_from_the_command_line() {
+    for (args, want) in [
+        (
+            &["task", "create", "x", "--type", "epic", "--tag", "a", "--tag", "b"][..],
+            json!({ "title": "x", "type": "epic", "tags": ["a", "b"] }),
+        ),
+        (
+            &["task", "create", "x", "--parent-id", "t-1"],
+            json!({ "title": "x", "parent_id": "t-1" }),
+        ),
+        (
+            &["task", "comment", "t-1", "hi there"],
+            json!({ "id": "t-1", "message": "hi there" }),
+        ),
+        (&["task", "list"], json!({})),
+        (
+            &["task", "list", "t-1", "--status", "in_progress", "--tag", "a"],
+            json!({ "epic_id": "t-1", "status": "in_progress", "tags": ["a"] }),
+        ),
+        (&["task", "show", "t-1"], json!({ "id": "t-1" })),
+        (&["task", "next", "--assign"], json!({ "assign": true })),
+        (
+            &[
+                "task",
+                "update",
+                "t-1",
+                "--status",
+                "done",
+                "--add-tag",
+                "x",
+                "--add-blocker",
+                "t-2",
+            ],
+            json!({ "id": "t-1", "status": "done", "add_blocker": "t-2", "add_tag": ["x"] }),
+        ),
+    ] {
+        assert_eq!(input(args).unwrap(), want, "{args:?}");
+    }
 }
 
 #[test]
-fn comment_message_is_one_argument() {
-    assert_eq!(
-        input(&["task", "comment", "t-1", "hi there"]).unwrap(),
-        json!({ "id": "t-1", "message": "hi there" })
-    );
-}
-
-#[test]
-fn other_ops_build_minimal_input() {
-    assert_eq!(input(&["task", "list"]).unwrap(), json!({}));
-    assert_eq!(
-        input(&[
-            "task",
-            "list",
-            "t-1",
-            "--status",
-            "in_progress",
-            "--tag",
-            "a"
-        ])
-        .unwrap(),
-        json!({ "epic_id": "t-1", "status": "in_progress", "tags": ["a"] })
-    );
-    assert_eq!(
-        input(&["task", "show", "t-1"]).unwrap(),
-        json!({ "id": "t-1" })
-    );
-    assert_eq!(
-        input(&["task", "next", "--assign"]).unwrap(),
-        json!({ "assign": true })
-    );
-    assert_eq!(
-        input(&[
-            "task",
-            "update",
-            "t-1",
-            "--status",
-            "done",
-            "--add-tag",
-            "x",
-            "--add-blocker",
-            "t-2"
-        ])
-        .unwrap(),
-        json!({ "id": "t-1", "status": "done", "add_blocker": "t-2", "add_tag": ["x"] })
-    );
-}
-
-#[test]
-fn validation_errors_are_invalid() {
+fn bad_command_lines_are_invalid() {
     for args in [
         &["task", "create", "  ", "--type", "epic"][..],
         &["task", "create", "x"],
@@ -156,6 +133,17 @@ fn validation_errors_are_invalid() {
             "b",
         ],
         &["task", "update", "t-1", "--title", ""],
+        &["session", "create", "x"],
+        &["session", "create", "x", "--path", "/w", "--remote", "r"],
+        &["session", "create", "x", "--path", "/w", "--no-agent", "--prompt", "p"],
+        &["session", "create", "x", "--path", "/w", "--terminal", "a b"],
+        &["session", "update", "s-1"],
+        &["session", "update", "s-1", "--name", "a?b"],
+        &["session", "send", "s-1"],
+        &["session", "send", "s-1", "hi", "--key", "enter"],
+        &["session", "send", "s-1", "--key", "enter", "--wait"],
+        &["terminal", "send", "t1", "hi", "--if", "blocked"],
+        &["terminal", "list", "--label", "nokey"],
     ] {
         assert_eq!(
             input(args).unwrap_err().kind(),
@@ -294,22 +282,6 @@ fn session_and_terminal_inputs_build_from_the_command_line() {
 }
 
 #[test]
-fn session_and_terminal_inputs_are_checked() {
-    let kind = |args: &[&str]| input(args).unwrap_err().kind();
-    assert_eq!(kind(&["session", "create", "x"]), ktrlr_proto::ErrorKind::Invalid, "remote or path");
-    assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--remote", "r"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--no-agent", "--prompt", "p"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--terminal", "a b"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["session", "update", "s-1"]), ktrlr_proto::ErrorKind::Invalid, "nothing to change");
-    assert_eq!(kind(&["session", "update", "s-1", "--name", "a?b"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["session", "send", "s-1"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["session", "send", "s-1", "hi", "--key", "enter"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["session", "send", "s-1", "--key", "enter", "--wait"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["terminal", "send", "t1", "hi", "--if", "blocked"]), ktrlr_proto::ErrorKind::Invalid);
-    assert_eq!(kind(&["terminal", "list", "--label", "nokey"]), ktrlr_proto::ErrorKind::Invalid);
-}
-
-#[test]
 fn run_exec_takes_the_command_line_as_argv() {
     assert_eq!(
         input(&["run", "exec", "--title", "build", "--cwd", "/w", "git", "fetch", "--all"]).unwrap(),
@@ -350,7 +322,6 @@ fn session_tag_flags_build_the_tag_fields() {
     );
     assert_eq!(input(&["session", "list", "--tag", "a"]).unwrap(), json!({ "tags": ["a"] }));
     assert!(input(&["session", "update", "s-1", "--add-tag", "a,b"]).is_err());
-    assert!(input(&["session", "update", "s-1"]).is_err());
 }
 
 #[test]
