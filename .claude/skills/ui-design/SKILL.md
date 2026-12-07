@@ -170,7 +170,7 @@ A view says what it is waiting for, what failed and what is missing in one share
 - Load: hold a view's fetch in `ui::Load<T>` and draw it with `ui::load_note` (`Place::Pane` for a whole pane, `Place::List` inside a list). A failed read keeps the last good list and tries again on the next news.
 - Empty: `ui::empty_state` (a pane: title and a hint, such as how to make the first item) or `ui::empty_hint` (a section or list: one quiet line at a row's place), never a view's own text.
 - Remote errors: a machine that can't be reached shows in one strip at the bottom of its list, "Couldn't connect to <machine>" (or "N machines unreachable") with the full error on hover, never as wrapped text in the list (Hayden, t-nmb7fcyx). A machine that is down may keep its group row, dimmed, with no message on it. Component: `ui::connection_strip` (`line(machine, error)`, `strip(id, lines)`); Drive's tree (`banners`) and the Inbox panel (`Listing::strip_lines`) use it.
-- Following the daemon: a view watches through `daemon::watch_view` (or `watch_view_in`, `on_counter`), never its own loop. Under test it does not watch; a test calls the view's handler.
+- Following the daemon: a view watches through `daemon::watch_view` (or `watch_view_in`), never its own loop. Under test it does not watch; a test calls the view's handler.
 - Tests: `a_reply_becomes_ready_or_failed` (`src/ui/load.rs`); `a_failed_read_says_so_and_keeps_the_last_list`, `a_failed_list_read_tries_again_on_the_next_news`; `an_empty_drive_says_so_instead_of_loading`, `a_failed_load_offers_retry_and_a_reconnect_reads_everything_again`, `an_unreachable_machine_shows_in_a_strip_under_the_tree_without_moving_it` (Drive); `sidebar_empty_hints_take_a_rows_place`.
 
 # Surfaces

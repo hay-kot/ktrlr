@@ -19,7 +19,7 @@ The app is a view over its local daemon. The daemon owns the data and reaches th
 - Ids that leave the daemon are machine-qualified: `box/s-1a2b`, `box/t-9f3e`, `box/r-77aa`, and the hub's own records as `local/s-1a2b` (Hayden, approval #15). `qualify::reply` and `qualify::own_event` do it at the socket edge, and `every_op_that_answers_ids_is_qualified` fails when a new op answers ids without a branch there. Inside the daemon (stores, caches, pins, core labels) the hub's own ids stay bare.
 - An id that comes in may be bare or `local/<id>`: both mean this machine (`machines::inputs::normalize`). A linked machine's answers lose their `local/` when the hub takes them in (`qualify::from_remote`), so the hub never builds `box/local/...` (Hive mistake 1 was a missing machine that silently read as here; a bare id is now a defined form, not a missing one).
 - Links between records (a run's `session_id`, a task's `parent_id`, a blocker) carry the machine of the record they point at, which may differ from their own.
-- Example to follow: `runs` has `machine TEXT NOT NULL` (`crates/runs/src/store.rs`). Example to avoid: `sessions` and `task_items` have none yet (hc-aceg60lv).
+- Example to follow: `runs` has `machine TEXT NOT NULL` (`crates/runs/src/store.rs`). `sessions` and `task_items` got theirs late, through a migration with `DEFAULT 'local'`.
 
 ### 2. Every op that acts on a machine takes one, defaulting to local
 
@@ -36,13 +36,13 @@ The app is a view over its local daemon. The daemon owns the data and reaches th
 
 ### 4. Config and secrets say which machine owns them
 
-- Domain config (workspace roots, repos, worktree directories, agent profiles) lives in the owning machine's `daemon.json`, not in the app's `settings.json`. Example to avoid: the worktree mod reads `worktrees.directory` from the app's settings and uses it on another machine (hc-kmx34okl).
+- Domain config (workspace roots, repos, worktree directories, agent profiles) lives in the owning machine's `daemon.json`, not in the app's `settings.json`. Example to avoid: a worktree mod read `worktrees.directory` from the app's settings and used it on another machine (hc-kmx34okl).
 - Environment read by the daemon (`SHELL`, `PATH`, `HOME`) describes the daemon's machine. Resolve it on the machine where the process runs.
 - Credentials stay on the machine that uses them, and the code says so where they are read.
 
 ### 5. Events name their machine
 
-- Every event (or its payload) names the machine whose data changed, so a client can merge several machines' streams. `session.deleted {id}` and `run.log {run_id, lines}` do not yet (hc-suiicbnl).
+- Every event (or its payload) names the machine whose data changed, so a client can merge several machines' streams, and the hub machine-qualifies the ids in relayed events (`qualify::event_data`).
 - A view of another machine's data gets that machine's events through the hub. It never polls, and never listens to the local event bus for data it does not own (Hive mistake 3: a 10 s poll because servers had no event stream).
 
 ### 6. The app touches domain data only through the daemon
@@ -109,7 +109,7 @@ Run these for a full audit (the last one is `.hive/research/multi-machine-audit.
 8. Every remote call has a deadline, failed writes report no change, and the step 8 harness covers slow, frozen, noisy-login, old-version and unknown-TERM machines.
 9. One handshake (`hello`) gates compatibility.
 10. "Machine" means one thing everywhere.
-11. Every catalog op has a two-machine test, listed from the catalog so a new op fails until it has one. Gate: `every_op_has_a_two_machine_test_or_is_pending` in `crates/ktrl/tests/two_machines.rs`; all ops are pending on hc-jtfeobb8 until routing lands.
+11. Every catalog op has a two-machine test, listed from the catalog so a new op fails until it has one. Gate: `every_op_has_a_two_machine_test_or_is_pending` in `crates/ktrl/tests/two_machines.rs`; the ops without one yet are in its `PENDING` list, each with its reason.
 12. A view of another machine's data gets that machine's events through the hub, never a poll or the local event bus. Gate: the git list in `tests/multi_machine.rs` stops new polling mods.
 
 ## Reviewing a diff
