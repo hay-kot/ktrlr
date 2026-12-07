@@ -59,6 +59,7 @@
 
 ### Fixes
 
+- Chats use one icon everywhere: the Chats page tab, the palette and the sidebar's Chats section now draw the same two-bubble icon as the New chat dialog and the Edit dialog, instead of a single bubble.
 - A workspace editor tab shows one header row, the workspace's name and path, instead of a second "Workspace" row above it whose icon and title did not line up.
 
 ## [0.1.110] - 2026-12-07
