@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Switching to a Code tab whose sidebar shows only the Inbox section puts the keyboard in the inbox list instead of the terminal beside it. The list moves with the arrow keys and opens an inbox with Enter.
+
 ## [0.1.135] - 2026-12-07
 
 ### Features
@@ -10,7 +14,6 @@
 
 ### Fixes
 
-- Switching to a Code tab whose sidebar shows only the Inbox section puts the keyboard in the inbox list instead of the terminal beside it. The list moves with the arrow keys and opens an inbox with Enter.
 - The Conversation view streams more of claude's turn: a thought shows while claude thinks, and a tool row opens as soon as claude starts writing the call, naming its file or command before the input is complete. The last words of a burst of text no longer wait for the next record, and an answer settles for every client when the turn ends.
 - Sidebar section lists no longer have extra room above and below their rows.
 - On Settings > Alerts, toggles and pickers sit at the card's right edge, as they do on Features.
