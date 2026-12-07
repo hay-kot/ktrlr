@@ -27,6 +27,47 @@ pub(crate) fn terminal_line(agent: &str, id: &str) -> String {
     format!("{agent} --resume {id}")
 }
 
+/// claude's permission modes (`claude --help`; `manual` is its other name for `default`).
+pub(crate) const MODES: &[&str] = &["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
+
+const SKIP: &str = "--dangerously-skip-permissions";
+const ALLOW_SKIP: &str = "--allow-dangerously-skip-permissions";
+
+/// The mode a claude command line starts in, when its flags name one.
+pub(crate) fn command_mode(command: &str) -> Option<String> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let named = words.iter().enumerate().find_map(|(i, w)| match *w {
+        "--permission-mode" => words.get(i + 1).map(|m| m.trim_matches(['\'', '"']).to_owned()),
+        _ => w.strip_prefix("--permission-mode=").map(|m| m.trim_matches(['\'', '"']).to_owned()),
+    });
+    named.map(|m| if m == "manual" { "default".to_owned() } else { m }).or_else(|| words.contains(&SKIP).then(|| "bypassPermissions".to_owned()))
+}
+
+/// The mode the conversation was last in: claude writes it on every message and on each change.
+pub(crate) fn transcript_mode(text: &str) -> Option<String> {
+    text.lines().rev().filter(|l| l.contains("\"permissionMode\"")).find_map(|line| serde_json::from_str::<Value>(line).ok()?["permissionMode"].as_str().map(str::to_owned))
+}
+
+/// `command` with its permission flags replaced by `mode`. A structured process also gets `--allow-dangerously-skip-permissions`,
+/// which only makes bypass reachable: without it claude refuses a later `set_permission_mode` to bypass. A terminal gets it
+/// when the command had it or skipped permissions, so Shift+Tab still reaches bypass there.
+pub(crate) fn with_mode(command: &str, mode: Option<&str>, structured: bool) -> String {
+    let allowed = command.split_whitespace().any(|w| w == SKIP || w == ALLOW_SKIP) || mode == Some("bypassPermissions") || structured;
+    let mut line = match mode {
+        Some(mode) => format!("{} --permission-mode {mode}", super::without_flags(command, &["--permission-mode"], &[SKIP, ALLOW_SKIP])),
+        None => super::without_flags(command, &[], &[ALLOW_SKIP]),
+    };
+    if allowed {
+        line.push(' ');
+        line.push_str(ALLOW_SKIP);
+    }
+    line
+}
+
+pub(crate) fn set_mode(request_id: &str, mode: &str) -> Value {
+    json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "set_permission_mode", "mode": mode } })
+}
+
 pub(crate) fn user_message(text: &str) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": text } })
 }
@@ -687,6 +728,36 @@ mod tests {
         let text = "é".repeat(MAX_OUTPUT);
         let clipped = clip(&text);
         assert!(clipped.len() < text.len() && clipped.contains("more bytes"));
+    }
+
+    #[test]
+    fn a_mode_comes_from_the_flags_or_the_newest_record() {
+        assert_eq!(command_mode("claude --dangerously-skip-permissions").as_deref(), Some("bypassPermissions"));
+        assert_eq!(command_mode("claude --permission-mode plan --dangerously-skip-permissions").as_deref(), Some("plan"));
+        assert_eq!(command_mode("claude --permission-mode=manual").as_deref(), Some("default"));
+        assert_eq!(command_mode("claude --model opus"), None);
+        let text = [
+            json!({"type": "permission-mode", "permissionMode": "bypassPermissions"}),
+            json!({"type": "user", "permissionMode": "bypassPermissions", "message": {"content": "hi"}}),
+            json!({"type": "assistant", "message": {"content": []}}),
+            json!({"type": "user", "permissionMode": "plan", "message": {"content": "next"}}),
+            json!({"type": "assistant", "message": {"content": []}}),
+        ]
+        .map(|r| r.to_string())
+        .join("\n");
+        assert_eq!(transcript_mode(&text).as_deref(), Some("plan"));
+        assert_eq!(transcript_mode("{\"type\":\"user\"}"), None);
+    }
+
+    #[test]
+    fn a_mode_replaces_the_commands_permission_flags_and_keeps_the_rest() {
+        let command = "claude --settings '{\"a\":  1}' --dangerously-skip-permissions --permission-mode plan";
+        assert_eq!(with_mode(command, Some("acceptEdits"), false), "claude --settings '{\"a\":  1}' --permission-mode acceptEdits --allow-dangerously-skip-permissions");
+        assert_eq!(with_mode("claude", Some("plan"), false), "claude --permission-mode plan");
+        assert_eq!(with_mode("claude", Some("bypassPermissions"), false), "claude --permission-mode bypassPermissions --allow-dangerously-skip-permissions");
+        assert_eq!(with_mode("claude", Some("plan"), true), "claude --permission-mode plan --allow-dangerously-skip-permissions");
+        assert_eq!(with_mode("claude --dangerously-skip-permissions", None, true), "claude --dangerously-skip-permissions --allow-dangerously-skip-permissions");
+        assert_eq!(with_mode("claude", None, false), "claude");
     }
 
     #[test]

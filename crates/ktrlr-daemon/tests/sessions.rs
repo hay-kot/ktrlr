@@ -7942,6 +7942,88 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
 }
 
+/// A `claude` that answers each message at once and keeps a permission mode the way claude 2.1 does: it names the mode
+/// in a status record after each change, refuses `dontAsk` with an error reply, and moves to `auto` itself when asked
+/// to. It records its arguments and every line it reads.
+const STUB_CLAUDE_MODES: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.stdin"
+  case "$line" in
+    *'"mode":"dontAsk"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+      printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$id\",\"error\":\"Cannot set permission mode to dontAsk\"}}" ;;
+    *'"set_permission_mode"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+      mode=$(printf '%s' "$line" | sed 's/.*"mode":"\([^"]*\)".*/\1/')
+      printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{\"mode\":\"$mode\"}}}"
+      printf '%s\n' "{\"type\":\"system\",\"subtype\":\"status\",\"status\":null,\"permissionMode\":\"$mode\"}" ;;
+    *'go auto'*)
+      printf '%s\n' '{"type":"system","subtype":"status","status":null,"permissionMode":"auto"}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}' ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("modes");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE_MODES).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = format!("{} --dangerously-skip-permissions", claude.to_string_lossy());
+    let view = create(&mut conn, json!({"name": "modes", "path": folder, "agent": agent})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    // In its terminal the person moved claude to plan mode (Shift+Tab); claude wrote that into its transcript.
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    let conversation = "c0ffee00-0000-4000-8000-000000000001";
+    let transcript = |mode: &str| [json!({"type": "permission-mode", "permissionMode": "bypassPermissions"}), json!({"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "hi"}})].map(|r| r.to_string()).join("\n");
+    std::fs::write(project.join(format!("{conversation}.jsonl")), transcript("plan")).unwrap();
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!(switched["mode"], "plan", "the mode the terminal was in: {switched}");
+    let modes: Vec<&str> = switched["modes"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+    assert_eq!(modes, ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]);
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+    assert!(args.contains(&format!("--permission-mode plan --allow-dangerously-skip-permissions --resume {conversation} -p")), "{args}");
+    assert!(!args.contains(" --dangerously-skip-permissions"), "the mode replaces the command's own flag: {args}");
+
+    let changed = conn.call("conversation.mode", json!({"session": id, "mode": "acceptEdits"})).unwrap();
+    assert_eq!(changed["mode"], "acceptEdits");
+    wait_until("claude to get the mode", || std::fs::read_to_string(bin.join("claude.stdin")).unwrap_or_default().contains(r#""mode":"acceptEdits","subtype":"set_permission_mode""#));
+    assert_eq!(kind(&conn.call("conversation.mode", json!({"session": id, "mode": "yolo"})).unwrap_err()), "invalid");
+    conn.call("conversation.mode", json!({"session": id, "mode": "dontAsk"})).unwrap();
+    let refused = conversation_until(&mut conn, &id, |v| v["error"].is_string());
+    assert!(refused["error"].as_str().unwrap().contains("dontAsk"), "claude's refusal shows: {refused}");
+    assert_eq!(refused["mode"], "acceptEdits", "a refused mode puts the one before back: {refused}");
+
+    // claude moves itself (as leaving plan mode does); the session follows.
+    conn.call("conversation.send", json!({"session": id, "text": "go auto"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["mode"] == "auto");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["ktrlr.mode"], "auto");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    let terminal = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(terminal.argv.iter().any(|a| a.contains(&format!("--permission-mode auto --allow-dangerously-skip-permissions --resume {conversation}"))), "{:?}", terminal.argv);
+
+    // Back in the terminal the person picked bypass; the next switch takes it from the transcript again.
+    std::fs::write(project.join(format!("{conversation}.jsonl")), transcript("bypassPermissions")).unwrap();
+    let again = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!(again["mode"], "bypassPermissions", "{again}");
+}
+
 /// A `claude` that streams one answer as a quick burst of deltas, then is quiet for a while before the turn ends.
 const STUB_CLAUDE_BURST: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
@@ -8046,6 +8128,14 @@ fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it()
     let again = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
     let kinds: Vec<&str> = again["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["user", "assistant"], "moving back loads the thread's history from codex");
+
+    // codex takes a preset when its thread opens: an idle process stops, and the terminal starts in the preset.
+    let preset = conn.call("conversation.mode", json!({"session": id, "mode": "full-access"})).unwrap();
+    assert_eq!((preset["mode"].as_str(), preset["status"].as_str()), (Some("full-access"), Some("stopped")), "{preset}");
+    assert_eq!(preset["modes"], json!(["read-only", "auto", "full-access"]));
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    let terminal = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(terminal.argv.iter().any(|a| a.contains("--ask-for-approval never --sandbox danger-full-access resume th-1")), "{:?}", terminal.argv);
 }
 
 /// A `pi --mode rpc` that answers each prompt with one bash call and a reply, the records pi 1.7.0 writes, trimmed. It

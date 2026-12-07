@@ -112,6 +112,10 @@ pub struct ConversationView {
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
+    /// The permission mode menu is open, hung from its chip in the composer.
+    mode_menu: bool,
+    menu_list: ui::MenuList,
+    anchors: ui::Anchors,
     _watch: Task<()>,
     _composer: Subscription,
     _keys: Subscription,
@@ -545,10 +549,22 @@ impl ConversationView {
         let this = cx.entity().downgrade();
         let keys = cx.intercept_keystrokes({
             move |event, window, cx| {
+                let Some(this) = this.upgrade() else { return };
+                if this.read(cx).mode_menu && this.update(cx, |this, cx| this.menu_key(&event.keystroke, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !composer_focus.is_focused(window) {
                     return;
                 }
-                let Some(this) = this.upgrade() else { return };
+                if is_shift_tab(&event.keystroke) {
+                    let session = this.read(cx).session.clone();
+                    if let Some(next) = daemon::with_conversation(&session, |c| c.and_then(|c| next_mode(&c.view)).map(str::to_owned)) {
+                        this.update(cx, |this, cx| this.set_mode(&next, cx));
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if jumps_on(&event.keystroke) && this.read(cx).composer.read(cx).value().is_empty() {
                     this.update(cx, |this, cx| this.jump_to_latest(cx));
                     cx.stop_propagation();
@@ -575,7 +591,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), mode_menu: false, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -1347,6 +1363,92 @@ impl ConversationView {
         self.call("conversation.interrupt", json!({}), cx);
     }
 
+    fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.call("conversation.mode", json!({ "mode": mode }), cx);
+    }
+
+    /// A key press while the mode menu is open. Answers whether the menu took it.
+    fn menu_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(entries) = daemon::with_conversation(&self.session, |c| c.map(|c| mode_entries(&c.view))) else { return false };
+        match self.menu_list.handle_key(keystroke, &entries) {
+            ui::MenuKey::Pick(mode) => {
+                self.mode_menu = false;
+                self.set_mode(&mode, cx);
+            }
+            ui::MenuKey::Dismiss => self.mode_menu = false,
+            ui::MenuKey::Handled => {}
+            ui::MenuKey::Ignored => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The composer's mode chip: the agent's permission mode, which opens the menu of its modes. An agent with no
+    /// modes (pi) has no chip, since there is nothing it could ever pick.
+    fn mode_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if view["modes"].as_array().is_none_or(Vec::is_empty) {
+            return None;
+        }
+        let agent = view["agent"].as_str().unwrap_or_default();
+        let info = view["mode"].as_str().map(|m| mode_info(agent, m));
+        let risky = info.as_ref().is_some_and(|i| i.risky);
+        let ink = if risky { c("warning") } else { c("dim") };
+        let tip = match (can_write, &info) {
+            (false, _) => "Permission mode: switch to the conversation view to change it".to_owned(),
+            (true, Some(info)) => format!("Permission mode: {} (Shift+Tab cycles)", info.hint),
+            (true, None) => "Permission mode: the agent's own setting (Shift+Tab cycles)".to_owned(),
+        };
+        let chip = div()
+            .id("conversation-mode")
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(space::HAIR))
+            .h(z(20.0))
+            .px(z(6.0))
+            .rounded(z(tokens::radius::CONTROL_SM))
+            .text_size(z(tokens::text::CAPTION))
+            .text_color(ink)
+            .when(self.mode_menu, |d| d.bg(c("hover")))
+            .tooltip(ui::tip(tip))
+            .when(risky, |d| d.child(ui::icon(Icon::Alert, 12.0, ink)))
+            .child(info.map_or(SharedString::from("Default mode"), |i| i.label))
+            .child(ui::icon(Icon::ChevronDown, 12.0, ink))
+            .child(self.anchors.track("conversation-mode"));
+        Some(if can_write {
+            chip.cursor_pointer()
+                .hover(|s| s.bg(c("hover")))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.mode_menu = !this.mode_menu;
+                    this.menu_list = ui::MenuList::default();
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            chip.opacity(tokens::fade::DISABLED).cursor_default().into_any_element()
+        })
+    }
+
+    fn mode_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.mode_menu.then(|| {
+            let this = cx.entity().downgrade();
+            ui::menu(
+                "conversation-mode-menu",
+                self.anchors.below("conversation-mode", Point::default()),
+                &self.menu_list,
+                mode_entries(view),
+                cx.listener(|this, mode: &SharedString, _, cx| this.set_mode(mode, cx)),
+                move |_, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.mode_menu = false;
+                        cx.notify();
+                    });
+                },
+            )
+        })
+    }
+
     /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
     /// height when no turn runs, so the transcript never jumps when one starts or ends.
     fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1547,6 +1649,67 @@ fn jumps_on(keystroke: &Keystroke) -> bool {
     }
 }
 
+/// How the composer shows a permission mode: its words, what it lets the agent do, whether Shift+Tab steps through it,
+/// and whether it lets the agent act with no question (drawn in the warning tone).
+#[derive(Clone, Debug, PartialEq)]
+struct ModeInfo {
+    label: SharedString,
+    hint: &'static str,
+    cycles: bool,
+    risky: bool,
+}
+
+/// claude's and codex's modes by the word their CLI uses (both have an `auto`). A mode the app does not know yet shows
+/// as its word.
+fn mode_info(agent: &str, mode: &str) -> ModeInfo {
+    let info = |label: &'static str, hint, cycles, risky| ModeInfo { label: label.into(), hint, cycles, risky };
+    match (agent, mode) {
+        (_, "default") => info("Default", "asks before edits and commands", true, false),
+        (_, "acceptEdits") => info("Accept edits", "edits files without asking", true, false),
+        (_, "plan") => info("Plan", "reads and plans, changes nothing", true, false),
+        ("codex", "auto") => info("Auto", "edits the workspace, asks for more", true, false),
+        (_, "auto") => info("Auto", "decides when to ask", false, false),
+        (_, "dontAsk") => info("Don't ask", "denies what it would ask about", false, false),
+        (_, "bypassPermissions") => info("Bypass permissions", "never asks", false, true),
+        (_, "read-only") => info("Read only", "asks before any change", true, false),
+        (_, "full-access") => info("Full access", "no sandbox, never asks", false, true),
+        _ => ModeInfo { label: mode.to_owned().into(), hint: "", cycles: false, risky: false },
+    }
+}
+
+fn modes_of(view: &Value) -> Vec<&str> {
+    view["modes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+/// The mode menu: every mode the agent offers, the current one checked.
+fn mode_entries(view: &Value) -> Vec<ui::MenuEntry> {
+    let (agent, current) = (view["agent"].as_str().unwrap_or_default(), view["mode"].as_str());
+    modes_of(view)
+        .into_iter()
+        .map(|mode| {
+            let info = mode_info(agent, mode);
+            ui::MenuEntry::item(mode.to_owned(), info.label, info.risky.then_some(Icon::Alert), current == Some(mode)).hint(info.hint)
+        })
+        .collect()
+}
+
+/// The mode Shift+Tab moves to, as claude's own Shift+Tab does: the next of the everyday modes, wrapping. A risky mode
+/// is never one step away: it takes a pick from the menu.
+fn next_mode(view: &Value) -> Option<&str> {
+    if view["view"] != "conversation" {
+        return None;
+    }
+    let agent = view["agent"].as_str().unwrap_or_default();
+    let cycle: Vec<&str> = modes_of(view).into_iter().filter(|m| mode_info(agent, m).cycles).collect();
+    let at = view["mode"].as_str().and_then(|m| cycle.iter().position(|c| *c == m));
+    cycle.get(at.map_or(0, |i| i + 1) % cycle.len().max(1)).copied()
+}
+
+fn is_shift_tab(keystroke: &Keystroke) -> bool {
+    let m = keystroke.modifiers;
+    keystroke.key == "tab" && m.shift && !(m.platform || m.control || m.alt || m.function)
+}
+
 /// Esc in the composer interrupts a working agent, as it does in the agent's own terminal.
 fn interrupts_on(keystroke: &Keystroke, view: &Value) -> bool {
     keystroke.key == "escape" && !keystroke.modifiers.modified() && interruptible(view)
@@ -1619,9 +1782,9 @@ impl Render for ConversationView {
                     .flex_none()
                     .px(padding)
                     .pb(z(space::TOP))
-                    .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
-                    .child(ui::text_area(&self.composer, "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL))),
+                    .child(ui::text_area_bar(&self.composer, div().flex().items_center().gap(z(space::HAIR)).children(self.mode_chip(&view, can_write, cx)), "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL)).when(!can_write, |d| d.opacity(tokens::fade::DISABLED))),
             )
+            .children(self.mode_menu(&view, cx))
             .into_any_element()
     }
 }
@@ -1629,9 +1792,42 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Question, QuestionOption, gap_before, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{Question, QuestionOption, gap_before, is_shift_tab, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
+
+    #[test]
+    fn the_mode_menu_lists_the_agents_modes_and_checks_the_current_one() {
+        let view = json!({"view": "conversation", "agent": "claude", "mode": "plan", "modes": ["default", "acceptEdits", "plan", "bypassPermissions"]});
+        let checked: Vec<(String, bool)> = mode_entries(&view)
+            .into_iter()
+            .map(|e| match e {
+                crate::ui::MenuEntry::Item { label, checked, .. } => (label.to_string(), checked),
+                other => panic!("only items: {other:?}"),
+            })
+            .collect();
+        assert_eq!(checked, [("Default".into(), false), ("Accept edits".into(), false), ("Plan".into(), true), ("Bypass permissions".into(), false)]);
+        assert!(mode_info("claude", "bypassPermissions").risky && mode_info("codex", "full-access").risky && !mode_info("claude", "plan").risky);
+        assert_eq!(mode_info("claude", "someNewMode").label, "someNewMode", "a mode the app does not know shows as its word");
+        assert!(mode_entries(&json!({"view": "conversation"})).is_empty(), "pi offers no modes");
+    }
+
+    #[test]
+    fn shift_tab_steps_through_the_everyday_modes_and_never_into_a_risky_one() {
+        let claude = |mode: &str| json!({"view": "conversation", "agent": "claude", "mode": mode, "modes": ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]});
+        assert_eq!(next_mode(&claude("default")), Some("acceptEdits"));
+        assert_eq!(next_mode(&claude("acceptEdits")), Some("plan"));
+        assert_eq!(next_mode(&claude("plan")), Some("default"));
+        assert_eq!(next_mode(&claude("bypassPermissions")), Some("default"), "out of a mode outside the cycle, back to its start");
+        let codex = |mode: &str| json!({"view": "conversation", "agent": "codex", "mode": mode, "modes": ["read-only", "auto", "full-access"]});
+        assert_eq!(next_mode(&codex("read-only")), Some("auto"));
+        assert_eq!(next_mode(&codex("auto")), Some("read-only"));
+        assert_eq!(next_mode(&claude("auto")), Some("default"), "claude's auto is not one step from its neighbours");
+        assert_eq!(next_mode(&json!({"view": "conversation", "modes": []})), None);
+        assert_eq!(next_mode(&json!({"view": "terminal", "mode": "plan", "modes": ["default", "plan"]})), None);
+        assert!(is_shift_tab(&Keystroke::parse("shift-tab").unwrap()));
+        assert!(!is_shift_tab(&Keystroke::parse("tab").unwrap()) && !is_shift_tab(&Keystroke::parse("cmd-shift-tab").unwrap()));
+    }
 
     #[test]
     fn esc_interrupts_only_a_working_agent_in_the_conversation_view() {

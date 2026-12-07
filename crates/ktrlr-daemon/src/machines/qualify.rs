@@ -470,6 +470,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "conversation.send",
     "conversation.answer",
     "conversation.interrupt",
+    "conversation.mode",
     "conversation.image",
     "action.list",
     "action.run",

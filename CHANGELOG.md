@@ -7,6 +7,7 @@
 - Pick a colour for a repo group in Sessions or a workspace group in Chats: right-click the group, or use its ⋮, for a Color row. The colour stays with the repo or workspace on its machine, and `group.color` sets it from a command. A group with no colour shows a neutral letter mark instead of one picked from its name.
 - Drop files or folders from Finder onto a Drive folder, or paste copied files with Cmd+V, to copy them into Drive. They go to the project's machine, so a remote project takes them too, and a taken name gets a number instead of failing.
 - Drag a document or folder in Drive's tree onto a folder, or onto the Files heading, to move it there. The toast that follows has Undo.
+- The conversation view keeps the agent's permission mode when you switch to it or back to the terminal, including a mode you picked with Shift+Tab in the terminal. A chip in the composer shows the mode and lets you change it, and Shift+Tab in the composer steps through the everyday modes. Bypass and full access show in the warning colour. (Experimental.)
 
 ## [0.1.143] - 2026-12-07
 

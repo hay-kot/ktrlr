@@ -103,7 +103,8 @@ def answered(session_id, tool, response):
 def main():
     args = sys.argv[1:]
     session_id = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), str(uuid.uuid4()))
-    out({"type": "system", "subtype": "init", "session_id": session_id})
+    mode = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--permission-mode"), "default")
+    out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": mode})
     asking = None
     for line in sys.stdin:
         try:
@@ -121,6 +122,9 @@ def main():
             asking = None
         elif record.get("type") == "control_request":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": record.get("request_id")}})
+            # claude 2.1 names the mode it moved to, as the daemon expects.
+            if record.get("request", {}).get("subtype") == "set_permission_mode":
+                out({"type": "system", "subtype": "status", "status": None, "permissionMode": record["request"].get("mode"), "session_id": session_id})
 
 
 if __name__ == "__main__":

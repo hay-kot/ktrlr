@@ -64,6 +64,40 @@ pub(crate) fn newest_thread(home: &Path, cwd: &str, since: SystemTime) -> Option
         .map(|(_, id)| id)
 }
 
+/// codex's permission presets, as its `/approvals` names them: (mode, approval policy, sandbox).
+const PRESETS: &[(&str, &str, &str)] = &[("read-only", "on-request", "read-only"), ("auto", "on-request", "workspace-write"), ("full-access", "never", "danger-full-access")];
+
+pub(crate) const MODES: &[&str] = &["read-only", "auto", "full-access"];
+
+fn preset_of(approval: &str, sandbox: &str) -> Option<String> {
+    PRESETS.iter().find(|(_, a, s)| *a == approval && *s == sandbox).map(|(mode, ..)| (*mode).to_owned())
+}
+
+/// The preset a codex command line's flags name, when they name one.
+pub(crate) fn command_mode(command: &str) -> Option<String> {
+    let settings = thread_settings(command);
+    preset_of(settings["approvalPolicy"].as_str()?, settings["sandbox"].as_str()?)
+}
+
+/// The preset thread `id` last ran a turn in: codex writes its approval policy and sandbox with every turn.
+pub(crate) fn thread_mode(home: &Path, id: &str) -> Option<String> {
+    let suffix = format!("-{id}.jsonl");
+    let file = rollouts(home).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))?;
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines().rev().filter(|l| l.contains("\"turn_context\"")).find_map(|line| {
+        let record = serde_json::from_str::<Value>(line).ok()?;
+        let payload = &record["payload"];
+        preset_of(payload["approval_policy"].as_str()?, payload["sandbox_policy"]["type"].as_str()?)
+    })
+}
+
+/// `command` with its approval and sandbox flags replaced by preset `mode`'s.
+pub(crate) fn with_mode(command: &str, mode: Option<&str>) -> String {
+    let Some((_, approval, sandbox)) = mode.and_then(|m| PRESETS.iter().find(|(name, ..)| *name == m)) else { return command.to_owned() };
+    let rest = super::without_flags(command, &["-a", "--ask-for-approval", "-s", "--sandbox"], &["--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox"]);
+    format!("{rest} --ask-for-approval {approval} --sandbox {sandbox}")
+}
+
 /// The thread settings the session's codex flags ask for: ktrlr's permission presets set `--ask-for-approval` and
 /// `--sandbox`, or `--dangerously-bypass-approvals-and-sandbox`. Without flags codex's own config decides.
 pub(crate) fn thread_settings(command: &str) -> Value {
@@ -444,6 +478,29 @@ mod tests {
         assert_eq!(out[0]["method"], "turn/start");
         assert_eq!(out[0]["params"]["input"][0]["text"], "hi");
         assert_eq!(fold.send("again")[0]["params"]["threadId"], "th-1");
+    }
+
+    #[test]
+    fn a_preset_comes_from_the_flags_and_replaces_them() {
+        assert_eq!(command_mode("codex --yolo").as_deref(), Some("full-access"));
+        assert_eq!(command_mode("codex -a on-request -s read-only").as_deref(), Some("read-only"));
+        assert_eq!(command_mode("codex -a untrusted -s read-only"), None);
+        assert_eq!(command_mode("codex"), None);
+        assert_eq!(with_mode("codex -c x=1 --full-auto", Some("read-only")), "codex -c x=1 --ask-for-approval on-request --sandbox read-only");
+        assert_eq!(with_mode("codex -a never --sandbox=danger-full-access", Some("auto")), "codex --ask-for-approval on-request --sandbox workspace-write");
+        assert_eq!(thread_settings(&with_mode("codex --yolo", Some("auto"))), json!({"approvalPolicy": "on-request", "sandbox": "workspace-write"}));
+        assert_eq!(with_mode("codex --yolo", None), "codex --yolo");
+    }
+
+    #[test]
+    fn a_threads_preset_is_its_last_turns() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("sessions/2026/12/07");
+        std::fs::create_dir_all(&dir).unwrap();
+        let turn = |approval: &str, sandbox: &str| json!({"type": "turn_context", "payload": {"approval_policy": approval, "sandbox_policy": {"type": sandbox}}}).to_string();
+        std::fs::write(dir.join("rollout-2026-12-07T10-00-00-th-1.jsonl"), [turn("never", "danger-full-access"), turn("on-request", "read-only")].join("\n")).unwrap();
+        assert_eq!(thread_mode(home.path(), "th-1").as_deref(), Some("read-only"));
+        assert_eq!(thread_mode(home.path(), "th-2"), None);
     }
 
     #[test]

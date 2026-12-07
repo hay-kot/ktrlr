@@ -224,6 +224,7 @@ impl Catalog {
                 info::<agent::conversation::ConversationSend>(),
                 info::<agent::conversation::ConversationAnswer>(),
                 info::<agent::conversation::ConversationInterrupt>(),
+                info::<agent::conversation::ConversationMode>(),
                 info::<agent::conversation::ConversationImageShow>(),
                 info::<agent::sessions::SessionRecycle>(),
                 info::<agent::sessions::SessionDelete>(),

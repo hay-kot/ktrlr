@@ -18,6 +18,10 @@ const TOOLSET: &str = "sessions";
 /// The session prop that holds a session's agent view. Absent means `terminal`.
 pub const VIEW_PROP: &str = "ktrlr.view";
 
+/// The session prop that holds the agent's permission mode, as its CLI names it, so a switch either way relaunches
+/// the agent in the same mode. Absent means the agent's own default.
+pub const MODE_PROP: &str = "ktrlr.mode";
+
 /// Where a session's agent runs: its terminal (the default) or the conversation runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -220,6 +224,13 @@ pub struct ConversationView {
     /// "Writing lib.rs"); absent while no turn runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// The agent's permission mode, as its CLI names it (claude: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`,
+    /// `bypassPermissions`; codex: `read-only`, `auto`, `full-access`); absent until known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The modes `conversation.mode` takes for this agent; empty when the agent has none (pi).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -363,6 +374,42 @@ impl Op for ConversationAnswer {
                    Fails with kind not_found when no tool waits on that request. Answers the conversation view without items.",
     };
     type In = ConversationAnswerIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationModeIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The permission mode, one of the view's `modes`.
+    #[arg(index = 2)]
+    pub mode: String,
+}
+
+impl Validate for ConversationModeIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.mode.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "mode is empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationMode;
+
+impl Op for ConversationMode {
+    const SPEC: Spec = Spec {
+        name: "conversation.mode",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Set the permission mode of a session's agent (experimental)",
+        guidance: "Set the agent's permission mode to one of the conversation view's `modes`. The session keeps it, so a switch to the terminal or back relaunches the agent in it. \
+                   claude applies it at once, also mid-turn. codex applies it when its process starts again: an idle one stops now and resumes on the next message; a working one fails with kind conflict. \
+                   An agent with no modes (pi) or an unknown mode fails with kind invalid. Answers the conversation view without items.",
+    };
+    type In = ConversationModeIn;
     type Out = ConversationView;
 }
 

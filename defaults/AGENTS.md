@@ -1693,6 +1693,21 @@ a time.
   it takes the session's conversation pane, else its agent pane (default: the
   shown space's session). A working agent is refused unless `force` is true,
   which stops its turn.
+- The session keeps the agent's permission mode across a switch either way.
+  Moving to the conversation reads the mode the agent was last in (claude's
+  transcript, codex's last turn), so a Shift+Tab or `/approvals` in the
+  terminal carries over, and both launch lines pass it (`claude
+  --permission-mode <mode>`, codex `--ask-for-approval` and `--sandbox`). The
+  composer's mode chip shows it and opens the agent's modes: claude `default`,
+  `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; codex
+  `read-only`, `auto`, `full-access`. Bypass and full access show in the
+  warning tone. Shift+Tab in the composer steps through the everyday modes
+  (claude default, accept edits, plan; codex read only, auto), never into a
+  risky one. claude changes mode at once, also mid-turn; codex takes the new
+  preset when its process starts again, so an idle one restarts on the next
+  message and a working one refuses. pi has no modes and no chip.
+  `conversation.show` answers `mode` and `modes`; `conversation.mode
+  {session, mode}` sets it from a script.
 - The composer sends with Enter; Shift+Enter is a new line, and Enter while an
   input method composes only commits the composition. The header's stop
   button, or Esc in the composer, interrupts a working turn. End or Cmd+Down
@@ -1727,7 +1742,7 @@ a time.
   thumbnails with their names; a click opens one full size in a dialog. An
   item lists them in `images` (`id`, `name`, `path`, `available`); an image
   whose file is gone shows "Image not available" with its path on hover.
-- From the shell: `ktrl conversation show|switch|send|answer|interrupt|image` (see
+- From the shell: `ktrl conversation show|switch|send|answer|interrupt|mode|image` (see
   "The ktrl daemon"). `conversation.image <session> <image>` answers the bytes
   (base64) of an image an item names in its `images`.
 
@@ -2926,8 +2941,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   agent's process when none runs. A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
   `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl conversation
-  interrupt <session>` stops the current turn. `send`, `answer` and
-  `interrupt` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
+  interrupt <session>` stops the current turn. `ktrl conversation mode
+  <session> <mode>` sets the agent's permission mode (one of the view's
+  `modes`), which the session keeps across switches. `send`, `answer`,
+  `interrupt` and `mode` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
   op on that machine's daemon, where the agent's process runs. Events:
   `conversation.item` (one changed item) and `conversation.changed` (the view).
 - The new-session dialog (`session.new`) is the person's way to make one. It is
