@@ -294,7 +294,7 @@ mod tests {
             let mut store = SessionStore::open(&path).unwrap();
             store.conn.execute_batch("ALTER TABLE notifications DROP COLUMN deliver_to; INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'inbox', 'info', 'raised', 'old');").unwrap();
             let version = crate::store::MIGRATIONS.len() as u32;
-            store.conn.pragma_update(None, "user_version", version - 1).unwrap();
+            store.conn.pragma_update(None, "user_version", version - 2).unwrap();
         }
         let mut store = SessionStore::open(&path).unwrap();
         let mut new = raised("local", "new", NotificationTarget::default());
@@ -380,7 +380,7 @@ mod tests {
             let version = crate::store::MIGRATIONS.len() as u32;
             // Put the database back before the rebuild: the old table has the narrow CHECK.
             store.conn.execute_batch("DROP TABLE notifications; CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')), level TEXT NOT NULL CHECK (level IN ('info','needs')), event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')), title TEXT NOT NULL, body TEXT, source TEXT, target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER); INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'system', 'info', 'raised', 'old');").unwrap();
-            store.conn.pragma_update(None, "user_version", version - 2).unwrap();
+            store.conn.pragma_update(None, "user_version", version - 3).unwrap();
         }
         let mut store = SessionStore::open(&path).unwrap();
         let inbox = NewNotification::raised("local", NotificationKind::Inbox, NotificationLevel::Info, "new", None, Some("Work".into()), NotificationTarget::default());

@@ -41,6 +41,8 @@ pub enum ItemKind {
     Inbox,
     Folder,
     Workflow,
+    /// A repository, by owner/repo.
+    Repo,
 }
 
 impl ItemKind {
@@ -51,6 +53,7 @@ impl ItemKind {
             ItemKind::Inbox => "inbox",
             ItemKind::Folder => "folder",
             ItemKind::Workflow => "workflow",
+            ItemKind::Repo => "repo",
         }
     }
 
@@ -61,6 +64,7 @@ impl ItemKind {
             "inbox" => Some(ItemKind::Inbox),
             "folder" => Some(ItemKind::Folder),
             "workflow" => Some(ItemKind::Workflow),
+            "repo" => Some(ItemKind::Repo),
             _ => None,
         }
     }
@@ -90,6 +94,8 @@ pub struct TagCount {
     pub folders: u32,
     /// Workflows that carry it.
     pub workflows: u32,
+    /// Repositories that carry it.
+    pub repos: u32,
 }
 
 impl TagCount {
@@ -100,6 +106,7 @@ impl TagCount {
             ItemKind::Inbox => self.inboxes += 1,
             ItemKind::Folder => self.folders += 1,
             ItemKind::Workflow => self.workflows += 1,
+            ItemKind::Repo => self.repos += 1,
         }
     }
 }

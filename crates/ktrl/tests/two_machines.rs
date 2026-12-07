@@ -4525,3 +4525,35 @@ fn two_machines_memory_copy() {
     let unknown = machines.local.run(&["memory", "copy", &copy_id, "--to", "nowhere"]);
     assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
 }
+
+#[test]
+fn a_repo_tag_on_a_machine_lists_that_machines_memories_of_the_repo() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let tagged = machines.local.json(&["tag", "edit", "repo", "box/acme/app", "--add", "infra"]);
+    assert_eq!((tagged["id"].as_str(), tagged["tags"].clone()), (Some("box/acme/app"), json!(["infra"])), "{tagged}");
+    assert_eq!(machines.remote.json(&["tag", "list"])["tags"][0]["repos"], 1);
+
+    let listed = machines.local.json(&["memory", "list", "--tag", "infra"]);
+    assert_eq!(memory_ids(&listed), [(remote_id.as_str(), REMOTE)], "box tagged its repo, the hub did not: {listed}");
+    machines.local.json(&["tag", "edit", "repo", "acme/app", "--add", "infra"]);
+    let both = machines.local.json(&["memory", "list", "--tag", "infra"]);
+    assert_eq!(memory_ids(&both), [(local_id.as_str(), "local"), (remote_id.as_str(), REMOTE)], "{both}");
+
+    let bad = machines.local.run(&["tag", "edit", "repo", "not-a-repo", "--add", "x"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
+}
+
+#[test]
+fn a_memory_is_tagged_through_the_tag_ops_on_its_machine() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let tagged = machines.local.json(&["tag", "edit", "memory", &remote_id, "--add", "ssh", "--add", "path"]);
+    assert_eq!((tagged["id"].as_str(), tagged["tags"].clone()), (Some(remote_id.as_str()), json!(["ssh", "path"])), "{tagged}");
+    let set = machines.local.json(&["tag", "set", "memory", &remote_id, "--tag", "path", "--tag", "Linux"]);
+    assert_eq!(set["tags"], json!(["path", "Linux"]), "{set}");
+    let shown = machines.remote.json(&["memory", "show", remote_id.strip_prefix("box/").unwrap()]);
+    assert_eq!(shown["memory"]["tags"], json!(["path", "Linux"]), "{shown}");
+    assert_eq!(shown["revisions"], 2, "each tag change is a revision: {shown}");
+    let counted = machines.remote.json(&["tag", "list"]);
+    assert!(counted["tags"].as_array().unwrap().iter().any(|row| row["tag"] == "Linux" && row["memories"] == 1), "{counted}");
+    assert_eq!(machines.local.json(&["memory", "show", &local_id])["memory"]["tags"], json!([]));
+}

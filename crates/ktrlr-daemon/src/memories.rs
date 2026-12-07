@@ -68,7 +68,7 @@ pub(crate) fn caller_author(state: &State, caller: Option<&Caller>) -> Author {
 }
 
 /// The name a revision or a link records for who made it.
-fn label(author: &Author) -> String {
+pub(crate) fn label(author: &Author) -> String {
     [&author.session, &author.user, &author.agent].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
 }
 
@@ -90,7 +90,7 @@ fn new_link(link: LinkIn) -> NewLink {
     NewLink { rel: link.rel, kind: link.kind, target: link.target, path: link.path }
 }
 
-pub(crate) fn list_filter(input: &MemoryFilterIn) -> ListFilter {
+pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
     let status = match input.status.as_deref().map(str::trim) {
         None | Some("") => Some(DEFAULT_STATUS.to_owned()),
         Some(STATUS_ALL) => None,
@@ -101,7 +101,7 @@ pub(crate) fn list_filter(input: &MemoryFilterIn) -> ListFilter {
         project: input.project.clone(),
         repo: input.repo.clone(),
         tag: input.tag.clone(),
-        tag_repos: Vec::new(),
+        tag_repos: input.tag.as_deref().map(|tag| crate::item_tags::repos_tagged(state, tag)).unwrap_or_default(),
         kind: input.kind.clone(),
         status,
         author_kind: input.author_kind,
@@ -201,13 +201,13 @@ pub fn memory_handlers(router: &mut Router) {
     router.bind::<MemoryAdd>(add);
     router.bind::<MemoryShow>(|ctx, input| show(&ctx.state.memories, &input.id));
     router.bind::<MemoryList>(|ctx, input| {
-        let filter = list_filter(&input);
+        let filter = list_filter(ctx.state, &input);
         let store = &ctx.state.memories;
         let memories = store.list(&filter).map_err(memory_error)?.into_iter().map(|m| row(store, m, String::new(), input.links)).collect::<Result<_, _>>()?;
         Ok(MemoryListOut { memories, machines: Vec::new() })
     });
     router.bind::<MemorySearch>(|ctx, input| {
-        let filter = list_filter(&input.filter);
+        let filter = list_filter(ctx.state, &input.filter);
         let store = &ctx.state.memories;
         let memories = store.search(&input.query, &filter).map_err(memory_error)?.into_iter().map(|(m, snippet)| row(store, m, snippet, input.filter.links)).collect::<Result<_, _>>()?;
         Ok(MemoryListOut { memories, machines: Vec::new() })
@@ -467,7 +467,7 @@ fn own_rows(state: &State, filter: &ListFilter) -> Result<Vec<Value>, RpcError> 
 /// `memory.graph` on this machine's own memories only. The hub's route walks every machine; this answers a call that reaches
 /// the handler directly.
 fn own_graph(state: &State, input: &MemoryGraphIn) -> Result<MemoryGraphOut, RpcError> {
-    let mut filter = list_filter(&input.filter);
+    let mut filter = list_filter(state, &input.filter);
     if input.filter.status.is_none() {
         filter.status = None;
     }

@@ -17,7 +17,7 @@ use ktrlr_tasks::ItemUpdate;
 
 use crate::agent_sessions::{publish, session_error};
 use crate::tasks::{publish_changes, task_error};
-use crate::{Ctx, Inner, Router, State};
+use crate::{Caller, Ctx, Inner, Router, State};
 
 enum Change<'a> {
     Edit(TagChanges),
@@ -32,8 +32,37 @@ fn write(state: &mut State, key: sessions::ItemKey<'_>, change: Change<'_>) -> R
     .map_err(session_error)
 }
 
-fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Result<TagsOut, RpcError> {
+fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, change: Change<'_>) -> Result<TagsOut, RpcError> {
     match kind {
+        TagKind::Repo => {
+            if !is_repo(id) {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("{id:?} is no repository: give it as owner/repo")));
+            }
+            let mut state = inner.state();
+            let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Repo, id), change)?;
+            state.hub.publish(Topic::Tags, "tag.changed", row("repo", id, &tags));
+            Ok(TagsOut { kind, id: id.to_owned(), tags })
+        }
+        TagKind::Memory => {
+            let mut state = inner.state();
+            let current = state.memories.get(id).map_err(crate::memories::memory_error)?.tags;
+            let has = |tags: &[String], tag: &str| tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase());
+            let update = match change {
+                Change::Edit(changes) => ::memories::MemoryUpdate { add_tags: changes.add, remove_tags: changes.remove, ..Default::default() },
+                Change::Set(tags) => ::memories::MemoryUpdate {
+                    add_tags: tags.iter().filter(|t| !has(&current, t)).cloned().collect(),
+                    remove_tags: current.iter().filter(|t| !has(tags, t)).cloned().collect(),
+                    ..Default::default()
+                },
+            };
+            if update.is_empty() {
+                return Ok(TagsOut { kind, id: id.to_owned(), tags: current });
+            }
+            let by = crate::memories::label(&crate::memories::caller_author(&state, caller));
+            let (memory, event) = state.memories.update(id, &by, update).map_err(crate::memories::memory_error)?;
+            crate::memories::publish(&mut state.hub, event);
+            Ok(TagsOut { kind, id: memory.id, tags: memory.tags })
+        }
         TagKind::Session => {
             let mut state = inner.state();
             let session = state.sessions.resolve(id).map_err(session_error)?;
@@ -88,6 +117,22 @@ fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Re
     }
 }
 
+/// owner/repo: two non-empty parts.
+fn is_repo(id: &str) -> bool {
+    id.split_once('/').is_some_and(|(owner, name)| !owner.trim().is_empty() && !name.trim().is_empty() && !name.contains('/'))
+}
+
+/// The repositories of this machine that carry `tag`, case ignored.
+pub(crate) fn repos_tagged(state: &State, tag: &str) -> Vec<String> {
+    match state.sessions.tagged(ItemKind::Repo) {
+        Ok(tagged) => tagged.into_iter().filter(|(machine, _, tags)| machine == LOCAL_MACHINE && tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase())).map(|(_, repo, _)| repo).collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read the tags of repositories");
+            Vec::new()
+        }
+    }
+}
+
 fn row(kind: &str, id: &str, tags: &[String]) -> Value {
     json!({ "kind": kind, "id": id, "tags": tags })
 }
@@ -112,6 +157,8 @@ pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     }
     let tagged = state.sessions.tagged(ItemKind::Workflow).map_err(session_error)?;
     rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && state.inbox.has_workflow(id)).map(|(_, id, tags)| row("workflow", &id, &tags)));
+    let tagged = state.sessions.tagged(ItemKind::Repo).map_err(session_error)?;
+    rows.extend(tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, repo, tags)| row("repo", &repo, &tags)));
     Ok(rows)
 }
 
@@ -144,7 +191,7 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0 }).collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {
@@ -153,12 +200,21 @@ fn list(state: &State) -> Result<TagListOut, RpcError> {
             }
         }
     }
+    let every = ::memories::ListFilter { status: None, limit: 0, ..Default::default() };
+    for memory in state.memories.list(&every).map_err(crate::memories::memory_error)? {
+        for tag in memory.tags {
+            match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {
+                Some(row) => row.memories += 1,
+                None => tags.push(TagRow { machine: LOCAL_MACHINE.to_owned(), tag, memories: 1, ..TagRow::default() }),
+            }
+        }
+    }
     tags.sort_by_key(|row| row.tag.to_lowercase());
     Ok(TagListOut { tags, machines: Vec::new() })
 }
 
 pub fn tag_handlers(router: &mut Router) {
-    router.bind_free::<TagEdit>(|inner, _, input| change(inner, input.item.kind, &input.item.id, Change::Edit(TagChanges { add: input.add, remove: input.remove })));
-    router.bind_free::<TagSet>(|inner, _, input| change(inner, input.item.kind, &input.item.id, Change::Set(&input.tags)));
+    router.bind_free::<TagEdit>(|inner, caller, input| change(inner, caller, input.item.kind, &input.item.id, Change::Edit(TagChanges { add: input.add, remove: input.remove })));
+    router.bind_free::<TagSet>(|inner, caller, input| change(inner, caller, input.item.kind, &input.item.id, Change::Set(&input.tags)));
     router.bind::<TagList>(|ctx: &mut Ctx, _| list(ctx.state));
 }

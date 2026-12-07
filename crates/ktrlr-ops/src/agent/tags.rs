@@ -33,6 +33,10 @@ pub enum TagKind {
     Folder,
     /// A workflow, by its id: `wf-3k9x0abq` or `box/wf-3k9x0abq`.
     Workflow,
+    /// A repository, as owner/repo: `hay-kot/ktrlr` or `box/hay-kot/ktrlr`. memory.list --tag matches the memories of a tagged repository.
+    Repo,
+    /// A memory, by its id: `mem-1a2b3c4d` or `box/mem-1a2b3c4d`. Its tags stay with the memory.
+    Memory,
 }
 
 // No doc comment: clap would show it as the about text of every tag subcommand.
@@ -184,6 +188,12 @@ pub struct TagRow {
     /// Workflows that carry it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub workflows: u32,
+    /// Repositories that carry it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repos: u32,
+    /// Memories that carry it, of every status.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub memories: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

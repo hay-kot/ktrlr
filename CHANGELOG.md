@@ -5,6 +5,7 @@
 ### Features
 
 - [CLI only] `ktrl memory graph` walks the links between memories across machines, with tasks, pull requests and other linked records as end points, and `ktrl memory copy <id> --to <machine>` copies a memory to another machine with a link back to the original.
+- [CLI only] `ktrl tag edit repo owner/repo --add x` tags a repository on its machine, and `ktrl memory list --tag x` then lists that repository's memories too. `ktrl tag edit memory <id>` and `tag set` tag a memory, and `tag list` counts repositories and memories.
 - Code's sidebar has a Tasks section when the Tasks feature is on: the tasks still to do, in progress first, under their machines. It follows the Code tab's filter like the other sections (`kind:task`, `tag:`, `machine:`, `repo:` on the task's repo, title words), so a project page on `tag:project/<name>` lists that project's tasks too. A click opens the task on the Tasks page, and its menu has Edit... for the title and tags. Show it from the Sections menu (right-click a section header).
 
 ### Fixes

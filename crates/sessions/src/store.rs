@@ -159,7 +159,17 @@ ALTER TABLE notifications_next RENAME TO notifications;
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 ",
 // The app that shows a notification a workflow raised. Older rows have none and show wherever they arrive.
-"ALTER TABLE notifications ADD COLUMN deliver_to TEXT;"];
+"ALTER TABLE notifications ADD COLUMN deliver_to TEXT;",
+// Tags on repositories (owner/repo), which memory.list matches on. Same rebuild as for workflows.
+"
+CREATE TABLE item_tags_next (
+  machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder','workflow','repo')), target TEXT NOT NULL,
+  tag TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (machine, kind, target, tag));
+INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
+DROP TABLE item_tags;
+ALTER TABLE item_tags_next RENAME TO item_tags;
+"];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash";
@@ -1178,10 +1188,33 @@ mod tests {
     }
 
     #[test]
+    fn the_repo_tag_migration_keeps_old_tags_and_accepts_the_repo_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'work', 0), ('local', 'session', 's-1', 'ui', 0);").unwrap();
+            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'repo', 'o/r', 'x', 0)", []).is_err(), "the old table refuses the repo kind");
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.item_tags(("local", ItemKind::Workflow, "wf-1")).unwrap(), ["work"]);
+        let repo = ("local", ItemKind::Repo, "acme/app");
+        store.edit_item_tags(repo, &TagChanges { add: vec!["work".into(), "Infra".into()], remove: vec![] }).unwrap();
+        assert_eq!(store.tagged(ItemKind::Repo).unwrap(), [("local".to_string(), "acme/app".to_string(), vec!["work".to_string(), "Infra".to_string()])]);
+        let work = store.tag_counts().unwrap().into_iter().find(|c| c.tag == "work").unwrap();
+        assert_eq!((work.repos, work.workflows), (1, 1));
+    }
+
+    #[test]
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 3;
+        let before = MIGRATIONS.len() - 4;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1208,7 +1241,7 @@ mod tests {
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 4;
+        let before = MIGRATIONS.len() - 5;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
