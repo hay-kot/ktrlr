@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- An inbox item's detail pane shows where the item came from, and for a GitHub pull request who reviews it and how each review stands, and every check with its state; a check with a link opens it. `p` hides the detail pane so the list takes the whole tab. Try it: select a pull request in an inbox tab, then press `p`.
+
 ## [0.1.109] - 2026-12-07
 
 ### Features

@@ -6562,7 +6562,7 @@ impl AppWindow {
                 let r = self.open_inbox(&inbox, window, cx);
                 self.answer(r);
             }
-            n @ ("inbox.next" | "inbox.prev" | "inbox.open_url" | "inbox.search" | "inbox.sort" | "inbox.escape") => {
+            n @ ("inbox.next" | "inbox.prev" | "inbox.open_url" | "inbox.search" | "inbox.sort" | "inbox.escape" | "inbox.details") => {
                 let r = self.inbox_view_for(a, window, cx).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);
             }

@@ -3303,6 +3303,11 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
   or with `--archived false` brings it back and clears any archive.
+- `ktrl inbox item pr <item>` asks GitHub for a pull request item's reviewers
+  (`approved`, `changes_requested`, `commented`, `dismissed`, `requested`) and
+  each check (`failing`, `pending`, `passing`, `skipped`, failing first, each
+  with its `url`). The item's machine asks with its own `gh` login, and keeps
+  the answer 60 s per pull request. Any other item is `invalid`.
 - `ktrl tag edit inbox <machine>/<inbox> --add x` (and `tag set`) tags
   an inbox, and `ktrl tag edit folder <machine>/<folder> --add x` tags
   a folder, which every inbox in it shows as `folder_tags`. The inbox or folder
@@ -3400,7 +3405,8 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   (`inbox.next`, `inbox.prev`) move the selection through the open list as the
   rows show it and scroll to it (the first press takes the first row, and the
   ends hold); `o` or Enter (`inbox.open_url`) opens the item's link in the
-  browser; `e` archives; `r` refreshes the inbox; `shift-a` (`inbox.seen
+  browser; `e` archives; `r` refreshes the inbox; `p` (`inbox.details
+  {show?}`) hides or shows the detail pane; `shift-a` (`inbox.seen
   {inbox?}`) marks the inbox seen now; `/` (`inbox.search {query?}`) puts the
   keyboard in the search box, or sets the search with `query`; Esc
   (`inbox.escape`) clears the search, then the selection. Each takes `pane` to
@@ -3415,8 +3421,14 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   (default), `oldest`, or `unread` (newest first, with unread ahead of read
   inside each Today, Yesterday, This week and Older divider); without `order`
   it goes to the next one, and the sort button next to the search box does the
-  same. The tab keeps its search and sort with its other state, so they come
-  back after a restart.
+  same. The tab keeps its search, sort and detail pane with its other state, so
+  they come back after a restart.
+- The detail pane shows the selected item: its source (GitHub, or Command for an
+  exec source), kind, state, review and CI, author, branch, size, labels and
+  description, and for a GitHub pull request its reviewers with where each
+  stands and every check with its state (`inbox_item.pr` of the item's
+  machine, asked once the selection rests; a check with a link opens it), then
+  the item's activity.
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
   `show` is `inbox` or `sessions`; without it the sidebar flips.
 - `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this

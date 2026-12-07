@@ -1,5 +1,5 @@
 //! One owner for each kind of status the app shows: an agent's, a notification's level, a pull
-//! request's state, its CI, a changed file's, a run's and a machine link's. Each family turns the
+//! request's state, its CI, one of its checks and a review, a changed file's, a run's and a machine link's. Each family turns the
 //! daemon's word into one value, and that value names its theme token, its words and its chip tone,
 //! so a status reads the same in the sidebar, a tab, a chip and a toast. Mods read the same table
 //! from `shell().status` (`spec`).
@@ -8,7 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::ui::Tone;
+use crate::ui::{Icon, Tone};
 
 /// An agent's status as a person should see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -258,6 +258,131 @@ impl CiState {
     }
 }
 
+/// One check of a pull request (a check run or a commit status), as `inbox_item.pr` words it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Check {
+    Passing,
+    Failing,
+    Pending,
+    Skipped,
+}
+
+impl Check {
+    pub const ALL: [Check; 4] = [Check::Passing, Check::Failing, Check::Pending, Check::Skipped];
+
+    pub fn parse(word: &str) -> Option<Check> {
+        Some(match word {
+            "passing" => Check::Passing,
+            "failing" => Check::Failing,
+            "pending" => Check::Pending,
+            "skipped" => Check::Skipped,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Check::Passing => "passing",
+            Check::Failing => "failing",
+            Check::Pending => "pending",
+            Check::Skipped => "skipped",
+        }
+    }
+
+    /// A check draws in the same colours as the pull request's whole CI state.
+    pub fn token(self) -> &'static str {
+        match self {
+            Check::Passing => CiState::Passing.token(),
+            Check::Failing => CiState::Failing.token(),
+            Check::Pending => CiState::Pending.token(),
+            Check::Skipped => "dim",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Check::Passing => "Passing",
+            Check::Failing => "Failing",
+            Check::Pending => "Pending",
+            Check::Skipped => "Skipped",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Check::Passing => Icon::Check,
+            Check::Failing => Icon::Close,
+            Check::Pending => Icon::Clock,
+            Check::Skipped => Icon::Minus,
+        }
+    }
+}
+
+/// Where a review stands: a pull request's review decision, or one reviewer's latest review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    /// The pull request still needs an approving review.
+    Required,
+    Draft,
+    Commented,
+    Dismissed,
+    /// The reviewer was asked and has not answered since.
+    Requested,
+}
+
+impl Review {
+    pub const ALL: [Review; 7] = [Review::Approved, Review::ChangesRequested, Review::Required, Review::Draft, Review::Commented, Review::Dismissed, Review::Requested];
+
+    pub fn parse(word: &str) -> Option<Review> {
+        Some(match word {
+            "approved" => Review::Approved,
+            "changes_requested" => Review::ChangesRequested,
+            "review_required" => Review::Required,
+            "draft" => Review::Draft,
+            "commented" => Review::Commented,
+            "dismissed" => Review::Dismissed,
+            "requested" => Review::Requested,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Review::Approved => "approved",
+            Review::ChangesRequested => "changes_requested",
+            Review::Required => "review_required",
+            Review::Draft => "draft",
+            Review::Commented => "commented",
+            Review::Dismissed => "dismissed",
+            Review::Requested => "requested",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Review::Approved => "Approved",
+            Review::ChangesRequested => "Changes requested",
+            Review::Required => "Review required",
+            Review::Draft => "Draft",
+            Review::Commented => "Commented",
+            Review::Dismissed => "Dismissed",
+            Review::Requested => "Requested",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            Review::Approved => Tone::Success,
+            Review::ChangesRequested => Tone::Danger,
+            Review::Required => Tone::Accent,
+            Review::Draft | Review::Commented | Review::Dismissed => Tone::Neutral,
+            Review::Requested => Tone::Outline,
+        }
+    }
+}
+
 /// How a file changed in a diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileChange {
@@ -425,6 +550,7 @@ pub fn tokens() -> Vec<&'static str> {
     all.extend(Level::ALL.iter().map(|l| l.token()));
     all.extend(PrState::ALL.iter().map(|s| s.token()));
     all.extend(CiState::ALL.iter().map(|s| s.token()));
+    all.extend(Check::ALL.iter().map(|s| s.token()));
     all.extend(FileChange::ALL.iter().map(|s| s.token()));
     all.extend(RunStatus::ALL.iter().map(|s| s.token()));
     all.extend(Link::ALL.iter().map(|s| s.token()));
@@ -455,6 +581,8 @@ pub fn spec() -> Value {
         "level": table(&Level::ALL, Level::as_str, |l| json!({ "token": l.token(), "tone": tone_name(l.tone()) })),
         "pr": table(&PrState::ALL, PrState::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "ci": table(&CiState::ALL, CiState::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
+        "check": table(&Check::ALL, Check::as_str, |s| json!({ "token": s.token(), "label": s.label() })),
+        "review": table(&Review::ALL, Review::as_str, |s| json!({ "label": s.label(), "tone": tone_name(s.tone()) })),
         "file": table(&FileChange::ALL, FileChange::letter, |s| json!({ "token": s.token(), "label": s.label() })),
         "run": table(&RunStatus::ALL, RunStatus::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
         "link": table(&Link::ALL, Link::as_str, |s| json!({ "token": s.token(), "label": s.label() })),
@@ -493,6 +621,12 @@ mod tests {
         }
         for s in CiState::ALL {
             assert_eq!(CiState::parse(s.as_str()), Some(s));
+        }
+        for s in Check::ALL {
+            assert_eq!(Check::parse(s.as_str()), Some(s));
+        }
+        for s in Review::ALL {
+            assert_eq!(Review::parse(s.as_str()), Some(s));
         }
         for s in FileChange::ALL {
             assert_eq!(FileChange::parse(s.letter()), Some(s));

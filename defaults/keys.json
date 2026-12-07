@@ -108,6 +108,7 @@
     "o": "inbox.open_url",
     "enter": "inbox.open_url",
     "e": "inbox.archive",
+    "p": "inbox.details",
     "r": "inbox.refresh",
     "shift-a": "inbox.seen",
     "/": "inbox.search",
