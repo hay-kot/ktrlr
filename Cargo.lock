@@ -4611,6 +4611,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ktrlr-gitdiff",
+ "ktrlr-memories",
  "ktrlr-proto",
  "ktrlr-reviews",
  "ktrlr-runs",

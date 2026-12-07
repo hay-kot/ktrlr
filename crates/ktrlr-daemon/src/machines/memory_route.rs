@@ -1,0 +1,278 @@
+//! `memory.*` through the hub. A memory lives on one machine and its id names it (`box/mem-1a2b3c4d`); a bare id or
+//! `local/<id>` is this daemon's own. Lists and searches ask every machine unless `machine` names one.
+//!
+//! Links may point at another machine's records. Machine names are this hub's own (they change on `machine.rename` and
+//! mean nothing on another machine), so a store keeps a target as the owning machine's id instead: bare for its own
+//! records, `<machine id>/<id>` for another machine's. `targets_in` turns the names a caller gives into that form before
+//! a store sees them, and `names_out` turns stored ids back into this hub's names on the way to a client. A daemon
+//! answering a hub leaves the ids alone, because its own names mean nothing to the hub.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
+use ktrlr_ops::core::memory::MemoryFilterIn;
+use ktrlr_proto::{ErrorKind, RpcError};
+use serde_json::{Value, json};
+
+use super::conn::Deadline;
+use super::route::{Routed, Target, forward, linked, not_linked, split};
+use crate::{Caller, Inner};
+
+/// The ops whose target is a memory id under `id`.
+const BY_ID: &[&str] = &["memory.show", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback", "memory.revisions"];
+/// The write ops, which record who acts.
+const WRITES: &[&str] = &["memory.add", "memory.edit", "memory.retire", "memory.restore", "memory.delete", "memory.feedback"];
+/// Link kinds whose target is a record on one machine.
+const OWNED_KINDS: &[&str] = &["memory", "task", "review", "session", "drive"];
+
+pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
+    match method {
+        "memory.list" | "memory.search" => fan_out(inner, caller, method, params),
+        "memory.add" => add(inner, caller, params),
+        _ if BY_ID.contains(&method) => by_id(inner, caller, method, params),
+        _ => Routed::Here(params),
+    }
+}
+
+/// Whether `text` is a daemon's own machine id: `m-` and 16 characters of `[0-9a-z]`.
+pub(crate) fn is_machine_id(text: &str) -> bool {
+    text.strip_prefix("m-").is_some_and(|rest| rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
+}
+
+/// The machine id of `target`, the machine an op runs on: this daemon's own for `Here`.
+fn id_of(inner: &Inner, target: &Target) -> Result<String, RpcError> {
+    match target {
+        Target::Here => Ok(inner.machines.machine_id.clone()),
+        Target::There(name) => inner.machines.peers.get(name).ok_or_else(|| unknown_machine(name)),
+    }
+}
+
+fn unknown_machine(name: &str) -> RpcError {
+    RpcError::new(ErrorKind::Unavailable, format!("this daemon has not met machine {name} yet, so it cannot name it in a link")).hint(format!("ktrl machine connect {name}, then try again"))
+}
+
+/// One target as the store of the machine with id `to` keeps it. `reference` is as a caller of this daemon writes it:
+/// `local/x`, `box/x`, `<machine id>/x`, or a bare `x` for this daemon's own.
+fn stored_target(inner: &Inner, to: &str, reference: &str) -> Result<String, RpcError> {
+    let (owner, rest) = match reference.split_once('/') {
+        Some((LOCAL, rest)) if !rest.is_empty() => (inner.machines.machine_id.clone(), rest),
+        Some((first, rest)) if !rest.is_empty() && is_machine_id(first) => (first.to_owned(), rest),
+        Some((first, rest)) if !rest.is_empty() && linked(inner, first) => (inner.machines.peers.get(first).ok_or_else(|| unknown_machine(first))?, rest),
+        _ => (inner.machines.machine_id.clone(), reference),
+    };
+    Ok(if owner == to { rest.to_owned() } else { format!("{owner}/{rest}") })
+}
+
+/// Puts every link target and the author's session of `params` in the form the store of machine `to` keeps.
+fn targets_in(inner: &Inner, to: &str, params: &mut Value) -> Result<(), RpcError> {
+    for key in ["links", "add_link"] {
+        for link in params.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            if !link["kind"].as_str().is_some_and(|kind| OWNED_KINDS.contains(&kind)) {
+                continue;
+            }
+            if let Some(target) = link["target"].as_str().map(str::to_owned) {
+                link["target"] = json!(stored_target(inner, to, &target)?);
+            }
+        }
+    }
+    if let Some(session) = params.pointer("/author/session").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned) {
+        params["author"]["session"] = json!(stored_target(inner, to, &session)?);
+    }
+    Ok(())
+}
+
+/// One stored `<machine id>/x` as this hub names it: `local/x` for its own, `<name>/x` for a machine it links to. An id it
+/// does not know stays as it is. Anything else was already qualified.
+fn named(inner: &Inner, text: &str) -> Option<String> {
+    let (first, rest) = text.split_once('/')?;
+    if !is_machine_id(first) {
+        return None;
+    }
+    if first == inner.machines.machine_id {
+        return Some(format!("{LOCAL}/{rest}"));
+    }
+    let names = inner.state().links.entries.keys().cloned().collect::<Vec<_>>();
+    names.into_iter().find(|name| inner.machines.peers.get(name).as_deref() == Some(first)).map(|name| format!("{name}/{rest}"))
+}
+
+/// Turns stored machine ids in a memory answer into this hub's names. Run on the answer to a client, never to a hub.
+pub(crate) fn names_out(inner: &Inner, method: &str, reply: &mut Value) {
+    if !method.starts_with("memory.") {
+        return;
+    }
+    fn walk(inner: &Inner, value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                let owned = map.get("kind").and_then(Value::as_str).is_some_and(|kind| OWNED_KINDS.contains(&kind));
+                for (key, field) in map.iter_mut() {
+                    match field {
+                        Value::String(text) if (key == "target" && owned) || key == "session" => {
+                            if let Some(name) = named(inner, text) {
+                                *text = name;
+                            }
+                        }
+                        _ => walk(inner, field),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(inner, item)),
+            _ => {}
+        }
+    }
+    walk(inner, reply);
+}
+
+/// The author a forwarded write carries: the remote cannot see this daemon's caller, so the hub says who it is.
+fn with_author(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
+    if params.get("author").is_some_and(|a| !a.is_null()) {
+        return;
+    }
+    let author = {
+        let state = inner.state();
+        crate::memories::caller_author(&state, caller)
+    };
+    params["author"] = json!(author);
+}
+
+/// A create without `repo` takes the calling session's repo; only this machine knows its own sessions.
+fn with_caller_repo(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
+    if params.get("repo").is_some_and(|repo| !repo.is_null()) {
+        return;
+    }
+    let repo = caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| inner.state().sessions.get(&c.id).ok()).map(|session| session.repo).unwrap_or_default();
+    params["repo"] = json!(repo);
+}
+
+fn add(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
+    let target = match params["machine"].as_str() {
+        None | Some(LOCAL) => Target::Here,
+        Some(machine) if !linked(inner, machine) => return Routed::Done(Err(not_linked(machine))),
+        Some(machine) => Target::There(machine.to_owned()),
+    };
+    let to = match id_of(inner, &target) {
+        Ok(id) => id,
+        Err(e) => return Routed::Done(Err(e)),
+    };
+    with_author(inner, caller, &mut params);
+    with_caller_repo(inner, caller, &mut params);
+    if let Err(e) = targets_in(inner, &to, &mut params) {
+        return Routed::Done(Err(e));
+    }
+    params["machine"] = json!(LOCAL);
+    match target {
+        Target::Here => Routed::Here(params),
+        Target::There(machine) => Routed::Done(forward(inner, &machine, "memory.add", params, Duration::ZERO)),
+    }
+}
+
+fn by_id(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: Value) -> Routed {
+    let Some(reference) = params["id"].as_str().map(str::to_owned) else { return Routed::Here(params) };
+    let (target, id) = split(inner, &reference);
+    params["id"] = json!(id);
+    if let Some(replacement) = params["replaced_by"].as_str().filter(|r| !r.is_empty()).map(str::to_owned) {
+        match split(inner, &replacement) {
+            (found, rest) if found == target => params["replaced_by"] = json!(rest),
+            _ => return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("replaced_by {replacement:?} is on another machine than {reference:?}")).hint("a replacement is a memory of the same machine; memory.copy brings one over"))),
+        }
+    }
+    if WRITES.contains(&method) {
+        let to = match id_of(inner, &target) {
+            Ok(id) => id,
+            Err(e) => return Routed::Done(Err(e)),
+        };
+        with_author(inner, caller, &mut params);
+        if let Err(e) = targets_in(inner, &to, &mut params) {
+            return Routed::Done(Err(e));
+        }
+    }
+    match target {
+        Target::Here => Routed::Here(params),
+        Target::There(machine) => Routed::Done(forward(inner, &machine, method, params, Duration::ZERO)),
+    }
+}
+
+/// `memory.list` and `memory.search` on this daemon and every machine `machine` allows, merged: local rows first, then each machine's.
+/// Ids in `ids` name their machines, so each machine is asked only for its own.
+fn fan_out(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
+    let Ok(filter) = serde_json::from_value::<MemoryFilterIn>(params.clone()) else { return Routed::Here(params) };
+    inner.machines.await_first_sync(Duration::from_secs(3));
+    let wanted = filter.one_machine().map(str::to_owned);
+    let names: Vec<String> = inner.state().links.entries.keys().filter(|name| wanted.as_deref().is_none_or(|w| w == name.as_str())).cloned().collect();
+    let with_local = wanted.as_deref().is_none_or(|w| w == LOCAL);
+    if !with_local && names.is_empty() {
+        return Routed::Done(Err(not_linked(wanted.as_deref().unwrap_or_default())));
+    }
+    let params_for = |machine: &Target| -> Option<Value> {
+        let mut own = params.clone();
+        own["machine"] = json!(LOCAL);
+        if !filter.ids.is_empty() {
+            let ids: Vec<String> = filter.ids.iter().filter_map(|id| match split(inner, id) {
+                (found, rest) if found == *machine => Some(rest.to_owned()),
+                _ => None,
+            }).collect();
+            if ids.is_empty() {
+                return None;
+            }
+            own["ids"] = json!(ids);
+        }
+        Some(own)
+    };
+    let deadline = crate::lock(&inner.config).link.list();
+    let (own, answers) = std::thread::scope(|scope| {
+        let jobs: Vec<_> = names.iter().map(|name| {
+            let own = params_for(&Target::There(name.clone()));
+            scope.spawn(move || (name.clone(), own.map(|own| ask(inner, name, method, own, deadline))))
+        }).collect();
+        let own = if with_local { params_for(&Target::Here).map(|own| crate::call_here(inner, caller, method, own)) } else { None };
+        (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
+    });
+    let mut rows = Vec::new();
+    let mut machines = Vec::new();
+    if with_local {
+        if let Some(own) = own {
+            match own {
+                Ok(mut own) => {
+                    if let Some(Value::Array(found)) = own.get_mut("memories").map(Value::take) {
+                        rows.extend(found);
+                    }
+                }
+                Err(e) => return Routed::Done(Err(e)),
+            }
+        }
+        machines.push(MachineStatus { name: LOCAL.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false });
+    }
+    for (name, answer) in answers {
+        match answer {
+            None => machines.push(MachineStatus { name, state: LinkState::Connected, as_of: None, error: None, stale: false }),
+            Some(Ok(mut reply)) => {
+                if let Some(Value::Array(found)) = reply.get_mut("memories").map(Value::take) {
+                    rows.extend(found);
+                }
+                machines.push(MachineStatus { name, state: LinkState::Connected, as_of: None, error: None, stale: false });
+            }
+            Some(Err(error)) => {
+                let state = inner.state().links.entries.get(&name).map_or(LinkState::Offline, |entry| super::view(&name, entry).link);
+                machines.push(MachineStatus { name, state, as_of: None, error: Some(error), stale: false });
+            }
+        }
+    }
+    Routed::Done(Ok(json!({ "memories": rows, "machines": machines })))
+}
+
+/// One linked machine's answer to a list or search, its rows named for it, or why it gave none.
+fn ask(inner: &Arc<Inner>, name: &str, method: &str, params: Value, deadline: Duration) -> Result<Value, String> {
+    let link = crate::lock(&inner.config).link.clone();
+    let Some(conn) = inner.machines.conn(name) else {
+        let state = inner.state().links.entries.get(name).map_or("offline".to_owned(), |entry| super::view(name, entry).link.as_str().to_owned());
+        return Err(format!("{name} is {state}"));
+    };
+    match conn.call(method, params, Deadline { within: deadline, write_line: link.write(), changes: false, op_id: None }) {
+        Ok(mut reply) => {
+            super::qualify::reply(name, method, &mut reply);
+            Ok(reply)
+        }
+        Err(e) if e.kind() == ErrorKind::UnknownMethod => Err(format!("ktrl on {name} has no memories; update it with ktrl machine update {name}")),
+        Err(e) => Err(e.message),
+    }
+}

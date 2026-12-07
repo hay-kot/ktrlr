@@ -2458,6 +2458,20 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `{"title": "Ship", "type": "epic", "children": [{"ref": "a", "title":
   "Design"}, {"title": "Build", "blockers": ["a"]}]}`. The answer is the top
   item with `refs`, each ref with its task's id.
+- Memories are short lessons about a repository that people and agents keep:
+  `ktrl memory add "PATH differs over ssh" --body "..." --path "src/**"
+  --link source:task:<id>` (the repo defaults to the session's),
+  `ktrl memory list [--repo o/r] [--path src/x.rs] [--status all]`,
+  `ktrl memory search "ssh path"`, `ktrl memory show <id>`,
+  `ktrl memory edit <id> --title ...` (`--revert-to <rev>` undoes a change;
+  `ktrl memory revisions <id>` lists them), `ktrl memory retire <id> --reason
+  "..." [--replaced-by <id>]`, `ktrl memory restore <id>`,
+  `ktrl memory feedback <id> accurate|wrong|outdated [--note "..."]`,
+  `ktrl memory delete <id>`. Each memory lives on one machine and its id names
+  it (`box/mem-1a2b3c4d`); list and search merge every machine unless
+  `--machine` names one. A link is `REL:KIND:TARGET` with kind memory, task,
+  review, session, drive (`PROJECT@PATH`), pr or url. A write that looks like it
+  holds a secret is refused: describe where the secret lives instead.
 - `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`
   (`<machine_id>/<session id>` in a session's terminal; any other string is
   stored as given). Without it, assign fails, and a session of another machine

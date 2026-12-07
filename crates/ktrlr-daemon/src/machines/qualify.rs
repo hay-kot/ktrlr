@@ -276,6 +276,7 @@ fn workspace_reply(machine: &str, method: &str, reply: &mut Value) {
 /// The data of an event of `kind`, from the remote's view of its own machine.
 pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
+        k if k.starts_with("memory.") => memory_row(machine, data),
         "session.deleted" => qualify_field(machine, data, "id"),
         "diff.changed" => {
             if let Some(slot) = data.get_mut("machine") {
@@ -436,6 +437,15 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    "memory.add",
+    "memory.delete",
+    "memory.edit",
+    "memory.feedback",
+    "memory.list",
+    "memory.restore",
+    "memory.retire",
+    "memory.search",
+    "memory.show",
     "inbox.create",
     "inbox.delete",
     "inbox.list",
@@ -553,6 +563,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
             set_machine(&mut entry["machine"], machine);
         }
+    } else if method.starts_with("memory.") {
+        memory_reply(machine, method, reply);
     } else if method.starts_with("review.") {
         review_reply(machine, method, reply);
     } else if method.starts_with("inbox.")
@@ -576,6 +588,72 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         // A row's id is a number of the hub's history, and its target ids are bare on the row's own `machine`.
     } else {
         session_reply(machine, method, reply);
+    }
+}
+
+/// A memory id, link target or session of `machine`'s store as the hub names it. A stored `<machine id>/x` names a third
+/// machine; `memory_route::names_out` turns it into a name at the edge, so it stays here. A Drive target is a project id,
+/// which may hold a `/` of its own, so it always takes the machine.
+fn memory_target(machine: &str, text: &mut String, drive: bool) {
+    let names_machine_id = text.split_once('/').is_some_and(|(first, _)| super::memory_route::is_machine_id(first));
+    if text.is_empty() || names_machine_id {
+        return;
+    }
+    *text = if drive { format!("{machine}/{text}") } else { qualify(machine, text) };
+}
+
+/// Whether a memory record of `holder` still needs qualifying for `machine`. The hub qualifies its whole answer as `local`
+/// after it merged rows that another machine's link already qualified; the record's `machine` tells them apart.
+fn memory_unqualified(machine: &str, holder: &Value) -> bool {
+    machine != LOCAL || holder.get("machine").is_none_or(|m| m == LOCAL)
+}
+
+/// One memory, as `memory.add` and `memory.show` answer it, or one row of a memory list.
+pub(crate) fn memory_row(machine: &str, row: &mut Value) {
+    if !memory_unqualified(machine, row) {
+        return;
+    }
+    if let Some(Value::String(id)) = row.get_mut("id") {
+        memory_target(machine, id, false);
+    }
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    if let Some(Value::String(session)) = row.pointer_mut("/author/session") {
+        memory_target(machine, session, false);
+    }
+    memory_links(machine, row);
+}
+
+/// The targets of the links under `links` that name a record on one machine.
+fn memory_links(machine: &str, object: &mut Value) {
+    for link in object.get_mut("links").and_then(Value::as_array_mut).into_iter().flatten() {
+        let kind = link["kind"].as_str().unwrap_or_default().to_owned();
+        if let (true, Some(Value::String(target))) = (matches!(kind.as_str(), "memory" | "task" | "review" | "session" | "drive"), link.get_mut("target")) {
+            memory_target(machine, target, kind == "drive");
+        }
+    }
+}
+
+fn memory_reply(machine: &str, method: &str, reply: &mut Value) {
+    match method {
+        "memory.list" | "memory.search" => {
+            for row in reply.get_mut("memories").and_then(Value::as_array_mut).into_iter().flatten() {
+                memory_row(machine, row);
+            }
+        }
+        "memory.show" | "memory.feedback" => {
+            if !reply.get("memory").is_some_and(|memory| memory_unqualified(machine, memory)) {
+                return;
+            }
+            memory_links(machine, reply);
+            if let Some(memory) = reply.get_mut("memory") {
+                memory_row(machine, memory);
+            }
+        }
+        "memory.delete" => qualify_field(machine, reply, "id"),
+        "memory.revisions" => {}
+        _ => memory_row(machine, reply),
     }
 }
 

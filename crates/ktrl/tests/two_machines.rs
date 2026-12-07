@@ -4276,3 +4276,170 @@ fn two_machines_tag_an_inbox_and_a_folder_on_the_machine_that_keeps_them() {
         .run(&["tag", "edit", "inbox", "box/in-nowhere0", "--add", "x"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
+
+const MEMORY_TITLE: &str = "PATH differs over ssh";
+
+/// Two linked machines with one memory each, of the same repo and title. Answers the hub's names of the local and remote memory.
+fn memory_machines() -> (Machines, String, String) {
+    let machines = Machines::new();
+    let here = machines.local.json(&["memory", "add", MEMORY_TITLE, "--repo", "acme/app", "--body", "on the hub", "--path", "src/**"]);
+    let there = machines.remote.json(&["memory", "add", MEMORY_TITLE, "--repo", "acme/app", "--body", "on box", "--path", "src/**"]);
+    machines.link(json!({}));
+    let remote_id = format!("box/{}", there["id"].as_str().unwrap().strip_prefix("local/").unwrap());
+    (machines, here["id"].as_str().unwrap().to_owned(), remote_id)
+}
+
+fn memory_ids(listed: &Value) -> Vec<(&str, &str)> {
+    listed["memories"].as_array().unwrap().iter().map(|row| (row["id"].as_str().unwrap(), row["machine"].as_str().unwrap())).collect()
+}
+
+#[test]
+fn two_machines_memory_add() {
+    let (machines, _, _) = memory_machines();
+    let made = machines.local.json(&["memory", "add", "Made on box", "--machine", REMOTE, "--repo", "acme/app"]);
+    assert_eq!(made["machine"], REMOTE, "{made}");
+    let id = made["id"].as_str().unwrap();
+    assert!(id.starts_with("box/mem-"), "{made}");
+    let own = machines.remote.json(&["memory", "show", id.strip_prefix("box/").unwrap()]);
+    assert_eq!((own["memory"]["title"].as_str(), own["memory"]["status"].as_str()), (Some("Made on box"), Some("active")), "{own}");
+    let here = machines.local.json(&["memory", "list", "--machine", "local"]);
+    assert!(!here["memories"].as_array().unwrap().iter().any(|row| row["title"] == "Made on box"), "{here}");
+    let unknown = machines.local.run(&["memory", "add", "Nope", "--machine", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn two_machines_memory_show() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let there = machines.local.json(&["memory", "show", &remote_id]);
+    assert_eq!((there["memory"]["id"].as_str(), there["memory"]["machine"].as_str(), there["memory"]["body"].as_str()), (Some(remote_id.as_str()), Some(REMOTE), Some("on box")), "{there}");
+    let here = machines.local.json(&["memory", "show", &local_id]);
+    assert_eq!((here["memory"]["machine"].as_str(), here["memory"]["body"].as_str()), (Some("local"), Some("on the hub")), "{here}");
+}
+
+#[test]
+fn two_machines_memory_list() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let all = machines.local.json(&["memory", "list", "--repo", "acme/app"]);
+    assert_eq!(memory_ids(&all), [(local_id.as_str(), "local"), (remote_id.as_str(), REMOTE)], "the local rows come first: {all}");
+    let states: Vec<(&str, &str)> = all["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{all}");
+    let there = machines.local.json(&["memory", "list", "--machine", REMOTE]);
+    assert_eq!(memory_ids(&there), [(remote_id.as_str(), REMOTE)], "{there}");
+    let by_id = machines.local.json(&["memory", "list", "--id", &remote_id]);
+    assert_eq!(memory_ids(&by_id), [(remote_id.as_str(), REMOTE)], "{by_id}");
+    let by_path = machines.local.json(&["memory", "list", "--path", "docs/readme.md"]);
+    assert!(memory_ids(&by_path).is_empty(), "src/** does not cover docs: {by_path}");
+    let own = machines.remote.json(&["memory", "list"]);
+    assert_eq!(own["memories"].as_array().unwrap().len(), 1, "the remote lists only its own: {own}");
+    let unknown = machines.local.run(&["memory", "list", "--machine", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn two_machines_memory_list_shows_an_offline_machine_without_rows() {
+    let (machines, local_id, _) = memory_machines();
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": ["/nonexistent/ktrl"]}}, "link": {"list_ms": 15_000}}));
+    wait_for("box to show offline with no rows", || {
+        let all = machines.local.json(&["memory", "list"]);
+        let box_status = all["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).cloned();
+        box_status.is_some_and(|status| status["state"] != "connected" && status["error"].is_string()) && memory_ids(&all) == [(local_id.as_str(), "local")]
+    });
+}
+
+#[test]
+fn two_machines_memory_search() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let found = machines.local.json(&["memory", "search", "ssh"]);
+    assert_eq!(memory_ids(&found), [(local_id.as_str(), "local"), (remote_id.as_str(), REMOTE)], "{found}");
+    let only_box = machines.local.json(&["memory", "search", "box", "--machine", REMOTE]);
+    assert_eq!(memory_ids(&only_box), [(remote_id.as_str(), REMOTE)], "{only_box}");
+    assert!(only_box["memories"][0]["snippet"].as_str().is_some_and(|s| s.contains("box")), "{only_box}");
+}
+
+#[test]
+fn two_machines_memory_edit() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let edited = machines.local.json(&["memory", "edit", &remote_id, "--title", "Renamed", "--add-tag", "ssh"]);
+    assert_eq!((edited["id"].as_str(), edited["title"].as_str(), edited["machine"].as_str()), (Some(remote_id.as_str()), Some("Renamed"), Some(REMOTE)), "{edited}");
+    assert_eq!(machines.local.json(&["memory", "show", &local_id])["memory"]["title"], MEMORY_TITLE, "the local memory must not change");
+    let reverted = machines.local.json(&["memory", "edit", &remote_id, "--revert-to", "1"]);
+    assert_eq!(reverted["title"], MEMORY_TITLE, "{reverted}");
+}
+
+#[test]
+fn two_machines_memory_retire() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let replacement = machines.local.json(&["memory", "add", "Name the absolute path", "--machine", REMOTE])["id"].as_str().unwrap().to_owned();
+    let retired = machines.local.json(&["memory", "retire", &remote_id, "--reason", "superseded", "--replaced-by", &replacement]);
+    assert_eq!((retired["status"].as_str(), retired["retired"]["reason"].as_str()), (Some("retired"), Some("superseded")), "{retired}");
+    let shown = machines.local.json(&["memory", "show", &replacement]);
+    let link = &shown["links"][0];
+    assert_eq!((link["rel"].as_str(), link["target"].as_str()), (Some("replaces"), Some(remote_id.as_str())), "{shown}");
+    assert_eq!(machines.local.json(&["memory", "show", &local_id])["memory"]["status"], "active");
+    let across = machines.local.run(&["memory", "retire", &remote_id, "--reason", "x", "--replaced-by", &local_id]);
+    assert_eq!(across.status.code(), Some(2), "{}", stderr(&across));
+}
+
+#[test]
+fn two_machines_memory_restore() {
+    let (machines, _, remote_id) = memory_machines();
+    machines.local.json(&["memory", "retire", &remote_id, "--reason", "stale"]);
+    let restored = machines.local.json(&["memory", "restore", &remote_id]);
+    assert_eq!((restored["status"].as_str(), restored.get("retired")), (Some("active"), None), "{restored}");
+}
+
+#[test]
+fn two_machines_memory_delete() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let deleted = machines.local.json(&["memory", "delete", &remote_id]);
+    assert_eq!(deleted["id"], remote_id.as_str(), "{deleted}");
+    assert!(machines.remote.json(&["memory", "list", "--status", "all"])["memories"].as_array().unwrap().is_empty());
+    assert_eq!(machines.local.json(&["memory", "show", &local_id])["memory"]["id"], local_id.as_str());
+}
+
+#[test]
+fn two_machines_memory_feedback() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let rated = machines.local.json(&["memory", "feedback", &remote_id, "wrong", "--note", "PATH is the same now"]);
+    assert_eq!((rated["memory"]["id"].as_str(), rated["memory"]["score"].as_i64(), rated["feedback"][0]["verdict"].as_str()), (Some(remote_id.as_str()), Some(-2), Some("wrong")), "{rated}");
+    let low = machines.local.json(&["memory", "list", "--score-below", "0"]);
+    assert_eq!(memory_ids(&low), [(remote_id.as_str(), REMOTE)], "{low}");
+    assert_eq!(machines.local.json(&["memory", "show", &local_id])["memory"]["score"], 0);
+}
+
+#[test]
+fn two_machines_memory_revisions() {
+    let (machines, _, remote_id) = memory_machines();
+    machines.local.json(&["memory", "edit", &remote_id, "--body", "changed"]);
+    let revisions = machines.local.json(&["memory", "revisions", &remote_id]);
+    let rows = revisions["revisions"].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["rev"].as_u64(), rows[0]["before"]["body"].as_str()), (1, Some(1), Some("on box")), "{revisions}");
+}
+
+#[test]
+fn a_memory_links_a_record_of_another_machine_by_the_hubs_name() {
+    let (machines, local_id, remote_id) = memory_machines();
+    let edited = machines.local.json(&["memory", "edit", &remote_id, "--add-link", &format!("see_also:memory:{local_id}")]);
+    assert_eq!(edited["id"], remote_id.as_str(), "{edited}");
+    let shown = machines.local.json(&["memory", "show", &remote_id]);
+    assert_eq!(shown["links"][0]["target"], local_id.as_str(), "the hub names its own memory local: {shown}");
+    let own = machines.remote.json(&["memory", "show", remote_id.strip_prefix("box/").unwrap()]);
+    let stored = own["links"][0]["target"].as_str().unwrap();
+    assert!(stored.starts_with("m-") && stored.ends_with(local_id.strip_prefix("local/").unwrap()), "box keeps the hub's machine id, not a name it cannot know: {own}");
+
+    let back = machines.local.json(&["memory", "edit", &local_id, "--add-link", &format!("see_also:memory:{remote_id}")]);
+    assert_eq!(back["id"], local_id.as_str(), "{back}");
+    let shown = machines.local.json(&["memory", "show", &local_id]);
+    assert_eq!(shown["links"][0]["target"], remote_id.as_str(), "{shown}");
+}
+
+#[test]
+fn a_forwarded_memory_write_records_the_hubs_caller() {
+    let (machines, _, _) = memory_machines();
+    let made = machines.local.json(&["memory", "add", "From the hub", "--machine", REMOTE]);
+    let author = &made["author"];
+    assert_eq!(author["kind"], "human", "{made}");
+    let own = machines.remote.json(&["memory", "show", made["id"].as_str().unwrap().strip_prefix("box/").unwrap()]);
+    assert_eq!(own["memory"]["author"], *author, "box records the author the hub sent: {own}");
+}

@@ -196,6 +196,9 @@ impl RpcError {
     }
 }
 
+/// The start of `client` in the hello of a hub's link to another machine. A daemon answers such a link in its own ids, which only the hub can name.
+pub const HUB_CLIENT: &str = "ktrl hub ";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HelloParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,10 +254,12 @@ pub enum Topic {
     /// The inbox of the home machine: `inbox.changed {machine, inbox, unread, open}` after an inbox's items or seen mark change or the inbox is made or changed (then also `title` and `folder`),
     /// `inbox.item {machine, item, inboxes}` after an item is made or changes, `inbox.deleted {machine, inbox}`, `inbox.folder.changed {machine, folder, name}` and `inbox.folder.deleted {machine, folder, moved}` after an inbox or folder is made, changed or deleted, and `workflow.changed {machine, workflow, error}` after a workflow file is read.
     Inbox,
+    /// Repository memories: `memory.created`, `memory.updated` and `memory.deleted` with `{machine, id, project, repo, kind, status, author_kind}` after a write.
+    Memories,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

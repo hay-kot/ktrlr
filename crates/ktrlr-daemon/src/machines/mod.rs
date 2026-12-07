@@ -23,6 +23,7 @@ mod session_wait;
 mod tasks;
 mod workspace_route;
 mod drive_route;
+pub(crate) mod memory_route;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

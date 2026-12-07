@@ -144,7 +144,7 @@ fn hello_lists_every_method_and_the_features() {
     let mut conn = h.connect();
     let hello = conn.call("hello", json!({})).unwrap();
     assert_eq!(hello["generation"], GENERATION);
-    assert_eq!(hello["features"], json!(["events", "inbox", "reviews", "runs", "sessions", "tags", "tasks", "terminals"]));
+    assert_eq!(hello["features"], json!(["events", "inbox", "memories", "reviews", "runs", "sessions", "tags", "tasks", "terminals"]));
     let methods: Vec<&str> = hello["methods"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
     let mut sorted = methods.clone();
     sorted.sort_unstable();

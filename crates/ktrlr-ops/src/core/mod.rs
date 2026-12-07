@@ -8,6 +8,7 @@ pub mod drive;
 pub mod inbox;
 pub mod kv;
 pub mod machines;
+pub mod memory;
 pub mod ports;
 pub mod runs;
 pub mod tasks;

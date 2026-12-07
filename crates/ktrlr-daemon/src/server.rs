@@ -140,6 +140,7 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut caller: Option<Caller> = None;
     let mut greeted = false;
+    let mut from_hub = false;
     let mut buf = Vec::new();
     loop {
         match read_line(&mut reader, &mut buf) {
@@ -167,6 +168,7 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
         let outcome = if method == "hello" {
             Outcome::Reply(hello(inner, params).map(|(result, hello)| {
                 greeted = true;
+                from_hub = hello.client.as_deref().is_some_and(|client| client.starts_with(ktrlr_proto::HUB_CLIENT));
                 caller = hello.caller.map(|raw| {
                     let mut caller = Caller::from_hello(&inner.machines.machine_id, raw);
                     caller.verified = caller.foreign_machine.is_none() && hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &caller.id, token));
@@ -177,7 +179,7 @@ fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
         } else if !greeted {
             Outcome::Reply(Err(RpcError::new(ErrorKind::InvalidRequest, "call hello first")))
         } else {
-            dispatch(inner, caller.as_ref(), &method, params)
+            dispatch(inner, caller.as_ref(), from_hub, &method, params)
         };
         match outcome {
             Outcome::Reply(result) => write_line(&mut out, &reply(id, result))?,
@@ -220,13 +222,16 @@ fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<ConnRea
     Ok(())
 }
 
-fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Outcome {
+fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, from_hub: bool, method: &str, params: Value) -> Outcome {
     match method {
         "events.subscribe" => subscribe(inner, params),
         "daemon.status" => Outcome::Reply(Ok(status(inner))),
         "daemon.stop" => Outcome::Stop,
         _ => Outcome::Reply(crate::call(inner, caller, method, params).map(|mut reply| {
             crate::machines::qualify::reply(ktrlr_ops::core::machines::LOCAL, method, &mut reply);
+            if !from_hub {
+                crate::machines::memory_route::names_out(inner, method, &mut reply);
+            }
             reply
         })),
     }
@@ -239,7 +244,7 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     }
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
-    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), machine_id: inner.machines.machine_id.clone(), methods, features: vec!["events".into(), "inbox".into(), "reviews".into(), "runs".into(), "sessions".into(), "tags".into(), "tasks".into(), "terminals".into()] };
+    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), machine_id: inner.machines.machine_id.clone(), methods, features: vec!["events".into(), "inbox".into(), "memories".into(), "reviews".into(), "runs".into(), "sessions".into(), "tags".into(), "tasks".into(), "terminals".into()] };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))
 }

@@ -1,0 +1,686 @@
+//! Repository memories: lessons learned that people and agents add, scoped to a repo and path globs, with links to
+//! other records, feedback and history. ktrlr ships the primitive and no policy: every caller may use every op, and a
+//! workflow builds review rules on top of `status`, links, authorship, revisions and the `memories` events.
+
+use clap::Args;
+use ktrlr_proto::{ErrorKind, RpcError};
+use memories::{AuthorKind, Cite, Feedback, Link, LinkKind, Memory, Revision, Timestamp};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::core::machines::MachineStatus;
+use crate::core::tasks::parse_props;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+pub const TOOLSET: &str = "memories";
+pub const DEFAULT_LIST_LIMIT: usize = 50;
+pub const MAX_LIST_LIMIT: usize = 500;
+/// `machine` on the ops that read: every machine.
+pub const ALL_MACHINES: &str = "all";
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// A link as an op takes it. On the command line: `REL:KIND:TARGET`, and for a Drive document `REL:drive:PROJECT@PATH`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkIn {
+    /// What the link means: source, evidence_for, replaces, merges, proposes_change_to, contradicts, see_also, or a word of your own.
+    pub rel: String,
+    pub kind: LinkKind,
+    /// The record's id, with its machine for another machine's (`box/mem-1a2b3c4d`, `box/t-1a2b`); a Drive project id (`box/drive/owner/repo`); owner/repo#123 for a pull request; or a URL.
+    pub target: String,
+    /// The document of a Drive link, relative to its project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
+pub fn parse_link(text: &str) -> Result<LinkIn, String> {
+    let mut parts = text.splitn(3, ':');
+    let (Some(rel), Some(kind), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err("a link is REL:KIND:TARGET, for example source:pr:hay-kot/ktrlr#181".into());
+    };
+    let kind: LinkKind = serde_json::from_value(Value::String(kind.trim().to_lowercase())).map_err(|_| format!("{kind:?} is no link kind: memory, task, review, session, drive, pr or url"))?;
+    let (target, path) = match kind {
+        LinkKind::Drive => rest.rsplit_once('@').map(|(t, p)| (t.to_owned(), p.to_owned())).ok_or("a drive link is REL:drive:PROJECT@PATH")?,
+        _ => (rest.to_owned(), String::new()),
+    };
+    Ok(LinkIn { rel: rel.trim().to_owned(), kind, target: target.trim().to_owned(), path: path.trim().to_owned() })
+}
+
+/// Who wrote a memory or acts on one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorIn {
+    pub kind: AuthorKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// The session, with its machine for another machine's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+}
+
+/// On the command line: `PATH:QUOTE`.
+pub fn parse_cite(text: &str) -> Result<Cite, String> {
+    let (path, quote) = text.split_once(':').ok_or("a cite is PATH:QUOTE, for example crates/x/src/lib.rs:fn main")?;
+    Ok(Cite { path: path.trim().to_owned(), quote: quote.to_owned() })
+}
+
+/// One memory in a list: everything but the body, the cites and props, which `memory.show` reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryRow {
+    pub id: String,
+    pub machine: String,
+    pub project: String,
+    pub repo: String,
+    pub title: String,
+    pub kind: String,
+    pub status: String,
+    pub paths: Vec<String>,
+    pub tags: Vec<String>,
+    pub author_kind: AuthorKind,
+    pub score: i64,
+    pub updated_at: Timestamp,
+    /// A piece of the text around the match, for a search.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub snippet: String,
+    /// The memory's links, when the list asked for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<Link>>,
+}
+
+impl MemoryRow {
+    pub fn of(memory: Memory) -> Self {
+        MemoryRow {
+            id: memory.id,
+            machine: memory.machine,
+            project: memory.project,
+            repo: memory.repo,
+            title: memory.title,
+            kind: memory.kind,
+            status: memory.status,
+            paths: memory.paths,
+            tags: memory.tags,
+            author_kind: memory.author.kind,
+            score: memory.score,
+            updated_at: memory.updated_at,
+            snippet: String::new(),
+            links: None,
+        }
+    }
+}
+
+// ---- memory.add ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryAddIn {
+    /// One line: what an agent sees in a recall. At most 120 characters.
+    #[arg(index = 1)]
+    pub title: String,
+    /// The lesson, in Markdown. At most 2000 characters; link a Drive document for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub body: Option<String>,
+    /// What sort of memory it is: lesson (default), hazard, convention, fact, pr, or a word of your own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// active (default), proposed, retired, or a word a workflow uses. Recall reads active memories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub status: Option<String>,
+    /// The machine to keep it on: local, or a machine's name from machine.list. Default: local, the daemon's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The repository, as owner/repo. Default: the calling session's repo. An empty value means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// The Drive project it belongs to: owner/repo, shared or workspaces/<name>. Default: the repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub project: Option<String>,
+    /// A glob of the files it is about, relative to the repository root (`crates/ktrlr-daemon/src/machines/**`). Repeat for more. None means the whole repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "path", value_name = "GLOB")]
+    pub paths: Vec<String>,
+    /// A tag. Repeat for more. Tags compare case-insensitively, are at most 40 characters and cannot contain commas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "tag")]
+    pub tags: Vec<String>,
+    /// A line of code it rests on, as PATH:QUOTE. Repeat for more. Recall marks the memory stale when the quote is gone from the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "cite", value_name = "PATH:QUOTE", value_parser = parse_cite)]
+    pub cites: Vec<Cite>,
+    /// A link to another record, as REL:KIND:TARGET (`source:pr:hay-kot/ktrlr#181`, `see_also:memory:box/mem-1a2b3c4d`, `source:drive:local/drive/hay-kot/ktrlr@plans/x.md`). Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "link", value_name = "REL:KIND:TARGET", value_parser = parse_link)]
+    pub links: Vec<LinkIn>,
+    /// Client-defined data, stored and returned as-is. Namespace your keys, for example acme.confidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_props)]
+    pub props: Option<Map<String, Value>>,
+    /// Who acts. Default: the caller, from its KTRLR_TOKEN session, else the client's label. The hub fills it in before it sends a call to another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl Validate for MemoryAddIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.title.trim().is_empty() {
+            return Err(invalid("title is empty"));
+        }
+        if self.machine.as_deref() == Some(ALL_MACHINES) {
+            return Err(invalid("a memory is kept on one machine; name it, or leave machine out for local"));
+        }
+        Ok(())
+    }
+}
+
+pub struct MemoryAdd;
+
+impl Op for MemoryAdd {
+    const SPEC: Spec = Spec {
+        name: "memory.add",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Add a memory: a lesson learned about a repository",
+        guidance: "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. \
+                   paths scope it to files (globs relative to the repository root), so a recall for a change under them finds it first. \
+                   cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. \
+                   links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. \
+                   The author comes from the caller: an agent session's token makes it an agent's memory. \
+                   A memory never holds a secret: one that looks like it holds a key, a token or a password is refused. \
+                   machine keeps it on that machine (default local); a memory stays on its machine and every list reads every machine.",
+    };
+    type In = MemoryAddIn;
+    type Out = Memory;
+}
+
+// ---- memory.show ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryIdIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+}
+
+impl Validate for MemoryIdIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryShowOut {
+    pub memory: Memory,
+    /// Oldest first.
+    pub links: Vec<Link>,
+    /// Oldest first.
+    pub feedback: Vec<Feedback>,
+    /// How many revisions `memory.revisions` lists.
+    pub revisions: usize,
+}
+
+pub struct MemoryShow;
+
+impl Op for MemoryShow {
+    const SPEC: Spec = Spec {
+        name: "memory.show",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read a memory with its links and feedback",
+        guidance: "Answer with the whole memory, its links and its feedback, oldest first. \
+                   The id of a memory on another machine starts with its name (box/mem-1a2b3c4d); the hub reads it there.",
+    };
+    type In = MemoryIdIn;
+    type Out = MemoryShowOut;
+}
+
+// ---- memory.list and memory.search ----
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryFilterIn {
+    /// Only this machine's memories: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only these memories. Repeat for more. Ids of another machine name it (`box/mem-1a2b3c4d`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "id")]
+    pub ids: Vec<String>,
+    /// Only memories of this Drive project: owner/repo, shared or workspaces/<name>.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub project: Option<String>,
+    /// Only memories of this repository, as owner/repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// Only memories that carry this tag, or whose repository carries it on their machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// Only memories of this kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Only memories in this status, or all. Default: active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub status: Option<String>,
+    /// Only memories a human or an agent wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub author_kind: Option<AuthorKind>,
+    /// Only memories whose globs cover this file, relative to the repository root. A memory with no globs covers every file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub path: Option<String>,
+    /// Only memories whose feedback score is below this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, allow_negative_numbers = true)]
+    pub score_below: Option<i64>,
+    /// At most this many from each machine. Default 50, at most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// Answer each memory's links too.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub links: bool,
+}
+
+impl MemoryFilterIn {
+    fn check(&self) -> Result<(), RpcError> {
+        if self.limit.is_some_and(|limit| limit == 0 || limit > MAX_LIST_LIMIT) {
+            return Err(invalid(format!("limit is 1 to {MAX_LIST_LIMIT}")));
+        }
+        Ok(())
+    }
+
+    /// The machine named, or None for every machine.
+    pub fn one_machine(&self) -> Option<&str> {
+        self.machine.as_deref().filter(|m| *m != ALL_MACHINES)
+    }
+}
+
+pub type MemoryListIn = MemoryFilterIn;
+
+impl Validate for MemoryFilterIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.check()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryListOut {
+    /// Local memories first, then each linked machine's, newest change first within each. Every id names its machine: `local/mem-1a2b3c4d` here, `box/mem-1a2b3c4d` on another machine.
+    pub memories: Vec<MemoryRow>,
+    /// Every machine the list asked, so a machine that is missing never looks like no rows.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct MemoryList;
+
+impl Op for MemoryList {
+    const SPEC: Spec = Spec {
+        name: "memory.list",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List memories",
+        guidance: "List active memories, newest change first, without their bodies: memory.show reads one whole. \
+                   The filters narrow together. status all lists every status. links answers each memory's links. \
+                   The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. \
+                   machines says how each machine answered; a machine that cannot answer has an error and no rows.",
+    };
+    type In = MemoryListIn;
+    type Out = MemoryListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemorySearchIn {
+    /// The words to find in titles and bodies. Every word must match.
+    #[arg(index = 1)]
+    pub query: String,
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub filter: MemoryFilterIn,
+}
+
+impl Validate for MemorySearchIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.query.trim().is_empty() {
+            return Err(invalid("the search has no words"));
+        }
+        self.filter.check()
+    }
+}
+
+pub struct MemorySearch;
+
+impl Op for MemorySearch {
+    const SPEC: Spec = Spec {
+        name: "memory.search",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Search memories by their words",
+        guidance: "Find active memories whose title or body hold every word, best match first on each machine, each with a snippet. \
+                   The list filters apply. Every machine is searched unless machine names one.",
+    };
+    type In = MemorySearchIn;
+    type Out = MemoryListOut;
+}
+
+// ---- memory.edit ----
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryEditIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// A new status: active, proposed, or a word a workflow uses. memory.retire records why a memory retires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// The globs after the change: they replace the memory's. Repeat for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long = "path", value_name = "GLOB", num_args = 1)]
+    pub paths: Option<Vec<String>>,
+    /// Remove every glob, so the memory covers the whole repository.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub clear_paths: bool,
+    /// A tag to add. Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "add-tag")]
+    pub add_tag: Vec<String>,
+    /// A tag to remove, after the adds. Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "remove-tag")]
+    pub remove_tag: Vec<String>,
+    /// The cites after the change, as PATH:QUOTE: they replace the memory's. Repeat for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long = "cite", value_name = "PATH:QUOTE", value_parser = parse_cite, num_args = 1)]
+    pub cites: Option<Vec<Cite>>,
+    /// Remove every cite.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub clear_cites: bool,
+    /// A link to add, as REL:KIND:TARGET. Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "add-link", value_name = "REL:KIND:TARGET", value_parser = parse_link)]
+    pub add_link: Vec<LinkIn>,
+    /// The id of a link to remove (`ml-1a2b3c4d`, from memory.show). Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "remove-link")]
+    pub remove_link: Vec<String>,
+    /// Client-defined data. Keys merge and a null value removes a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_props)]
+    pub props: Option<Map<String, Value>>,
+    /// Undo every revision from this one on, as one new revision. Give it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub revert_to: Option<u32>,
+    /// Who acts. Default: the caller, from its KTRLR_TOKEN session, else the client's label. The hub fills it in before it sends a call to another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl MemoryEditIn {
+    fn changes_something(&self) -> bool {
+        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, project, repo, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } = self;
+        [title, body, kind, status, project, repo].iter().any(|v| v.is_some()) || paths.is_some() || *clear_paths || !add_tag.is_empty() || !remove_tag.is_empty() || cites.is_some() || *clear_cites || !add_link.is_empty() || !remove_link.is_empty() || props.is_some()
+    }
+}
+
+impl Validate for MemoryEditIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        match (self.revert_to.is_some(), self.changes_something()) {
+            (true, true) => Err(invalid("revert_to undoes revisions; give it alone")),
+            (false, false) => Err(invalid("give a field to change, or revert_to")),
+            _ if self.clear_paths && self.paths.is_some() => Err(invalid("give paths or clear_paths, not both")),
+            _ if self.clear_cites && self.cites.is_some() => Err(invalid("give cites or clear_cites, not both")),
+            _ => Ok(()),
+        }
+    }
+}
+
+pub struct MemoryEdit;
+
+impl Op for MemoryEdit {
+    const SPEC: Spec = Spec {
+        name: "memory.edit",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Change a memory",
+        guidance: "Change the fields given and answer with the memory. paths and cites replace the memory's; tags and links are added and removed one by one. \
+                   Every change is a revision with the old values (memory.revisions); revert_to undoes the revisions from that one on, as one new revision. \
+                   Any caller may change any memory: a workflow that wants a review first adds a proposed memory with a proposes_change_to link instead.",
+    };
+    type In = MemoryEditIn;
+    type Out = Memory;
+}
+
+// ---- memory.retire, memory.restore, memory.delete ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryRetireIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// Why it no longer holds.
+    #[arg(long)]
+    pub reason: String,
+    /// The memory that takes its place, which gets a replaces link to this one. It must be on the same machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub replaced_by: Option<String>,
+    /// Who acts. Default: the caller, from its KTRLR_TOKEN session, else the client's label. The hub fills it in before it sends a call to another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl Validate for MemoryRetireIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        if self.reason.trim().is_empty() {
+            return Err(invalid("give a reason to retire the memory"));
+        }
+        Ok(())
+    }
+}
+
+pub struct MemoryRetire;
+
+impl Op for MemoryRetire {
+    const SPEC: Spec = Spec {
+        name: "memory.retire",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Retire a memory that no longer holds",
+        guidance: "Set the memory's status to retired with the reason, and answer with it. A retired memory stays, so a review that used it as evidence still shows it, but recall and lists of active memories leave it out. \
+                   replaced_by names the memory that takes its place; it gets a replaces link. memory.restore makes it active again.",
+    };
+    type In = MemoryRetireIn;
+    type Out = Memory;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryRestoreIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// Who acts. Default: the caller, from its KTRLR_TOKEN session, else the client's label. The hub fills it in before it sends a call to another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl Validate for MemoryRestoreIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the memory's id"));
+        }
+        Ok(())
+    }
+}
+
+pub struct MemoryRestore;
+
+impl Op for MemoryRestore {
+    const SPEC: Spec = Spec {
+        name: "memory.restore",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Make a retired memory active again",
+        guidance: "Set the memory's status to active, clear why it retired, and answer with it.",
+    };
+    type In = MemoryRestoreIn;
+    type Out = Memory;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryDeleteOut {
+    pub id: String,
+}
+
+pub struct MemoryDelete;
+
+impl Op for MemoryDelete {
+    const SPEC: Spec = Spec {
+        name: "memory.delete",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Delete a memory with its links, feedback and history",
+        guidance: "Remove the memory for good, with its links, feedback and revisions. Use it for a mistake or a memory that leaked something; \
+                   memory.retire keeps a memory that no longer holds, so evidence that names it still resolves.",
+    };
+    type In = MemoryIdIn;
+    type Out = MemoryDeleteOut;
+}
+
+// ---- memory.feedback and memory.revisions ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MemoryFeedbackIn {
+    /// The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).
+    #[arg(index = 1)]
+    pub id: String,
+    /// accurate, wrong or outdated (these count toward the score), or a word of your own.
+    #[arg(index = 2)]
+    pub verdict: String,
+    /// Why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub note: Option<String>,
+    /// Who acts. Default: the caller, from its KTRLR_TOKEN session, else the client's label. The hub fills it in before it sends a call to another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub author: Option<AuthorIn>,
+}
+
+impl Validate for MemoryFeedbackIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() || self.verdict.trim().is_empty() {
+            return Err(invalid("give the memory's id and a verdict"));
+        }
+        Ok(())
+    }
+}
+
+pub struct MemoryFeedback;
+
+impl Op for MemoryFeedback {
+    const SPEC: Spec = Spec {
+        name: "memory.feedback",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Say whether a memory is accurate",
+        guidance: "Record a verdict on the memory and answer with it, its links and all its feedback. accurate adds 1 to the score, wrong takes 2, outdated takes 1; \
+                   other verdicts are kept and do not count. Recall ranks memories with a low score lower.",
+    };
+    type In = MemoryFeedbackIn;
+    type Out = MemoryShowOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryRevisionsOut {
+    /// Oldest first.
+    pub revisions: Vec<Revision>,
+}
+
+pub struct MemoryRevisions;
+
+impl Op for MemoryRevisions {
+    const SPEC: Spec = Spec {
+        name: "memory.revisions",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the changes to a memory",
+        guidance: "Answer with every revision of the memory, oldest first: who changed it and the values its fields had before. \
+                   memory.edit with revert_to undoes the revisions from one on.",
+    };
+    type In = MemoryIdIn;
+    type Out = MemoryRevisionsOut;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_cites_parse_from_the_command_line() {
+        assert_eq!(parse_link("source:pr:hay-kot/ktrlr#181").unwrap(), LinkIn { rel: "source".into(), kind: LinkKind::Pr, target: "hay-kot/ktrlr#181".into(), path: String::new() });
+        assert_eq!(parse_link("see_also:url:https://example.com/a:b").unwrap().target, "https://example.com/a:b");
+        let drive = parse_link("source:drive:local/drive/hay-kot/ktrlr@plans/x.md").unwrap();
+        assert_eq!((drive.target.as_str(), drive.path.as_str()), ("local/drive/hay-kot/ktrlr", "plans/x.md"));
+        assert!(parse_link("source:drive:local/drive/x").is_err());
+        assert!(parse_link("source:thing:x").is_err());
+        assert!(parse_link("source").is_err());
+        assert_eq!(parse_cite("src/a.rs:fn main() {").unwrap(), Cite { path: "src/a.rs".into(), quote: "fn main() {".into() });
+        assert!(parse_cite("src/a.rs").is_err());
+    }
+}

@@ -32,6 +32,7 @@ mod pins;
 mod repo_changes;
 mod repo_folders;
 mod repo_info;
+mod memories;
 mod reviews;
 mod platform;
 mod powershell;
@@ -86,6 +87,7 @@ pub fn all_handlers(router: &mut Router) {
     session_handlers(router);
     diff::diff_handlers(router);
     reviews::review_handlers(router);
+    memories::memory_handlers(router);
     inbox::inbox_handlers(router);
     run_handlers(router);
     machine_handlers(router);
