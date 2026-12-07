@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.139] - 2026-12-07
+
 ### Features
 
 - Settings groups its pages under headings: General (Setup, Look, Keyboard), Features (Features, Drive), Machines, Notifications (Alerts) and System (Updates, Privacy). Up and Down walk every page across the groups.
