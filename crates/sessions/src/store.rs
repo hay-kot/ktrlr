@@ -171,7 +171,19 @@ DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
 ",
 // The web page a workflow notification opens when clicked. Older rows have none.
-"ALTER TABLE notifications ADD COLUMN target_url TEXT;"];
+"ALTER TABLE notifications ADD COLUMN target_url TEXT;",
+// Tags on chat workspaces and their schedules, and the kinds project pages tag next (runs, Drive documents and folders, machines),
+// so they need no further rebuild. A workspace's target is its key; a schedule's is `<workspace key>#<schedule id>`.
+"
+CREATE TABLE item_tags_next (
+  machine TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder','workflow','repo','workspace','schedule','run','drive','machine')),
+  target TEXT NOT NULL, tag TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (machine, kind, target, tag));
+INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine, kind, target, tag, position FROM item_tags;
+DROP TABLE item_tags;
+ALTER TABLE item_tags_next RENAME TO item_tags;
+"];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash";
@@ -1193,7 +1205,7 @@ mod tests {
     fn the_repo_tag_migration_keeps_old_tags_and_accepts_the_repo_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 2;
+        let before = MIGRATIONS.len() - 3;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1216,7 +1228,7 @@ mod tests {
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 5;
+        let before = MIGRATIONS.len() - 6;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1243,7 +1255,7 @@ mod tests {
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.db");
-        let before = MIGRATIONS.len() - 6;
+        let before = MIGRATIONS.len() - 7;
         {
             let conn = Connection::open(&path).unwrap();
             for migration in &MIGRATIONS[..before] {
@@ -1267,6 +1279,33 @@ mod tests {
         assert_eq!((work.inboxes, work.folders, work.sessions, work.terminals), (1, 1, 0, 0));
         let ui = counts.iter().find(|c| c.tag == "ui").unwrap();
         assert_eq!((ui.sessions, ui.inboxes), (1, 1));
+    }
+
+    #[test]
+    fn the_workspace_tag_migration_keeps_old_tags_and_accepts_workspaces_and_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute_batch("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'ci', 0), ('local', 'inbox', 'w/mine', 'docker', 0);").unwrap();
+            assert!(conn.execute("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workspace', 'home', 'x', 0)", []).is_err(), "the old table refuses the workspace kind");
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.item_tags(("local", ItemKind::Workflow, "wf-1")).unwrap(), ["ci"], "old rows stay");
+        let workspace = ("local", ItemKind::Workspace, "/srv/gtm");
+        let schedule = ("local", ItemKind::Schedule, "home#daily");
+        store.edit_item_tags(workspace, &TagChanges { add: vec!["project/demo".into()], remove: vec![] }).unwrap();
+        store.set_item_tags(schedule, &["project/demo".into(), "ci".into()]).unwrap();
+        assert_eq!(store.item_tags(schedule).unwrap(), ["project/demo", "ci"]);
+        assert_eq!(store.tagged(ItemKind::Workspace).unwrap(), [("local".to_string(), "/srv/gtm".to_string(), vec!["project/demo".to_string()])]);
+        let counts = store.tag_counts().unwrap();
+        let demo = counts.iter().find(|c| c.tag == "project/demo").unwrap();
+        assert_eq!((demo.workspaces, demo.schedules), (1, 1));
     }
 
     #[test]

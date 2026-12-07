@@ -66,6 +66,9 @@ pub struct ScheduleRow {
     pub disabled: bool,
     /// What a fire that came due while nothing ran does: `run` or `skip`.
     pub on_missed: String,
+    /// Its own tags (tag.edit kind schedule); its workspace's tags apply to it too on a Code page.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -90,6 +93,9 @@ pub struct WorkspaceRow {
     pub problems: Vec<String>,
     /// Chats in this workspace. Counted from the sessions table once chats exist.
     pub chats: u32,
+    /// Its tags (tag.edit kind workspace). On a Code page they apply to its chats and schedules too.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]

@@ -563,6 +563,7 @@ fn row(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, state: 
         owned_here,
         next: next_times(schedule, now),
         last,
+        tags: Vec::new(),
     }
 }
 
@@ -571,12 +572,18 @@ fn list(inner: &Arc<Inner>, input: &ScheduleListIn) -> Result<ScheduleListOut, R
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a schedule list to its machine"));
     }
     let now = (inner.options.clock)();
-    let states = inner.state().sessions.schedule_states(LOCAL).unwrap_or_default();
+    let (states, tagged) = {
+        let state = inner.state();
+        (state.sessions.schedule_states(LOCAL).unwrap_or_default(), state.sessions.tagged(sessions::ItemKind::Schedule).unwrap_or_default())
+    };
     let mut rows = Vec::new();
     for source in schedule_sources(inner) {
         for schedule in &source.schedules {
             let state = states.iter().find(|s| s.workspace == source.key && s.schedule_id == schedule.id);
-            rows.push(row(inner, &source, schedule, state, &now));
+            let target = crate::agent_workspaces::schedule_target(&source.key, &schedule.id);
+            let mut row = row(inner, &source, schedule, state, &now);
+            row.tags = tagged.iter().find(|(machine, t, _)| machine == sessions::LOCAL_MACHINE && *t == target).map(|(_, _, tags)| tags.clone()).unwrap_or_default();
+            rows.push(row);
         }
     }
     rows.sort_by(|a, b| (&a.workspace, &a.id).cmp(&(&b.workspace, &b.id)));

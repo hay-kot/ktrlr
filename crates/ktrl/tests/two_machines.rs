@@ -2760,6 +2760,39 @@ fn two_machines_schedule_list() {
 }
 
 #[test]
+fn two_machines_tag_a_workspace_and_its_schedule_on_the_machine_that_keeps_them() {
+    let f = Scheduled::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let edited = local.json(&["tag", "edit", "workspace", "box/workspace/same", "--add", "project/demo"]);
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some("box/workspace/same"), json!(["project/demo"])), "{edited}");
+    let schedule = local.json(&["tag", "set", "schedule", "box/workspace/same#daily", "--tag", "nightly"]);
+    assert_eq!((schedule["id"].as_str(), schedule["tags"].clone()), (Some("box/workspace/same#daily"), json!(["nightly"])), "{schedule}");
+    let here = local.json(&["tag", "edit", "workspace", "local/workspace/same", "--add", "mine"]);
+    assert_eq!(here["id"], "local/workspace/same", "{here}");
+
+    let listed = local.json(&["workspace", "list"]);
+    let rows: Vec<(&str, Value, Value)> = listed["workspaces"].as_array().unwrap().iter().filter(|r| r["key"] == "same").map(|r| (r["id"].as_str().unwrap(), r["tags"].clone(), r["schedules"][0]["tags"].clone())).collect();
+    assert_eq!(rows, [("local/workspace/same", json!(["mine"]), json!([])), ("box/workspace/same", json!(["project/demo"]), json!(["nightly"]))], "{listed}");
+    let schedules = local.json(&["schedule", "list", "--machine", REMOTE]);
+    assert_eq!(schedules["schedules"][0]["tags"], json!(["nightly"]), "{schedules}");
+    let own = remote.json(&["workspace", "show", "local/workspace/same"]);
+    assert_eq!(own["tags"], json!(["project/demo"]), "box keeps its own tags: {own}");
+
+    let counted = local.json(&["tag", "list"]);
+    let demo = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "project/demo").unwrap();
+    assert_eq!((demo["machine"].as_str(), demo["workspaces"].as_u64()), (Some(REMOTE), Some(1)), "{counted}");
+    let nightly = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "nightly").unwrap();
+    assert_eq!(nightly["schedules"].as_u64(), Some(1), "{counted}");
+
+    for missing in [["tag", "edit", "workspace", "box/workspace/nowhere", "--add", "x"], ["tag", "edit", "schedule", "box/workspace/same#nope", "--add", "x"]] {
+        let refused = local.run(&missing);
+        assert_eq!(refused.status.code(), Some(3), "{}", stderr(&refused));
+    }
+    let malformed = local.run(&["tag", "edit", "schedule", "box/workspace/same", "--add", "x"]);
+    assert_eq!(malformed.status.code(), Some(2), "a schedule id needs its #<schedule>: {}", stderr(&malformed));
+}
+
+#[test]
 fn two_machines_schedule_pause() {
     let f = Scheduled::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);

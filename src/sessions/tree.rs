@@ -718,7 +718,7 @@ mod tests {
     }
 
     fn workspace(id: &str, name: &str, machine: Option<&str>) -> Workspace {
-        Workspace { id: id.into(), machine: machine.map(str::to_owned), name: name.into(), offline: None }
+        Workspace { id: id.into(), machine: machine.map(str::to_owned), name: name.into(), offline: None, tags: Vec::new() }
     }
 
     #[test]

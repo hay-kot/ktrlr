@@ -63,6 +63,8 @@ pub struct Workspace {
     pub name: String,
     /// The machine's link is down: the row comes from the hub's last copy.
     pub offline: Option<Offline>,
+    /// Its tags. On a Code page they count for its chats too.
+    pub tags: Vec<String>,
 }
 
 impl Workspace {
@@ -77,7 +79,7 @@ impl Workspace {
                     other => Some(other.to_owned()),
                 };
                 let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or(&id).to_owned();
-                Some(Workspace { id, machine, name, offline: Offline::of(item) })
+                Some(Workspace { id, machine, name, offline: Offline::of(item), tags: crate::session_tags::tags_of(&item["tags"]) })
             })
             .collect()
     }

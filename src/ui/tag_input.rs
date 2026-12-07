@@ -117,6 +117,9 @@ pub fn known_tags() -> Vec<String> {
     known.extend(crate::daemon::with_tasks(|t| t.items.values().flat_map(of).collect::<Vec<_>>()));
     known.extend(crate::daemon::with_inbox_tags(<[String]>::to_vec));
     known.extend(crate::daemon::with_workflow_tags(<[String]>::to_vec));
+    known.extend(crate::daemon::with_workspaces(|w| {
+        w.items.values().flat_map(|row| of(row).into_iter().chain(row["schedules"].as_array().into_iter().flatten().flat_map(of))).collect::<Vec<_>>()
+    }));
     known
 }
 

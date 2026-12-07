@@ -32,7 +32,8 @@ impl PinKind {
 }
 
 /// What a tag sits on: the two kinds a pin points at (a chat is a session), and an inbox or a folder of one, which the inbox
-/// keeps by `<workflow>/<node>` and `<workflow>/<folder>`, and a workflow by its id.
+/// keeps by `<workflow>/<node>` and `<workflow>/<folder>`, a workflow by its id, a chat workspace by its key and one of its
+/// schedules by `<workspace key>#<schedule id>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
@@ -43,6 +44,10 @@ pub enum ItemKind {
     Workflow,
     /// A repository, by owner/repo.
     Repo,
+    /// A chat workspace, by its key.
+    Workspace,
+    /// A workspace's schedule, by `<workspace key>#<schedule id>`.
+    Schedule,
 }
 
 impl ItemKind {
@@ -54,6 +59,8 @@ impl ItemKind {
             ItemKind::Folder => "folder",
             ItemKind::Workflow => "workflow",
             ItemKind::Repo => "repo",
+            ItemKind::Workspace => "workspace",
+            ItemKind::Schedule => "schedule",
         }
     }
 
@@ -65,6 +72,8 @@ impl ItemKind {
             "folder" => Some(ItemKind::Folder),
             "workflow" => Some(ItemKind::Workflow),
             "repo" => Some(ItemKind::Repo),
+            "workspace" => Some(ItemKind::Workspace),
+            "schedule" => Some(ItemKind::Schedule),
             _ => None,
         }
     }
@@ -96,6 +105,10 @@ pub struct TagCount {
     pub workflows: u32,
     /// Repositories that carry it.
     pub repos: u32,
+    /// Chat workspaces that carry it.
+    pub workspaces: u32,
+    /// Workspace schedules that carry it.
+    pub schedules: u32,
 }
 
 impl TagCount {
@@ -107,6 +120,8 @@ impl TagCount {
             ItemKind::Folder => self.folders += 1,
             ItemKind::Workflow => self.workflows += 1,
             ItemKind::Repo => self.repos += 1,
+            ItemKind::Workspace => self.workspaces += 1,
+            ItemKind::Schedule => self.schedules += 1,
         }
     }
 }

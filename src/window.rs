@@ -6146,6 +6146,50 @@ impl AppWindow {
         }
     }
 
+    /// Edit for a chat workspace: its name (`workspace.update`) and its tags.
+    fn open_workspace_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
+            return Ok(());
+        }
+        let Some(row) = crate::daemon::with_workspaces(|w| w.items.get(id).cloned()) else { return Err(format!("no workspace {id:?}: an id is <machine>/workspace/<key>, as workspace.list shows it")) };
+        let name = row["name"].as_str().filter(|n| !n.is_empty()).or(row["key"].as_str()).unwrap_or(id).to_owned();
+        let tags = crate::session_tags::tags_of(&row["tags"]);
+        let kind = crate::item_edit::EditKind::Workspace;
+        self.show_item_edit(id.to_owned(), kind, name, None, tags, None, window, cx, move |this, id, saved, window, cx| this.write_record_edit(kind, id, saved, window, cx));
+        Ok(())
+    }
+
+    /// Edit for a workspace's schedule (`<workspace id>#<schedule id>`): its name, which rewrites the workspace's schedules list
+    /// with `workspace.update`, and its own tags.
+    fn open_schedule_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
+            return Ok(());
+        }
+        let Some((workspace, schedule)) = crate::sidebar_list::split_schedule(id) else { return Err(format!("{id:?} is not a schedule id: it is <machine>/workspace/<key>#<schedule>")) };
+        let found = crate::daemon::with_workspaces(|w| {
+            let row = w.items.get(workspace)?;
+            let s = row["schedules"].as_array()?.iter().find(|s| s["id"] == schedule)?;
+            Some((s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(schedule).to_owned(), crate::session_tags::tags_of(&s["tags"])))
+        });
+        let Some((name, tags)) = found else { return Err(format!("no schedule {id:?}")) };
+        let kind = crate::item_edit::EditKind::Schedule;
+        self.show_item_edit(id.to_owned(), kind, name, None, tags, None, window, cx, move |this, id, saved, window, cx| {
+            if let Some(name) = &saved.name
+                && let Some((workspace, schedule)) = crate::sidebar_list::split_schedule(&id)
+                && let Some(update) = crate::daemon::with_workspaces(|w| w.items.get(workspace).and_then(|row| crate::sidebar_list::rename_schedule(row, schedule, name)))
+            {
+                this.record_op("workspace.update", &update);
+                if !cfg!(test) {
+                    this.daemon_write("workspace.update", update, window, cx);
+                }
+            }
+            this.write_record_edit(kind, id, saved, window, cx);
+        });
+        Ok(())
+    }
+
     /// Edit for a task: its title and its tags, in one `task.update`.
     fn open_task_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.item_edit.is_some() {
@@ -6742,6 +6786,16 @@ impl AppWindow {
             "workspace.new" => {
                 let props = json!({ "machine": Self::arg(a, "machine").filter(|m| !m.is_empty()), "existing": a.get("existing").and_then(Value::as_bool) == Some(true) });
                 let r = self.open_workspace(None, props, window, cx);
+                self.answer(r);
+            }
+            "workspace.edit" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.edit needs id") };
+                let r = self.open_workspace_edit(&id, window, cx).map(|()| json!({}));
+                self.answer(r);
+            }
+            "schedule.edit" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("schedule.edit needs id") };
+                let r = self.open_schedule_edit(&id, window, cx).map(|()| json!({}));
                 self.answer(r);
             }
             "workspace.delete" => {
@@ -15304,10 +15358,10 @@ mod tests {
         if !running_alone("project_page") { return; }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "tasks": true }"#).unwrap();
-        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows", "tasks"] }] } }"#).unwrap();
-        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", "tasks" => super::session_tree::TASKS_SECTION_VIEW, _ => "sessions" } } });
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows", "tasks", "schedules", "chats"] }] } }"#).unwrap();
+        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": match id { "inbox" => "inbox-panel", "workflows" => "workflows-panel", "tasks" => super::session_tree::TASKS_SECTION_VIEW, "schedules" => super::session_tree::SCHEDULES_SECTION_VIEW, "chats" => "chats", _ => "sessions" } } });
         let code = json!({ "id":"root", "type":"row", "children":[
-            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true), block("tasks", "Tasks", true)] }
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true), block("tasks", "Tasks", true), block("schedules", "Schedules", true), block("chats", "Chats", true)] }
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -15326,6 +15380,13 @@ mod tests {
             json!({ "id": "local/t-done", "machine": "local", "title": "Done task", "status": "done", "tags": ["project/demo"] }),
             json!({ "id": "local/t-plain", "machine": "local", "title": "Plain task", "status": "open", "tags": [] }),
         ]);
+        let schedule = |id: &str, tags: &[&str]| json!({ "id": id, "name": id, "cron": "0 8 * * *", "prompt": "p", "disabled": false, "on_missed": "run", "tags": tags });
+        crate::daemon::set_workspaces_for_test(vec![
+            json!({ "id": "local/workspace/demo", "machine": "local", "key": "demo", "name": "Demo", "tags": ["project/demo"], "schedules": [schedule("daily", &[])] }),
+            json!({ "id": "local/workspace/home", "machine": "local", "key": "home", "name": "Home", "tags": [], "schedules": [schedule("tagged", &["project/demo"]), schedule("plain", &[])] }),
+        ]);
+        let chat = |id: &str, workspace: &str| json!({ "id": id, "machine": "local", "name": id, "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": [] });
+        crate::daemon::set_sessions_for_test(vec![chat("s-in-demo", "local/workspace/demo"), chat("s-at-home", "local/workspace/home")]);
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
@@ -15349,6 +15410,15 @@ mod tests {
         assert!(cx.debug_bounds("tasks-section-row-box/t-far").is_some(), "another machine's task with the tag");
         assert!(cx.debug_bounds("tasks-section-row-local/t-done").is_none(), "a done task stays on the Tasks page");
         assert!(cx.debug_bounds("tasks-section-row-local/t-plain").is_none(), "an untagged task is filtered out");
+        assert!(cx.debug_bounds("schedules-section-row-local/workspace/demo#daily").is_some(), "a schedule of a tagged workspace");
+        assert!(cx.debug_bounds("schedules-section-row-local/workspace/home#tagged").is_some(), "a schedule with the tag");
+        assert!(cx.debug_bounds("schedules-section-row-local/workspace/home#plain").is_none(), "an untagged schedule of an untagged workspace is filtered out");
+        view.update(cx, |this, cx| {
+            use crate::sessions::tree::NodeId;
+            let ids: Vec<NodeId> = this.chats_tree_rows(cx).1.into_iter().map(|r| r.id).collect();
+            assert!(ids.contains(&NodeId::Session("s-in-demo".into())), "a chat of a tagged workspace: {ids:?}");
+            assert!(!ids.contains(&NodeId::Session("s-at-home".into())), "a chat of an untagged workspace is filtered out: {ids:?}");
+        });
         let task = cx.debug_bounds("tasks-section-row-local/t-tagged").unwrap().center();
         cx.simulate_click(task, gpui::Modifiers::default());
         view.update(cx, |this, cx| assert_eq!(this.shown_tasks_view().read(cx).selected(), Some("local/t-tagged"), "a click opens the task on the Tasks page"));

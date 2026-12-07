@@ -105,6 +105,32 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             state.hub.publish(Topic::Tags, "tag.changed", row("workflow", id, &tags));
             Ok(TagsOut { kind, id: id.to_owned(), tags })
         }
+        TagKind::Workspace | TagKind::Schedule => {
+            let full = if id.starts_with("local/") { id.to_owned() } else { format!("local/{id}") };
+            let (workspace, schedule) = match kind {
+                TagKind::Schedule => {
+                    let (workspace, schedule) = full.rsplit_once('#').filter(|(_, s)| !s.is_empty()).ok_or_else(|| {
+                        RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a schedule id")).hint("a schedule id is <machine>/workspace/<key>#<schedule>, for example local/workspace/homelab#daily")
+                    })?;
+                    (workspace.to_owned(), Some(schedule.to_owned()))
+                }
+                _ => (full, None),
+            };
+            let workspace = crate::agent_workspaces::local_id(&workspace)?;
+            let mut state = inner.state();
+            if !crate::agent_workspaces::has(&state, &workspace.key, schedule.as_deref()) {
+                let what = schedule.as_ref().map_or_else(|| format!("no workspace {workspace}"), |s| format!("workspace {workspace} has no schedule {s:?}"));
+                return Err(RpcError::new(ErrorKind::NotFound, format!("{what} on this machine")).hint("workspace.list shows the workspaces and their schedules"));
+            }
+            let (item_kind, target, wire, shown) = match &schedule {
+                Some(s) => (ItemKind::Schedule, crate::agent_workspaces::schedule_target(&workspace.key, s), "schedule", format!("{workspace}#{s}")),
+                None => (ItemKind::Workspace, workspace.key.clone(), "workspace", workspace.to_string()),
+            };
+            let tags = write(&mut state, (LOCAL_MACHINE, item_kind, &target), change)?;
+            state.hub.publish(Topic::Tags, "tag.changed", row(wire, &shown, &tags));
+            crate::agent_workspaces::publish_changed(&mut state, &workspace.key);
+            Ok(TagsOut { kind, id: shown, tags })
+        }
         TagKind::Terminal => {
             // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
             // still holds its address and can restart, so it can carry tags, as it keeps its pin.
@@ -191,7 +217,7 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0 }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0, workspaces: c.workspaces, schedules: c.schedules }).collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {

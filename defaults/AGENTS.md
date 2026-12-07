@@ -1761,7 +1761,14 @@ when the feature is on again; only closing a tab removes it.
   menu, `{"view": "tasks-panel"}` in a layout): the tasks still to do that
   the filter lets through, in progress first, under their machines. A click
   opens the task on the Tasks page (`tasks.open`); its menu has Open and
-  Edit... (`task.edit`). On a Tasks tab `page.filter` sets its
+  Edit... (`task.edit`). A Schedules section (`{"view": "schedules-panel"}`,
+  with the Chats feature, hidden until shown) lists every workspace's
+  schedules the filter lets through (`kind:schedule`; `tag:` on a
+  schedule's own tags or its workspace's). A click opens the workspace's
+  settings; its menu has Edit... (`schedule.edit {"id": "local/workspace/homelab#daily"}`:
+  name and tags) and Open workspace. A chat passes `tag:` on its own tags or
+  its workspace's, and a workspace row's menu in Chats has Edit...
+  (`workspace.edit {"id": ...}`: name and tags) beside Open settings. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
   shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does,
@@ -2670,8 +2677,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   which `workflow list` shows; its tags go when it is deleted), `repo`
   (`owner/repo`; `memory list --tag x` then also lists that machine's
   memories of the repo; `local/owner/repo` when the owner is also a machine's
-  name) or `memory` (`mem-1a2b3c4d`, the same tags `memory edit --add-tag`
-  edits); the id may name
+  name) `memory` (`mem-1a2b3c4d`, the same tags `memory edit --add-tag`
+  edits), `workspace`
+  (`local/workspace/homelab`; its tags count for its chats and schedules on a
+  Code page, as a folder's do for its inboxes) or `schedule`
+  (`local/workspace/homelab#daily`); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic

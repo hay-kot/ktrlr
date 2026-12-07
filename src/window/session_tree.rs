@@ -27,6 +27,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The Code sidebar's Tasks section (`{ "view": "tasks-panel" }`), behind the Tasks feature.
 pub(super) const TASKS_SECTION_VIEW: &str = "tasks-panel";
+/// The Code sidebar's Schedules section (`{ "view": "schedules-panel" }`), behind the Chats feature.
+pub(super) const SCHEDULES_SECTION_VIEW: &str = "schedules-panel";
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
@@ -135,6 +137,7 @@ enum Section {
     Inbox,
     Workflows,
     Tasks,
+    Schedules,
 }
 
 impl AppWindow {
@@ -174,6 +177,7 @@ impl AppWindow {
             crate::inbox_view::PANEL_VIEW => self.render_inbox_panel(block, cx),
             crate::flow_view::PANEL_VIEW => self.render_workflows_panel(block, cx),
             TASKS_SECTION_VIEW => self.render_tasks_section(block, cx),
+            SCHEDULES_SECTION_VIEW => self.render_schedules_section(block, cx),
             crate::inbox_view::VIEW => match self.inbox_views.get(block) {
                 Some((inbox, _)) => inbox.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -218,8 +222,9 @@ impl AppWindow {
     /// The Chats library's chats the shown page tab's filter lets through, and its rows: every machine's workspaces that hold one.
     pub(super) fn chats_tree_rows(&self, cx: &App) -> (Vec<Session>, Vec<Row>) {
         let filter = self.code_filter();
-        let chats: Vec<Session> = self.sessions(cx).into_iter().filter(|s| s.chat && filter.matches(s)).collect();
         let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
+        let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
+        let chats: Vec<Session> = self.sessions(cx).into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
         (chats, rows)
@@ -255,7 +260,9 @@ impl AppWindow {
         let inboxes = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
         let workflows = self.workflows_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
         let tasks = if crate::features::enabled("tasks") { crate::daemon::with_tasks(|t| crate::sidebar_list::task_facts(t.items.values())) } else { Vec::new() };
-        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &inboxes, &workflows, &tasks, &self.code_filter.read(cx).text(cx));
+        let (workspaces, schedules) = if crate::features::enabled("chats") { crate::daemon::with_workspaces(|w| crate::sidebar_list::workspace_facts(w.items.values())) } else { Default::default() };
+        let others: [(&str, &[crate::sessions::filter::InboxFacts]); 5] = [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("", &workspaces)];
+        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &others, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
     }
 
@@ -306,12 +313,11 @@ impl AppWindow {
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx)))
                 .when(!narrow, |d| {
-                    let empty = if chats {
-                        crate::sessions::CHATS_EMPTY
-                    } else if self.code_filter().is_empty() {
-                        "No sessions yet."
-                    } else {
-                        "No session matches the filter."
+                    let empty = match (chats, self.code_filter().is_empty()) {
+                        (true, true) => crate::sessions::CHATS_EMPTY,
+                        (true, false) => "No chat matches the filter.",
+                        (false, true) => "No sessions yet.",
+                        (false, false) => "No session matches the filter.",
                     };
                     let load = if rows.is_empty() && !crate::daemon::with_sessions(|d| d.loaded) { ui::Load::Loading } else { ui::Load::Ready(rows.len()) };
                     d.children(ui::load_note("sessions-tree-note", &load, |n| *n == 0, empty, ui::Place::List))
@@ -466,12 +472,29 @@ impl AppWindow {
     /// The Tasks section: the tasks still to do that the tab's filter lets through, under their machines.
     /// A click opens the task on the Tasks page; the menu has Open and Edit.
     fn render_tasks_section(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
-        use crate::sidebar_list::{Line, lines, tasks};
         self.sync_code_filter_fields(cx);
         let filter = self.code_filter();
-        let (loaded, any, entries) = crate::daemon::with_tasks(|t| (t.loaded, !t.items.is_empty(), tasks(&t.items, &filter)));
+        let (loaded, any, entries) = crate::daemon::with_tasks(|t| (t.loaded, !t.items.is_empty(), crate::sidebar_list::tasks(&t.items, &filter)));
+        let empty = (loaded && entries.is_empty()).then_some(if any && !filter.is_empty() { "No task to do matches the filter." } else { "No tasks to do." });
+        self.render_listed_section(block, Section::Tasks, entries, empty, cx)
+    }
+
+    /// The Schedules section: every workspace's schedules that the tab's filter lets through (a schedule by its own tags or its
+    /// workspace's), under their machines. A click opens the workspace's editor; the menu has Edit... and Open workspace.
+    fn render_schedules_section(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_code_filter_fields(cx);
+        let filter = self.code_filter();
+        let (any, entries) = crate::daemon::with_workspaces(|w| (w.items.values().any(|r| r["schedules"].as_array().is_some_and(|s| !s.is_empty())), crate::sidebar_list::schedules(w.items.values(), &filter)));
+        let empty = entries.is_empty().then_some(if any && !filter.is_empty() { "No schedule matches the filter." } else { "No schedules yet. Add one in a workspace's settings." });
+        self.render_listed_section(block, Section::Schedules, entries, empty, cx)
+    }
+
+    /// A section of `sidebar_list` entries: its heading, a label per machine and a row per entry, its empty line, and the strip
+    /// for the machines that do not answer.
+    fn render_listed_section(&self, block: &str, kind: Section, entries: Vec<crate::sidebar_list::Entry>, empty: Option<&'static str>, cx: &mut Context<Self>) -> AnyElement {
+        use crate::sidebar_list::{Line, lines};
         let count = entries.len();
-        let empty = (loaded && count == 0).then_some(if any && !filter.is_empty() { "No task to do matches the filter." } else { "No tasks to do." });
+        let prefix = if kind == Section::Tasks { "tasks-section" } else { "schedules-section" };
         // Tasks of a machine that does not answer come from the hub's copy: the strip says so, under the list.
         let strip = crate::daemon::with_machines(|m| {
             let mut seen: Vec<&str> = entries.iter().map(|e| e.machine.as_str()).filter(|n| *n != crate::daemon::LOCAL_MACHINE).collect();
@@ -486,7 +509,7 @@ impl AppWindow {
             .map(|line| match line {
                 // The machine is a label over its rows, not a level of them (t-dalo9ohv).
                 Line::Machine(name) => div().flex_none().px(z(16.0)).pt(z(10.0)).pb(z(4.0)).child(ui::section_label(crate::new_session::machine_label(&name).to_owned())).into_any_element(),
-                Line::Entry(entry) => self.task_section_row(entry, cx),
+                Line::Entry(entry) => self.listed_row(kind, prefix, entry, cx),
             })
             .collect();
         div()
@@ -494,16 +517,16 @@ impl AppWindow {
             .flex()
             .flex_col()
             .min_h_0()
-            .child(self.tree_heading(block, count, Section::Tasks, cx))
-            .child(div().id("tasks-section-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).children(rows).when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "tasks-section-empty".into()))))
-            .children(ui::connection_strip::strip("tasks-section-error", strip))
+            .child(self.tree_heading(block, count, kind, cx))
+            .child(div().id(SharedString::from(format!("{prefix}-rows"))).flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).children(rows).when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))))
+            .children(ui::connection_strip::strip(if kind == Section::Tasks { "tasks-section-error" } else { "schedules-section-error" }, strip))
             .into_any_element()
     }
 
-    fn task_section_row(&self, entry: crate::sidebar_list::Entry, cx: &mut Context<Self>) -> AnyElement {
-        const GROUP: &str = "tasks-section-row";
-        let selector = format!("tasks-section-row-{}", entry.id);
-        let anchor = format!("tasks-section-more-{}", entry.id);
+    fn listed_row(&self, kind: Section, prefix: &'static str, entry: crate::sidebar_list::Entry, cx: &mut Context<Self>) -> AnyElement {
+        const GROUP: &str = "listed-section-row";
+        let selector = format!("{prefix}-row-{}", entry.id);
+        let anchor = format!("{prefix}-more-{}", entry.id);
         let (open, menu, button) = (entry.id.clone(), entry.id.clone(), entry.id.clone());
         let rows = self.tree_rows.clone();
         ui::tree::SIDEBAR
@@ -513,10 +536,16 @@ impl AppWindow {
             .group(GROUP)
             .cursor_pointer()
             .hover(|s| s.bg(c("hover")))
-            .on_click(cx.listener(move |this, _, window, cx| this.run("tasks.open", json!({ "id": open }), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| match kind {
+                Section::Schedules => {
+                    let workspace = crate::sidebar_list::split_schedule(&open).map_or(open.as_str(), |(w, _)| w).to_owned();
+                    this.run("workspace.open", json!({ "id": workspace }), window, cx);
+                }
+                _ => this.run("tasks.open", json!({ "id": open }), window, cx),
+            }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_task_section_menu(&menu, None, window, cx);
+                this.open_listed_menu(kind, &menu, None, window, cx);
             }))
             .child(hidden_on_hover_slot(crate::inbox_view::panel::tag_slot(&entry.tags), GROUP))
             .child(hover_only(
@@ -526,7 +555,7 @@ impl AppWindow {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.open_task_section_menu(&button, rows.bounds(&anchor), window, cx);
+                            this.open_listed_menu(kind, &button, rows.bounds(&anchor), window, cx);
                         })),
                 ),
                 GROUP,
@@ -534,14 +563,20 @@ impl AppWindow {
             .into_any_element()
     }
 
-    fn open_task_section_menu(&mut self, task: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_listed_menu(&mut self, kind: Section, id: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(bounds) = anchor {
             ktrlr_shell::clicked::set(bounds);
         }
-        let spec = items_menu(&[
-            ("Open".to_owned(), "file-text", "tasks.open", json!({ "id": task }), false),
-            ("Edit...".to_owned(), "square-pen", "task.edit", json!({ "id": task }), false),
-        ]);
+        let spec = match (kind, crate::sidebar_list::split_schedule(id)) {
+            (Section::Schedules, Some((workspace, _))) => items_menu(&[
+                ("Edit...".to_owned(), "square-pen", "schedule.edit", json!({ "id": id }), false),
+                ("Open workspace".to_owned(), "file-text", "workspace.open", json!({ "id": workspace }), false),
+            ]),
+            _ => items_menu(&[
+                ("Open".to_owned(), "file-text", "tasks.open", json!({ "id": id }), false),
+                ("Edit...".to_owned(), "square-pen", "task.edit", json!({ "id": id }), false),
+            ]),
+        };
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -658,8 +693,16 @@ impl AppWindow {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
-        let (chats, pinned, inbox, workflows, tasks) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox, kind == Section::Workflows, kind == Section::Tasks);
-        let heading_id = if pinned { "pinned-heading" } else if inbox { "inbox-heading" } else if workflows { "workflows-heading" } else if tasks { "tasks-heading" } else { "sessions-heading" };
+        let (chats, pinned, inbox, workflows) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox, kind == Section::Workflows);
+        let listed = matches!(kind, Section::Tasks | Section::Schedules);
+        let heading_id = match kind {
+            Section::Pinned => "pinned-heading",
+            Section::Inbox => "inbox-heading",
+            Section::Workflows => "workflows-heading",
+            Section::Tasks => "tasks-heading",
+            Section::Schedules => "schedules-heading",
+            Section::Sessions | Section::Chats => "sessions-heading",
+        };
         let label = match kind {
             Section::Sessions => "Sessions".to_owned(),
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
@@ -667,6 +710,7 @@ impl AppWindow {
             Section::Inbox => "Inbox".to_owned(),
             Section::Workflows => "Workflows".to_owned(),
             Section::Tasks => "Tasks".to_owned(),
+            Section::Schedules => "Schedules".to_owned(),
         };
         let mut actions = Vec::new();
         match kind {
@@ -702,9 +746,9 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.run("workflow.new", json!({}), window, cx)))
                     .into_any_element(),
             ),
-            Section::Pinned | Section::Tasks => {}
+            Section::Pinned | Section::Tasks | Section::Schedules => {}
         }
-        if !pinned && !inbox && !workflows && !tasks {
+        if !pinned && !inbox && !workflows && !listed {
             actions.push(
                 sidebar_icons::header_button("sessions-new", Icon::Plus)
                     .debug_selector(|| "sessions-new".to_owned())
@@ -931,7 +975,8 @@ impl AppWindow {
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => Some(items_menu(&[
-                (strings::edit_item(), "square-pen", "workspace.open", json!({ "id": id }), false),
+                ("Edit...".to_owned(), "square-pen", "workspace.edit", json!({ "id": id }), false),
+                ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false),
                 (strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true),
             ])),
             _ => None,

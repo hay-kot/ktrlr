@@ -1,4 +1,4 @@
-//! Edit session, chat, terminal, task, inbox, folder or workflow: its name and its tags in one dialog,
+//! Edit session, chat, terminal, task, inbox, folder, workflow, workspace or schedule: its name and its tags in one dialog,
 //! and the remote of a session whose create failed, so a retry clones another.
 //! It is built from the same dialog and fields as New Session, so the two look
 //! alike (t-3qbeh2ek). Every taggable kind uses this one dialog, so tags have
@@ -27,6 +27,10 @@ pub enum EditKind {
     Folder,
     /// A workflow of the Workflows panel.
     Workflow,
+    /// A chat workspace: its tags reach its chats and schedules on a Code page.
+    Workspace,
+    /// A workspace's schedule, by `<workspace id>#<schedule id>`.
+    Schedule,
 }
 
 impl EditKind {
@@ -39,6 +43,8 @@ impl EditKind {
             EditKind::Inbox => "inbox",
             EditKind::Folder => "folder",
             EditKind::Workflow => "workflow",
+            EditKind::Workspace => "workspace",
+            EditKind::Schedule => "schedule",
         }
     }
 
@@ -51,6 +57,8 @@ impl EditKind {
             EditKind::Inbox => Icon::Inbox,
             EditKind::Folder => Icon::Folder,
             EditKind::Workflow => Icon::GitBranch,
+            EditKind::Workspace => Icon::Chat,
+            EditKind::Schedule => Icon::Clock,
         }
     }
 }
@@ -251,14 +259,15 @@ pub fn patch(saved: &Saved) -> Option<serde_json::Value> {
     (patch.as_object().is_some_and(|o| !o.is_empty())).then_some(patch)
 }
 
-/// The daemon writes a save of an inbox, a folder or a workflow makes, in order. The name goes to the op of the kind and
-/// the tags to `tag.edit`.
+/// The daemon writes a save of an inbox, a folder, a workflow, a workspace or a schedule makes, in order. The name goes to the
+/// op of the kind and the tags to `tag.edit`. A schedule's name is the caller's to write: it rewrites its workspace's schedules list.
 pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static str, serde_json::Value)> {
     let mut writes = Vec::new();
-    if let Some(name) = &saved.name {
+    if let Some(name) = saved.name.as_ref().filter(|_| kind != EditKind::Schedule) {
         writes.push(match kind {
             EditKind::Folder => ("inbox_folder.update", serde_json::json!({ "folder": id, "name": name })),
             EditKind::Workflow => ("workflow.rename", serde_json::json!({ "workflow": id, "title": name })),
+            EditKind::Workspace => ("workspace.update", serde_json::json!({ "workspace": id, "name": name })),
             _ => ("inbox.update", serde_json::json!({ "inbox": id, "title": name })),
         });
     }
@@ -266,6 +275,8 @@ pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static s
         EditKind::Inbox => Some("inbox"),
         EditKind::Folder => Some("folder"),
         EditKind::Workflow => Some("workflow"),
+        EditKind::Workspace => Some("workspace"),
+        EditKind::Schedule => Some("schedule"),
         _ => None,
     };
     if let (Some(wire_kind), false) = (wire_kind, saved.tags.is_empty()) {
@@ -302,5 +313,7 @@ mod tests {
         assert_eq!(record_writes(EditKind::Workflow, "local/wf-1", &saved), [("workflow.rename", json!({ "workflow": "local/wf-1", "title": "Docs" })), tag_edit("workflow", "local/wf-1")]);
         assert_eq!(record_writes(EditKind::Inbox, "local/in-1", &Saved { tags, ..Saved::default() }), [tag_edit("inbox", "local/in-1")], "a tag-only save sends no rename");
         assert!(record_writes(EditKind::Folder, "local/fo-1", &Saved::default()).is_empty(), "nothing changed, nothing sent");
+        assert_eq!(record_writes(EditKind::Workspace, "box/workspace/ops", &saved), [("workspace.update", json!({ "workspace": "box/workspace/ops", "name": "Docs" })), tag_edit("workspace", "box/workspace/ops")]);
+        assert_eq!(record_writes(EditKind::Schedule, "box/workspace/ops#daily", &saved), [tag_edit("schedule", "box/workspace/ops#daily")]);
     }
 }

@@ -27,6 +27,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
+use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::config::{AgentWorkspacesConfig, ExternalOverride};
 use crate::{Inner, Router, State, lock};
@@ -145,13 +146,13 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
     workspace
         .schedules
         .iter()
-        .map(|s| ScheduleRow { id: s.id.clone(), name: s.display_name().to_owned(), cron: s.cron.clone(), prompt: s.prompt.clone(), disabled: s.disabled, on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned() })
+        .map(|s| ScheduleRow { id: s.id.clone(), name: s.display_name().to_owned(), cron: s.cron.clone(), prompt: s.prompt.clone(), disabled: s.disabled, on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned(), tags: Vec::new() })
         .collect()
 }
 
 fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
-    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0 };
+    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
     row.problems.extend(status.error.clone());
     if let Some(workspace) = &status.workspace {
         if !workspace.name.is_empty() {
@@ -364,7 +365,54 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 pub(crate) fn snapshot(state: &State) -> Vec<Value> {
     let mut values = state.workspace_rows.clone();
     set_chat_counts(state, &mut values);
+    set_tags(state, &mut values);
     values
+}
+
+/// This machine's tags of `kind` by target: a workspace's key, or a schedule's `<key>#<id>`. Like chat counts, they are read when a row is sent.
+fn tags_of_kind(state: &State, kind: ItemKind) -> BTreeMap<String, Vec<String>> {
+    state.sessions.tagged(kind).unwrap_or_default().into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, target, tags)| (target, tags)).collect()
+}
+
+/// The item_tags target of a workspace's schedule.
+pub(crate) fn schedule_target(key: &str, schedule: &str) -> String {
+    format!("{key}#{schedule}")
+}
+
+fn set_tags(state: &State, rows: &mut [Value]) {
+    let (workspaces, schedules) = (tags_of_kind(state, ItemKind::Workspace), tags_of_kind(state, ItemKind::Schedule));
+    for row in rows {
+        let key = row.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+        row["tags"] = json!(workspaces.get(&key).cloned().unwrap_or_default());
+        for schedule in row.get_mut("schedules").and_then(Value::as_array_mut).into_iter().flatten() {
+            let id = schedule.get("id").and_then(Value::as_str).unwrap_or_default();
+            schedule["tags"] = json!(schedules.get(&schedule_target(&key, id)).cloned().unwrap_or_default());
+        }
+    }
+}
+
+fn set_row_tags(state: &State, rows: &mut [WorkspaceRow]) {
+    let (workspaces, schedules) = (tags_of_kind(state, ItemKind::Workspace), tags_of_kind(state, ItemKind::Schedule));
+    for row in rows {
+        row.tags = workspaces.get(&row.key).cloned().unwrap_or_default();
+        for schedule in &mut row.schedules {
+            schedule.tags = schedules.get(&schedule_target(&row.key, &schedule.id)).cloned().unwrap_or_default();
+        }
+    }
+}
+
+/// Whether this machine has the workspace `key`, and with `schedule`, that schedule in it.
+pub(crate) fn has(state: &State, key: &str, schedule: Option<&str>) -> bool {
+    state.workspace_rows.iter().filter(|row| row.get("key").and_then(Value::as_str) == Some(key)).any(|row| match schedule {
+        None => true,
+        Some(id) => row.get("schedules").and_then(Value::as_array).is_some_and(|all| all.iter().any(|s| s.get("id").and_then(Value::as_str) == Some(id))),
+    })
+}
+
+/// Tells subscribers that workspace `key` changed (its chats, its tags or its schedules' tags), with every row as `workspace.changed` carries them.
+pub(crate) fn publish_changed(state: &mut State, key: &str) {
+    let values = snapshot(state);
+    state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": [WorkspaceId::new(LOCAL, key).to_string()], "workspaces": values }));
 }
 
 /// Chats per workspace key on this machine. The sessions table is the one source, so a row's count is read when it is sent, not cached with it.
@@ -386,9 +434,7 @@ fn set_chat_counts(state: &State, rows: &mut [Value]) {
 
 /// Tells subscribers that `key` has another chat count.
 pub(crate) fn chats_changed(inner: &Arc<Inner>, key: &str) {
-    let mut state = inner.state();
-    let values = snapshot(&state);
-    state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": [WorkspaceId::new(LOCAL, key).to_string()], "workspaces": values }));
+    publish_changed(&mut inner.state(), key);
 }
 
 /// What a chat needs from its workspace: the folder and the agent command this machine runs there.
@@ -522,7 +568,10 @@ fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, Rpc
     let missing = if status.workspace.is_some() { store.missing(&id.key).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
     let mut row = row(status, store, settings);
     row.chats = chats;
-    Ok(WorkspaceDetail { row, context: status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default(), missing_mcps: missing.mcps, missing_packages: missing.packages })
+    let context = status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default();
+    drop(service);
+    set_row_tags(&inner.state(), std::slice::from_mut(&mut row));
+    Ok(WorkspaceDetail { row, context, missing_mcps: missing.mcps, missing_packages: missing.packages })
 }
 
 fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, RpcError> {
@@ -694,8 +743,21 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
         false
     };
     crate::scheduler::forget_workspace(inner, &id.key);
+    forget_tags(inner, &id.key)?;
     reload(inner);
     Ok(WorkspaceDeleteOut { id: id.to_string(), machine: LOCAL.to_owned(), chats_deleted: u32::try_from(chats.len()).unwrap_or(u32::MAX), trashed })
+}
+
+/// A deleted workspace's tags go with it, and its schedules' too, as an inbox's go with inbox.delete. A folder that someone
+/// removes outside the daemon keeps them, so it finds them again when it comes back.
+fn forget_tags(inner: &Arc<Inner>, key: &str) -> Result<(), RpcError> {
+    let mut state = inner.state();
+    let schedules: Vec<String> = tags_of_kind(&state, ItemKind::Schedule).into_keys().filter(|target| target.strip_prefix(key).is_some_and(|rest| rest.starts_with('#'))).collect();
+    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workspace, key), &[]).map_err(crate::agent_sessions::session_error)?;
+    for target in schedules {
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Schedule, &target), &[]).map_err(crate::agent_sessions::session_error)?;
+    }
+    Ok(())
 }
 
 fn add(inner: &Arc<Inner>, input: &WorkspaceAddIn) -> Result<WorkspaceRow, RpcError> {
@@ -726,8 +788,10 @@ pub fn workspace_handlers(router: &mut Router) {
     router.bind_free::<WorkspaceAdd>(|inner, _, input| add(inner, &input));
     router.bind_free::<WorkspaceList>(|inner, _, _| {
         let mut workspaces = lock(&inner.workspaces.service).rows.clone();
-        let counts = chat_counts(&inner.state());
+        let state = inner.state();
+        let counts = chat_counts(&state);
         workspaces.iter_mut().for_each(|w| w.chats = counts.get(&w.key).copied().unwrap_or(0));
+        set_row_tags(&state, &mut workspaces);
         Ok(WorkspaceListOut { workspaces, machines: Vec::new() })
     });
     router.bind_free::<WorkspaceShow>(|inner, _, input| show(inner, &input));
