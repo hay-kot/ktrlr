@@ -50,6 +50,15 @@ fn top_strip(mut bounds: Bounds<Pixels>, row: f32, at: Point<Pixels>) -> bool {
     bounds.contains(&at)
 }
 
+/// The height of the row a pane's grip centres in: the frame's top header, or, for a view that draws its own top row
+/// (always a shell bar), that row, so the grip sits in line with it instead of floating above it (t-at6cc3z0).
+pub(super) fn grip_row(own_header: bool, frame_header: Option<&crate::layout::Header>) -> Option<f32> {
+    if own_header {
+        return Some(crate::ui::shell::BAR);
+    }
+    frame_header.filter(|h| !h.bottom() && !h.hover()).map(super::pane_size::header_height)
+}
+
 fn inherited_movable(root: &Node, id: &str) -> Option<bool> {
     root.path_to(id)?.iter().rev().find_map(|id| root.find(id)?.movable)
 }
@@ -281,7 +290,7 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{STRIP, drop_zone, inherited_movable, top_strip};
+    use super::{STRIP, drop_zone, grip_row, inherited_movable, top_strip};
     use crate::layout::{Axis, Content, Edge, Node};
     use gpui::{Bounds, point, px, size};
     #[test]
@@ -303,6 +312,11 @@ mod tests {
         // A 40px top header is the whole row.
         assert!(top_strip(b, 40., point(px(110.), px(235.))));
         assert!(!top_strip(b, 40., point(px(110.), px(245.))));
+    }
+    #[test]
+    fn a_view_with_its_own_top_row_centres_the_grip_in_that_row() {
+        assert_eq!(grip_row(true, None), Some(crate::ui::shell::BAR));
+        assert_eq!(grip_row(false, None), None);
     }
     #[test]
     fn movable_uses_the_nearest_explicit_ancestor() {

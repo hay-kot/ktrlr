@@ -54,6 +54,7 @@ pub enum Icon {
     Inbox,
     ExternalLink,
     Archive,
+    Stop,
 }
 
 const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -98,6 +99,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Issue => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 8h.01" stroke-width="2.4"/>"#,
         Icon::ExternalLink => r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#,
         Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
+        Icon::Stop => r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>"#,
         Icon::Inbox => r#"<path d="M2.5 9.5 4.2 3.8a1 1 0 0 1 1-.8h5.6a1 1 0 0 1 1 .8l1.7 5.7V12a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1Z"/><path d="M2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2"/>"#,
         Icon::Sidebar => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M6 2.7v10.6"/>"#,
         Icon::Folder => r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#,
@@ -109,7 +111,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 46] = [
+const ALL: [Icon; 47] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -156,6 +158,7 @@ const ALL: [Icon; 46] = [
     Icon::Inbox,
     Icon::ExternalLink,
     Icon::Archive,
+    Icon::Stop,
 ];
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.

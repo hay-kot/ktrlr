@@ -1655,8 +1655,8 @@ a time.
   it takes the session's conversation pane, else its agent pane (default: the
   shown space's session). A working agent is refused unless `force` is true,
   which stops its turn.
-- The composer sends with Cmd+Enter (Ctrl+Enter off macOS); Interrupt stops
-  the turn.
+- The composer sends with Cmd+Enter (Ctrl+Enter off macOS). The header's stop
+  button, or Esc in the composer, interrupts a working turn.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt` (see
   "The ktrl daemon").
 

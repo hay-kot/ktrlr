@@ -9778,7 +9778,7 @@ impl AppWindow {
                 }
             }
         };
-        let row = frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover() && !draws_own_header(n)).map(pane_size::header_height);
+        let row = pane_drag::grip_row(draws_own_header(n), frame.and_then(|f| f.style.header.as_ref()));
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
         match own_cover {
             Some(cover) => cover.wrap(el),

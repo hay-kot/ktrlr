@@ -48,6 +48,7 @@ pub struct ConversationView {
     error: Option<String>,
     _watch: Task<()>,
     _composer: Subscription,
+    _keys: Subscription,
 }
 
 fn text(item: &Value, key: &str) -> String {
@@ -84,9 +85,24 @@ impl ConversationView {
                 cx.notify();
             }
         });
+        let composer_focus = composer.read(cx).focus_handle(cx);
+        let this = cx.entity().downgrade();
+        let keys = cx.intercept_keystrokes({
+            move |event, window, cx| {
+                if !composer_focus.is_focused(window) {
+                    return;
+                }
+                let Some(this) = this.upgrade() else { return };
+                let session = this.read(cx).session.clone();
+                if daemon::with_conversation(&session, |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view))) {
+                    this.update(cx, |this, cx| this.interrupt(cx));
+                    cx.stop_propagation();
+                }
+            }
+        });
         let list = ListState::new(0, ListAlignment::Top, px(1000.0));
         list.set_follow_mode(FollowMode::Tail);
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, load: ui::Load::Loading, error: None, _watch: watch, _composer: subscription };
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, load: ui::Load::Loading, error: None, _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -282,23 +298,49 @@ impl ConversationView {
     fn header(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
         let name = daemon::with_sessions(|d| d.items.get(&self.session).and_then(|s| s["name"].as_str().map(str::to_owned))).unwrap_or_else(|| self.session.clone());
         let status = view["status"].as_str().unwrap_or("stopped");
-        let in_conversation = view["view"] == "conversation";
-        let working = matches!(status, "working" | "starting" | "blocked");
+        let can_interrupt = interruptible(view);
         let mark = AgentStatus::parse(if status == "starting" { "working" } else { status });
         let words = match (status, mark) {
             ("starting", _) => "Starting",
             (_, Some(mark)) => mark.label(),
             _ => "Not running",
         };
+        let interrupt_tip = if can_interrupt { "Interrupt (Esc)" } else { "Interrupt: the agent isn't working" };
         ui::shell::bar()
             .child(ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")))
             .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::MEDIUM).child(name))
             .child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON))).child(words))
             .child(div().flex_1())
-            .child(Button::new("conversation-interrupt", "Interrupt", ButtonKind::Secondary).compact().disabled(!(in_conversation && working)).on_click(cx.listener(|this, _, _, cx| this.call("conversation.interrupt", json!({}), cx))))
-            // Always enabled: the way back must work even when the agent's status is stuck; the window asks before it cuts a turn off.
-            .child(ui::icon_button("conversation-to-terminal", Icon::Terminal, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Terminal View".into())).into()).on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal))))
+            .child(
+                div().flex().flex_none().items_center().gap(z(2.0))
+                    .child(
+                        sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
+                            .tooltip(ui::tip(interrupt_tip))
+                            .when(!can_interrupt, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                            .when(can_interrupt, |d| d.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))),
+                    )
+                    // Always enabled: the way back must work even when the agent's status is stuck; the window asks before it cuts a turn off.
+                    .child(
+                        sidebar_icons::header_button("conversation-to-terminal", Icon::Terminal)
+                            .tooltip(ui::tip("Terminal View"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal))),
+                    ),
+            )
     }
+
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.call("conversation.interrupt", json!({}), cx);
+    }
+}
+
+/// Whether the agent in `view` (a `conversation.show` answer) has a turn to interrupt.
+fn interruptible(view: &Value) -> bool {
+    view["view"] == "conversation" && matches!(view["status"].as_str(), Some("working" | "starting" | "blocked"))
+}
+
+/// Esc in the composer interrupts a working agent, as it does in the agent's own terminal.
+fn interrupts_on(keystroke: &Keystroke, view: &Value) -> bool {
+    keystroke.key == "escape" && !keystroke.modifiers.modified() && interruptible(view)
 }
 
 impl Render for ConversationView {
@@ -352,8 +394,20 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::tool_summary;
+    use super::{interrupts_on, tool_summary};
+    use gpui::Keystroke;
     use serde_json::json;
+
+    #[test]
+    fn esc_interrupts_only_a_working_agent_in_the_conversation_view() {
+        let esc = Keystroke::parse("escape").unwrap();
+        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "working"})));
+        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "blocked"})));
+        assert!(!interrupts_on(&esc, &json!({"view": "conversation", "status": "idle"})));
+        assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"})));
+        assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"})));
+        assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"})));
+    }
 
     #[test]
     fn a_tool_row_names_what_the_tool_was_given() {
