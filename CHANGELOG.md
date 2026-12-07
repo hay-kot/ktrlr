@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.106] - 2026-12-07
+
 ### Features
 
 - Workflows take tags. Edit... on a workflow row has a Tags field like the other rows, a tagged row shows the tag mark, and the tags join the suggestions in every Edit dialog.
