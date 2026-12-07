@@ -681,6 +681,14 @@ Make an empty workflow (`workflow.create` of the daemon) on machine (default: th
 | `machine` | no |
 | `title` | no |
 
+## `workflow.panel`
+
+In a workflow tab (default: the focused one, else the only one), show or hide the descriptions panel so the graph takes the whole width. Every workflow tab shares the choice, and it is kept across restarts. Replies {shown}. The tab's panel button and B do the same.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
 ## `workflow.delete`
 
 Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it delivered stay in their inboxes, and its tabs close. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Workflows section does the same. Needs the inbox feature.
@@ -772,6 +780,23 @@ Run a session or status bar action of `actions.yml` on a session (`action.run` o
 |---|---|
 | `session` | yes |
 | `action` | yes |
+
+## `inbox.start_session`
+
+Open the New Session dialog for an inbox item: on the item's machine, with its repository, the head branch of a pull request, a name from its title and a first prompt that carries its title, link and a summary of its body. The session records the item it came from (`source_item`), and the item's detail lists it. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab). A person's call only: an agent calls `session.create` with source_item, and branch for a pull request's head. The `s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `item` | no |
+
+## `inbox.send`
+
+Send an inbox item to a running session or chat: types its title, link and a summary of its body into the agent with enter pressed (`session.send`), never forced, so an agent waiting on a prompt refuses. item is `<machine>/i-xxxx` (default: the selected item of the focused inbox tab); session is a session or chat id from the sessions list (box/s-1a2b on another machine). A person's call without session opens the Send to session dialog, which lists the running sessions and chats of every machine; an agent's call needs session. Answers { item, session } once the agent has the text. The `shift-s` key in an inbox tab, the item's ⋮ menu and its detail pane do the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `item` | no |
+| `session` | no |
 
 ## `inbox.next`
 
@@ -1646,6 +1671,15 @@ Save a page tab's query (default: the shown tab) as a view. A tab that came from
 | `id` | no |
 | `name` | no |
 | `new` | no |
+
+## `view.icon`
+
+Set the icon on the tabs of a page tab's view (default: the shown tab): one of code, chats, inbox, tasks, board, drive, terminal, runs, flow, diff, conversation; null puts the page's own back. A tab with no view saves one first. From a menu, no icon opens the picker.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `icon` | no |
 
 ## `view.delete`
 
