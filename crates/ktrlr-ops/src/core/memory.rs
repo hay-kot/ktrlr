@@ -81,6 +81,9 @@ pub struct MemoryRow {
     pub paths: Vec<String>,
     pub tags: Vec<String>,
     pub author_kind: AuthorKind,
+    /// The user the memory belongs to: its author's.
+    #[serde(default)]
+    pub user: String,
     pub visibility: Visibility,
     pub score: i64,
     pub updated_at: Timestamp,
@@ -105,6 +108,7 @@ impl MemoryRow {
             paths: memory.paths,
             tags: memory.tags,
             author_kind: memory.author.kind,
+            user: memory.author.user,
             visibility: memory.visibility,
             score: memory.score,
             updated_at: memory.updated_at,
@@ -364,7 +368,7 @@ impl Op for MemoryList {
         guidance: "List active memories, newest change first, without their bodies: memory.show reads one whole. \
                    The filters narrow together. status all lists every status. links answers each memory's links. \
                    The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. \
-                   machines says how each machine answered; a machine that cannot answer has an error and no rows. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+                   machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
     type In = MemoryListIn;
     type Out = MemoryListOut;

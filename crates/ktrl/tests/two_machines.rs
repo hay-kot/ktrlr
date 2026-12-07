@@ -4354,11 +4354,11 @@ fn two_machines_memory_list() {
 }
 
 #[test]
-fn two_machines_memory_list_shows_an_offline_machine_without_rows() {
+fn two_machines_memory_search_shows_an_offline_machine_without_rows() {
     let (machines, local_id, _) = memory_machines();
     machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": ["/nonexistent/ktrl"]}}, "link": {"list_ms": 15_000}}));
     wait_for("box to show offline with no rows", || {
-        let all = machines.local.json(&["memory", "list"]);
+        let all = machines.local.json(&["memory", "search", "ssh"]);
         let box_status = all["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).cloned();
         box_status.is_some_and(|status| status["state"] != "connected" && status["error"].is_string()) && memory_ids(&all) == [(local_id.as_str(), "local")]
     });
@@ -4634,4 +4634,41 @@ fn a_private_memory_stays_out_of_other_users_lists_across_machines() {
     assert_eq!((copy["author"]["user"].as_str(), copy["visibility"].as_str()), (Some("hayden-b"), Some("private")), "a copy keeps its owner and visibility: {copy}");
     let here = machines.local.json(&["memory", "list", "--machine", "local"]);
     assert!(!ids(&here).contains(&copy["id"].as_str().unwrap().to_owned()), "the copy stays out of the hub user's list: {here}");
+}
+
+#[test]
+fn an_offline_machine_lists_its_memories_from_the_cache_marked_stale() {
+    let (machines, local_id, remote_id) = two_users();
+    let (mut events, _) = subscribe_to(&machines.local, &["memories"]);
+    let on_box = |added: &Value| format!("box/{}", added["id"].as_str().unwrap().strip_prefix("local/").unwrap());
+    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--repo", "acme/app", "--visibility", "private"]);
+    events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the private memory's event");
+    let hazard = machines.remote.json(&["memory", "add", "Migrations lock a table", "--repo", "acme/app", "--kind", "hazard", "--path", "db/**"]);
+    events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the hazard's event");
+    machines.remote.json(&["memory", "edit", hazard["id"].as_str().unwrap(), "--title", "Migrations lock the users table"]);
+    events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the edit's event");
+
+    assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    machines.local.wait_for_link(REMOTE, "offline");
+
+    let started = Instant::now();
+    let listed = machines.local.json(&["memory", "list", "--repo", "acme/app"]);
+    assert!(started.elapsed() < Duration::from_secs(3), "an offline machine must not hold the list: {:?}", started.elapsed());
+    let mut there: Vec<&str> = memory_ids(&listed).into_iter().filter(|(_, machine)| *machine == REMOTE).map(|(id, _)| id).collect();
+    there.sort();
+    let hazard_id = on_box(&hazard);
+    let mut want = vec![remote_id.as_str(), hazard_id.as_str()];
+    want.sort();
+    assert_eq!(there, want, "box's shared rows, without hayden-b's private one: {listed}");
+    let edited = listed["memories"].as_array().unwrap().iter().find(|m| m["id"] == on_box(&hazard)).unwrap();
+    assert_eq!((edited["title"].as_str(), edited["kind"].as_str(), edited["user"].as_str()), (Some("Migrations lock the users table"), Some("hazard"), Some("hayden-b")), "the edit's event moved the cache: {edited}");
+    let status = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap();
+    assert_eq!((status["state"].as_str(), status["stale"].as_bool()), (Some("offline"), Some(true)), "{status}");
+    assert!(status["as_of"].is_string() && status["error"].is_string(), "{status}");
+    assert!(memory_ids(&listed).contains(&(local_id.as_str(), "local")), "the local rows are live: {listed}");
+
+    let every = machines.local.json(&["memory", "list", "--repo", "acme/app", "--include-private"]);
+    assert!(memory_ids(&every).iter().any(|(id, _)| *id == on_box(&theirs)), "{every}");
+    let by_path = machines.local.json(&["memory", "list", "--path", "db/schema.sql", "--machine", REMOTE]);
+    assert_eq!(memory_ids(&by_path), [(hazard_id.as_str(), REMOTE)], "the filters apply to cached rows: {by_path}");
 }

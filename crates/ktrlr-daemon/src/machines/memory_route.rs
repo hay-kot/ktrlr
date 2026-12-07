@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
-use ktrlr_ops::core::memory::{ALL_MACHINES, MAX_LIST_LIMIT, MemoryCopyIn, MemoryFilterIn, MemoryGraphIn, MemoryGraphOut, MemoryRecallIn};
+use ktrlr_ops::core::memory::{ALL_MACHINES, MAX_LIST_LIMIT, MemoryCopyIn, MemoryFilterIn, MemoryGraphIn, MemoryGraphOut, MemoryRecallIn, MemoryRow};
+use ktrlr_tasks::Timestamp;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
@@ -270,11 +271,49 @@ fn fan_out(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Va
             }
             Some(Err(error)) => {
                 let state = inner.state().links.entries.get(&name).map_or(LinkState::Offline, |entry| super::view(&name, entry).link);
-                machines.push(MachineStatus { name, state, as_of: None, error: Some(error), stale: false });
+                let cached = if method == "memory.list" { params_for(&Target::There(name.clone())).and_then(|own| cached_list(inner, &name, own)) } else { None };
+                match cached {
+                    Some((as_of, found)) => {
+                        rows.extend(found);
+                        machines.push(MachineStatus { name, state, as_of: Some(as_of), error: Some(error), stale: true });
+                    }
+                    None => machines.push(MachineStatus { name, state, as_of: None, error: Some(error), stale: false }),
+                }
             }
         }
     }
     Routed::Done(Ok(json!({ "memories": rows, "machines": machines })))
+}
+
+/// A machine's part of a list from this hub's cache, filtered and ordered as its store would: its rows as of its last
+/// event, when it cannot answer. Search, recall and graph have no cached answer: they need the machine's own index and
+/// checkouts. Cached rows carry no links.
+fn cached_list(inner: &Inner, name: &str, params: Value) -> Option<(Timestamp, Vec<Value>)> {
+    let input = serde_json::from_value::<MemoryFilterIn>(params).ok()?;
+    let (as_of, rows, filter) = {
+        let state = inner.state();
+        let (as_of, rows) = super::remote::cached_memories(&state, name)?;
+        // The repo tags that count are the machine's own, as its store would see them, not this hub's.
+        let tag_repos = input.tag.as_deref().map(|tag| super::remote::cached_repos_tagged(&state, name, tag)).unwrap_or_default();
+        (as_of, rows, ::memories::ListFilter { tag_repos, ..crate::memories::list_filter(&state, &input) })
+    };
+    let mut found: Vec<MemoryRow> = rows
+        .into_iter()
+        .filter_map(|row| serde_json::from_value::<MemoryRow>(row).ok())
+        .filter(|m| {
+            filter.admits(&::memories::Listed { id: &m.id, project: &m.project, repo: &m.repo, kind: &m.kind, status: &m.status, author_kind: m.author_kind, author_user: &m.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
+        })
+        .collect();
+    found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
+    if filter.limit > 0 {
+        found.truncate(filter.limit);
+    }
+    let rows = found.into_iter().map(|row| {
+        let mut row = json!(row);
+        super::qualify::memory_row(name, &mut row);
+        row
+    });
+    Some((as_of, rows.collect()))
 }
 
 /// `memory.recall`: on the session's machine, or the one `machine` names, else here. With `machine: all` the hub then asks

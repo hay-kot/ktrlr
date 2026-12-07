@@ -105,6 +105,18 @@ pub(crate) fn cached_tasks(state: &State, machine: &str) -> Option<(Timestamp, V
     cached_rows(state, machine, TASKS)
 }
 
+/// The remote's cached memories, as `memory.list` rows of every status and owner, and when they were true.
+pub(crate) fn cached_memories(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
+    cached_rows(state, machine, MEMORIES)
+}
+
+/// The repositories the remote tags with `tag`, as its last `tag.changed` events had them.
+pub(crate) fn cached_repos_tagged(state: &State, machine: &str, tag: &str) -> Vec<String> {
+    let rows = cached_rows(state, machine, TAGS).map(|(_, rows)| rows).unwrap_or_default();
+    let tagged = |row: &Value| row["tags"].as_array().is_some_and(|tags| tags.iter().filter_map(Value::as_str).any(|t| t.eq_ignore_ascii_case(tag.trim())));
+    rows.iter().filter(|row| row["kind"] == "repo" && tagged(row)).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+}
+
 /// The remote's cached workspaces and when they were true.
 pub(crate) fn cached_workspaces(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
     cached_rows(state, machine, WORKSPACES)
@@ -139,6 +151,20 @@ fn apply_task_to_cache(state: &mut State, machine: &str, kind: &str, data: &Valu
         rows.push(data.clone());
     }
     save_rows(state, machine, TASKS, &rows);
+}
+
+/// Applies one memory event to the cache. The event carries the memory's whole list row.
+fn apply_memory_to_cache(state: &mut State, machine: &str, kind: &str, data: &Value) {
+    if !matches!(kind, "memory.created" | "memory.updated" | "memory.deleted") {
+        return;
+    }
+    let Some((_, mut rows)) = cached_memories(state, machine) else { return };
+    let Some(id) = data["id"].as_str() else { return };
+    rows.retain(|row| row["id"].as_str() != Some(id));
+    if kind != "memory.deleted" {
+        rows.push(data.clone());
+    }
+    save_rows(state, machine, MEMORIES, &rows);
 }
 
 /// A `tag.changed` of the machine, in the cache of its tagged terminals: the row is replaced, or dropped when it has no tags left.
@@ -207,7 +233,10 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.inbox.iter_mut().flatten() {
         qualify::inbox_summary(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces, tags: snapshot.tags, reviews: snapshot.reviews, inbox: snapshot.inbox }
+    for row in snapshot.memories.iter_mut().flatten() {
+        qualify::memory_row(machine, row);
+    }
+    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces, tags: snapshot.tags, reviews: snapshot.reviews, inbox: snapshot.inbox, memories: snapshot.memories }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.
@@ -235,11 +264,14 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     if let Some(rows) = &snapshot.inbox {
         save_rows(&mut state, machine, INBOX, rows);
     }
+    if let Some(rows) = &snapshot.memories {
+        save_rows(&mut state, machine, MEMORIES, rows);
+    }
     if let Some(details) = &snapshot.runs {
         upsert_runs(&mut state, machine, details.iter().map(|detail| detail["run"].clone()).collect(), true);
     }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
-    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags, Topic::Reviews, Topic::Inbox], line);
+    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags, Topic::Reviews, Topic::Inbox, Topic::Memories], line);
 }
 
 /// One line of a machine's events stream.
@@ -302,6 +334,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Reviews => apply_reviews_to_cache(&mut state, machine, &event.data),
         Topic::Inbox if event.kind == "inbox.changed" => apply_inbox_to_cache(&mut state, machine, &event.data),
         Topic::Inbox if event.kind == "inbox.notify" => append_notify_row(&mut state, machine, &event.data),
+        Topic::Memories => apply_memory_to_cache(&mut state, machine, &event.kind, &event.data),
         _ => {}
     }
     qualify::event_data(machine, &event.kind, &mut event.data);
@@ -313,7 +346,9 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
 /// An offline machine has none: its rows are only in `session.list` and `task.list`, marked stale.
 pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Snapshot)> {
     let wants = |topic: Topic| topics.is_empty() || topics.contains(&topic);
-    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces) || wants(Topic::Tags) || wants(Topic::Reviews) || wants(Topic::Inbox)) {
+    // As in a daemon's own snapshot, only a subscriber that names `memories` gets them.
+    let wants_memories = topics.contains(&Topic::Memories);
+    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces) || wants(Topic::Tags) || wants(Topic::Reviews) || wants(Topic::Inbox) || wants_memories) {
         return Vec::new();
     }
     state
@@ -328,11 +363,12 @@ pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Sna
             let tags = wants(Topic::Tags).then(|| cached_rows(state, name, TAGS)).flatten().map(|(_, rows)| rows);
             let reviews = wants(Topic::Reviews).then(|| cached_rows(state, name, REVIEWS)).flatten().map(|(_, rows)| rows);
             let inbox = wants(Topic::Inbox).then(|| cached_rows(state, name, INBOX)).flatten().map(|(_, rows)| rows);
-            if sessions.is_none() && tasks.is_none() && workspaces.is_none() && tags.is_none() && reviews.is_none() && inbox.is_none() {
+            let memories = wants_memories.then(|| cached_memories(state, name)).flatten().map(|(_, rows)| rows);
+            if sessions.is_none() && tasks.is_none() && workspaces.is_none() && tags.is_none() && reviews.is_none() && inbox.is_none() && memories.is_none() {
                 return None;
             }
             let seq = state.links.seqs.get(name).copied().unwrap_or(0);
-            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, tags, reviews, inbox, ..Snapshot::default() })))
+            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, tags, reviews, inbox, memories, ..Snapshot::default() })))
         })
         .collect()
 }

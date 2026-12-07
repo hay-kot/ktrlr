@@ -9348,7 +9348,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered; a machine that cannot answer has an error and no rows. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$defs": {
           "AuthorKind": {
@@ -9693,6 +9693,11 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "user": {
+                "default": "",
+                "description": "The user the memory belongs to: its author's.",
+                "type": "string"
               },
               "visibility": {
                 "$ref": "#/$defs/Visibility"
@@ -10092,6 +10097,11 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "user": {
+                "default": "",
+                "description": "The user the memory belongs to: its author's.",
+                "type": "string"
               },
               "visibility": {
                 "$ref": "#/$defs/Visibility"
@@ -11128,6 +11138,11 @@
               },
               "updated_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "user": {
+                "default": "",
+                "description": "The user the memory belongs to: its author's.",
+                "type": "string"
               },
               "visibility": {
                 "$ref": "#/$defs/Visibility"

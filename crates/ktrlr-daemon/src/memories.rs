@@ -43,7 +43,14 @@ pub(crate) fn publish(hub: &mut EventHub, change: Change) {
         Change::Updated(memory) => ("memory.updated", memory),
         Change::Deleted(memory) => ("memory.deleted", memory),
     };
-    hub.publish(Topic::Memories, kind, json!({ "machine": memory.machine, "id": memory.id, "project": memory.project, "repo": memory.repo, "kind": memory.kind, "status": memory.status, "author_kind": memory.author.kind, "visibility": memory.visibility, "user": memory.author.user }));
+    hub.publish(Topic::Memories, kind, json!(MemoryRow::of(memory.clone())));
+}
+
+/// Every memory as a list row, whatever its status or owner: a hub keeps them to answer lists while this machine is offline.
+pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
+    let every = ListFilter { status: None, viewer: None, limit: 0, ..ListFilter::default() };
+    let memories = state.memories.list(&every).map_err(memory_error)?;
+    Ok(memories.into_iter().map(|memory| json!(MemoryRow::of(memory))).collect())
 }
 
 /// Who acts. A call with no caller may say: that is how a hub's link passes on its own caller, which this machine cannot

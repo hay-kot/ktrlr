@@ -124,6 +124,10 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Tags) {
         snapshot.tags = Some(crate::item_tags::snapshot(state)?);
     }
+    // Every memory is a large snapshot that only a hub's cache needs, so a subscriber to every topic does not get it.
+    if topics.contains(&Topic::Memories) {
+        snapshot.memories = Some(crate::memories::snapshot(state)?);
+    }
     crate::machines::qualify::own_snapshot(&mut snapshot);
     Ok(snapshot)
 }

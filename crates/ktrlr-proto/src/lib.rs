@@ -312,6 +312,9 @@ pub struct Snapshot {
     /// The counts of each inbox, as an `inbox.changed` event carries them: `{machine, inbox, unread, open}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Vec<Value>>,
+    /// Every memory as a `memory.list` row, whatever its status or owner. Only for a subscriber that names the `memories` topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memories: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

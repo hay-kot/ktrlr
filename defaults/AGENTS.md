@@ -2476,7 +2476,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - Memories are short lessons about a repository that people and agents keep:
   `ktrl memory add "PATH differs over ssh" --body "..." --path "src/**"
   --link source:task:<id>` (the repo defaults to the session's),
-  `ktrl memory list [--repo o/r] [--path src/x.rs] [--status all]`,
+  `ktrl memory list [--repo o/r] [--path src/x.rs] [--status all]` (a
+  machine that is offline lists from the daemon's last copy, marked `stale`
+  with `as_of`; search, recall and graph give it no rows),
   `ktrl memory search "ssh path"`, `ktrl memory show <id>`,
   `ktrl memory edit <id> --title ...` (`--revert-to <rev>` undoes a change;
   `ktrl memory revisions <id>` lists them), `ktrl memory retire <id> --reason

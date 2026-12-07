@@ -287,3 +287,50 @@ fn a_version_1_database_gains_visibility_and_keeps_its_memories_shared() {
     assert_eq!(store.get("mem-old").unwrap().visibility, Visibility::Shared);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn admits_agrees_with_the_stores_list() {
+    let mut store = store();
+    store.add(new("a"), None).unwrap();
+    let mut other = new("b");
+    other.repo = "hay-kot/hive".into();
+    other.project = "hay-kot/hive".into();
+    other.paths = Vec::new();
+    other.tags = Vec::new();
+    other.author.kind = AuthorKind::Agent;
+    let (b, _) = store.add(other, None).unwrap();
+    store.add(NewMemory { visibility: Visibility::Private, kind: "convention".into(), ..new("c") }, None).unwrap();
+    let (d, _) = store.add(new("d"), None).unwrap();
+    store.retire(&d.id, "hayden", "replaced").unwrap();
+    store.add_feedback(&b.id, feedback("wrong")).unwrap();
+
+    let every = store.list(&ListFilter::default()).unwrap();
+    let filters = [
+        ListFilter::default(),
+        ListFilter { repo: Some("HAY-KOT/ktrlr".into()), ..Default::default() },
+        ListFilter { project: Some("hay-kot/hive".into()), ..Default::default() },
+        ListFilter { tag: Some("PROJECT/remote".into()), ..Default::default() },
+        ListFilter { tag: Some("group/home".into()), tag_repos: vec!["hay-kot/hive".into()], ..Default::default() },
+        ListFilter { kind: Some("Convention".into()), ..Default::default() },
+        ListFilter { status: Some("active".into()), ..Default::default() },
+        ListFilter { status: Some("retired".into()), ..Default::default() },
+        ListFilter { author_kind: Some(AuthorKind::Agent), ..Default::default() },
+        ListFilter { path: Some("src/main.rs".into()), ..Default::default() },
+        ListFilter { path: Some("crates/ktrlr-daemon/src/machines/relay.rs".into()), ..Default::default() },
+        ListFilter { ids: vec![b.id.clone(), d.id.clone()], ..Default::default() },
+        ListFilter { score_below: Some(0), ..Default::default() },
+        ListFilter { viewer: Some("hayden".into()), ..Default::default() },
+        ListFilter { viewer: Some("other".into()), ..Default::default() },
+    ];
+    for filter in filters {
+        let want: Vec<String> = store.list(&filter).unwrap().into_iter().map(|m| m.id).collect();
+        let got: Vec<String> = every
+            .iter()
+            .filter(|m| {
+                filter.admits(&Listed { id: &m.id, project: &m.project, repo: &m.repo, kind: &m.kind, status: &m.status, author_kind: m.author.kind, author_user: &m.author.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
+            })
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(got, want, "{filter:?}");
+    }
+}

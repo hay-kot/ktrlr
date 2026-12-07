@@ -305,6 +305,41 @@ pub struct ListFilter {
     pub limit: usize,
 }
 
+/// What a copy of a memory outside its store keeps to answer a list: a hub's cache of an offline machine.
+#[derive(Clone, Copy, Debug)]
+pub struct Listed<'a> {
+    pub id: &'a str,
+    pub project: &'a str,
+    pub repo: &'a str,
+    pub kind: &'a str,
+    pub status: &'a str,
+    pub author_kind: AuthorKind,
+    pub author_user: &'a str,
+    pub visibility: Visibility,
+    pub tags: &'a [String],
+    pub paths: &'a [String],
+    pub score: i64,
+}
+
+impl ListFilter {
+    /// Whether the store's list would return this memory, the limit aside. It must agree with `MemoryStore::list`, whose
+    /// SQL compares text columns with `COLLATE NOCASE` (ASCII only) and the viewer exactly.
+    pub fn admits(&self, memory: &Listed) -> bool {
+        let same = |want: &Option<String>, have: &str| want.as_deref().is_none_or(|want| want.is_empty() || want.eq_ignore_ascii_case(have));
+        let tag = self.tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        (self.ids.is_empty() || self.ids.iter().any(|id| id == memory.id))
+            && same(&self.project, memory.project)
+            && same(&self.repo, memory.repo)
+            && same(&self.kind, memory.kind)
+            && same(&self.status, memory.status)
+            && self.author_kind.is_none_or(|kind| kind == memory.author_kind)
+            && tag.is_none_or(|tag| memory.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) || self.tag_repos.iter().any(|r| r.eq_ignore_ascii_case(memory.repo)))
+            && self.viewer.as_deref().is_none_or(|viewer| memory.visibility == Visibility::Shared || memory.author_user == viewer)
+            && self.score_below.is_none_or(|below| memory.score < below)
+            && self.path.as_deref().is_none_or(|path| crate::covers(memory.paths, path))
+    }
+}
+
 /// A write as events report it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {

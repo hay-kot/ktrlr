@@ -6,6 +6,7 @@
 
 - Chats have a Tasks view again, for an orchestrator chat's backlog: the + menu and `session.tasks` open it in a chat, showing the tasks assigned to that chat (`session:<id>` in the tasks search), on any machine. A task typed into it is made on the chat's machine and assigned to the chat.
 - [CLI only] Private memories: `ktrl memory add --visibility private` keeps a memory out of other users' lists, searches, recalls and graphs, on every machine. It is a preference, not a lock: `--include-private` shows them, and anyone can read a memory by id. The user is set per daemon with `ktrl user set <name>` (`user` in daemon.json) and defaults to the OS login name, so two people who share a login name can tell their memories apart.
+- [CLI only] `ktrl memory list` still lists an offline machine's memories, from the last copy this daemon kept, marked `stale` with the time they were true. Memory events now carry the whole list row.
 - The welcome's first step asks for your name on each machine (your login name until you change it), so memories you and your agents write carry it.
 
 ## [0.1.116] - 2026-12-07
