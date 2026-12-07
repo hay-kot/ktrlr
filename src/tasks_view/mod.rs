@@ -61,6 +61,15 @@ struct Detail {
     /// The comment revision these comments were fetched at.
     rev: Option<u64>,
     comments: Vec<Value>,
+    /// The last `task.show` failed: the next daemon news reads it again.
+    failed: bool,
+}
+
+impl Detail {
+    /// Whether the daemon's news at comment revision `now` reads the comments again.
+    fn stale(&self, now: Option<u64>) -> bool {
+        self.failed || now != self.rev
+    }
 }
 
 pub enum TasksEvent {
@@ -410,11 +419,11 @@ impl TasksView {
         }
     }
 
-    /// The daemon's state moved: refetch the open task's comments when they changed.
+    /// The daemon's state moved: refetch the open task's comments when they changed or the last read failed.
     fn changed(&mut self, cx: &mut Context<Self>) {
         if let Some(detail) = &self.detail {
             let rev = daemon::with_tasks(|t| t.comment_revs.get(&detail.id).copied());
-            if rev != detail.rev {
+            if detail.stale(rev) {
                 self.load_detail(detail.id.clone(), cx);
             }
         }
@@ -519,7 +528,7 @@ impl TasksView {
     fn load_detail(&mut self, id: String, cx: &mut Context<Self>) {
         let rev = daemon::with_tasks(|t| t.comment_revs.get(&id).copied());
         if self.detail.as_ref().is_none_or(|d| d.id != id) {
-            self.detail = Some(Detail { id: id.clone(), rev, comments: Vec::new() });
+            self.detail = Some(Detail { id: id.clone(), rev, comments: Vec::new(), failed: false });
         }
         let fetch = cx.background_executor().spawn({
             let id = id.clone();
@@ -528,14 +537,22 @@ impl TasksView {
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(shown) => {
-                        if let Some(detail) = this.detail.as_mut().filter(|d| d.id == id) {
-                            detail.rev = rev;
-                            detail.comments = shown["comments"].as_array().cloned().unwrap_or_default();
+                let detail = this.detail.as_mut().filter(|d| d.id == id);
+                match (result, detail) {
+                    (Ok(shown), Some(detail)) => {
+                        detail.rev = rev;
+                        detail.comments = shown["comments"].as_array().cloned().unwrap_or_default();
+                        if std::mem::take(&mut detail.failed) {
+                            this.error = None;
                         }
                     }
-                    Err(e) => this.error = Some(e.message),
+                    (Ok(_), None) => {}
+                    (Err(e), detail) => {
+                        if let Some(detail) = detail {
+                            detail.failed = true;
+                        }
+                        this.error = Some(e.message);
+                    }
                 }
                 cx.notify();
             })
@@ -930,6 +947,15 @@ mod tests {
     use crate::ui::Tone;
     use super::{NewTask, assignable, session_shown, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
     use gpui::Keystroke;
+
+    #[test]
+    fn a_task_detail_reads_again_when_its_comments_moved_or_its_last_read_failed() {
+        let mut detail = super::Detail { id: "local/t-1".into(), rev: Some(2), comments: Vec::new(), failed: false };
+        assert!(!detail.stale(Some(2)));
+        assert!(detail.stale(Some(3)));
+        detail.failed = true;
+        assert!(detail.stale(Some(2)), "a failed task.show tries again on any news");
+    }
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
 
