@@ -6,15 +6,15 @@
 
 - The diff's Send with a note dialog shows Cancel at the left and Send across the rest of the footer, like every other form dialog, instead of two small buttons packed at the left.
 
+### Improvements
+
+- Preview in a workflow tab runs your unsaved edits too, so you can try a change before you save it. The results stay while the canvas holds the edits they ran.
+
 ## [0.1.112] - 2026-12-07
 
 ### Features
 
 - You can comment on a whole file in a diff, as on GitHub: each file header has a comment button and a ⋮ menu (also on a right-click), and `shift-c` comments on the file at the top. The thread shows above the file's first hunk, and Send gives the agent the comment with its path. Binary, deleted and renamed files take one too.
-
-### Improvements
-
-- Preview in a workflow tab runs your unsaved edits too, so you can try a change before you save it. The results stay while the canvas holds the edits they ran.
 
 ## [0.1.111] - 2026-12-07
 
