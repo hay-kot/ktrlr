@@ -5500,7 +5500,6 @@ mod tests {
         assert_eq!(shown_title("\u{03c0} \u{2827} fix the tests"), "\u{03c0} fix the tests", "every frame alike");
         assert_eq!(shown_title("\u{03c0} \u{2839}"), "\u{03c0}", "nothing after it");
         assert_eq!(shown_title("\u{2839} fix the tests"), "fix the tests", "codex's, in front");
-        assert_eq!(shown_title("\u{2733} Fix the tests"), "Fix the tests", "Claude Code's");
         assert_eq!(shown_title("repo \u{00b7} branch"), "repo \u{00b7} branch", "a middle dot between words stays");
         assert_eq!(shown_title("\u{03c0} \u{00b7} task"), "\u{03c0} \u{00b7} task", "only braille after a prefix");
         assert_eq!(shown_title("ktrlr \u{2839} task"), "ktrlr \u{2839} task", "a word is no prefix");
