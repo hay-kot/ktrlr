@@ -108,6 +108,8 @@ Every feature is multi-machine from the start (`.hive/design-docs/ktrlr-architec
 
 Read `.claude/skills/multi-machine/SKILL.md` before you add or change an op, a record, an event, a config key, a path, a process spawn, a create flow or a view of domain data. It is the rule as a checklist, with ktrlr examples and the mistakes Hive made. `tests/multi_machine.rs` checks the mechanical parts (every op takes a machine, every table has one, the app reaches domain data only through the daemon), and the gate reviews each new commit against the checklist before it releases.
 
+`tests/architecture.rs` is the source of truth for crate direction. Each crate may link only the workspace crates its role allows (`ALLOWED_DEPS`), so a new crate fails until you place it there. It also checks that the app and the mods call only catalog ops by name. Its ratchets (core daemon modules that reach the agent layer, daemon processes started outside `ktrlr-spawn`, mods that run a shell) list today's exceptions with a reason. They may shrink, never grow.
+
 The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and `api/released/`. After you add to it, run `just api-update` so the new declarations show in the diff. ktrlr has no releases, so a breaking change is allowed: make it on purpose, update the shipped mods and layouts that use it, and accept it with `just api-bless`.
 
 `ktrlr --skill` prints the window manual in `src/SKILL.md`. Keep it current when you change agent-facing behavior.

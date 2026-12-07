@@ -257,31 +257,6 @@ fn every_persisted_record_has_a_machine() {
 
 // ---- 3. The app reaches domain data only through the daemon ------------------
 
-/// Crates that open a domain store. The app talks to the daemon instead.
-const STORE_CRATES: &[&str] = &["ktrlr-daemon", "ktrlr-inbox", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces", "rusqlite"];
-
-#[test]
-fn the_app_links_no_domain_store() {
-    let manifest = read(&root().join("Cargo.toml"));
-    let mut section = "";
-    let mut problems = Vec::new();
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
-        if !section.contains("dependencies") || section.starts_with("[workspace") {
-            continue;
-        }
-        let name = line.split(['=', ' ', '.']).next().unwrap_or("");
-        if STORE_CRATES.contains(&name) {
-            problems.push(format!("{section} {name}: the app reads domain data through daemon ops, never a store"));
-        }
-    }
-    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
-}
-
 /// Files that run git, with how many calls each may have.
 const GIT_CALLS: &[(&str, usize, &str)] = &[
     ("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"),

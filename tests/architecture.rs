@@ -100,3 +100,207 @@ fn daemon_call_names_skip_core_handles_and_variables() {
     let text = r#"daemon::call("task.list", json!({})); core.call("terminal.get", p); daemonCall(op, input); daemonCall( "run.show", {}); self.call("conversation.send", v); x.call("nodot")"#;
     assert_eq!(daemon_call_names(text), ["task.list", "run.show", "conversation.send"]);
 }
+
+// ---- Crate direction: each workspace crate links only the crates its role allows ----
+
+/// The workspace crates each crate may link (normal dependencies; the app's dev
+/// dependencies too). A crate missing here fails until someone places it.
+/// `.hive/design-docs/ktrlr-architecture.md`, "Repo layout", gives the roles.
+/// What a domain crate may link (until a kernel crate takes `Timestamp` and tags out of `ktrlr-tasks`).
+const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-tasks"];
+
+const ALLOWED_DEPS: &[(&str, &[&str])] = &[
+    // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
+    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys"]),
+    ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
+    ("ktrlr-daemon", &["ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    ("ktrlr-ops", &["ktrlr-proto", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    ("ktrlr-client", &["ktrlr-proto"]),
+    ("ktrlr-core-client", &["ktrlr-spawn"]),
+    ("ktrlr-shell", &[]),
+    ("ghostty-sys", &[]),
+    ("ktrlr-proto", &[]),
+    ("ktrlr-spawn", &[]),
+    ("ktrlr-gitdiff", &["ktrlr-spawn"]),
+    // Domain crates: the shared kernel below them, never the daemon, ops, client or shell.
+    ("ktrlr-tasks", &[]),
+    ("ktrlr-flows", &[]),
+    ("ktrlr-drive", DOMAIN),
+    ("ktrlr-workspaces", DOMAIN),
+    ("ktrlr-memories", DOMAIN),
+    ("ktrlr-reviews", DOMAIN),
+    ("ktrlr-runs", DOMAIN),
+    ("ktrlr-sessions", DOMAIN),
+    // Inbox items come from flows: the one domain-to-domain edge.
+    ("ktrlr-inbox", &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-tasks", "ktrlr-flows"]),
+];
+
+/// Outside crates that open a store. The app links none of them.
+const APP_DENIED_EXTERNAL: &[&str] = &["rusqlite"];
+
+struct Manifest {
+    name: String,
+    /// Workspace crates under `[dependencies]` and every `[target.*.dependencies]`.
+    deps: BTreeSet<String>,
+    dev_deps: BTreeSet<String>,
+}
+
+/// Dependency names from a manifest's text: each `name = ...` line under a
+/// dependency table. Good enough for this workspace's flat manifests.
+fn manifest(path: &Path) -> Manifest {
+    let text = read(path);
+    let mut name = String::new();
+    let (mut deps, mut dev_deps) = (BTreeSet::new(), BTreeSet::new());
+    let mut table = String::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            table = line.trim_matches(|c| c == '[' || c == ']').to_owned();
+            continue;
+        }
+        let Some((key, _)) = line.split_once('=') else { continue };
+        let key = key.trim().trim_matches('"').to_owned();
+        if table == "package" && key == "name" {
+            name = line.split_once('=').unwrap().1.trim().trim_matches('"').to_owned();
+        } else if table == "dependencies" || (table.starts_with("target.") && table.ends_with(".dependencies")) {
+            deps.insert(package_name(line, key));
+        } else if table == "dev-dependencies" || (table.starts_with("target.") && table.ends_with(".dev-dependencies")) {
+            dev_deps.insert(package_name(line, key));
+        }
+    }
+    Manifest { name, deps, dev_deps }
+}
+
+/// The package a dependency line names: `alias = { package = "real", ... }` links `real`.
+fn package_name(line: &str, key: String) -> String {
+    line.split_once("package")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix('='))
+        .and_then(|rest| rest.trim_start().strip_prefix('"'))
+        .and_then(|rest| rest.split_once('"'))
+        .map_or(key, |(real, _)| real.to_owned())
+}
+
+fn workspace() -> Vec<Manifest> {
+    let mut out = vec![manifest(&root().join("Cargo.toml"))];
+    for entry in fs::read_dir(root().join("crates")).unwrap().flatten() {
+        let path = entry.path().join("Cargo.toml");
+        if path.is_file() && !path.to_string_lossy().contains("rquickjs-compat") {
+            out.push(manifest(&path));
+        }
+    }
+    out
+}
+
+#[test]
+fn every_crate_links_only_the_workspace_crates_its_role_allows() {
+    let crates = workspace();
+    let members: BTreeSet<&str> = crates.iter().map(|m| m.name.as_str()).collect();
+    let allowed: BTreeMap<&str, &[&str]> = ALLOWED_DEPS.iter().copied().collect();
+    let mut wrong = Vec::new();
+    for m in &crates {
+        let Some(ok) = allowed.get(m.name.as_str()) else {
+            wrong.push(format!("{} has no entry in ALLOWED_DEPS: place it", m.name));
+            continue;
+        };
+        // The app's tests run in its process: a domain crate there is still one the app links.
+        let checked = if m.name == "ktrlr" { m.deps.union(&m.dev_deps).cloned().collect() } else { m.deps.clone() };
+        for dep in checked.iter().filter(|d| members.contains(d.as_str())) {
+            if !ok.contains(&dep.as_str()) {
+                wrong.push(format!("{} links {dep}", m.name));
+            }
+        }
+    }
+    let app = crates.iter().find(|m| m.name == "ktrlr").expect("the root crate");
+    for store in APP_DENIED_EXTERNAL {
+        if app.deps.contains(*store) || app.dev_deps.contains(*store) {
+            wrong.push(format!("ktrlr links {store}: the app reads domain data through daemon ops, never a store"));
+        }
+    }
+    assert!(members.len() > 15, "found only {} workspace crates: the scan is broken", members.len());
+    assert!(wrong.is_empty(), "crate direction (tests/architecture.rs ALLOWED_DEPS): {wrong:#?}");
+}
+
+// ---- Ratchets: known exceptions that may shrink, never grow ------------------
+
+/// The source up to its inline `mod tests`, whatever `cfg(... test ...)` gates it.
+fn without_unit_tests(path: &Path) -> String {
+    let text = read(path);
+    let Some(module) = text.find("\nmod tests {") else { return text };
+    let attribute = text[..module].rfind("\n#[cfg(").filter(|at| text[*at..module].contains("test"));
+    text[..attribute.unwrap_or(module)].to_owned()
+}
+
+/// Daemon modules of the controller core (`.hive/design-docs/ktrlr-architecture.md`, "Controller core").
+const CORE_MODULES: &[&str] = &["drive.rs", "drive_comments.rs", "drive_tags.rs", "events.rs", "inbox.rs", "item_tags.rs", "kv.rs", "notifications.rs", "pins.rs", "tasks.rs", "terminals.rs", "machines/tasks.rs"];
+
+/// Core modules that still reach into the agent layer, and why. Pay these down when the file
+/// changes; the list may only shrink. The ops keep the boundary (`core/` imports nothing from `agent/`).
+const CORE_TO_AGENT: &[(&str, &str)] = &[
+    ("drive.rs", "checkout Drive paths resolve a session reference"),
+    ("events.rs", "the snapshot carries sessions and workspaces"),
+    ("item_tags.rs", "workspace and schedule tags check the workspace exists and publish its change"),
+    ("terminals.rs", "terminal.hc is addressed by session"),
+];
+
+#[test]
+fn daemon_core_modules_reach_the_agent_layer_only_where_listed() {
+    let src = root().join("crates/ktrlr-daemon/src");
+    let mut wrong = Vec::new();
+    for module in CORE_MODULES {
+        let text = without_unit_tests(&src.join(module));
+        let reaches = text.contains("agent_sessions::") || text.contains("agent_workspaces::");
+        let listed = CORE_TO_AGENT.iter().any(|(m, _)| m == module);
+        match (reaches, listed) {
+            (true, false) => wrong.push(format!("{module} now calls agent_sessions/agent_workspaces: keep core code off the agent layer")),
+            (false, true) => wrong.push(format!("{module} no longer reaches the agent layer: drop it from CORE_TO_AGENT")),
+            _ => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Starts of a child process that bypass `ktrlr-spawn`. On macOS a child started outside its
+/// lock can inherit another thread's pipe and hang the reader (9e111b6b).
+fn raw_spawns(text: &str) -> usize {
+    text.matches(".spawn()").count() + text.matches(".output()").count()
+}
+
+#[test]
+fn the_daemon_starts_processes_only_through_ktrlr_spawn() {
+    let mut sources = Vec::new();
+    files(&root().join("crates/ktrlr-daemon/src"), &["rs"], &mut sources);
+    let found: Vec<String> = sources
+        .iter()
+        .filter(|p| !p.to_string_lossy().ends_with("tests.rs"))
+        .filter(|p| raw_spawns(&without_unit_tests(p)) > 0)
+        .map(|p| relative(p))
+        .collect();
+    assert!(found.is_empty(), "start the process with spawn::spawn, spawn::output or capture_command: {found:#?}");
+}
+
+/// Mods that run a shell, and how many times. A mod that scans folders or repos asks the daemon
+/// instead; these may only shrink.
+const MOD_SHELLS: &[(&str, usize, &str)] = &[
+    ("defaults/mods/files/main.js", 2, "the sh and PowerShell fallbacks of file.list, for machines with no daemon (Windows)"),
+    ("defaults/mods/machine-add/main.js", 2, "probes a machine before ktrl is installed on it"),
+    ("defaults/mods/win98/taskbar.js", 2, "local uptime and installed-program probes for the theme"),
+];
+
+fn shell_execs(text: &str) -> usize {
+    ["sh", "powershell", "pwsh", "cmd", "bash"].iter().map(|s| text.matches(&format!("exec(\"{s}\"")).count() + text.matches(&format!("exec('{s}'")).count()).sum()
+}
+
+#[test]
+fn mods_run_a_shell_only_where_listed() {
+    let mut sources = Vec::new();
+    files(&root().join("defaults"), &["js", "ts"], &mut sources);
+    let mut wrong = Vec::new();
+    for path in &sources {
+        let file = relative(path);
+        let count = shell_execs(&read(path));
+        let cap = MOD_SHELLS.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!("{file}: {count} shell exec calls, listed {cap} (lower the entry when it shrinks)"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
