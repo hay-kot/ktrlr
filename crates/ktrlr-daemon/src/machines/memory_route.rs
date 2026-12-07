@@ -318,7 +318,7 @@ fn cached_list(inner: &Inner, name: &str, params: Value) -> Option<(Timestamp, V
 }
 
 /// `memory.recall`: on the session's machine, or the one `machine` names, else here. With `machine: all` the hub then asks
-/// every other machine for the same repo and files the first answer ranked against, and merges the rows by rank.
+/// every other machine for the same repo, files and base scopes (all but project/) the first answer ranked against, and merges the rows by rank.
 fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<MemoryRecallIn>(params.clone()) else { return Routed::Here(params) };
     let all = input.machine.as_deref() == Some(ALL_MACHINES);
@@ -366,7 +366,9 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
         Target::Here => LOCAL.to_owned(),
         Target::There(machine) => machine.clone(),
     };
-    let again = json!({ "repo": answer["repo"], "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL, "user": input.user, "include_private": input.include_private });
+    // Repo tags are per machine: each machine adds the project/ scopes its own tags give the repo.
+    let base_scopes: Vec<&str> = answer["scopes"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|scope| !scope.starts_with("project/")).collect();
+    let again = json!({ "repo": answer["repo"], "scopes": base_scopes, "paths": answer["paths"], "query": input.query, "tags": input.tags, "limit": input.limit, "budget": input.budget, "machine": LOCAL, "user": input.user, "include_private": input.include_private });
     let others: Vec<String> = inner.state().links.entries.keys().filter(|name| **name != first_name).cloned().collect();
     let deadline = crate::lock(&inner.config).link.list();
     let (own, answers) = std::thread::scope(|scope| {

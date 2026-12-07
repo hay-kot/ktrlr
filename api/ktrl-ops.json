@@ -10177,7 +10177,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer the active memories of a repository ranked for the work at hand, titles only: memory.show reads one whole. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one. query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+      "guidance": "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -10230,6 +10230,13 @@
               "string",
               "null"
             ]
+          },
+          "scopes": {
+            "description": "A scope to recall besides the ones built for the session or repo: repo/owner/name, workspace/key, project/name or global. Repeat for more.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "session": {
             "description": "The session whose work to recall for: its repo, and the files its branch changed. Default: the calling session, when no repo is given.\nA session of another machine names it (`box/s-1a2b`).",
@@ -10433,7 +10440,7 @@
                 "$ref": "#/$defs/AuthorKind"
               },
               "hits": {
-                "description": "Why it ranks: path, repo, tag, text.",
+                "description": "Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text.",
                 "items": {
                   "type": "string"
                 },
@@ -10465,7 +10472,7 @@
                 "type": "array"
               },
               "rank": {
-                "description": "Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,\nmatching words 10, plus the feedback score, minus 50 when stale.",
+                "description": "Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,\nmatching words 10, plus 6 for the narrowest scope, 5 for the next and so on, plus the feedback score, minus 50 when stale.",
                 "format": "int64",
                 "type": "integer"
               },
@@ -10573,8 +10580,16 @@
             "type": "array"
           },
           "repo": {
-            "description": "The repository recalled for.",
+            "description": "The repository recalled for. Empty for a chat or a call with none.",
             "type": "string"
+          },
+          "scopes": {
+            "default": [],
+            "description": "The scopes recalled, narrowest first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "truncated": {
             "description": "Whether limit or budget left memories out.",

@@ -159,6 +159,22 @@ pub(crate) fn repos_tagged(state: &State, tag: &str) -> Vec<String> {
     }
 }
 
+/// The `project/<name>` scopes of the tags this machine gives `repo`. Repo tags are per machine, so a hub does not ask another machine's.
+pub(crate) fn repo_project_scopes(state: &State, repo: &str) -> Vec<String> {
+    match state.sessions.tagged(ItemKind::Repo) {
+        Ok(tagged) => tagged
+            .into_iter()
+            .filter(|(machine, tagged_repo, _)| machine == LOCAL_MACHINE && tagged_repo.eq_ignore_ascii_case(repo))
+            .flat_map(|(_, _, tags)| tags)
+            .filter(|tag| tag.starts_with("project/") && ::memories::parse_scope(tag).is_ok())
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read the tags of repositories");
+            Vec::new()
+        }
+    }
+}
+
 fn row(kind: &str, id: &str, tags: &[String]) -> Value {
     json!({ "kind": kind, "id": id, "tags": tags })
 }

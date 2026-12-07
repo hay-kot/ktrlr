@@ -4519,7 +4519,7 @@ fn two_machines_memory_recall() {
     };
     let here = recall(&[]);
     assert_eq!(memory_ids(&here), [(local_id.as_str(), "local")], "recall defaults to this machine: {here}");
-    assert_eq!((here["memories"][0]["rank"].as_i64(), here["memories"][0]["hits"].clone()), (Some(100), json!(["path"])), "{here}");
+    assert_eq!((here["memories"][0]["rank"].as_i64(), here["memories"][0]["hits"].clone()), (Some(106), json!(["path"])), "{here}");
     let there = recall(&["--machine", REMOTE]);
     assert_eq!(memory_ids(&there), [(remote_id.as_str(), REMOTE)], "{there}");
 
@@ -4530,6 +4530,10 @@ fn two_machines_memory_recall() {
     assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{all}");
     let one = recall(&["--machine", "all", "--limit", "1"]);
     assert_eq!((memory_ids(&one), one["truncated"].as_bool()), (vec![(remote_id.as_str(), REMOTE)], Some(true)), "{one}");
+    let shared = machines.remote.json(&["memory", "add", "Shared lesson", "--scope", "global"]);
+    let with_global = recall(&["--machine", "all"]);
+    let global_id = format!("box/{}", shared["id"].as_str().unwrap().strip_prefix("local/").unwrap());
+    assert!(memory_ids(&with_global).contains(&(global_id.as_str(), REMOTE)), "a global memory on box comes back: {with_global}");
     let unknown = machines.local.run(&["memory", "recall", "--repo", "acme/app", "--machine", "nowhere"]);
     assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
 }

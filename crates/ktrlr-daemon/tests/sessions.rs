@@ -7361,9 +7361,9 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     let order: Vec<&str> = recalled["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
     assert_eq!(order, [tagged.as_str(), kept.as_str(), elsewhere.as_str(), gone.as_str()], "{recalled}");
     let row = |id: &str| recalled["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone();
-    assert_eq!((row(&tagged)["rank"].as_i64(), row(&tagged)["hits"].clone()), (Some(120), json!(["path", "tag"])), "{recalled}");
+    assert_eq!((row(&tagged)["rank"].as_i64(), row(&tagged)["hits"].clone()), (Some(126), json!(["path", "tag"])), "{recalled}");
     assert_eq!((row(&kept)["stale"].as_bool(), row(&elsewhere)["stale"].clone(), row(&gone)["stale"].as_bool()), (Some(false), Value::Null, Some(true)), "{recalled}");
-    assert_eq!(row(&gone)["rank"], 1 - 50, "a memory with no globs is a weak hit, and a stale one sinks: {recalled}");
+    assert_eq!(row(&gone)["rank"], 6 + 1 - 50, "a memory with no globs is a weak hit, and a stale one sinks: {recalled}");
     let mut paths: Vec<&str> = recalled["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
     paths.sort_unstable();
     assert_eq!((recalled["repo"].as_str(), paths, recalled["truncated"].as_bool()), (Some("hay-kot/ktrlr"), vec!["blob.bin", "keep.txt", "new.txt"], Some(false)), "{recalled}");
@@ -7372,8 +7372,38 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     assert_eq!((short["memories"].as_array().unwrap().len(), short["truncated"].as_bool()), (1, Some(true)), "{short}");
     let by_repo = conn.call("memory.recall", json!({"repo": "hay-kot/ktrlr", "paths": ["docs/guide.md"], "limit": 1})).unwrap();
     assert_eq!((by_repo["memories"][0]["id"].as_str(), by_repo["memories"][0]["stale"].clone()), (Some(elsewhere.as_str()), Value::Null), "without a checkout no cite is checked: {by_repo}");
-    let nothing = conn.call("memory.recall", json!({})).unwrap_err();
-    assert!(nothing.to_string().contains("repository"), "{nothing}");
+    let nothing = conn.call("memory.recall", json!({})).unwrap();
+    assert_eq!((nothing["memories"].as_array().unwrap().len(), nothing["repo"].as_str(), nothing["scopes"].clone()), (0, Some(""), json!(["global"])), "recall with no repo is no error: {nothing}");
+}
+
+#[test]
+fn memory_recall_walks_repo_project_and_global_scopes() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let add = |conn: &mut Conn, title: &str, scope: &str| conn.call("memory.add", json!({"title": title, "scope": scope})).unwrap()["id"].as_str().unwrap().to_owned();
+    let repo = add(&mut conn, "repo lesson", "repo/acme/app");
+    let project = add(&mut conn, "project lesson", "project/x");
+    let global = add(&mut conn, "global lesson", "global");
+    let extra = add(&mut conn, "workspace lesson", "workspace/home");
+    add(&mut conn, "other project", "project/y");
+    add(&mut conn, "other repo", "repo/acme/lib");
+    conn.call("tag.set", json!({"kind": "repo", "id": "Acme/App", "tags": ["project/x"]})).unwrap();
+
+    let ids = |recalled: &Value| recalled["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let recalled = conn.call("memory.recall", json!({"repo": "acme/app"})).unwrap();
+    assert_eq!(ids(&recalled), [repo.clone(), project.clone(), global.clone()], "{recalled}");
+    assert_eq!(recalled["scopes"], json!(["repo/acme/app", "project/x", "global"]), "{recalled}");
+    let hits: Vec<Value> = recalled["memories"].as_array().unwrap().iter().map(|row| row["hits"].clone()).collect();
+    assert_eq!(hits, [json!(["repo"]), json!(["scope"]), json!(["scope"])], "{recalled}");
+
+    let none = conn.call("memory.recall", json!({})).unwrap();
+    assert_eq!(ids(&none), [global.clone()], "{none}");
+    let added = conn.call("memory.recall", json!({"scopes": ["workspace/home"]})).unwrap();
+    assert_eq!((ids(&added), added["scopes"].clone()), ([extra, global.clone()].to_vec(), json!(["workspace/home", "global"])), "an added scope ranks above global: {added}");
+    assert_eq!(kind(&conn.call("memory.recall", json!({"scopes": ["repo/acme"]})).unwrap_err()), "invalid");
+
+    let by_text = conn.call("memory.recall", json!({"repo": "acme/app", "query": "global"})).unwrap();
+    assert_eq!(ids(&by_text)[0], global, "a word match beats a narrower scope: {by_text}");
 }
 
 #[test]

@@ -722,6 +722,10 @@ pub struct MemoryRecallIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub repo: Option<String>,
+    /// A scope to recall besides the ones built for the session or repo: repo/owner/name, workspace/key, project/name or global. Repeat for more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "scope", value_name = "SCOPE")]
+    pub scopes: Vec<String>,
     /// Files you work on, relative to the repository root, besides the session's changed files. Repeat for more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "path", value_name = "PATH")]
@@ -787,9 +791,9 @@ pub struct RecallRow {
     #[serde(flatten)]
     pub row: MemoryRow,
     /// Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,
-    /// matching words 10, plus the feedback score, minus 50 when stale.
+    /// matching words 10, plus 6 for the narrowest scope, 5 for the next and so on, plus the feedback score, minus 50 when stale.
     pub rank: i64,
-    /// Why it ranks: path, repo, tag, text.
+    /// Why it ranks: path, repo (a repo memory with no globs), scope (a memory of another scope), tag, text.
     pub hits: Vec<String>,
     /// Whether a quote the memory cites is gone from its file in the checkout. Null when nothing was checked: no cites, or no checkout.
     #[serde(default)]
@@ -799,8 +803,11 @@ pub struct RecallRow {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryRecallOut {
     pub memories: Vec<RecallRow>,
-    /// The repository recalled for.
+    /// The repository recalled for. Empty for a chat or a call with none.
     pub repo: String,
+    /// The scopes recalled, narrowest first.
+    #[serde(default)]
+    pub scopes: Vec<String>,
     /// The files ranked against: the session's changed files and the paths given.
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -818,11 +825,12 @@ impl Op for MemoryRecall {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Recall the memories that matter for a piece of work",
-        guidance: "Answer the active memories of a repository ranked for the work at hand, titles only: memory.show reads one whole. \
+        guidance: "Answer the active memories that matter for the work at hand, titles only: memory.show reads one whole. \
+                   They come from a chain of scopes, narrowest first, and a narrower scope ranks a little higher. A session's chain is its repo, the project/ tags its repo carries on that machine, then global; a chat's is its workspace, then global; with neither it is global. \
                    Called from a session's terminal with nothing given, it ranks against that session's repo and the files its branch changed. \
-                   session names another session; repo and path rank without one. query and tag add words and tags. \
+                   session names another session; repo and path rank without one; scope adds scopes to the chain, before global (scopes in the answer shows it). query and tag add words and tags. \
                    stale true means a quote the memory cites is gone from the checkout, so the memory may be out of date: check it, then give feedback. \
-                   machine all also asks every other machine for the same repo and files, merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+                   machine all also asks every other machine for the same repo, files and scopes (each adds its own project tags), merged by rank. limit and budget keep the answer short; truncated says some were left out. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
     type In = MemoryRecallIn;
     type Out = MemoryRecallOut;

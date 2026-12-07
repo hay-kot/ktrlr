@@ -251,10 +251,14 @@ const NO_GLOBS: i64 = 1;
 const TAG_HIT: i64 = 20;
 const TEXT_HIT: i64 = 10;
 const STALE: i64 = 50;
+/// What the first scope of a recall chain adds. Each wider scope adds one less, down to nothing. It stays under
+/// TEXT_HIT so a word or path match beats a narrower scope.
+const FIRST_SCOPE: i64 = 6;
 
 /// What a recall ranks against, read under the state lock.
 struct Ask {
     repo: String,
+    chain: Vec<String>,
     checkout: Option<PathBuf>,
     candidates: Vec<Memory>,
     text_hits: BTreeSet<String>,
@@ -298,10 +302,31 @@ fn stale(checkout: Option<&Path>, memory: &Memory) -> Option<bool> {
     Some(memory.cites.iter().any(|cite| std::fs::read_to_string(checkout.join(&cite.path)).map_or(true, |text| !text.contains(&cite.quote))))
 }
 
-fn rank(memory: &Memory, paths: &[String], tags: &[String], text_hit: bool, stale: Option<bool>) -> (i64, Vec<String>) {
-    let mut rank = memory.score;
+/// The scopes a recall reads, narrowest first: a chat's workspace, or a repo with the projects its tags on this machine
+/// name, then the scopes the call adds, then `global`. Without a repo or a chat only `global` is built. `global` stays
+/// last even when a call names it, because a hub passes a chat's workspace to other machines as an added scope and it
+/// must still rank above `global` there.
+fn recall_chain(chat_workspace: Option<&str>, repo: &str, project_scopes: &[String], extra: &[String]) -> Vec<String> {
+    let mut chain = Vec::new();
+    if let Some(workspace) = chat_workspace {
+        chain.push(format!("workspace/{workspace}"));
+    } else if !repo.is_empty() {
+        chain.push(::memories::repo_scope(repo));
+        chain.extend(project_scopes.iter().cloned());
+    }
+    chain.extend(extra.iter().filter(|scope| scope.as_str() != "global").cloned());
+    chain.push("global".to_owned());
+    let mut seen = BTreeSet::new();
+    chain.retain(|scope| seen.insert(scope.clone()));
+    chain
+}
+
+fn rank(memory: &Memory, position: usize, paths: &[String], tags: &[String], text_hit: bool, stale: Option<bool>) -> (i64, Vec<String>) {
+    let mut rank = memory.score + (FIRST_SCOPE - position as i64).max(0);
     let mut hits = Vec::new();
-    if memory.paths.is_empty() {
+    if ::memories::scope_kind(&memory.scope) != "repo" {
+        hits.push("scope".to_owned());
+    } else if memory.paths.is_empty() {
         rank += NO_GLOBS;
         hits.push("repo".to_owned());
     } else if paths.iter().any(|path| ::memories::covers(&memory.paths, path)) {
@@ -342,17 +367,26 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
     let ask = {
         let state = inner.state();
         let session = recall_session(&state, caller, input)?;
-        let repo = input.repo.clone().or_else(|| session.as_ref().map(|s| s.repo.clone())).unwrap_or_default().trim().to_owned();
-        if repo.is_empty() {
-            return Err(RpcError::new(ErrorKind::Invalid, "recall needs a repository: give repo, or a session that has one").hint("ktrl memory recall --repo owner/repo --path src/main.rs"));
-        }
-        let filter = ListFilter { scope: Some(::memories::repo_scope(&repo)), status: Some(DEFAULT_STATUS.to_owned()), viewer: viewer(&state, input.user.as_ref(), input.include_private), limit: 0, ..ListFilter::default() };
-        let candidates = state.memories.list(&filter).map_err(memory_error)?;
-        let text_hits = match input.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-            Some(query) => state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id).collect(),
-            None => BTreeSet::new(),
+        let chat_workspace = session.as_ref().filter(|s| s.kind == Kind::Chat).and_then(|s| s.workspace.clone()).filter(|w| !w.is_empty());
+        let repo = match chat_workspace {
+            Some(_) => String::new(),
+            None => input.repo.clone().or_else(|| session.as_ref().map(|s| s.repo.clone())).unwrap_or_default().trim().to_owned(),
         };
-        Ask { repo, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
+        let extra = input.scopes.iter().map(|scope| ::memories::parse_scope(scope)).collect::<Result<Vec<_>, _>>().map_err(memory_error)?;
+        let projects = if repo.is_empty() { Vec::new() } else { crate::item_tags::repo_project_scopes(&state, &repo) };
+        let chain = recall_chain(chat_workspace.as_deref(), &repo, &projects, &extra);
+        let filter = ListFilter { status: Some(DEFAULT_STATUS.to_owned()), viewer: viewer(&state, input.user.as_ref(), input.include_private), limit: 0, ..ListFilter::default() };
+        let query = input.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+        let mut candidates = Vec::new();
+        let mut text_hits = BTreeSet::new();
+        for scope in &chain {
+            let filter = ListFilter { scope: Some(scope.clone()), ..filter.clone() };
+            candidates.extend(state.memories.list(&filter).map_err(memory_error)?);
+            if let Some(query) = query {
+                text_hits.extend(state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id));
+            }
+        }
+        Ask { repo, chain, checkout: session.as_ref().and_then(checkout_of), candidates, text_hits }
     };
     let mut paths = ask.checkout.as_deref().map(changed_files).unwrap_or_default();
     for path in &input.paths {
@@ -365,7 +399,8 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
         .into_iter()
         .map(|memory| {
             let stale = stale(ask.checkout.as_deref(), &memory);
-            let (rank, hits) = rank(&memory, &paths, &input.tags, ask.text_hits.contains(&memory.id), stale);
+            let position = ask.chain.iter().position(|scope| *scope == memory.scope).unwrap_or(ask.chain.len());
+            let (rank, hits) = rank(&memory, position, &paths, &input.tags, ask.text_hits.contains(&memory.id), stale);
             let updated = memory.updated_at.clone();
             (RecallRow { row: MemoryRow::of(memory), rank, hits, stale }, updated)
         })
@@ -373,7 +408,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
     rows.sort_by(|(a, a_at), (b, b_at)| b.rank.cmp(&a.rank).then_with(|| b_at.cmp(a_at)));
     let mut memories: Vec<RecallRow> = rows.into_iter().map(|(row, _)| row).collect();
     let truncated = cut(&mut memories, input.limit(), input.budget(), |row| row.row.title.chars().count());
-    Ok(MemoryRecallOut { memories, repo: ask.repo, paths, machines: Vec::new(), truncated })
+    Ok(MemoryRecallOut { memories, repo: ask.repo, scopes: ask.chain, paths, machines: Vec::new(), truncated })
 }
 
 /// What a graph walk found. `errors` holds the machines that did not answer, by name.
@@ -520,8 +555,17 @@ fn copy_here(ctx: &mut Ctx, input: MemoryCopyIn) -> Result<Memory, RpcError> {
 
 #[cfg(test)]
 mod tests {
-    use super::walk;
+    use super::{recall_chain, walk};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_recall_chain_runs_narrowest_first_and_adds_scopes_once() {
+        let strings = |scopes: &[&str]| scopes.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(recall_chain(Some("home"), "acme/app", &strings(&["project/x"]), &[]), ["workspace/home", "global"], "a chat ignores the repo");
+        assert_eq!(recall_chain(None, "acme/app", &strings(&["project/x", "project/y"]), &strings(&["global", "workspace/home", "project/x"])), ["repo/acme/app", "project/x", "project/y", "workspace/home", "global"]);
+        assert_eq!(recall_chain(None, "", &[], &strings(&["workspace/home"])), ["workspace/home", "global"], "a chat's workspace from a hub ranks above global");
+        assert_eq!(recall_chain(None, "", &[], &[]), ["global"]);
+    }
 
     #[test]
     fn a_walk_stops_at_cycles_and_its_depth_and_marks_what_it_cannot_find() {

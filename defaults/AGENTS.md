@@ -2514,9 +2514,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl user show [--machine box]`, `ktrl user set <name>` (default the OS
   login name; set it when two people share one; the welcome's first step
   asks for it). Before work, `ktrl memory recall` from a
-  session's terminal ranks the repo's memories against the files its branch
-  changed (`--repo o/r --path src/x.rs` without a session, `--query` and
-  `--tag` for more, `--machine all` for every machine); `stale: true` means a
+  session's terminal ranks the repo's memories, the memories of the
+  `project/<name>` tags the repo carries and global memories, narrowest first,
+  against the files its branch changed (a chat reads its workspace's and
+  global memories; `--repo o/r --path src/x.rs` without a session, `--scope`
+  adds a scope, `--query` and `--tag` for more, `--machine all` for every
+  machine); `stale: true` means a
   quote it cites is gone, so check it and give feedback. `ktrl memory graph
   --from <id> [--depth 2] [--rel see_also]` walks links across machines (tasks,
   PRs and other records come back as leaf nodes), and `ktrl memory copy <id>
