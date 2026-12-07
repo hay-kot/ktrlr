@@ -8002,7 +8002,11 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
 
     let changed = conn.call("conversation.mode", json!({"session": id, "mode": "acceptEdits"})).unwrap();
     assert_eq!(changed["mode"], "acceptEdits");
-    wait_until("claude to get the mode", || std::fs::read_to_string(bin.join("claude.stdin")).unwrap_or_default().contains(r#""mode":"acceptEdits","subtype":"set_permission_mode""#));
+    // Parsed, not matched as text: `just test` builds this crate with the app, whose gpui turns on serde_json's
+    // preserve_order, so the request's key order differs between that build and `cargo test -p ktrlr-daemon`.
+    wait_until("claude to get the mode", || {
+        std::fs::read_to_string(bin.join("claude.stdin")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|r| r["request"]["subtype"] == "set_permission_mode" && r["request"]["mode"] == "acceptEdits")
+    });
     assert_eq!(kind(&conn.call("conversation.mode", json!({"session": id, "mode": "yolo"})).unwrap_err()), "invalid");
     conn.call("conversation.mode", json!({"session": id, "mode": "dontAsk"})).unwrap();
     let refused = conversation_until(&mut conn, &id, |v| v["error"].is_string());
