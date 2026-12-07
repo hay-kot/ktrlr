@@ -260,6 +260,25 @@ pub enum Topic {
 
 impl Topic {
     pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories];
+
+    /// The topic's name on the wire, as serde writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Topic::Tasks => "tasks",
+            Topic::Sessions => "sessions",
+            Topic::Config => "config",
+            Topic::Runs => "runs",
+            Topic::Machines => "machines",
+            Topic::Pins => "pins",
+            Topic::Workspaces => "workspaces",
+            Topic::Drive => "drive",
+            Topic::Tags => "tags",
+            Topic::Notifications => "notifications",
+            Topic::Reviews => "reviews",
+            Topic::Inbox => "inbox",
+            Topic::Memories => "memories",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -378,6 +397,13 @@ pub fn write_line(w: &mut impl Write, msg: &Value) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_topic_names_itself_as_serde_does() {
+        for topic in Topic::ALL {
+            assert_eq!(serde_json::to_value(topic).unwrap(), json!(topic.as_str()));
+        }
+    }
 
     #[test]
     fn a_null_id_is_still_a_request() {
