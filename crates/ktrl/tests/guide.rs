@@ -6,29 +6,37 @@
 
 use serde_json::Value;
 
-/// Ops the guide did not name when this check came in. Each leaves the list
-/// with the guide line that names it.
-const NOT_YET_IN_THE_GUIDE: &[&str] = &[
-    "drive.comments_sent",
-    "machine.rename",
-    "pin.list",
-    "review.seen",
-    "terminal.hc",
-    "terminal.keys",
-    "terminal.read",
-];
-
-/// The ways the guide can name `op`: the command, with the group's and the verb's underscores as
-/// dashes or as words, or the op name itself.
+/// The ways the guide can name `op`: the command, with the group's underscores as dashes or as
+/// words and the verb's as dashes or kept (`ktrl drive comments_sent`), or the op name itself.
 fn names(op: &str) -> Vec<String> {
     let (group, verb) = op.split_once('.').expect("an op name is group.verb");
-    let verb = verb.replace('_', "-");
-    vec![format!("ktrl {} {verb}", group.replace('_', "-")), format!("ktrl {} {verb}", group.replace('_', " ")), op.to_owned()]
+    let mut names = vec![op.to_owned()];
+    for group in [group.replace('_', "-"), group.replace('_', " ")] {
+        for verb in [verb.replace('_', "-"), verb.to_owned()] {
+            names.push(format!("ktrl {group} {verb}"));
+        }
+    }
+    names
+}
+
+/// `guide` on one line, with each list of verbs (`ktrl terminal list|read|send`) also written
+/// out as one command per verb.
+fn spelled_out(guide: &str) -> String {
+    let words: Vec<&str> = guide.split_whitespace().collect();
+    let mut text = words.join(" ");
+    for pair in words.windows(3).filter(|w| w[0].ends_with("ktrl") && w[2].contains('|')) {
+        let group = pair[1];
+        for verb in pair[2].split('|') {
+            let verb = verb.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+            text.push_str(&format!(" ktrl {group} {verb}"));
+        }
+    }
+    text
 }
 
 /// The catalog ops that `guide` never names.
 fn unnamed<'a>(ops: &[&'a str], guide: &str) -> Vec<&'a str> {
-    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let guide = spelled_out(guide);
     ops.iter().copied().filter(|op| !names(op).iter().any(|name| guide.contains(name.as_str()))).collect()
 }
 
@@ -37,16 +45,7 @@ fn the_guide_names_every_ktrl_op() {
     let catalog: Value = serde_json::from_str(include_str!("../../../api/ktrl-ops.json")).unwrap();
     let ops: Vec<&str> = catalog["ops"].as_array().unwrap().iter().map(|op| op["name"].as_str().unwrap()).collect();
     let missing = unnamed(&ops, include_str!("../../../defaults/AGENTS.md"));
-    let mut problems: Vec<String> = missing
-        .iter()
-        .filter(|op| !NOT_YET_IN_THE_GUIDE.contains(op))
-        .map(|op| format!("{op}: name it in defaults/AGENTS.md, under \"The ktrl daemon\", as `{}` with its arguments", names(op)[0]))
-        .collect();
-    for op in NOT_YET_IN_THE_GUIDE {
-        if !missing.contains(op) {
-            problems.push(format!("{op} is in the guide now: remove it from NOT_YET_IN_THE_GUIDE"));
-        }
-    }
+    let problems: Vec<String> = missing.iter().map(|op| format!("{op}: name it in defaults/AGENTS.md, under \"The ktrl daemon\", as `{}` with its arguments", names(op)[1])).collect();
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
@@ -57,4 +56,11 @@ fn an_op_counts_as_named_by_its_command_or_its_op_name_across_line_breaks() {
     assert_eq!(unnamed(&ops, guide), ["task.next"]);
     assert_eq!(unnamed(&["repo_folder.set"], "`ktrl repo-folder set <path>`"), Vec::<&str>::new());
     assert_eq!(unnamed(&["conversation.send"], "conversation send"), ["conversation.send"], "a bare phrase is not the command");
+}
+
+#[test]
+fn a_list_of_verbs_names_each_of_its_ops() {
+    let ops = ["terminal.read", "terminal.keys", "terminal.hc", "machine.rename", "drive.comments_sent"];
+    let guide = "`ktrl terminal list|read|keys` and `ktrl machine update|remove|rename <machine>`; `ktrl drive comments_sent <id>`.";
+    assert_eq!(unnamed(&ops, guide), ["terminal.hc"]);
 }

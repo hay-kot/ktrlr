@@ -2686,7 +2686,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - `ktrl pin add <terminal|session> <target> [--machine box] [--before kind:target]`
   pins a terminal (`t7`) or a session or chat (`s-1a2b`) on any machine; a target
   with its machine (`box/t7`, `local/s-1a2b`) names the machine itself; `pin
-  remove`, `pin move` (same arguments) and `pin list [--machine box]` follow. The
+  remove`, `pin move` (same arguments) and `ktrl pin list [--machine box]` follow. The
   list order is the pin order, and every answer is `{pins}` in that order. The
   daemon keeps pins and sends the whole list on the `pins` topic. A pin ends
   with its target: a local terminal when core removes it (one that exits and is
@@ -2797,6 +2797,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put, so
   `ktrl hc --session s-1a2b wait --output done` is `hc wait <its terminal> --output done` there. Nothing is added: hc's stdout and stderr print as they
   are and `ktrl` exits with hc's exit code. A path in the arguments is a path on that machine, and nothing is piped to hc.
+  `ktrl hc` is the short form of `ktrl terminal hc`, which takes the same arguments and answers one JSON line
+  (`machine`, `terminal`, `code`, `stdout`, `stderr`) instead.
   `ktrl session wait <session>... [--until done,blocked] [--timeout 600]`
   sleeps until one of them reaches a status (`ready` is idle or done; no
   `--until` is any change) instead of polling the list.
@@ -2895,7 +2897,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   session with `KTRLR_TOKEN` is named by it, and `agent` names the agent otherwise.
   Limits: 200 comments, 8000 characters in a comment's text and in the summary, 200 rows in
   a run of lines. A review that breaks a rule stores nothing and lists every comment to fix.
-  `ktrl review state <session>` reads what waits (open reviews, `unseen`). `ktrl review
+  `ktrl review state <session>` reads what waits (open reviews, `unseen`); `ktrl review seen
+  <session>` marks the reviews seen, as opening the diff pane does, so `unseen` stays false until a newer agent review. `ktrl review
   list --session <s>` or `--repo owner/repo [--status sent] [--author a]` lists reviews
   with their comments, newest first, across machines: dismissed, cleared and sent reviews
   stay, also after the session is deleted. `ktrl review dismiss <session> --comment <id>`
