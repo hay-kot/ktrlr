@@ -5,6 +5,7 @@
 ### Features
 
 - Drive documents and folders take tags (`ktrl tag edit drive local/drive/<project>/<path>`, or Edit tags... in a Drive row's menu). Tagged items show their tag mark in the Drive tree, and Code's new Drive section lists those the filter lets through, so a project page on `tag:project/<name>` lists that project's documents. Tags follow a Drive move and go when the file goes. The Drive section comes with the Drive feature, hidden until you show it from the Sections menu.
+- The experimental conversation view works for codex coding sessions too. It runs `codex app-server` on the session's thread, shows command and file-change approvals with Allow and Decline, and moves back to the terminal with `codex resume`.
 
 ### Fixes
 
@@ -15,7 +16,6 @@
 ### Features
 
 - The inbox search takes `tag:`, and its Filter dropdown lists tags. An item matches the tags of its inbox, that inbox's folder and its repository, so `tag:project/<name>` finds a project's pull requests once its repo is tagged.
-- The experimental conversation view works for codex coding sessions too. It runs `codex app-server` on the session's thread, shows command and file-change approvals with Allow and Decline, and moves back to the terminal with `codex resume`.
 
 ### Improvements
 
