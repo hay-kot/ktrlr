@@ -10,6 +10,7 @@ pub mod kv;
 pub mod machines;
 pub mod memory;
 pub mod user;
+pub mod paths;
 pub mod ports;
 pub mod runs;
 pub mod tasks;

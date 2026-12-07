@@ -180,6 +180,7 @@ impl Catalog {
                 info::<core::machines::MachineConnect>(),
                 info::<core::machines::MachineRename>(),
                 info::<core::machines::MachineWhich>(),
+                info::<core::paths::DaemonPaths>(),
                 info::<core::ports::PortForward>(),
                 info::<core::ports::PortList>(),
                 info::<core::ports::PortClose>(),

@@ -173,7 +173,9 @@ fn report_error(e: &RpcError) -> ExitCode {
 
 fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let paths = Paths::from_env();
-    if let Some(("daemon", daemon)) = matches.subcommand() {
+    if let Some(("daemon", daemon)) = matches.subcommand()
+        && daemon.subcommand_name() != Some("paths")
+    {
         return match daemon.subcommand_name() {
             Some("run") => ktrlr_daemon::run(paths).map(|()| None).map_err(internal),
             Some("stdio") => stdio::relay(&paths).map(|()| None),

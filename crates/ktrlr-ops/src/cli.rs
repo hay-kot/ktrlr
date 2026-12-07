@@ -56,6 +56,14 @@ pub fn command(catalog: &Catalog, root: Command) -> Command {
         node.op = Some(op);
     }
     top.children.into_iter().fold(root, |root, (name, node)| {
+        // A group the binary already declares by hand (`ktrl daemon run`) takes the ops of that resource as more subcommands.
+        if root.find_subcommand(name).is_some() {
+            return root.mut_subcommand(name, |group| {
+                node.children
+                    .into_iter()
+                    .fold(group, |group, (child, node)| group.subcommand(node.into_command(child)))
+            });
+        }
         root.subcommand(node.into_command(name))
     })
 }

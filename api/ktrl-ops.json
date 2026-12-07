@@ -3227,6 +3227,132 @@
     },
     {
       "effect": "read",
+      "guidance": "Answers for one machine: the hub forwards a call with another machine to that machine's daemon, so every path is a path there. Groups: binaries, config (the config home and the files and folders in it), data (the data folder and its databases), runtime (the socket, the run folder, the log) and roots (the Drive and the checkouts). A row whose path is missing stays in the list with exists false. size is in bytes, for files and databases that exist.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine to ask. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "DaemonPathsIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "daemon.paths",
+      "output_schema": {
+        "$defs": {
+          "PathGroup": {
+            "properties": {
+              "id": {
+                "description": "`binaries`, `config`, `data`, `runtime` or `roots`.",
+                "type": "string"
+              },
+              "rows": {
+                "items": {
+                  "$ref": "#/$defs/PathRow"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "PathKind": {
+            "description": "What a row names.",
+            "enum": [
+              "binary",
+              "file",
+              "folder",
+              "database",
+              "socket"
+            ],
+            "type": "string"
+          },
+          "PathRow": {
+            "properties": {
+              "exists": {
+                "description": "False when nothing is at the path now.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/PathKind"
+              },
+              "label": {
+                "description": "What the path is, in words a person reads (`Config folder`, `sessions.db`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Absolute, on the machine that answered.",
+                "type": "string"
+              },
+              "size": {
+                "default": null,
+                "description": "Bytes, for a file or a database that exists. None for other kinds, and for a path that is missing.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "version": {
+                "default": null,
+                "description": "The version of a binary, when the daemon knows it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "label",
+              "path",
+              "kind",
+              "exists"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/PathGroup"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "description": "The machine that answered.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The ktrl version of that machine's daemon.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "version",
+          "groups"
+        ],
+        "title": "DaemonPathsOut",
+        "type": "object"
+      },
+      "summary": "List the files, folders, binaries and databases a machine's daemon uses",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
       "guidance": "Lists the refs of the session's checkout, on its machine, for diff.changes' against.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

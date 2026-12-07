@@ -1362,6 +1362,33 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 }
 
 #[test]
+fn daemon_paths_lists_every_group_with_sizes_and_missing_files() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let paths = conn.call("daemon.paths", json!({})).unwrap();
+    assert_eq!(paths["machine"], "local");
+    assert_eq!(paths["version"], env!("CARGO_PKG_VERSION"));
+    let groups: Vec<&str> = paths["groups"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert_eq!(groups, ["binaries", "config", "data", "runtime", "roots"]);
+    let row = |group: &str, label: &str| -> Value {
+        let group = paths["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+        group["rows"].as_array().unwrap().iter().find(|r| r["label"] == label).unwrap_or_else(|| panic!("no row {label} in {group}")).clone()
+    };
+
+    let sessions = row("data", "sessions.db");
+    assert_eq!((sessions["kind"].clone(), sessions["exists"].clone()), (json!("database"), json!(true)), "{sessions}");
+    assert!(sessions["size"].as_u64().unwrap() > 0, "{sessions}");
+    assert_eq!(sessions["path"], h.paths.data_home.join("sessions.db").to_str().unwrap());
+    assert_eq!(row("data", "Data folder")["path"], h.paths.data_home.to_str().unwrap());
+    assert_eq!(row("runtime", "Socket")["kind"], "socket");
+
+    let missing = row("config", "actions.yml");
+    assert_eq!((missing["exists"].clone(), missing["size"].clone()), (json!(false), Value::Null), "{missing}");
+    assert_eq!(missing["path"], h.paths.config_home.join("actions.yml").to_str().unwrap());
+    assert_eq!(row("binaries", "ktrl")["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
 fn finished_tasks_archive_by_hand_and_after_tasks_archive_after_which_reloads_live() {
     let h = Harness::start();
     let mut conn = h.conn();

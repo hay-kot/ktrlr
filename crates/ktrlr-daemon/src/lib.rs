@@ -14,6 +14,7 @@ mod diff;
 mod claude_trust;
 pub mod config;
 mod config_file;
+mod daemon_paths;
 mod drive;
 mod errors;
 mod drive_comments;
@@ -95,6 +96,7 @@ pub fn all_handlers(router: &mut Router) {
     reviews::review_handlers(router);
     memories::memory_handlers(router);
     user::user_handlers(router);
+    daemon_paths::daemon_paths_handlers(router);
     inbox::inbox_handlers(router);
     actions::action_handlers(router);
     run_handlers(router);

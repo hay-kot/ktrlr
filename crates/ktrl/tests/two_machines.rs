@@ -1037,6 +1037,29 @@ fn two_machines_machine_which() {
     assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
 }
 
+#[test]
+fn two_machines_daemon_paths() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let data_folder = |answer: &Value| -> String {
+        let data = answer["groups"].as_array().unwrap().iter().find(|g| g["id"] == "data").unwrap();
+        data["rows"][0]["path"].as_str().unwrap().to_owned()
+    };
+    let here = machines.local.json(&["daemon", "paths"]);
+    let there = machines.local.json(&["daemon", "paths", "--machine", REMOTE]);
+    assert_eq!(here["machine"], "local", "{here}");
+    assert_eq!(there["machine"], REMOTE, "the hub names the machine that answered: {there}");
+    assert_ne!(data_folder(&here), data_folder(&there), "each machine answers with its own data folder");
+    let own = machines.remote.json(&["daemon", "paths"]);
+    assert_eq!(data_folder(&there), data_folder(&own), "the remote's answer is the one its own daemon gives");
+
+    let nowhere = machines.local.run(&["daemon", "paths", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+}
+
 fn is_git(found: &str) -> bool {
     std::path::Path::new(found).file_stem().is_some_and(|stem| stem == "git")
 }
