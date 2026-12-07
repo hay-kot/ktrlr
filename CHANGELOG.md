@@ -8,6 +8,7 @@
 
 ### Improvements
 
+- The zzz on a stopped session or chat is quieter: a smaller, thinner mark in a fainter tone.
 - Edits in the conversation view show their changed lines as the diff view draws them, with syntax colours and context, for every file a Codex change touches, and a code session's edits link to its diff view.
 - The conversation view's composer is a single line that grows as you write, with a send button inside it and the hint, model and mode under it. The space under the last message scrolls with the conversation. (Experimental.)
 

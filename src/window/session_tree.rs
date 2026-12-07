@@ -1851,6 +1851,7 @@ fn asleep_mark(row: &Row) -> AnyElement {
         .flex()
         .items_center()
         .tooltip(|_, cx| cx.new(|_| Tip("Stopped".into())).into())
+        .opacity(tokens::fade::INACTIVE)
         .child(icon(Icon::Sleeping, sidebar_icons::ROW_ICON, c("dim")));
     ui::hidden_on_hover(mark, ROW).into_any_element()
 }

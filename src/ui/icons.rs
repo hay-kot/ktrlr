@@ -121,7 +121,9 @@ fn body(icon: Icon) -> &'static str {
         Icon::Sidebar => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M6 2.7v10.6"/>"#,
         Icon::Folder => r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#,
         Icon::Clock => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>"#,
-        Icon::Sleeping => r#"<path d="M2.5 7.5h4.5l-4.5 5.5h4.5M9.5 3h4l-4 4.5h4"/>"#,
+        // Smaller than its box and thinner than the set: a stopped row's mark is a hint, not a status (Hayden,
+        // t-ma3l82ap). The box stays ROW_ICON, as every row icon's must.
+        Icon::Sleeping => r#"<path d="M4.5 9h3l-3 3.5h3M9 5h2.5L9 8h2.5" stroke-width="1.2"/>"#,
         Icon::StatusOpen => r#"<circle cx="8" cy="8" r="5.8"/>"#,
         Icon::StatusInProgress => r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##,
         Icon::StatusDone => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
