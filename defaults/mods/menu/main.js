@@ -9,6 +9,7 @@ import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+const MENU_ROW = shell().row.menu;
 
 // The space a pane is in.
 function spaceOf(pane) {
@@ -216,7 +217,7 @@ export default class Menu extends View {
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("view.") && list[i - 1][1] === "view.apply" && it[1] !== "view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
-            .h(31)
+            .h(MENU_ROW)
             .px(8)
             .gap(9)
             .rounded(RADIUS.control)

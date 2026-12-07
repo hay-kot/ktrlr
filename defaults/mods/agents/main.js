@@ -2,7 +2,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "ktrlr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, shell } from "ktrlr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -136,7 +136,7 @@ export default class Agents extends View {
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child(sessions ? "Sort sessions" : "Sort agents"))
       .children(sorts.map((s) => h_flex()
         .id(`sort-${s.id}`)
-        .h(31)
+        .h(shell().row.menu)
         .px(8)
         .gap(9)
         .rounded(7)

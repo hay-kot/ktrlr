@@ -33,16 +33,11 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
-/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Edit, Open diff, Color (and its swatches), Notify me, Pin, Stop or Start, Recycle, Delete.
-const SESSION_MENU_HEIGHT: f32 = 372.0;
-/// The room one more item takes in the session menu (Dismiss setup failure).
-const MENU_ROW_HEIGHT: f32 = 32.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
-    let height = 10.0 + 31.0 * items.len() as f32 + 9.0 + 9.0 * items.iter().filter(|i| i.4).count() as f32;
-    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": height, "props": { "menu": "items", "items": rows } })
+    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "items", "items": rows } })
 }
 /// What Pinned says while nothing is pinned, so the feature can be found.
 const PINNED_EMPTY: &str = "Pin sessions and terminals here.";
@@ -851,7 +846,7 @@ impl AppWindow {
                     )
                 });
                 let setup_failed = item.is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(&item, runs)).is_some());
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT + if setup_failed { MENU_ROW_HEIGHT } else { 0.0 }, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }))
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => Some(items_menu(&[

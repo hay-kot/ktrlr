@@ -10,6 +10,7 @@ import { pageKinds, views, run, theme, closeOverlay, props, layout, shell } from
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+const MENU_ROW = shell().row.menu;
 
 // pageKinds() names a shipped icon or "page" (features::page_icon).
 const icon = name => `mods/page-bar/${name}.svg`;
@@ -26,7 +27,7 @@ export default class PageMenu extends View {
   row(id, lead, name, action, tip) {
     const t = theme();
     const i = this.actions.push(action) - 1;
-    return h_flex().id(id).h(31).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
+    return h_flex().id(id).h(MENU_ROW).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
       .text_color(t.foreground).cursor_pointer()
       .when(i === this.at, el => el.bg(t.selected))
       .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))
@@ -46,8 +47,8 @@ export default class PageMenu extends View {
   viewRow(kind, v, last) {
     const line = theme().dim;
     const guide = div().relative().w(14).h_full().flex_none()
-      .child(div().absolute().left(6).top(0).w(1).h(last ? 15 : 31).bg(line))
-      .child(div().absolute().left(6).top(15).w(8).h(1).bg(line));
+      .child(div().absolute().left(6).top(0).w(1).h(last ? MENU_ROW / 2 : MENU_ROW).bg(line))
+      .child(div().absolute().left(6).top(MENU_ROW / 2).w(8).h(1).bg(line));
     return this.row(`page-menu-view-${kind}-${v.id}`, guide, v.name, () => run("view.open", { kind, id: v.id }), v.query && `Filter: ${v.query}`);
   }
   keys(el, cx) {
@@ -69,7 +70,7 @@ export default class PageMenu extends View {
     const page = (layout()?.children ?? []).find(c => c.id === "page")?.children ?? [];
     const right = page.length > 1 && page[page.length - 1]?.id === "sidebar";
     const hidden = page.find(c => c.id === "sidebar")?.hidden;
-    return this.keys(v_flex().w_full().h(10 + 2 * 31).bg(t.popover).p(5).text_size(TEXT.field)
+    return this.keys(v_flex().w_full().bg(t.popover).p(5).text_size(TEXT.field)
       .id("page-menu").track_focus(this.handle), cx)
       .child(this.row("page-menu-sidebar-toggle", "mods/page-bar/sidebar.svg", hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" })))
       .child(this.row("page-menu-sidebar-flip", "mods/page-bar/sidebar.svg", right ? "Move sidebar to the left" : "Move sidebar to the right", () => run("layout.flip", { id: "sidebar" })));
@@ -81,9 +82,7 @@ export default class PageMenu extends View {
     const kinds = pageKinds();
     const saved = views();
     const viewsOf = k => saved[k.layout] ?? [];
-    const rows = kinds.reduce((n, k) => n + 1 + viewsOf(k).length, 0) + 2;
-    const groups = kinds.filter((k, i) => i === 0 || kinds[i - 1].group !== k.group).length;
-    return this.keys(v_flex().w_full().h(10 + rows * 31 + groups * GROUP_H + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(TEXT.field)
+    return this.keys(v_flex().w_full().bg(t.popover).p(5).text_size(TEXT.field)
       .id("page-menu").track_focus(this.handle), cx)
       .children(kinds.flatMap((k, i) => [
         ...(i === 0 || kinds[i - 1].group !== k.group ? [this.groupLabel(k.group)] : []),

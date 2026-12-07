@@ -7,6 +7,7 @@ import { canAuto, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+const MENU_ROW = shell().row.menu;
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -246,7 +247,7 @@ export class SidebarMenu {
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
         const notify = item.label === "Notify me";
-        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(RADIUS.control).items_center().flex_none()
+        const row = h_flex().id(`menu-item-${i}`).h(MENU_ROW).px(8).gap(9).rounded(RADIUS.control).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
           .when(!item.disabled && Boolean(item.tip), el => el.tooltip(item.tip))

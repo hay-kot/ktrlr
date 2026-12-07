@@ -5,6 +5,7 @@ import { theme, spaces, panes, knownAgents, viewKinds, run, closeOverlay, props,
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+const MENU_ROW = shell().row.menu;
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -88,7 +89,7 @@ export default class NewMenu extends View {
   }
   row(i, id, icon, name, action, hint = "") {
     const t = theme();
-    return h_flex().id(id).h(31).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
+    return h_flex().id(id).h(MENU_ROW).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
       .text_color(t.foreground)
       .when(i === this.at, el => el.bg(t.selected))
       .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))
@@ -134,10 +135,9 @@ export default class NewMenu extends View {
     ];
     this.at = Math.min(this.at, choices.length - 1);
     const rows = (from, list) => list.map((_, i) => { const c = choices[from + i]; return this.row(from + i, c.id, c.icon, c.name, c.pick, c.hint); });
-    const agentsHeight = plain ? 0 : 30 + Math.max(1, starters.length + (this.failed ? 1 : 0)) * 31;
     const lead = head.length;
     const section = title => div().px(9).pt(8).pb(4).text_size(TEXT.caption).text_color(t.dim).child(title);
-    return v_flex().min_h(0).w_full().h(Math.min(491, 10 + lead * 31 + agentsHeight + (views.length ? 30 + views.length * 31 : 0))).bg(t.popover).p(5).text_size(TEXT.field)
+    return v_flex().min_h(0).w_full().max_h(491).bg(t.popover).p(5).text_size(TEXT.field)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
