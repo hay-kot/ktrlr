@@ -482,7 +482,8 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
     }
     let named = params["machine"].as_str().map(str::to_owned);
     let mut of_id = None;
-    for key in ID_KEYS {
+    let keys = id_keys(method);
+    for key in &keys {
         let Some(id) = params[*key].as_str().map(str::to_owned) else {
             continue;
         };
@@ -518,8 +519,8 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
         return Routed::Done(Err(not_linked(&machine)));
     }
     params["machine"] = json!(LOCAL);
-    // An empty `folder` or `parent` means none (out of a folder, to the top) and stays empty.
-    for key in ID_KEYS {
+    // An empty `folder`, `parent` or `before` means none (out of a folder, to the top, last) and stays empty.
+    for key in &keys {
         if let Some(rest) = params[*key].as_str().filter(|rest| !rest.is_empty()).map(str::to_owned) {
             params[*key] = json!(format!("{LOCAL}/{rest}"));
         }
@@ -529,6 +530,15 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
 
 /// The inputs of the inbox and workflow ops that name a record by id.
 const ID_KEYS: &[&str] = &["inbox", "folder", "parent", "item", "workflow"];
+
+/// `before` names a sibling on the two reorder ops. On `inbox.item.list` it is a cursor, not an id.
+fn id_keys(method: &str) -> Vec<&'static str> {
+    let mut keys = ID_KEYS.to_vec();
+    if matches!(method, "inbox.update" | "inbox_folder.update") {
+        keys.push("before");
+    }
+    keys
+}
 
 /// `inbox.list` and `workflow.list`: the inboxes and folders, or the workflows and their nodes, of this daemon and every linked machine,
 /// each row naming its machine. A machine that cannot answer shows in `machines` with no rows: its records are its own, and the hub

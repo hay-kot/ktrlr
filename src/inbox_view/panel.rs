@@ -12,7 +12,7 @@ use crate::daemon;
 use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::new_session::machine_label;
 use crate::run_view::text;
-use crate::settings::{color as c, z};
+use crate::settings::{self, color as c, z};
 use crate::ui;
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
@@ -236,6 +236,173 @@ impl Tree<'_> {
     }
 }
 
+/// What a row in hand is, and what a row under it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragKind {
+    Inbox,
+    Folder,
+}
+
+/// Where on a row the pointer is, and so where a drop lands: ahead of it, after it, or inside it (a folder only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Before,
+    After,
+    Into,
+}
+
+/// A folder takes the middle half of its row for Into, so the edges still order it among its neighbours. An inbox has no inside.
+pub fn zone_at(target: DragKind, top: f32, height: f32, y: f32) -> Zone {
+    let at = if height > 0.0 { (y - top) / height } else { 0.5 };
+    match target {
+        DragKind::Folder if at < 0.25 => Zone::Before,
+        DragKind::Folder if at > 0.75 => Zone::After,
+        DragKind::Folder => Zone::Into,
+        DragKind::Inbox if at < 0.5 => Zone::Before,
+        DragKind::Inbox => Zone::After,
+    }
+}
+
+/// An inbox or a folder in hand. A type of its own, so no other drop target takes it. It is drawn as the row itself, lifted (`ui::lifted_row`).
+#[derive(Clone)]
+pub struct InboxDrag {
+    pub kind: DragKind,
+    /// `<machine>/<id>`.
+    pub id: String,
+    pub machine: String,
+    pub label: SharedString,
+    width: Option<Pixels>,
+}
+
+impl Render for InboxDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let icon = match self.kind {
+            DragKind::Inbox => ui::Icon::Inbox,
+            DragKind::Folder => ui::Icon::Folder,
+        };
+        let row = ui::tree::INBOX
+            .row(0, None, ui::icon(icon, ui::sidebar_icons::ROW_ICON, c("dim")), self.label.clone())
+            .mt(px(0.0))
+            .debug_selector(|| "inbox-drag".into())
+            .when_some(self.width, |d, w| d.w(w))
+            .text_color(c("foreground"));
+        ui::lifted_row(row)
+    }
+}
+
+/// The place a drop gives the row in hand: the folder or parent it ends up in, and the sibling it lands before (None: last).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    kind: DragKind,
+    id: String,
+    container: Option<String>,
+    before: Option<String>,
+}
+
+impl Move {
+    /// The daemon op and its input. An empty text means the top, or last.
+    pub fn call(&self) -> (&'static str, Value) {
+        let container = self.container.clone().unwrap_or_default();
+        let before = self.before.clone().unwrap_or_default();
+        match self.kind {
+            DragKind::Inbox => ("inbox.update", json!({ "inbox": self.id, "folder": container, "before": before })),
+            DragKind::Folder => ("inbox_folder.update", json!({ "folder": self.id, "parent": container, "before": before })),
+        }
+    }
+}
+
+/// The ids of one container's inboxes or folders on a machine, in the order the panel shows them.
+fn sibling_ids(listing: &Listing, kind: DragKind, machine: &str, container: Option<&str>) -> Vec<String> {
+    match kind {
+        DragKind::Inbox => {
+            let mut inboxes: Vec<&InboxEntry> = listing.inboxes.iter().filter(|i| i.machine == machine && i.folder.as_deref() == container).collect();
+            inboxes.sort_by_key(|i| i.position);
+            inboxes.into_iter().map(|i| i.id.clone()).collect()
+        }
+        DragKind::Folder => {
+            let mut folders: Vec<&FolderEntry> = listing.folders.iter().filter(|f| f.machine == machine && f.parent.as_deref() == container).collect();
+            folders.sort_by_key(|f| f.position);
+            folders.into_iter().map(|f| f.id.clone()).collect()
+        }
+    }
+}
+
+/// `siblings` with `moving` taken out and put before `before` (None: last), as the daemon's store renumbers them.
+fn placed(mut siblings: Vec<String>, moving: &str, before: Option<&str>) -> Vec<String> {
+    siblings.retain(|s| s != moving);
+    let at = before.and_then(|b| siblings.iter().position(|s| s == b)).unwrap_or(siblings.len());
+    siblings.insert(at, moving.to_owned());
+    siblings
+}
+
+/// What dropping `dragged` on the row `target_id` (of kind `target`) at `zone` does, or None when the drop does nothing or is refused:
+/// the other machine, a folder into itself or one inside it, a folder onto an inbox, the row on itself, and a place it already has.
+/// An inbox dropped on a folder goes last inside it. Before and After put the row beside the target, in the target's folder.
+pub fn drop_plan(listing: &Listing, dragged: &InboxDrag, target: DragKind, target_id: &str, zone: Zone) -> Option<Move> {
+    if target == dragged.kind && target_id == dragged.id {
+        return None;
+    }
+    let target_machine = match target {
+        DragKind::Inbox => &listing.inboxes.iter().find(|i| i.id == target_id)?.machine,
+        DragKind::Folder => &listing.folders.iter().find(|f| f.id == target_id)?.machine,
+    };
+    if *target_machine != dragged.machine {
+        return None;
+    }
+    let (container, beside) = match (dragged.kind, target) {
+        (DragKind::Folder, DragKind::Inbox) => return None,
+        (DragKind::Inbox, DragKind::Folder) => (Some(target_id.to_owned()), None),
+        (DragKind::Folder, DragKind::Folder) if zone == Zone::Into => (Some(target_id.to_owned()), None),
+        (DragKind::Inbox, DragKind::Inbox) => (listing.inboxes.iter().find(|i| i.id == target_id)?.folder.clone(), Some(target_id)),
+        (DragKind::Folder, DragKind::Folder) => (listing.folders.iter().find(|f| f.id == target_id)?.parent.clone(), Some(target_id)),
+    };
+    if dragged.kind == DragKind::Folder && container.as_deref().is_some_and(|c| is_within(&listing.folders, c, &dragged.id)) {
+        return None;
+    }
+    let current_container = match dragged.kind {
+        DragKind::Inbox => listing.inboxes.iter().find(|i| i.id == dragged.id)?.folder.clone(),
+        DragKind::Folder => listing.folders.iter().find(|f| f.id == dragged.id)?.parent.clone(),
+    };
+    let current = sibling_ids(listing, dragged.kind, &dragged.machine, container.as_deref());
+    let before = beside.and_then(|beside| match zone {
+        Zone::Before => Some(beside.to_owned()),
+        _ => {
+            let others: Vec<&String> = current.iter().filter(|s| **s != dragged.id).collect();
+            let at = others.iter().position(|s| **s == beside)?;
+            others.get(at + 1).map(|s| (*s).clone())
+        }
+    });
+    if current_container == container && placed(current.clone(), &dragged.id, before.as_deref()) == current {
+        return None;
+    }
+    Some(Move { kind: dragged.kind, id: dragged.id.clone(), container, before })
+}
+
+impl Listing {
+    /// Shows a move at once, the way the daemon will keep it: the row changes folder or parent, and its new siblings are numbered in order.
+    fn apply(&mut self, mv: &Move) {
+        let machine = match mv.kind {
+            DragKind::Inbox => self.inboxes.iter_mut().find(|i| i.id == mv.id).map(|i| {
+                i.folder = mv.container.clone();
+                i.machine.clone()
+            }),
+            DragKind::Folder => self.folders.iter_mut().find(|f| f.id == mv.id).map(|f| {
+                f.parent = mv.container.clone();
+                f.machine.clone()
+            }),
+        };
+        let Some(machine) = machine else { return };
+        let order = placed(sibling_ids(self, mv.kind, &machine, mv.container.as_deref()), &mv.id, mv.before.as_deref());
+        for (position, id) in order.iter().enumerate() {
+            let position = position as i64;
+            match mv.kind {
+                DragKind::Inbox => self.inboxes.iter_mut().filter(|i| i.id == *id).for_each(|i| i.position = position),
+                DragKind::Folder => self.folders.iter_mut().filter(|f| f.id == *id).for_each(|f| f.position = position),
+            }
+        }
+    }
+}
+
 pub enum PanelEvent {
     Open { inbox: String },
     /// The menu of an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes. `anchor` is the row's menu
@@ -260,6 +427,12 @@ pub struct InboxPanel {
     /// The `(folder, collapsed)` pairs a toggle would send to the daemon, for tests: a window test has no daemon.
     #[cfg(test)]
     folds_sent: Vec<(String, bool)>,
+    /// The `(op, input)` pairs a drop would send to the daemon, for tests.
+    #[cfg(test)]
+    moves_sent: Vec<(String, Value)>,
+    /// The row the pointer is on while a row is in hand, and the zone of it, set only when a drop there does something. The rows read it
+    /// while painting, because a drag that ends elsewhere cannot clear it through the panel.
+    hover: std::rc::Rc<std::cell::RefCell<Option<(String, Zone)>>>,
     _watch: Task<()>,
 }
 
@@ -309,6 +482,9 @@ impl InboxPanel {
             scroll: ScrollHandle::new(),
             #[cfg(test)]
             folds_sent: Vec::new(),
+            #[cfg(test)]
+            moves_sent: Vec::new(),
+            hover: Default::default(),
             _watch: watch,
         };
         panel.load(cx);
@@ -452,6 +628,79 @@ impl InboxPanel {
         .detach();
     }
 
+    /// Tracks the pointer over a row while a row is in hand. Only the row that holds the pointer sets the mark, and a row that does not hold it
+    /// clears its own, so leaving a row takes the line away.
+    fn hover_row(&mut self, target: DragKind, id: &str, drag: &InboxDrag, bounds: Bounds<Pixels>, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let next = bounds
+            .contains(&pointer)
+            .then(|| zone_at(target, f32::from(bounds.origin.y), f32::from(bounds.size.height), f32::from(pointer.y)))
+            .filter(|zone| self.listing.as_ref().is_some_and(|l| drop_plan(l, drag, target, id, *zone).is_some()));
+        let mut hover = self.hover.borrow_mut();
+        let now = hover.as_ref().filter(|(row, _)| row == id).map(|(_, zone)| *zone);
+        if now == next {
+            return;
+        }
+        *hover = next.map(|zone| (id.to_owned(), zone));
+        drop(hover);
+        cx.notify();
+    }
+
+    /// A row dropped on the row `id`: it lands where the line showed, at once here and then in the daemon. When the daemon refuses, its list wins.
+    fn drop_on(&mut self, target: DragKind, id: &str, drag: &InboxDrag, cx: &mut Context<Self>) {
+        let hovered = self.hover.borrow_mut().take();
+        cx.notify();
+        let Some((_, zone)) = hovered.filter(|(row, _)| row == id) else { return };
+        let Some(listing) = self.listing.as_mut() else { return };
+        let Some(mv) = drop_plan(listing, drag, target, id, zone) else { return };
+        listing.apply(&mv);
+        let (op, params) = mv.call();
+        #[cfg(test)]
+        self.moves_sent.push((op.to_owned(), params.clone()));
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { daemon::call(op, params) }).await;
+            if result.is_err() {
+                let _ = this.update(cx, |this, cx| this.load(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Makes a row draggable (ui-design "Drag"): it is lifted in hand, the row under the pointer draws the line where the drop lands (a 2 px
+    /// `drag` border above or below it, a 1 px one around a folder it goes into), and a drop moves it.
+    fn draggable(&self, row: Stateful<Div>, kind: DragKind, id: &str, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let machine = match kind {
+            DragKind::Inbox => self.listing.as_ref().and_then(|l| l.inboxes.iter().find(|i| i.id == id)).map(|i| i.machine.clone()),
+            DragKind::Folder => self.listing.as_ref().and_then(|l| l.folders.iter().find(|f| f.id == id)).map(|f| f.machine.clone()),
+        };
+        let Some(machine) = machine else { return row };
+        let drag = InboxDrag { kind, id: id.to_owned(), machine, label: label.into(), width: None };
+        let (anchors, anchor, held) = (self.anchors.clone(), format!("inbox-panel-drag-{id}"), self.hover.clone());
+        let (over, line, moved, dropped) = (id.to_owned(), self.hover.clone(), id.to_owned(), id.to_owned());
+        row.child(self.anchors.track(anchor.clone()))
+            .on_drag(drag, move |drag, _, _, cx| {
+                held.borrow_mut().take();
+                let width = anchors.bounds(&anchor).map(|b| b.size.width);
+                cx.new(|_| InboxDrag { width, ..drag.clone() })
+            })
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<InboxDrag>, _, cx| {
+                let drag = event.drag(cx).clone();
+                this.hover_row(kind, &moved, &drag, event.bounds, event.event.position, cx);
+            }))
+            .drag_over::<InboxDrag>(move |style, _, _, _| {
+                let line_color = c(settings::DRAG);
+                match line.borrow().as_ref().filter(|(row, _)| *row == over) {
+                    Some((_, Zone::Before)) => style.border_t_2().border_color(line_color),
+                    Some((_, Zone::After)) => style.border_b_2().border_color(line_color),
+                    Some((_, Zone::Into)) => style.border_1().border_color(line_color),
+                    None => style,
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &InboxDrag, _, cx| this.drop_on(kind, &dropped, drag, cx)))
+    }
+
     /// Whether the folder's children show now; None when it has none to show.
     fn folder_open(&self, folder: &str) -> Option<bool> {
         self.rows().into_iter().find_map(|row| match row {
@@ -514,7 +763,8 @@ impl InboxPanel {
                 let selector = format!("inbox-panel-folder-{id}");
                 let menu = id.clone();
                 let toggle = id.clone();
-                ui::tree::INBOX
+                let (dragged, label) = (id.clone(), name.clone());
+                let el = ui::tree::INBOX
                     .row(depth, open, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -533,21 +783,22 @@ impl InboxPanel {
                         cx.emit(PanelEvent::Menu { kind: "folder", id: menu.clone(), anchor: None });
                     }))
                     .child(ui::hidden_on_hover(div().flex_none().child(tag_slot(&tags)), ROW))
-                    .child(self.more_button("folder", id, cx))
-                    .into_any_element()
+                    .child(self.more_button("folder", id, cx));
+                self.draggable(el, DragKind::Folder, &dragged, label, cx).into_any_element()
             }
             PanelRow::Inbox { id, title, unread, depth, tags } => {
                 let selected = self.selected.as_deref() == Some(id.as_str());
                 let selector = format!("inbox-panel-row-{id}");
                 let el = ui::tree::INBOX
-                    .row(depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), title)
+                    .row(depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), title.clone())
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .cursor_pointer();
                 let el = if selected { ui::quiet_selection(el) } else if cursor { ui::keyboard_focus(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let open = id.clone();
                 let menu = id.clone();
-                el.group(ROW)
+                let (dragged, label) = (id.clone(), title);
+                let el = el.group(ROW)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(open.clone());
                         cx.emit(PanelEvent::Open { inbox: open.clone() });
@@ -561,8 +812,8 @@ impl InboxPanel {
                         div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(unread_label(unread))),
                         ROW,
                     ))
-                    .child(self.more_button("inbox", id, cx))
-                    .into_any_element()
+                    .child(self.more_button("inbox", id, cx));
+                self.draggable(el, DragKind::Inbox, &dragged, label, cx).into_any_element()
             }
         }
     }
@@ -727,7 +978,7 @@ impl Render for InboxPanel {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{FolderEntry, InboxEntry, InboxPanel, Listing, MachineEntry, PanelRow, rows};
+    use super::{DragKind, FolderEntry, InboxDrag, InboxEntry, InboxPanel, Listing, MachineEntry, Move, PanelRow, Zone, drop_plan, rows, zone_at};
     use crate::sessions::filter::Filter;
     use serde_json::Value;
 
@@ -1098,5 +1349,147 @@ mod tests {
         assert_eq!(cursor(visual), Some(7), "End skips the last machine label");
         visual.simulate_keystrokes("down");
         assert_eq!(cursor(visual), Some(7), "the cursor stops at the end");
+    }
+
+    /// local: Work (a, b, c, Inner), Later, and the loose `top`; box: its own inbox and folder.
+    fn sortable() -> Listing {
+        Listing {
+            machines: vec![machine("local", "connected", None), machine("box", "connected", None)],
+            inboxes: vec![
+                inbox("local", "in-top", "Top", None, 0, 0),
+                inbox("local", "in-a", "A", Some("fo-work"), 0, 0),
+                inbox("local", "in-b", "B", Some("fo-work"), 0, 1),
+                inbox("local", "in-c", "C", Some("fo-work"), 0, 2),
+                inbox("box", "in-box", "Box", None, 0, 0),
+            ],
+            folders: vec![folder("local", "fo-work", "Work", 0), inside(folder("local", "fo-inner", "Inner", 0), "fo-work"), folder("local", "fo-later", "Later", 1), folder("box", "fo-box", "Boxed", 0)],
+        }
+    }
+
+    fn held(kind: DragKind, machine: &str, id: &str) -> InboxDrag {
+        InboxDrag { kind, id: format!("{machine}/{id}"), machine: machine.into(), label: id.to_owned().into(), width: None }
+    }
+
+    fn plan(dragged: &InboxDrag, target: DragKind, id: &str, zone: Zone) -> Option<(&'static str, Value)> {
+        drop_plan(&sortable(), dragged, target, &format!("local/{id}"), zone).map(|m| m.call())
+    }
+
+    fn json_of(raw: &str) -> Value {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn an_inbox_lands_before_or_after_an_inbox_in_that_inboxes_folder() {
+        let c = held(DragKind::Inbox, "local", "in-c");
+        assert_eq!(plan(&c, DragKind::Inbox, "in-a", Zone::Before), Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-a"}"#))));
+        assert_eq!(plan(&c, DragKind::Inbox, "in-a", Zone::After), Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-b"}"#))), "after names the next sibling");
+        let a = held(DragKind::Inbox, "local", "in-a");
+        assert_eq!(plan(&a, DragKind::Inbox, "in-c", Zone::After), Some(("inbox.update", json_of(r#"{"inbox": "local/in-a", "folder": "local/fo-work", "before": ""}"#))), "after the last sibling is an empty before");
+        assert_eq!(plan(&a, DragKind::Inbox, "in-b", Zone::After).map(|p| p.1["before"].clone()), Some(json_of(r#""local/in-c""#)));
+        let top = held(DragKind::Inbox, "local", "in-top");
+        assert_eq!(plan(&top, DragKind::Inbox, "in-b", Zone::Before), Some(("inbox.update", json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-work", "before": "local/in-b"}"#))), "the folder changes with it");
+        assert_eq!(plan(&c, DragKind::Inbox, "in-top", Zone::After), Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "", "before": ""}"#))), "beside a loose inbox it leaves its folder");
+    }
+
+    #[test]
+    fn an_inbox_dropped_on_a_folder_goes_last_inside_it_from_any_zone() {
+        let top = held(DragKind::Inbox, "local", "in-top");
+        for zone in [Zone::Before, Zone::Into, Zone::After] {
+            assert_eq!(plan(&top, DragKind::Folder, "fo-later", zone), Some(("inbox.update", json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-later", "before": ""}"#))), "{zone:?}");
+        }
+        let a = held(DragKind::Inbox, "local", "in-a");
+        assert!(plan(&a, DragKind::Folder, "fo-work", Zone::Into).is_some(), "not last yet, so the order changes");
+        assert_eq!(plan(&held(DragKind::Inbox, "local", "in-c"), DragKind::Folder, "fo-work", Zone::Into), None, "already last in it");
+    }
+
+    #[test]
+    fn a_folder_lands_beside_a_folder_or_inside_one() {
+        let later = held(DragKind::Folder, "local", "fo-later");
+        assert_eq!(plan(&later, DragKind::Folder, "fo-work", Zone::Before), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "", "before": "local/fo-work"}"#))));
+        assert_eq!(plan(&later, DragKind::Folder, "fo-inner", Zone::After), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "local/fo-work", "before": ""}"#))), "beside a nested folder it takes that parent");
+        assert_eq!(plan(&later, DragKind::Folder, "fo-work", Zone::Into), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "local/fo-work", "before": ""}"#))));
+        let inner = held(DragKind::Folder, "local", "fo-inner");
+        assert_eq!(plan(&inner, DragKind::Folder, "fo-work", Zone::After), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-inner", "parent": "", "before": "local/fo-later"}"#))), "after Work, before its next sibling");
+        assert_eq!(plan(&inner, DragKind::Folder, "fo-later", Zone::After), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-inner", "parent": "", "before": ""}"#))));
+    }
+
+    #[test]
+    fn a_drop_that_loops_crosses_machines_or_changes_nothing_has_no_plan() {
+        let work = held(DragKind::Folder, "local", "fo-work");
+        assert_eq!(plan(&work, DragKind::Folder, "fo-work", Zone::Into), None, "into itself");
+        assert_eq!(plan(&work, DragKind::Folder, "fo-inner", Zone::Into), None, "into a folder inside it");
+        assert_eq!(plan(&work, DragKind::Folder, "fo-inner", Zone::Before), None, "beside a folder inside it, which is still inside it");
+        assert_eq!(plan(&work, DragKind::Inbox, "in-top", Zone::Before), None, "a folder never lands on an inbox");
+        let a = held(DragKind::Inbox, "local", "in-a");
+        assert_eq!(plan(&a, DragKind::Inbox, "in-a", Zone::Before), None, "on itself");
+        assert_eq!(plan(&a, DragKind::Inbox, "in-b", Zone::Before), None, "already just before B");
+        assert_eq!(plan(&a, DragKind::Inbox, "in-c", Zone::Before).map(|p| p.1["before"].clone()), Some(json_of(r#""local/in-c""#)));
+        assert_eq!(plan(&held(DragKind::Inbox, "local", "in-b"), DragKind::Inbox, "in-a", Zone::After), None, "already just after A");
+        let later = held(DragKind::Folder, "local", "fo-later");
+        assert_eq!(plan(&later, DragKind::Folder, "fo-work", Zone::After), None, "already just after Work");
+        let boxed = held(DragKind::Inbox, "box", "in-box");
+        assert_eq!(plan(&boxed, DragKind::Folder, "fo-later", Zone::Into), None, "another machine's folder");
+        assert_eq!(plan(&boxed, DragKind::Inbox, "in-top", Zone::Before), None, "another machine's inbox");
+        assert_eq!(plan(&held(DragKind::Folder, "box", "fo-box"), DragKind::Folder, "fo-later", Zone::Before), None);
+    }
+
+    #[test]
+    fn a_folder_takes_the_middle_for_into_and_an_inbox_splits_in_two() {
+        let at = |kind, y| zone_at(kind, 100.0, 24.0, y);
+        assert_eq!([at(DragKind::Folder, 101.0), at(DragKind::Folder, 112.0), at(DragKind::Folder, 123.0)], [Zone::Before, Zone::Into, Zone::After]);
+        assert_eq!([at(DragKind::Inbox, 105.0), at(DragKind::Inbox, 115.0)], [Zone::Before, Zone::After]);
+    }
+
+    #[test]
+    fn a_move_shows_at_once_with_the_siblings_numbered_in_order() {
+        let mut listing = sortable();
+        let c = held(DragKind::Inbox, "local", "in-c");
+        let mv = drop_plan(&listing, &c, DragKind::Inbox, "local/in-a", Zone::Before).unwrap();
+        listing.apply(&mv);
+        let order: Vec<String> = rows(&listing, &Filter::default()).into_iter().filter_map(|r| match r { PanelRow::Inbox { id, depth: 1, .. } => Some(id), _ => None }).collect();
+        assert_eq!(order, ["local/in-c", "local/in-a", "local/in-b"]);
+        let later = held(DragKind::Folder, "local", "fo-later");
+        let into = drop_plan(&listing, &later, DragKind::Folder, "local/fo-work", Zone::Into).unwrap();
+        listing.apply(&into);
+        let folder = listing.folders.iter().find(|f| f.id == "local/fo-later").unwrap();
+        assert_eq!((folder.parent.as_deref(), folder.position), (Some("local/fo-work"), 1), "last among Work's folders");
+        assert_eq!(drop_plan(&listing, &later, DragKind::Folder, "local/fo-work", Zone::Into), None::<Move>, "the same drop again is nothing");
+    }
+
+    #[gpui::test]
+    fn dragging_a_row_onto_another_draws_the_line_and_a_drop_sends_the_move(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        cx.update(ktrlr_shell::init);
+        let (panel, visual) = cx.add_window_view(|_, cx| InboxPanel::new(cx));
+        panel.update(visual, |p, cx| p.apply(Ok(sortable()), cx));
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+        };
+        draw(visual);
+        let from = visual.debug_bounds("inbox-panel-row-local/in-c").unwrap().center();
+        let target = visual.debug_bounds("inbox-panel-row-local/in-a").unwrap();
+        visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        visual.simulate_mouse_move(point(from.x, from.y - px(4.0)), MouseButton::Left, Modifiers::none());
+        visual.simulate_mouse_move(point(target.center().x, target.origin.y + px(2.0)), MouseButton::Left, Modifiers::none());
+        draw(visual);
+        assert!(visual.debug_bounds("inbox-drag").is_some(), "the row in hand is lifted");
+        assert_eq!(panel.read_with(visual, |p, _| p.hover.borrow().clone()), Some(("local/in-a".to_owned(), Zone::Before)));
+        visual.simulate_mouse_up(point(target.center().x, target.origin.y + px(2.0)), MouseButton::Left, Modifiers::none());
+        draw(visual);
+        let sent = panel.read_with(visual, |p, _| p.moves_sent.clone());
+        assert_eq!(sent, [("inbox.update".to_owned(), json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-a"}"#))]);
+        assert_eq!(panel.read_with(visual, |p, _| p.hover.borrow().clone()), None, "the line goes with the drop");
+        let order = panel.read_with(visual, |p, _| p.rows().iter().filter_map(|r| match r { PanelRow::Inbox { id, depth: 1, .. } => Some(id.clone()), _ => None }).collect::<Vec<_>>());
+        assert_eq!(order, ["local/in-c", "local/in-a", "local/in-b"], "the list shows the new order before the daemon answers");
+
+        let folder = visual.debug_bounds("inbox-panel-folder-local/fo-later").unwrap();
+        let from = visual.debug_bounds("inbox-panel-row-local/in-top").unwrap().center();
+        visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        visual.simulate_mouse_move(point(from.x, from.y + px(4.0)), MouseButton::Left, Modifiers::none());
+        visual.simulate_mouse_move(folder.center(), MouseButton::Left, Modifiers::none());
+        visual.simulate_mouse_up(folder.center(), MouseButton::Left, Modifiers::none());
+        draw(visual);
+        assert_eq!(panel.read_with(visual, |p, _| p.moves_sent.last().cloned()), Some(("inbox.update".to_owned(), json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-later", "before": ""}"#))), "the middle of a folder drops inside it");
     }
 }

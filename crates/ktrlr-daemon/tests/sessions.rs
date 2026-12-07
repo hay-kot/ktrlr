@@ -5897,6 +5897,42 @@ fn an_inbox_and_a_folder_take_tags_through_the_tag_ops_and_inbox_list_shows_them
 }
 
 #[test]
+fn inbox_and_folder_update_before_reorders_the_siblings() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = |v: &Value| v["id"].as_str().unwrap().to_owned();
+    let a = id(&conn.call("inbox_folder.create", json!({"name": "A"})).unwrap());
+    let b = id(&conn.call("inbox_folder.create", json!({"name": "B"})).unwrap());
+    let c = id(&conn.call("inbox_folder.create", json!({"name": "C"})).unwrap());
+    let one = id(&conn.call("inbox.create", json!({"title": "One", "folder": a})).unwrap());
+    let two = id(&conn.call("inbox.create", json!({"title": "Two", "folder": a})).unwrap());
+    let loose = id(&conn.call("inbox.create", json!({"title": "Loose"})).unwrap());
+    let ids = |conn: &mut Conn, key: &str, field: &str, of: Option<&str>| -> Vec<String> {
+        let listed = conn.call("inbox.list", json!({})).unwrap();
+        listed[key].as_array().unwrap().iter().filter(|r| r[field].as_str() == of).map(id).collect()
+    };
+
+    conn.call("inbox_folder.update", json!({"folder": c, "before": a})).unwrap();
+    assert_eq!(ids(&mut conn, "folders", "parent", None), [c.clone(), a.clone(), b.clone()]);
+    conn.call("inbox_folder.update", json!({"folder": c, "before": ""})).unwrap();
+    assert_eq!(ids(&mut conn, "folders", "parent", None), [a.clone(), b.clone(), c.clone()]);
+    conn.call("inbox_folder.update", json!({"folder": c, "parent": a, "before": ""})).unwrap();
+    assert_eq!(ids(&mut conn, "folders", "parent", Some(&a)), [c.clone()], "a parent change and before apply together");
+
+    conn.call("inbox.update", json!({"inbox": two, "before": one})).unwrap();
+    assert_eq!(ids(&mut conn, "inboxes", "folder", Some(&a)), [two.clone(), one.clone()]);
+    conn.call("inbox.update", json!({"inbox": loose, "folder": a, "before": one})).unwrap();
+    assert_eq!(ids(&mut conn, "inboxes", "folder", Some(&a)), [two.clone(), loose.clone(), one.clone()]);
+    assert_eq!(ids(&mut conn, "inboxes", "folder", None), Vec::<String>::new());
+
+    assert_eq!(kind_of(conn.call("inbox.update", json!({"inbox": one, "before": one}))).as_deref(), Some("invalid"), "itself");
+    assert_eq!(kind_of(conn.call("inbox.update", json!({"inbox": one, "folder": "", "before": two}))).as_deref(), Some("invalid"), "a sibling of the old folder");
+    assert_eq!(kind_of(conn.call("inbox.update", json!({"inbox": one, "before": two, "position": 1}))).as_deref(), Some("invalid"), "with a position");
+    assert_eq!(kind_of(conn.call("inbox_folder.update", json!({"folder": a, "before": c}))).as_deref(), Some("invalid"), "a folder of another parent");
+    assert_eq!(ids(&mut conn, "inboxes", "folder", Some(&a)), [two, loose, one], "a refused call changes nothing");
+}
+
+#[test]
 fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
     let h = Harness::start();
     let mut conn = h.conn();

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Drag an inbox or a folder in the Inbox section to reorder it, or drop it into a folder, and the daemon keeps the order. `ktrl inbox update` and `ktrl inbox folder update` take `--before`.
+
 ## [0.1.139] - 2026-12-07
 
 ### Features

@@ -162,6 +162,33 @@ pub struct InboxRecord {
     pub created_at: i64,
 }
 
+/// `siblings` in their current order, with `moving` taken out and put before `before` (`None`: last).
+fn place_before(siblings: Vec<String>, moving: &str, before: Option<&str>, what: &str) -> Result<Vec<String>, InboxError> {
+    let mut order: Vec<String> = siblings.into_iter().filter(|sibling| sibling != moving).collect();
+    let at = match before {
+        None => order.len(),
+        Some(before) if before == moving => return Err(InboxError::Invalid(format!("a {what} cannot go before itself"))),
+        Some(before) => order
+            .iter()
+            .position(|sibling| sibling == before)
+            .ok_or_else(|| InboxError::Invalid(format!("before names {before}, which is not a {what} next to it")))?,
+    };
+    order.insert(at, moving.to_owned());
+    Ok(order)
+}
+
+/// Gives the rows of `table` in `order` the positions 0..n and returns the position of `moving`. `table` is a fixed name, never input.
+fn renumber(tx: &rusqlite::Transaction<'_>, table: &str, order: &[String], moving: &str) -> Result<i64, InboxError> {
+    let mut moved = 0;
+    for (position, id) in order.iter().enumerate() {
+        tx.execute(&format!("UPDATE {table} SET position = ? WHERE machine = ? AND id = ?"), params![position as i64, LOCAL, id])?;
+        if id == moving {
+            moved = position as i64;
+        }
+    }
+    Ok(moved)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRecord {
     pub id: String,
@@ -181,6 +208,9 @@ pub struct FolderPatch<'a> {
     pub parent: Option<Option<&'a str>>,
     pub position: Option<i64>,
     pub collapsed: Option<bool>,
+    /// Renumbers the folders of the parent the folder ends up in, with this one before the named sibling (`Some(None)`: last).
+    /// Not together with `position`.
+    pub before: Option<Option<&'a str>>,
 }
 
 /// What a folder delete moved up to the deleted folder's parent.
@@ -547,7 +577,10 @@ impl InboxStore {
 
     /// Applies `patch` to a folder. The id stays.
     pub fn update_folder(&mut self, id: &str, patch: FolderPatch<'_>) -> Result<FolderRecord, InboxError> {
-        let FolderPatch { name, parent, position, collapsed } = patch;
+        let FolderPatch { name, parent, position, collapsed, before } = patch;
+        if before.is_some() && position.is_some() {
+            return Err(InboxError::Invalid("give a position or before, not both".into()));
+        }
         let current = self
             .folders()?
             .into_iter()
@@ -564,12 +597,24 @@ impl InboxStore {
                 parent.map(str::to_owned)
             }
         };
-        let position = position.unwrap_or(current.position);
+        let order = match before {
+            None => None,
+            Some(before) => {
+                let siblings = self.folders()?.into_iter().filter(|f| f.parent == parent).map(|f| f.id).collect();
+                Some(place_before(siblings, id, before, "folder")?)
+            }
+        };
+        let mut position = position.unwrap_or(current.position);
         let collapsed = collapsed.unwrap_or(current.collapsed);
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "UPDATE folders SET name = ?, parent = ?, position = ?, collapsed = ? WHERE machine = ? AND id = ?",
             params![name, parent, position, collapsed, LOCAL, id],
         )?;
+        if let Some(order) = order {
+            position = renumber(&tx, "folders", &order, id)?;
+        }
+        tx.commit()?;
         Ok(FolderRecord {
             id: id.to_owned(),
             name,
@@ -682,13 +727,19 @@ impl InboxStore {
     }
 
     /// Changes an inbox's title, folder (`Some(None)` takes it out of its folder) or position. The id stays.
+    /// `before` renumbers the inboxes of the folder it ends up in, with this one before the named sibling (`Some(None)`: last).
+    /// It cannot go with `position`.
     pub fn update_inbox(
         &mut self,
         id: &str,
         title: Option<&str>,
         folder: Option<Option<&str>>,
         position: Option<i64>,
+        before: Option<Option<&str>>,
     ) -> Result<InboxRecord, InboxError> {
+        if before.is_some() && position.is_some() {
+            return Err(InboxError::Invalid("give a position or before, not both".into()));
+        }
         let current = self.inbox(id)?;
         let title = title.map_or(current.title.clone(), |title| title.trim().to_owned());
         if title.is_empty() {
@@ -700,11 +751,23 @@ impl InboxStore {
             Some(Some(folder)) if self.has_folder(folder)? => Some(folder.to_owned()),
             Some(Some(folder)) => return Err(no_folder(folder)),
         };
-        let position = position.unwrap_or(current.position);
-        self.conn.execute(
+        let order = match before {
+            None => None,
+            Some(before) => {
+                let siblings = self.inboxes()?.into_iter().filter(|i| i.folder == folder).map(|i| i.id).collect();
+                Some(place_before(siblings, id, before, "inbox")?)
+            }
+        };
+        let mut position = position.unwrap_or(current.position);
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "UPDATE inboxes SET title = ?, folder = ?, position = ? WHERE machine = ? AND id = ?",
             params![title, folder, position, LOCAL, id],
         )?;
+        if let Some(order) = order {
+            position = renumber(&tx, "inboxes", &order, id)?;
+        }
+        tx.commit()?;
         Ok(InboxRecord {
             title,
             folder,
@@ -1177,6 +1240,59 @@ mod tests {
     }
 
     #[test]
+    fn before_renumbers_the_siblings_and_a_refused_before_changes_nothing() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let work = store.create_folder("Work", None).unwrap();
+        let other = store.create_folder("Other", None).unwrap();
+        let sub = store.create_folder("Sub", Some(&work.id)).unwrap();
+        let a = store.create_inbox("A", Some(&work.id), 1).unwrap();
+        let b = store.create_inbox("B", Some(&work.id), 2).unwrap();
+        let c = store.create_inbox("C", Some(&work.id), 3).unwrap();
+        let loose = store.create_inbox("Loose", None, 4).unwrap();
+        let titles = |store: &InboxStore, folder: Option<&str>| -> Vec<String> {
+            store.inboxes().unwrap().into_iter().filter(|i| i.folder.as_deref() == folder).map(|i| i.title).collect()
+        };
+
+        let moved = store.update_inbox(&c.id, None, None, None, Some(Some(&a.id))).unwrap();
+        assert_eq!(moved.position, 0);
+        assert_eq!(titles(&store, Some(&work.id)), ["C", "A", "B"]);
+        let positions: Vec<_> = store.inboxes().unwrap().into_iter().filter(|i| i.folder.as_deref() == Some(work.id.as_str())).map(|i| i.position).collect();
+        assert_eq!(positions, [0, 1, 2], "the whole sibling list is renumbered");
+
+        store.update_inbox(&c.id, None, None, None, Some(None)).unwrap();
+        assert_eq!(titles(&store, Some(&work.id)), ["A", "B", "C"], "None before puts it last");
+
+        store.update_inbox(&loose.id, None, Some(Some(&work.id)), None, Some(Some(&b.id))).unwrap();
+        assert_eq!(titles(&store, Some(&work.id)), ["A", "Loose", "B", "C"], "a folder change and before apply together");
+        assert_eq!(titles(&store, None), Vec::<String>::new());
+
+        let refused = |result: Result<InboxRecord, InboxError>| assert!(matches!(result, Err(InboxError::Invalid(_))), "{result:?}");
+        let before_other = store.create_inbox("Else", Some(&other.id), 5).unwrap();
+        refused(store.update_inbox(&a.id, Some("Renamed"), None, None, Some(Some(&before_other.id))));
+        refused(store.update_inbox(&a.id, None, None, None, Some(Some(&a.id))));
+        refused(store.update_inbox(&a.id, None, None, None, Some(Some("in-nope"))));
+        refused(store.update_inbox(&a.id, None, None, Some(3), Some(None)));
+        assert_eq!(store.inbox(&a.id).unwrap().title, "A", "a refused call writes nothing");
+        assert_eq!(titles(&store, Some(&work.id)), ["A", "Loose", "B", "C"]);
+
+        let names = |store: &InboxStore, parent: Option<&str>| -> Vec<String> {
+            store.folders().unwrap().into_iter().filter(|f| f.parent.as_deref() == parent).map(|f| f.name).collect()
+        };
+        let patch = |before| FolderPatch { before: Some(before), ..Default::default() };
+        store.update_folder(&other.id, patch(Some(&work.id))).unwrap();
+        assert_eq!(names(&store, None), ["Other", "Work"]);
+        store.update_folder(&other.id, FolderPatch { parent: Some(Some(&work.id)), before: Some(Some(&sub.id)), ..Default::default() }).unwrap();
+        assert_eq!(names(&store, Some(&work.id)), ["Other", "Sub"], "a parent change and before apply together");
+        assert_eq!(names(&store, None), ["Work"]);
+        let refused_folder = |result: Result<FolderRecord, InboxError>| assert!(matches!(result, Err(InboxError::Invalid(_))), "{result:?}");
+        refused_folder(store.update_folder(&sub.id, patch(Some(&work.id))));
+        refused_folder(store.update_folder(&sub.id, patch(Some(&sub.id))));
+        refused_folder(store.update_folder(&sub.id, FolderPatch { position: Some(1), before: Some(None), ..Default::default() }));
+        refused_folder(store.update_folder(&sub.id, FolderPatch { name: Some("X"), before: Some(Some("fo-nope")), ..Default::default() }));
+        assert_eq!(names(&store, Some(&work.id)), ["Other", "Sub"], "a refused call writes nothing");
+    }
+
+    #[test]
     fn folders_nest_to_any_depth_and_a_delete_moves_what_it_held_up_one_level() {
         let mut store = InboxStore::open_in_memory().unwrap();
         let work = store.create_folder("Work", None).unwrap();
@@ -1238,7 +1354,7 @@ mod tests {
         );
 
         let renamed = store
-            .update_inbox(&mine.id, Some("Mine now"), Some(None), None)
+            .update_inbox(&mine.id, Some("Mine now"), Some(None), None, None)
             .unwrap();
         assert_eq!(
             (
@@ -1250,7 +1366,7 @@ mod tests {
             "a rename keeps the id"
         );
         store
-            .update_inbox(&mine.id, None, Some(Some(&folder.id)), Some(5))
+            .update_inbox(&mine.id, None, Some(Some(&folder.id)), Some(5), None)
             .unwrap();
         assert_eq!(store.delete_folder(&folder.id).unwrap().inboxes, [mine.id.clone()]);
         assert_eq!(

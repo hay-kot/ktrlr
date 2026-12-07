@@ -8568,10 +8568,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Only the title, folder and position change. The id never does. A folder must be on the same machine as the inbox.",
+      "guidance": "Only the title, folder and place change (position, or before to put it ahead of a sibling). The id never does. A folder must be on the same machine as the inbox.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "before": {
+            "description": "Put it before this inbox, as `<machine>/<id>` or `<id>`, and renumber the inboxes of its folder. An empty text puts it last.\nThe inbox must sit in the folder this one ends up in. Not together with `position`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "folder": {
             "description": "The folder to move it to, as `<machine>/<id>` or `<id>`. An empty text takes it out of its folder.",
             "type": [
@@ -8642,7 +8649,7 @@
         "title": "InboxCreateOut",
         "type": "object"
       },
-      "summary": "Rename an inbox, move it to a folder or change its position",
+      "summary": "Rename an inbox, move it to a folder or change its position or place",
       "toolset": "inbox"
     },
     {
@@ -8783,10 +8790,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Only the name, parent, position and collapsed change. The id never does. A parent must be on the same machine as the folder.",
+      "guidance": "Only the name, parent, place (position, or before to put it ahead of a sibling) and collapsed change. The id never does. A parent must be on the same machine as the folder.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "before": {
+            "description": "Put it before this folder, as `<machine>/<id>` or `<id>`, and renumber the folders of its parent. An empty text puts it last.\nThe folder must sit in the parent this one ends up in. Not together with `position`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "collapsed": {
             "description": "Whether the Inbox section tree shows the folder closed. It is kept per machine.",
             "type": [
@@ -8874,7 +8888,7 @@
         "title": "InboxFolderOut",
         "type": "object"
       },
-      "summary": "Rename an inbox folder, move it into another folder, change its position or fold it",
+      "summary": "Rename an inbox folder, move it into another folder, change its position or place, or fold it",
       "toolset": "inbox"
     },
     {

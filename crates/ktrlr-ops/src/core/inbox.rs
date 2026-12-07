@@ -199,6 +199,11 @@ pub struct InboxUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub position: Option<i64>,
+    /// Put it before this inbox, as `<machine>/<id>` or `<id>`, and renumber the inboxes of its folder. An empty text puts it last.
+    /// The inbox must sit in the folder this one ends up in. Not together with `position`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub before: Option<String>,
     /// The machine that holds the inbox. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -209,8 +214,14 @@ impl Validate for InboxUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_inbox(&self.inbox)?;
-        if self.title.is_none() && self.folder.is_none() && self.position.is_none() {
-            return Err(invalid("give a title, a folder or a position"));
+        if self.title.is_none() && self.folder.is_none() && self.position.is_none() && self.before.is_none() {
+            return Err(invalid("give a title, a folder, a position or before"));
+        }
+        if self.before.is_some() && self.position.is_some() {
+            return Err(invalid("give a position or before, not both"));
+        }
+        if let Some(before) = self.before.as_deref().filter(|b| !b.is_empty()) {
+            check_inbox(before)?;
         }
         if self
             .title
@@ -234,8 +245,8 @@ impl Op for InboxUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Rename an inbox, move it to a folder or change its position",
-        guidance: "Only the title, folder and position change. The id never does. A folder must be on the same machine as the inbox.",
+        summary: "Rename an inbox, move it to a folder or change its position or place",
+        guidance: "Only the title, folder and place change (position, or before to put it ahead of a sibling). The id never does. A folder must be on the same machine as the inbox.",
     };
     type In = InboxUpdateIn;
     type Out = InboxCreateOut;
@@ -357,6 +368,11 @@ pub struct InboxFolderUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub collapsed: Option<bool>,
+    /// Put it before this folder, as `<machine>/<id>` or `<id>`, and renumber the folders of its parent. An empty text puts it last.
+    /// The folder must sit in the parent this one ends up in. Not together with `position`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub before: Option<String>,
     /// The machine that holds the folder. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -367,8 +383,14 @@ impl Validate for InboxFolderUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
         check_folder(&self.folder)?;
-        if self.name.is_none() && self.parent.is_none() && self.position.is_none() && self.collapsed.is_none() {
-            return Err(invalid("give a name, a parent, a position or collapsed"));
+        if self.name.is_none() && self.parent.is_none() && self.position.is_none() && self.collapsed.is_none() && self.before.is_none() {
+            return Err(invalid("give a name, a parent, a position, collapsed or before"));
+        }
+        if self.before.is_some() && self.position.is_some() {
+            return Err(invalid("give a position or before, not both"));
+        }
+        if let Some(before) = self.before.as_deref().filter(|b| !b.is_empty()) {
+            check_folder(before)?;
         }
         if let Some(parent) = self.parent.as_deref().filter(|p| !p.is_empty()) {
             check_folder(parent)?;
@@ -392,8 +414,8 @@ impl Op for InboxFolderUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Rename an inbox folder, move it into another folder, change its position or fold it",
-        guidance: "Only the name, parent, position and collapsed change. The id never does. A parent must be on the same machine as the folder.",
+        summary: "Rename an inbox folder, move it into another folder, change its position or place, or fold it",
+        guidance: "Only the name, parent, place (position, or before to put it ahead of a sibling) and collapsed change. The id never does. A parent must be on the same machine as the folder.",
     };
     type In = InboxFolderUpdateIn;
     type Out = InboxFolderOut;

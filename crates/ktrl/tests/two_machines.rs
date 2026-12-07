@@ -3748,6 +3748,30 @@ fn two_machines_inbox_folders_nest() {
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
 }
 
+#[test]
+fn two_machines_inbox_and_folder_reorder_with_before() {
+    let machines = inbox_machines();
+    let first = folder_on_box(&machines, "First");
+    let second = folder_on_box(&machines, "Second");
+    let order = |key: &str| -> Vec<String> {
+        let listed = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
+        listed[key].as_array().unwrap().iter().filter(|row| row["parent"].is_null() && row["folder"].is_null()).map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let moved = machines.local.json(&["inbox", "folder", "update", &second, "--before", &first]);
+    assert_eq!(moved["position"], 0, "{moved}");
+    assert_eq!(order("folders"), [second.clone(), first.clone()], "the id of before is unqualified on the way to the box");
+    machines.local.json(&["inbox", "folder", "update", &second, "--before", ""]);
+    assert_eq!(order("folders"), [first.clone(), second.clone()], "an empty before stays empty and puts it last");
+
+    let id = inbox_on_box(&machines, "Extra");
+    machines.local.json(&["inbox", "update", &id, "--before", "box/in-same0001"]);
+    assert_eq!(order("inboxes").first(), Some(&id), "{}", order("inboxes").join(","));
+    let mixed = machines.local.run(&["inbox", "update", &id, "--before", "local/in-same0001"]);
+    assert_eq!(mixed.status.code(), Some(2), "a sibling of another machine is refused: {}", stderr(&mixed));
+    let outside = machines.local.run(&["inbox", "folder", "update", &first, "--before", "box/fo-nowhere0"]);
+    assert_eq!(outside.status.code(), Some(2), "an unknown before is refused: {}", stderr(&outside));
+}
+
 const NOTIFY_WORKFLOW: &str = "name: Work\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr author:@me\"}\n  - {id: mine, type: deliver, inbox: in-same0001}\n  - {id: ping, type: notify}\nwires:\n  - {from: prs, to: mine}\n  - {from: prs, to: ping}\n";
 
 fn inbox_notifications(machines: &Machines) -> Vec<Value> {

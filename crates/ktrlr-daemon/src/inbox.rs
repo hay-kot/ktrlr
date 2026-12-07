@@ -353,6 +353,7 @@ fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateO
             input.title.as_deref(),
             folder,
             input.position,
+            own_parent(input.before.as_deref()),
         )
         .map_err(store_error)?;
     publish_inbox(state, &updated);
@@ -477,6 +478,7 @@ fn update_folder(
                 parent: own_parent(input.parent.as_deref()),
                 position: input.position,
                 collapsed: input.collapsed,
+                before: own_parent(input.before.as_deref()),
             },
         )
         .map_err(store_error)?;

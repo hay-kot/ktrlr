@@ -3549,13 +3549,16 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   answered; one that is offline has no rows. Workflows are `ktrl workflow list`.
 - `ktrl inbox create <title> [--folder <id>] [--machine <name>]` makes an inbox
   and answers its generated id. `ktrl inbox update <inbox> [--title ..]
-  [--folder <id> | --folder ""] [--position n]` renames it, moves it or takes it
-  out of its folder; the id stays. `ktrl inbox delete <inbox> [--force]` refuses
+  [--folder <id> | --folder ""] [--position n | --before <inbox> | --before ""]`
+  renames it, moves it or takes it out of its folder; the id stays. `--before`
+  puts it ahead of a sibling inbox of the folder it ends up in (`""`: last) and
+  renumbers that folder's inboxes; it refuses a non-sibling and `--position`
+  with it. `ktrl inbox delete <inbox> [--force]` refuses
   while a deliver node names the inbox (the error lists the workflows), and with
   `--force` deletes it with its memberships, seen mark and tags; those deliver
   nodes then show "no inbox ... on this machine". The items stay in the store.
-- `ktrl inbox folder create <name>`, `update <folder> [--name ..] [--position n]`
-  and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
+- `ktrl inbox folder create <name>`, `update <folder> [--name ..] [--position n]
+  [--before <folder> | --before ""] [--collapsed true|false]` and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
   one moves its inboxes out of it.
 - `ktrl inbox item list <machine>/<inbox> [--limit 100] [--before <cursor>]`
   lists open items newest first, each with `unread` and the source's `payload`;
@@ -3639,7 +3642,9 @@ each one's inboxes, then its folders, indented under it. A folder's menu has Edi
 (the folders it can go into, never itself or one inside it, and Top level) and Delete (its inboxes and folders stay and move
 up into its parent, or to the top). A folder with something inside shows a chevron, and a click on the row, or Left and
 Right on it, folds and opens it; the daemon keeps that per machine (`collapsed` on the folder, `inbox_folder.update`), and
-a filter shows every match whatever is folded. When the app knows other machines, a create asks which one in the same dialog as the
+a filter shows every match whatever is folded. A person drags an inbox or a folder to put it before or after another row in that
+row's folder, or onto a folder to put it last inside (the daemon keeps the order: `inbox.update` and `inbox_folder.update` take
+`before`, an `<id>` of a sibling or an empty text for last; a drop never crosses machines). When the app knows other machines, a create asks which one in the same dialog as the
 name (this computer first, a machine that is not connected is listed faded); with only this computer there is no picker. Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
