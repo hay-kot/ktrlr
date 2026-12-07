@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.125] - 2026-12-07
+
 ### Features
 
 - The inbox search takes `tag:`, and its Filter dropdown lists tags. An item matches the tags of its inbox, that inbox's folder and its repository, so `tag:project/<name>` finds a project's pull requests once its repo is tagged.
