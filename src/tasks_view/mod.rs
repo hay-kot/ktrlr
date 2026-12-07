@@ -340,7 +340,7 @@ impl TasksView {
 
     /// `place` keeps the detail panel's width apart per kind of place: `page` or `pane`.
     pub fn new(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| QueryField::new("tasks", "Search or filter: repo:owner/name status:open is:blocked", &query::GRAMMAR, window, cx));
+        let query = cx.new(|cx| QueryField::new("tasks", "Search or filter", &query::GRAMMAR, window, cx).hint("Search by title, or filter: repo:owner/name status:open is:blocked tag:a,b"));
         cx.subscribe_in(&query, window, |this, _, event: &QueryEvent, window, cx| match event {
             QueryEvent::Change(_) => this.scope_changed(cx),
             QueryEvent::MenuClosed => window.focus(&this.focus, cx),

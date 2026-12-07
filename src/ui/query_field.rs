@@ -181,8 +181,10 @@ pub struct QueryField {
     completion_closed: Option<String>,
     /// The text whose tokens the field colors now.
     decorated: Option<String>,
-    /// Drawn as a sidebar row, not a bordered box: set with `sidebar`, the grammar hint it shows on hover.
-    sidebar: Option<SharedString>,
+    /// Drawn as a sidebar row, not a bordered box: set with `sidebar`.
+    sidebar: bool,
+    /// The grammar, too long for a placeholder that must fit the narrowest field: shown on hover.
+    hint: Option<SharedString>,
     anchors: super::Anchors,
     _subscriptions: [Subscription; 3],
 }
@@ -254,7 +256,8 @@ impl QueryField {
             completion_at: 0,
             completion_closed: None,
             decorated: None,
-            sidebar: None,
+            sidebar: false,
+            hint: None,
             anchors: super::Anchors::default(),
             _subscriptions: [changes, menu_events, keys],
         }
@@ -263,8 +266,14 @@ impl QueryField {
     /// Draws the field as a sidebar row (Hayden, t-jbo4yxiu): no box, the search
     /// icon and the Filter button on the sidebar icon spec, and `hint` (the
     /// grammar, too long for the short placeholder) in a tooltip.
-    pub fn sidebar(mut self, hint: &str) -> Self {
-        self.sidebar = Some(hint.to_owned().into());
+    pub fn sidebar(self, hint: &str) -> Self {
+        Self { sidebar: true, ..self.hint(hint) }
+    }
+
+    /// The grammar on hover, so the placeholder can stay a few words that a
+    /// narrow pane does not cut off.
+    pub fn hint(mut self, hint: &str) -> Self {
+        self.hint = Some(hint.to_owned().into());
         self
     }
 
@@ -495,7 +504,7 @@ impl QueryField {
     /// The X in the field: clears the whole text. Faded, not gone, when there is nothing to clear.
     fn clear_button(&self, empty: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let id = SharedString::from(format!("{}-clear", self.id));
-        let el = if self.sidebar.is_some() {
+        let el = if self.sidebar {
             sidebar_clear(id, empty)
         } else {
             div().id(id).flex_none().rounded(z(tokens::radius::SM)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim"))).when(empty, |d| d.opacity(tokens::fade::DISABLED)).when(!empty, |d| d.cursor_pointer())
@@ -538,7 +547,8 @@ impl Render for QueryField {
                 this.toggle_filter(event.position(), window, cx)
             }));
         let completion = self.render_completion(window, cx);
-        if let Some(hint) = self.sidebar.clone() {
+        let hint = self.hint.clone().unwrap_or_default();
+        if self.sidebar {
             return self.render_sidebar(hint, count, open, &text, completion, cx).into_any_element();
         }
         div()
@@ -548,11 +558,13 @@ impl Render for QueryField {
             .w_full()
             .child(
                 super::search_field(&self.input)
+                    .id(SharedString::from(format!("{}-field", self.id)))
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .child(self.anchors.track("search"))
-                    .child(self.clear_button(text.is_empty(), cx)),
+                    .child(self.clear_button(text.is_empty(), cx))
+                    .when(!hint.is_empty(), |d| d.tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into())),
             )
             .child(button)
             .children(completion)

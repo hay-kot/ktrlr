@@ -301,7 +301,7 @@ impl DiffView {
             select.searchable("Search", None, window, cx);
             select
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the diff"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let weak = cx.entity().downgrade();
         let subscriptions = vec![
             cx.subscribe(&search, |this, input, event: &InputEvent, cx| match event {

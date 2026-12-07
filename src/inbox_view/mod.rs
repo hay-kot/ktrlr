@@ -291,8 +291,15 @@ fn kind_tint(item: &Item) -> Hsla {
     c(PrState::parse(&item.state, text(&item.payload, "review")).map_or("dim", PrState::token))
 }
 
-fn state_tone(state: &str) -> Tone {
-    PrState::parse(state, "").map_or(Tone::Neutral, PrState::tone)
+/// A pull request's state in the words and tone every other view gives it; a
+/// state no status family knows shows as the item gave it.
+fn state_chip(state: &str) -> Div {
+    let (label, tone) = state_look(state);
+    ui::chip(label, None, tone)
+}
+
+fn state_look(state: &str) -> (String, Tone) {
+    PrState::parse(state, "").map_or((state.to_owned(), Tone::Neutral), |pr| (pr.label().to_owned(), pr.tone()))
 }
 
 /// What the view asks the window to do: the window owns the command path and its error toasts.
@@ -742,7 +749,7 @@ impl InboxView {
         let id = item.id.clone();
         let status = match item.archived() {
             true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
-            false => ui::chip(item.state.clone(), None, state_tone(&item.state)),
+            false => state_chip(&item.state),
         };
         // The age and state give their place to the actions while those show, so nothing moves.
         let fade = |d: Div| if actions_shown { d.opacity(0.0) } else { ui::hidden_on_hover(d, ROW) };
@@ -1012,7 +1019,9 @@ impl Render for InboxView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{Bucket, InboxView, Item, Loaded, Sort, arrange, archived_badge, bucket, check_inbox, group_by_day, timeline, unread_label};
+    use super::{Bucket, InboxView, Item, Loaded, Sort, arrange, archived_badge, bucket, check_inbox, group_by_day, state_look, timeline, unread_label};
+    use crate::status::PrState;
+    use crate::ui::Tone;
     use serde_json::json;
 
     const DAY: i64 = 86_400_000;
@@ -1262,5 +1271,12 @@ mod tests {
             v.act("inbox.search", &json!({}), window, cx).unwrap();
             assert!(v.typing(window, cx), "/ puts the keyboard in the box, and the keys give way to it");
         });
+    }
+
+    #[test]
+    fn a_pull_request_state_shows_in_the_status_words() {
+        assert_eq!(state_look("open"), ("Open".to_owned(), PrState::Open.tone()));
+        assert_eq!(state_look("merged").0, PrState::Merged.label());
+        assert_eq!(state_look("triaged"), ("triaged".to_owned(), Tone::Neutral));
     }
 }

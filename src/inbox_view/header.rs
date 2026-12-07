@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
-use super::{InboxView, InboxViewEvent, Item, kind_icon, kind_label, state_tone};
+use super::{InboxView, InboxViewEvent, Item, kind_icon, kind_label, state_chip};
 use crate::run_view::text;
 use crate::settings::{color as c, z};
 use crate::status::{CiState, Review};
@@ -165,7 +165,7 @@ impl InboxView {
             .items_center()
             .gap(z(10.0))
             .text_size(z(tokens::text::CAPTION))
-            .child(ui::chip(item.state.clone(), None, state_tone(&item.state)))
+            .child(state_chip(&item.state))
             .children(ci)
             .children(review)
             .children(lines)
