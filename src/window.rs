@@ -15458,6 +15458,40 @@ mod tests {
     }
 
     #[test]
+    fn a_project_page_pins_only_what_carries_its_tag() {
+        in_own_process("pinned_by_tag");
+    }
+
+    /// Pins take no tags of their own: a pin passes `tag:` when what it points at does. A session's terminal answers to its session.
+    #[gpui::test]
+    fn pinned_by_tag(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("pinned_by_tag") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"pinned","type":"block","content":{"view":"pinned"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            for (id, path, tab, pane, address) in [("s-1", "/r/one", "a", "pa", "t1"), ("s-2", "/r/two", "b", "pb", "t2"), ("s-3", "/r/three", "c", "pc", "t3"), ("loose", "/r/four", "d", "pd", "t4")] {
+                this.model.add_space(id, "", path, crate::model::Tab::new(tab, "", pane, address));
+            }
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        let session = |id: &str, name: &str, address: &str, tags: &[&str]| json!({"id": id, "name": name, "state": "active", "path": format!("/r/{name}"), "tags": tags,
+            "terminals": [{"name": "sh", "role": "shell", "address": address}]});
+        crate::daemon::set_sessions_for_test(vec![session("s-1", "one", "t1", &["project/demo"]), session("s-2", "two", "t2", &[]), session("s-3", "three", "t3", &[])]);
+        crate::daemon::set_terminal_tags_for_test(&[("t3", &["project/demo"]), ("t4", &["project/demo"])]);
+        let pin = |kind: &str, target: &str| json!({"machine": "local", "kind": kind, "target": target, "pinned_at": "2026-12-05T10:00:00Z"});
+        crate::daemon::set_pins_for_test(vec![pin("session", "s-1"), pin("session", "s-2"), pin("terminal", "t3"), pin("terminal", "t4")]);
+        let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows.into_iter().filter(|r| r.depth == 0).map(|r| r.id).collect::<Vec<_>>()).unwrap())
+        };
+        assert_eq!(shown(&view, cx).len(), 4, "no filter: every pin");
+        view.update_in(cx, |this, window, cx| this.run("page.filter", json!({ "filter": "tag:project/demo" }), window, cx));
+        assert_eq!(shown(&view, cx), [NodeId::Session("s-1".into()), NodeId::Terminal { session: String::new(), pane: "pd".into() }], "a session's terminal follows its session; a terminal no session holds goes by its own tags");
+    }
+
+    #[test]
     fn each_code_view_keeps_the_inbox_or_session_it_focused() {
         in_own_process("view_focus");
     }

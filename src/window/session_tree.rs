@@ -390,7 +390,10 @@ impl AppWindow {
         let tags = crate::daemon::with_terminal_tags(|t| t.clone());
         pins.retain(|p| match p.kind {
             PinKind::Session => sessions.iter().find(|s| s.id == p.app_id()).is_none_or(|s| filter.matches(s)),
-            PinKind::Terminal => loose.iter().find(|l| l.terminal.address == p.app_id()).is_none_or(|l| filter.matches_terminal(Some(p.machine.as_str()), tags.of(&l.terminal.address), &l.terminal.label)),
+            PinKind::Terminal => match sessions.iter().find(|s| s.terminals.iter().any(|t| t.address == p.app_id())) {
+                Some(s) => filter.matches(s),
+                None => loose.iter().find(|l| l.terminal.address == p.app_id()).is_none_or(|l| filter.matches_terminal(Some(p.machine.as_str()), tags.of(&l.terminal.address), &l.terminal.label)),
+            },
         });
         let rows = self.pinned_tree.pinned_rows(&pins, &sessions, &loose);
         Some((pins, sessions, rows))

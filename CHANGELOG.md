@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- A pinned terminal of a session now follows its session on a filtered Code page, so a project page (`tag:project/<name>`) no longer shows the pinned terminals of other projects' sessions.
+
 ## [0.1.125] - 2026-12-07
 
 ### Features
