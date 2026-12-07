@@ -34,7 +34,7 @@ pub const PANEL_VIEW: &str = "inbox-panel";
 const SEEN_DWELL: Duration = Duration::from_secs(2);
 /// Items one read asks for. Paging comes with the reading keys.
 const ITEM_LIMIT: usize = 200;
-const ROW_HEIGHT: f32 = 54.0;
+const ROW: &str = "inbox-row";
 /// The title's line height, which the unread mark and the type icon centre on.
 const TITLE_LINE: f32 = 18.0;
 
@@ -659,19 +659,7 @@ impl InboxView {
         let unread = self.unread_now(item);
         let selector = format!("inbox-row-{}", item.id);
         let meta = [item.reference(), text(&item.payload, "author").to_owned()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        let row = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(10.0))
-            .h(z(ROW_HEIGHT))
-            .px(z(14.0))
-            .border_b_1()
-            .border_color(c("border"))
-            .cursor_pointer();
-        let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) };
+        let row = ui::list_row(SharedString::from(selector.clone()), ROW, tokens::size::LIST_ROW_TALL, selected).debug_selector(move || selector.clone());
         let id = item.id.clone();
         row.on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
             .child(

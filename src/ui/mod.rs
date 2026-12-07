@@ -341,22 +341,24 @@ pub fn search_field(state: &Entity<InputState>) -> Div {
     field(state, Some(Icon::Search))
 }
 
-/// A list row, Linear style: full width, a divider under it, hover and
-/// selected fills. Children marked `hover_only` show while the row is hovered.
-pub fn list_row(id: impl Into<ElementId>, group: &'static str, selected: bool) -> Stateful<Div> {
-    div()
+/// A flat list's row (Tasks, Runs, the Inbox list): full width, `height` tall (`tokens::size::LIST_ROW`
+/// or `LIST_ROW_TALL`), a divider under it, the hover fill, and the trees' quiet selection (Hayden:
+/// one selection look for every list). Children marked `hover_only` with `group` show while the
+/// row is hovered.
+pub fn list_row(id: impl Into<ElementId>, group: &'static str, height: f32, selected: bool) -> Stateful<Div> {
+    let row = div()
         .id(id.into())
         .group(group)
         .flex()
+        .flex_none()
         .items_center()
         .gap(z(10.0))
-        .h(z(38.0))
-        .pr(z(14.0))
+        .h(z(height))
+        .px(z(14.0))
         .border_b_1()
         .border_color(c("border"))
-        .cursor_pointer()
-        .when(selected, |d| d.bg(c("selected")))
-        .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
+        .cursor_pointer();
+    if selected { quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) }
 }
 
 /// A label being renamed, edited where it stands (Hive's inline rename): the

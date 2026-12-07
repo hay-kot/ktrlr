@@ -125,7 +125,7 @@ impl TasksView {
             }))
         };
         let finished = tree::finished(&status);
-        ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, selected)
+        ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, tokens::size::LIST_ROW, selected)
             .pl(z(8.0 + 24.0 * row.depth as f32))
             .on_click(cx.listener({
                 let id = id.clone();
@@ -147,7 +147,7 @@ impl TasksView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(z(tokens::text::FIELD))
-                    .text_color(if finished { c("muted") } else { c("foreground") })
+                    .when(finished, |d| d.text_color(c("muted")))
                     .child(text(item, "title").to_owned()),
             )
             .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine.to_owned())))

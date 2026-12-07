@@ -30,10 +30,10 @@ Every drag affordance uses the theme's `drag` color: the Agents panel's blue. It
 
 ## Quiet selection: a left bar, a quiet surface and accent text
 
-A selected row in a tree gets a 2 px `focus` bar on its left edge, a quiet surface step (the `row_step` token, barely off the well) and the `focus` color on its text, as in Hive's sidebar (amber on the Hive theme; `.hive/screenshots/hayden/hive-sidebar-full.png`). Never a saturated fill such as `selected`. Hover is the same `row_step`, text unchanged.
+A selected row in a tree or a flat list gets a 2 px `focus` bar on its left edge, a quiet surface step (the `row_step` token, barely off the well) and the `focus` color on its text, as in Hive's sidebar (amber on the Hive theme; `.hive/screenshots/hayden/hive-sidebar-full.png`). Never a saturated fill such as `selected`. Hover is the same `row_step`, text unchanged.
 
 - `ui::quiet_selection` in `src/ui/mod.rs`; mods use `t.row_step` and `t.focus` (`terminals.js`, `agents.js`).
-- Flat Linear-style lists (the tasks list, `ui::list_row`) and tabs keep their own selected background: there is no structure under them to hide.
+- Flat lists (Tasks, Runs, the Inbox list) take it through `ui::list_row(id, group, height, selected)`, with `tokens::size::LIST_ROW` (one line) or `LIST_ROW_TALL` (a title and a second line). Hayden picked one selection look for every list (2026-12-06); only tabs keep their own selected background.
 
 ## Focus shows only for the keyboard
 

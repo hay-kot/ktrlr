@@ -23,7 +23,7 @@ pub const VIEW: &str = "runs";
 
 /// How many runs the page asks `run.list` for: the daemon keeps 200 finished ones.
 const LISTED: usize = 200;
-const ROW_HEIGHT: f32 = 54.0;
+const ROW: &str = "runs-row";
 const STATUS_ORDER: [&str; 5] = ["running", "queued", "failed", "succeeded", "cancelled"];
 
 /// What the page asks the window to do: the window owns the daemon calls.
@@ -236,19 +236,7 @@ impl RunsView {
         let took = run["started_at"].as_str().and_then(|s| time::elapsed(s, run["ended_at"].as_str()));
         let meta = [text(run, "kind").to_owned(), text(run, "machine").to_owned(), took.unwrap_or_default()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let selector = format!("runs-row-{id}");
-        let row = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(10.0))
-            .h(z(ROW_HEIGHT))
-            .px(z(14.0))
-            .border_b_1()
-            .border_color(c("border"))
-            .cursor_pointer();
-        let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) };
+        let row = ui::list_row(SharedString::from(selector.clone()), ROW, tokens::size::LIST_ROW_TALL, selected).debug_selector(move || selector.clone());
         let offline = (run["stale"] == true).then(|| format!("{} is offline: this is the run as it was last seen", text(run, "machine")));
         row.when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()))
             .on_click(cx.listener({
