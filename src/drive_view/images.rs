@@ -19,15 +19,18 @@ pub fn resolver(backend: Arc<dyn Backend>, project: String, doc_path: String, ve
         None => (project, doc_path),
     };
     Arc::new(move |uri| match beside(&doc_path, uri) {
-        Some(path) => {
-            let at = ImageAt { backend: backend.clone(), project: project.clone(), path, version: version.clone() };
-            ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| match window.use_asset::<DocImage>(&at, cx)? {
-                Ok(image) => image.use_render_image(window, cx).map(Ok),
-                Err(why) => Some(Err(ImageCacheError::Asset(why))),
-            }))
-        }
+        Some(path) => source(backend.clone(), project.clone(), path, version.clone()),
         None => uri.clone().into(),
     })
+}
+
+/// The image at `path` in `project`, read through the daemon of its machine. `version` is part of the cache key.
+pub fn source(backend: Arc<dyn Backend>, project: String, path: String, version: String) -> ImageSource {
+    let at = ImageAt { backend, project, path, version };
+    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| match window.use_asset::<DocImage>(&at, cx)? {
+        Ok(image) => image.use_render_image(window, cx).map(Ok),
+        Err(why) => Some(Err(ImageCacheError::Asset(why))),
+    }))
 }
 
 /// The path in the project of an image the document at `doc_path` names, for a relative reference only.

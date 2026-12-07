@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Drive opens images and takes comments on regions of them. Drag a box on a screenshot to comment on that part; each region shows as a numbered box beside its card. Send gives the agent the image with every region outlined and numbered, a crop of each region and your notes, and `ktrl drive comments` lists each region in the image's own pixels with its crop. Paste a screenshot (Cmd+V) into Drive to add it to the open folder. Try it: copy a screenshot, paste it in Drive, then drag a box on it.
+
 ## [0.1.117] - 2026-12-07
 
 ### Features

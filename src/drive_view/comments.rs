@@ -1,6 +1,6 @@
-//! A person's comments on a Markdown document in the Drive reader: a column at the reader's right edge with one
-//! card per comment, a Comment button at the end of a selection, a composer that floats beside the selection, and
-//! marks over the commented text. The comments live in the
+//! A person's comments on a Markdown document or an image in the Drive reader: a column at the reader's right edge
+//! with one card per comment, a Comment button at the end of a selection, a composer that floats beside the selection
+//! (or under a box drawn on an image, `picture`), and marks over the commented text. The comments live in the
 //! daemon (`drive.comments`, `drive.comment`, `drive.uncomment`), on the document's machine; the view holds the
 //! last reply and reads again when the document changes, after each write and on `drive.comments_changed`.
 
@@ -14,7 +14,7 @@ use gpui_base::input::{InputEvent, TextareaState};
 use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
-use super::data::{DocComment, DocComments, Kind, NewComment, SendCommentsError, SentComments, WriteError};
+use super::data::{DocComment, DocComments, Kind, NewComment, Region, SendCommentsError, SentComments, WriteError};
 use super::dialogs::{DialogEvent, SendToAgentDialog};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
@@ -22,7 +22,7 @@ use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Tone};
 
 const COLUMN: Spec = Spec { key: "drive.comments", side: Side::Right, default: Size::Px(300.0), min: 240.0, max_share: 0.5 };
-const NOT_MARKDOWN: &str = "Only Markdown documents take comments";
+const NOT_COMMENTABLE: &str = "Only Markdown documents and images take comments";
 
 /// What the reader has selected, as a comment's quote and the lines it covers.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +56,8 @@ pub(super) enum Place {
     At(Range<usize>),
     /// Its quote is no longer in the body.
     Outdated,
+    /// A rectangle of an image.
+    Region(Region),
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,14 +66,17 @@ pub(super) struct Placed<'a> {
     pub place: Place,
 }
 
-/// The comments in the order the column lists them: those on the whole document, then by where the quote is in
-/// the body, then the outdated ones, each group in the order given. The first occurrence is used because the
-/// daemon's lines count the file with its front matter, which the reader does not have.
+/// The comments in the order the column lists them: an image's regions, then those on the whole document, then by
+/// where the quote is in the body, then the outdated ones, each group in the order given. Regions come first so their
+/// numbers are those of the daemon's marked copy, which numbers regions alone. The first occurrence of a quote is used
+/// because the daemon's lines count the file with its front matter, which the reader does not have.
 pub(super) fn arrange<'a>(comments: &[&'a DocComment], body: &str) -> Vec<Placed<'a>> {
     let mut placed: Vec<Placed<'a>> = comments
         .iter()
         .map(|comment| {
-            let place = if comment.quote.is_empty() {
+            let place = if let Some(region) = comment.region {
+                Place::Region(region)
+            } else if comment.quote.is_empty() {
                 Place::Whole
             } else {
                 match body.find(&comment.quote) {
@@ -83,7 +88,8 @@ pub(super) fn arrange<'a>(comments: &[&'a DocComment], body: &str) -> Vec<Placed
         })
         .collect();
     placed.sort_by_key(|p| match &p.place {
-        Place::Whole => (0, 0),
+        Place::Region(_) => (0, 0),
+        Place::Whole => (0, 1),
         Place::At(range) => (1, range.start),
         Place::Outdated => (2, 0),
     });
@@ -94,6 +100,8 @@ pub(super) struct Composer {
     pub(super) input: Entity<TextareaState>,
     quote: String,
     lines: Option<(u32, u32)>,
+    /// The box drawn on an image that a new comment covers.
+    region: Option<Region>,
     /// The draft comment being changed: its card holds the editor in place of its text.
     editing: Option<String>,
     /// Where a new comment's composer floats, as Hive's does: by the selection, moved by its header.
@@ -128,6 +136,10 @@ impl Composer {
     #[cfg(test)]
     pub(super) fn lines_for_test(&self) -> Option<(u32, u32)> {
         self.lines
+    }
+
+    pub(super) fn region(&self) -> Option<Region> {
+        self.region
     }
 }
 
@@ -210,15 +222,19 @@ enum Call {
 }
 
 impl DriveView {
-    fn can_comment(&self) -> bool {
-        self.file.is_none() && self.comments.key.is_some() && self.markdown_body().is_some()
+    pub(super) fn can_comment(&self) -> bool {
+        self.file.is_none() && self.comments.key.is_some() && (self.markdown_body().is_some() || self.shows_image())
+    }
+
+    fn shows_image(&self) -> bool {
+        matches!(&self.document, Some(Load::Ready(doc)) if doc.kind == Kind::Image)
     }
 
     /// Follows the shown document: its comments are read when it is a Markdown document of a project that is not the
     /// one they are for, and dropped when nothing is shown that takes any.
     pub(super) fn sync_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let want = match (&self.project, &self.path, &self.document) {
-            (Some(project), Some(path), Some(Load::Ready(doc))) if doc.kind == Kind::Markdown && self.file.is_none() && doc.path == *path => Some((project.clone(), path.clone())),
+            (Some(project), Some(path), Some(Load::Ready(doc))) if matches!(doc.kind, Kind::Markdown | Kind::Image) && self.file.is_none() && doc.path == *path => Some((project.clone(), path.clone())),
             _ => None,
         };
         if want == self.comments.key {
@@ -430,8 +446,19 @@ impl DriveView {
         state.bounds().contains(&at).then_some(at)
     }
 
-    /// A card was clicked: the reader scrolls to its text and marks it as the active one.
+    /// A card was clicked: the reader scrolls to its text, or the image to its box, and marks it as the active one.
     pub(super) fn go_to_comment(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(Load::Ready(doc)) = &self.document
+            && let (Kind::Image, Some(pixels)) = (doc.kind, doc.pixels)
+        {
+            let Some(region) = self.comments.data.all().find(|c| c.id == id).map(|c| c.region) else { return };
+            self.comments.active = Some(id.to_owned());
+            if let Some(region) = region {
+                self.reveal_region(region, pixels);
+            }
+            cx.notify();
+            return;
+        }
         let (Some(state), Some(Load::Ready(doc))) = (self.markdown.clone(), &self.document) else { return };
         let Some(comment) = self.comments.data.all().find(|c| c.id == id) else { return };
         self.comments.active = Some(id.to_owned());
@@ -463,8 +490,17 @@ impl DriveView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         self.comments.pick = None;
-        self.comments.composer = Some(Composer { input, quote, lines, editing: editing.map(|c| c.id.clone()), float: None, error: None, saving: false, _submit: submit });
+        self.comments.composer = Some(Composer { input, quote, lines, region: None, editing: editing.map(|c| c.id.clone()), float: None, error: None, saving: false, _submit: submit });
         cx.notify();
+    }
+
+    /// The composer for a box drawn on an image, floating under the box's left corner (`at`, window coordinates).
+    pub(super) fn open_region_composer(&mut self, region: Region, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_composer(String::new(), None, None, window, cx);
+        if let Some(composer) = &mut self.comments.composer {
+            composer.region = Some(region);
+        }
+        self.float_composer(Some(at - point(px(0.0), z(PICK_GAP))), false);
     }
 
     pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,7 +521,7 @@ impl DriveView {
         composer.error = None;
         let comment = match &composer.editing {
             Some(id) => NewComment { text, id: Some(id.clone()), ..NewComment::default() },
-            None => NewComment { text, quote: composer.quote.clone(), lines: composer.lines, id: None },
+            None => NewComment { text, quote: composer.quote.clone(), lines: composer.lines, id: None, region: composer.region },
         };
         self.run_comment(Call::Add(comment), window, cx, |this, result, window, cx| match result {
             Ok(_) => this.close_composer(window, cx),
@@ -568,7 +604,7 @@ impl DriveView {
         };
         let comment = match (quote, selection) {
             (Some(quote), _) => NewComment { text, quote, ..NewComment::default() },
-            (None, Some(selected)) => NewComment { text, quote: selected.quote, lines: Some(selected.lines), id: None },
+            (None, Some(selected)) => NewComment { text, quote: selected.quote, lines: Some(selected.lines), ..NewComment::default() },
             (None, None) => NewComment { text, ..NewComment::default() },
         };
         self.run_comment(Call::Add(comment), window, cx, move |this, result, _, cx| match result {
@@ -665,12 +701,14 @@ impl DriveView {
     /// Send for the reader's top bar, drawn as the diff view's: an accent pill with the draft's count. It keeps its
     /// place for any document and fades, with the reason as a tooltip, when there is nothing to send.
     pub(super) fn render_comment_controls(&self, doc: &super::Document, cx: &mut Context<Self>) -> AnyElement {
-        let markdown = doc.kind == Kind::Markdown;
+        let commentable = matches!(doc.kind, Kind::Markdown | Kind::Image);
         let drafts = self.comments.data.draft.len();
-        let can_send = markdown && drafts > 0;
+        let can_send = commentable && drafts > 0;
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
-        let tip: SharedString = if !markdown {
-            NOT_MARKDOWN.into()
+        let tip: SharedString = if !commentable {
+            NOT_COMMENTABLE.into()
+        } else if drafts == 0 && doc.kind == Kind::Image {
+            "Nothing to send: drag a box on the image to comment on it".into()
         } else if drafts == 0 {
             "Nothing to send: select text to comment on it".into()
         } else {
@@ -746,7 +784,11 @@ impl DriveView {
         let composer = self.comments.composer.as_ref()?;
         let float = composer.float?;
         composer.input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-        let lines = composer.lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") });
+        let lines = composer.lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") }).or_else(|| composer.region.map(size_label));
+        let excerpt = match composer.region {
+            Some(r) => format!("Region at {}, {}", r.x, r.y),
+            None => format!("\u{201c}{}\u{201d}", first_line(&composer.quote)),
+        };
         let header = div()
             .id("drive-composer-grip")
             .debug_selector(|| "drive-composer-grip".into())
@@ -756,7 +798,7 @@ impl DriveView {
             .min_w_0()
             .cursor(if float.held.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)))
-            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(format!("\u{201c}{}\u{201d}", first_line(&composer.quote))))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(excerpt))
             .child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Esc"))
             .on_mouse_down(
                 MouseButton::Left,
@@ -914,7 +956,7 @@ impl DriveView {
             Place::At(at) => Some(body_lines(body, at.clone())),
             _ => None,
         });
-        let lines = lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") });
+        let lines = lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") }).or_else(|| comment.region.map(size_label));
         let head = div()
             .flex()
             .items_center()
@@ -982,6 +1024,11 @@ impl DriveView {
     }
 }
 
+/// A region's size, as a card and the composer label it: `120×80`.
+fn size_label(region: Region) -> String {
+    format!("{}\u{d7}{}", region.w, region.h)
+}
+
 /// The first line of `text`, for a one-line excerpt.
 fn first_line(text: &str) -> &str {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()
@@ -1002,7 +1049,7 @@ mod tests {
     use super::{DocComment, Place, arrange, quoted};
 
     fn comment(id: &str, quote: &str) -> DocComment {
-        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false, lines: None }
+        DocComment { id: id.into(), text: format!("on {id}"), quote: quote.into(), sent: false, lines: None, region: None }
     }
 
     #[test]

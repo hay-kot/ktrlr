@@ -13,6 +13,7 @@ mod dialogs;
 mod export;
 pub mod images;
 mod code;
+mod picture;
 mod search;
 pub mod web;
 mod words;
@@ -133,6 +134,8 @@ pub struct DriveView {
     connects: u64,
     /// The reader pane's width on the last frame, which centers the text column.
     pane_width: Rc<Cell<Pixels>>,
+    /// An image's boxes being drawn and its scroll.
+    marking: picture::Marking,
     /// The reader's text column, which sizes the diagram cards.
     column_width: mermaid::card::ColumnWidth,
     tree: SideWidth,
@@ -311,6 +314,7 @@ impl DriveView {
             moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
             pane_width: Rc::new(Cell::new(px(0.0))),
+            marking: picture::Marking::default(),
             column_width: mermaid::card::ColumnWidth::default(),
             tree: SideWidth::load(TREE),
             recent_folded: false,
@@ -1034,6 +1038,7 @@ impl DriveView {
     fn show_document(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) {
         match doc.kind {
             Kind::Html => self.show_html(&doc, window, cx),
+            Kind::Image => self.web = None,
             Kind::Other => {
                 self.web = None;
                 match &self.code {
@@ -1274,7 +1279,7 @@ impl DriveView {
         let (project, path) = ("local/drive/a/app".to_owned(), "page.html".to_owned());
         let focus = cx.on_focus(&page.focus_handle(), window, |_, _, cx| cx.emit(DriveEvent::Focused));
         self.web = Some(WebSlot { project: project.clone(), path: path.clone(), surface: page, modified: String::new(), _opens: Task::ready(()), _focus: focus });
-        let doc = Document { project, path, kind: Kind::Html, title: None, front_matter: None, body: String::new(), modified: String::new() };
+        let doc = Document { project, path, kind: Kind::Html, title: None, front_matter: None, body: String::new(), modified: String::new(), pixels: None };
         self.document = Some(Load::Ready(doc));
         cx.notify();
     }
@@ -1658,6 +1663,7 @@ impl DriveView {
                 }
                 None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
             },
+            (Kind::Image, _) => self.render_picture(doc, cx),
             (Kind::Other, _) => match &self.code {
                 Some((_, state)) => code::code_view(state).into_any_element(),
                 None => div().into_any_element(),
@@ -1683,10 +1689,11 @@ impl DriveView {
         };
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
-        let column = (self.file.is_none() && doc.kind == Kind::Markdown && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
+        let commentable = self.file.is_none() && matches!(doc.kind, Kind::Markdown | Kind::Image);
+        let column = (commentable && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
         let markdown = self.file.is_none() && doc.kind == Kind::Markdown;
         let pick = markdown.then(|| self.render_pick(cx)).flatten();
-        let composer = markdown.then(|| self.render_floating_composer(cx)).flatten();
+        let composer = commentable.then(|| self.render_floating_composer(cx)).flatten();
         let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick).children(composer)).children(column);
         (top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), controls, more), reading.into_any_element())
     }
@@ -1898,6 +1905,11 @@ impl Render for DriveView {
             // The window binds F2 to tab.rename, and a key binding is dispatched before any key listener, so a key
             // handler here would never run. The action reaches this view first because the focus is inside it.
             .on_action(cx.listener(|this, action: &ShellAction, window, cx| {
+                // An image on the clipboard becomes a file of the shown folder. Text goes on to the field that has the
+                // keyboard, which takes its own paste before this.
+                if action.id() == "terminal.paste" && this.dialog.is_none() && this.paste_image(window, cx) {
+                    return;
+                }
                 if action.id() != "tab.rename" || (this.path.is_none() && this.dialog.is_none()) {
                     return cx.propagate();
                 }
@@ -1963,7 +1975,7 @@ mod tests {
             } else {
                 Kind::Other
             };
-            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: self.modified.lock().unwrap().clone() })
+            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: self.modified.lock().unwrap().clone(), pixels: None })
         }
 
         fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -2075,7 +2087,7 @@ mod tests {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(ReadError::Other("the daemon is starting".into()));
             }
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Plan".into()), front_matter: None, body: "# Plan\n".into(), modified: "2026-12-05T12:00:00Z".into() })
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Plan".into()), front_matter: None, body: "# Plan\n".into(), modified: "2026-12-05T12:00:00Z".into(), pixels: None })
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -2708,7 +2720,7 @@ mod tests {
             if let Some(e) = self.read_error.lock().unwrap().clone() {
                 return Err(e);
             }
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new() })
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new(), pixels: None })
         }
 
         /// `[[b]]` and `b.md` point at plans/b.md; every other link points nowhere.
@@ -2769,7 +2781,7 @@ mod tests {
                 Some(id) => all.draft.iter_mut().filter(|c| c.id == *id).for_each(|c| c.text = comment.text.clone()),
                 None => {
                     let id = format!("local/rc-{}", all.draft.len() + 1);
-                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false, lines: comment.lines });
+                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false, lines: comment.lines, region: comment.region });
                 }
             }
             Ok(all.clone())
@@ -3779,7 +3791,7 @@ mod tests {
     }
 
     fn remark(id: &str, quote: &str, sent: bool) -> super::data::DocComment {
-        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent, lines: None }
+        super::data::DocComment { id: id.into(), text: format!("text of {id}"), quote: quote.into(), sent, lines: None, region: None }
     }
 
     /// A reader on `plans/a.md` with `body` drawn and its comments read.

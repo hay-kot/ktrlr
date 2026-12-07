@@ -1122,6 +1122,19 @@ The main ones:
   already sent, outdated ones last), and the commented text is marked with the
   `comment_mark` theme token. HTML and code documents fade the control with
   the reason.
+  An image (png, jpg, jpeg, gif, webp) opens fitted to the reader's width and
+  takes comments on regions: drag a box on it and the composer floats under the
+  box. Each region shows as a numbered box with the number of its card; a
+  click on a card or a box marks it and scrolls the image to it. A region is
+  kept in the image's own pixels (`drive.comment --region x,y,w,h`), so the
+  reader's width and zoom never move it. `ktrl drive comments` gives each
+  region comment its `region` and `crop` (a PNG of its pixels on the
+  document's machine) and the review `marked` (the image with every region
+  outlined and numbered), and Send names the marked image and each crop when
+  the agent runs on the document's machine. Paste (Cmd+V, Ctrl+Shift+V off
+  macOS) with an image on the clipboard writes it as
+  `screenshot-<UTC time>.png` into the open document's folder (`drive.upload`
+  takes any file) and opens it.
   `drive.comment {path?, text?, quote?}` comments on `quote` (text in the
   document's Markdown), else on the reader's selection, else on the whole
   document, and answers `{project, path, comments: [{id, text, quote}]}`; a

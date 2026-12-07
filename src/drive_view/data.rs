@@ -56,6 +56,8 @@ pub enum Kind {
     Dir,
     Markdown,
     Html,
+    /// A picture: the reader shows it and takes region comments on it.
+    Image,
     Other,
 }
 
@@ -65,6 +67,7 @@ impl Kind {
             "dir" => Kind::Dir,
             "markdown" => Kind::Markdown,
             "html" => Kind::Html,
+            "image" => Kind::Image,
             _ => Kind::Other,
         }
     }
@@ -75,6 +78,7 @@ impl Kind {
             Kind::Dir => "dir",
             Kind::Markdown => "markdown",
             Kind::Html => "html",
+            Kind::Image => "image",
             Kind::Other => "other",
         }
     }
@@ -127,6 +131,8 @@ pub struct Document {
     pub body: String,
     /// RFC 3339, as the daemon gives it.
     pub modified: String,
+    /// An image's width and height in its own pixels, as `drive.read` gives them.
+    pub pixels: Option<(u32, u32)>,
 }
 
 impl Document {
@@ -142,7 +148,9 @@ impl Document {
 
     fn from_json(v: &Value) -> Document {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
-        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body"), modified: text("modified") }
+        let pixel = |key: &str| v[key].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+        let pixels = pixel("width").zip(pixel("height"));
+        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body"), modified: text("modified"), pixels }
     }
 }
 
@@ -277,11 +285,36 @@ pub struct DocComment {
     pub sent: bool,
     /// The first and last line of the file it covers, as an agent opening the file counts them. None on the whole document.
     pub lines: Option<(u32, u32)>,
+    /// The rectangle of an image it is on, in the image's own pixels.
+    pub region: Option<Region>,
+}
+
+/// A rectangle of an image in the image's own pixels, never the reader's scaled ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Region {
+    fn from_json(v: &Value) -> Option<Region> {
+        let n = |key: &str| u32::try_from(v[key].as_u64()?).ok();
+        Some(Region { x: n("x")?, y: n("y")?, w: n("w").filter(|w| *w > 0)?, h: n("h").filter(|h| *h > 0)? })
+    }
 }
 
 impl DocComment {
     fn from_json(v: &Value, sent: bool) -> Option<DocComment> {
-        Some(DocComment { id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(), text: v["text"].as_str().unwrap_or_default().to_owned(), quote: v["quote"].as_str().unwrap_or_default().to_owned(), sent, lines: lines_of(v) })
+        Some(DocComment {
+            id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+            text: v["text"].as_str().unwrap_or_default().to_owned(),
+            quote: v["quote"].as_str().unwrap_or_default().to_owned(),
+            sent,
+            lines: lines_of(v),
+            region: v.get("region").and_then(Region::from_json),
+        })
     }
 }
 
@@ -324,6 +357,8 @@ pub struct NewComment {
     /// 1-based lines of the Markdown body the reader shows (not of the file), first and last.
     pub lines: Option<(u32, u32)>,
     pub id: Option<String>,
+    /// The rectangle of an image to comment on, in the image's own pixels.
+    pub region: Option<Region>,
 }
 
 impl NewComment {
@@ -338,6 +373,9 @@ impl NewComment {
         }
         if let Some(id) = &self.id {
             params["id"] = json!(id);
+        }
+        if let Some(r) = self.region {
+            params["region"] = json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h });
         }
         params
     }
@@ -379,6 +417,11 @@ pub trait Backend: Send + Sync + 'static {
     /// `rename` limits `to` to the item's own folder and one plain name.
     fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError>;
     fn delete(&self, project: &str, path: &str) -> Result<(), WriteError>;
+    /// Writes `bytes` as a new file at `path` (`drive.upload`); never replaces one. Answers the path written.
+    fn upload(&self, project: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
+        let _ = (project, path, bytes);
+        Err(no_daemon())
+    }
     /// Types `text` into the agent of `session` (an id as the hub qualifies it) and presses enter. Never forced:
     /// an agent that waits on a prompt refuses.
     fn send(&self, session: &str, text: &str) -> Result<(), WriteError> {
@@ -489,6 +532,12 @@ impl Backend for DaemonBackend {
     fn mkdir(&self, project: &str, path: &str) -> Result<Vec<String>, WriteError> {
         let reply = write("drive.mkdir", json!({ "project": project, "path": path }))?;
         Ok(reply["created"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_owned)).collect())
+    }
+
+    fn upload(&self, project: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
+        use base64::Engine as _;
+        let reply = write("drive.upload", json!({ "project": project, "path": path, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))?;
+        Ok(reply["path"].as_str().unwrap_or(path).to_owned())
     }
 
     fn move_to(&self, project: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError> {
@@ -790,7 +839,16 @@ mod tests {
     fn a_new_comment_sends_only_what_it_has() {
         let whole = NewComment { text: "Why?".into(), ..NewComment::default() };
         assert_eq!(whole.params("local/drive/p", "a.md"), json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?" }));
-        let lined = NewComment { text: "Why?".into(), quote: "alpha".into(), lines: Some((2, 3)), id: None };
+        let lined = NewComment { text: "Why?".into(), quote: "alpha".into(), lines: Some((2, 3)), ..NewComment::default() };
         assert_eq!(lined.params("local/drive/p", "a.md"), json!({ "project": "local/drive/p", "path": "a.md", "text": "Why?", "quote": "alpha", "start_line": 2, "end_line": 3 }));
+    }
+
+    #[test]
+    fn a_region_goes_out_and_comes_back_in_image_pixels() {
+        let region = Region { x: 4, y: 5, w: 60, h: 7 };
+        let boxed = NewComment { text: "this".into(), region: Some(region), ..NewComment::default() };
+        assert_eq!(boxed.params("local/drive/p", "a.png")["region"], json!({ "x": 4, "y": 5, "w": 60, "h": 7 }));
+        let read = DocComments::from_json(&json!({ "draft": { "comments": [{ "id": "rc-1", "text": "this", "quote": "", "region": { "x": 4, "y": 5, "w": 60, "h": 7 } }, { "id": "rc-2", "region": { "x": 0, "y": 0, "w": 0, "h": 1 } }] } }));
+        assert_eq!(read.draft.iter().map(|c| c.region).collect::<Vec<_>>(), [Some(region), None], "an empty region is no region");
     }
 }
