@@ -9,6 +9,7 @@ use crate::run_view::text;
 use crate::settings::{color as c, z};
 use crate::status::{CiState, Review};
 use crate::ui::{self, Icon, Tone, sidebar_icons, time, tokens};
+use serde_json::json;
 
 /// Where a set of item actions sits: its element ids and debug selectors start with this.
 #[derive(Clone, Copy, PartialEq)]
@@ -32,6 +33,26 @@ pub fn can_open(url: &str) -> bool {
 
 fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |_, cx| cx.new(|_| ui::Tip(text.into())).into()
+}
+
+/// An id without the `local/` the hub's own records may carry, so `local/i-1` and `i-1` compare equal.
+fn bare(id: &str) -> &str {
+    id.strip_prefix("local/").unwrap_or(id)
+}
+
+/// The sessions whose `source_item` is `item`, as (id, name), oldest first.
+pub fn sessions_from(item: &str) -> Vec<(String, String)> {
+    crate::daemon::with_sessions(|s| linked_to(&s.items, item))
+}
+
+fn linked_to(sessions: &std::collections::BTreeMap<String, serde_json::Value>, item: &str) -> Vec<(String, String)> {
+    let mut linked: Vec<(i64, String, String)> = sessions
+        .iter()
+        .filter(|(_, s)| s["source_item"].as_str().is_some_and(|from| bare(from) == bare(item)))
+        .map(|(id, s)| (s["created_at"].as_i64().unwrap_or(0), id.clone(), s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned()))
+        .collect();
+    linked.sort();
+    linked.into_iter().map(|(_, id, name)| (id, name)).collect()
 }
 
 /// `repo #num`, as Hive writes an item's place.
@@ -82,32 +103,52 @@ impl InboxView {
                 cx.stop_propagation();
                 cx.emit(InboxViewEvent::Archive { item: id.clone(), archived });
             }));
-        div().flex().flex_none().items_center().gap(z(2.0)).child(open).child(copy).child(archive).children(self.actions_button(item, place, cx))
+        let handoff = (place == Place::Header).then(|| {
+            let command = |what: &'static str, glyph: Icon, label: &'static str, command: &'static str| {
+                let item = item.id.clone();
+                sidebar_icons::row_button(key(what), glyph).debug_selector(selector(what)).tooltip(tip(label)).on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(InboxViewEvent::Command(command, json!({ "item": item })));
+                }))
+            };
+            [command("start-session", Icon::Play, "Start session (s)", "inbox.start_session"), command("send", Icon::Send, "Send to session (shift-s)", "inbox.send")]
+        });
+        div().flex().flex_none().items_center().gap(z(2.0)).children(handoff.into_iter().flatten()).child(open).child(copy).child(archive).child(self.actions_button(item, place, cx))
     }
 
-    /// The ⋮ of `actions.yml`'s item actions. No button while the file has none; faded while none applies to this item's kind.
-    fn actions_button(&self, item: &Item, place: Place, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if self.actions.is_empty() {
-            return None;
-        }
+    /// The ⋮: Start session and Send to session, then the `actions.yml` actions that apply to this item's kind.
+    fn actions_button(&self, item: &Item, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let actions: Vec<crate::actions::Action> = self.actions.iter().filter(|a| a.applies(&item.kind)).cloned().collect();
         let key = format!("{}-actions-{}", place.prefix(), item.id);
         let (anchors, anchor, id) = (self.anchors.clone(), key.clone(), item.id.clone());
-        let none = actions.is_empty();
-        Some(
-            sidebar_icons::row_button(SharedString::from(key.clone()), Icon::MoreVertical)
-                .relative()
-                .child(self.anchors.track(key))
-                .debug_selector(move || format!("{}-actions", place.prefix()))
-                .tooltip(tip(if none { "No actions for this kind of item" } else { "Actions" }))
-                .when(none, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    if !actions.is_empty() {
-                        cx.emit(InboxViewEvent::Actions { item: id.clone(), actions: actions.clone(), anchor: anchors.bounds(&anchor) });
-                    }
-                })),
-        )
+        sidebar_icons::row_button(SharedString::from(key.clone()), Icon::MoreVertical)
+            .relative()
+            .child(self.anchors.track(key))
+            .debug_selector(move || format!("{}-actions", place.prefix()))
+            .tooltip(tip("Actions"))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(InboxViewEvent::Actions { item: id.clone(), actions: actions.clone(), anchor: anchors.bounds(&anchor) });
+            }))
+    }
+
+    /// The sessions and chats started from this item (`source_item`), on any machine. A click shows one.
+    fn linked_sessions(&self, item: &Item, cx: &mut Context<Self>) -> Option<Div> {
+        let linked = sessions_from(&item.id);
+        if linked.is_empty() {
+            return None;
+        }
+        let chips = linked.into_iter().map(|(id, name)| {
+            let shown = id.clone();
+            div()
+                .id(SharedString::from(format!("inbox-session-{id}")))
+                .debug_selector(|| "inbox-linked-session".into())
+                .cursor_pointer()
+                .tooltip(tip("Show this session"))
+                .child(ui::chip(name, Some(Icon::Terminal), Tone::Outline))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(InboxViewEvent::Command("space.select", json!({ "id": shown })))))
+        });
+        Some(div().debug_selector(|| "inbox-linked-sessions".into()).flex().flex_wrap().items_center().gap(z(6.0)).child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Sessions")).children(chips))
     }
 
     pub(super) fn header(&self, item: &Item, source: Option<String>, cx: &mut Context<Self>) -> Div {
@@ -143,6 +184,7 @@ impl InboxView {
             .child(div().pt(z(4.0)).text_size(z(tokens::text::HEADING)).line_height(rems(1.3)).font_weight(FontWeight::SEMIBOLD).child(item.title.clone()))
             .child(byline)
             .child(self.status_line(item))
+            .children(self.linked_sessions(item, cx))
             .when(!labels.is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(labels.into_iter().map(|l| ui::chip(l, None, Tone::Outline)))))
     }
 
@@ -179,7 +221,7 @@ impl InboxView {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_open, container_line};
+    use super::{can_open, container_line, linked_to};
     use crate::inbox_view::Item;
     use serde_json::json;
 
@@ -190,5 +232,19 @@ mod tests {
         assert_eq!(container_line(&item(json!({"repo": "acme/api"}))), "acme/api");
         assert_eq!(container_line(&item(json!({}))), "");
         assert!(can_open("https://x") && !can_open("javascript:alert(1)") && !can_open(""));
+    }
+
+    #[test]
+    fn an_item_lists_the_sessions_started_from_it_on_any_machine() {
+        let sessions = [
+            ("s-2", json!({"name": "later", "created_at": 20, "source_item": "local/i-1"})),
+            ("box/s-1", json!({"name": "on box", "created_at": 10, "source_item": "i-1"})),
+            ("s-3", json!({"name": "other", "created_at": 5, "source_item": "local/i-9"})),
+            ("s-4", json!({"name": "none", "created_at": 1})),
+        ]
+        .into_iter()
+        .map(|(id, v)| (id.to_owned(), v))
+        .collect();
+        assert_eq!(linked_to(&sessions, "local/i-1"), [("box/s-1".to_owned(), "on box".to_owned()), ("s-2".to_owned(), "later".to_owned())]);
     }
 }

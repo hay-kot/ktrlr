@@ -20,6 +20,9 @@ mod search;
 pub mod web;
 mod words;
 
+pub(crate) use actions::agent_choices;
+pub(crate) use dialogs::{DialogEvent, SendToAgentDialog};
+
 use crate::markdown::{doc_links, fences, mermaid, reader};
 use crate::ui::Load;
 use crate::ui::tokens;
@@ -42,7 +45,7 @@ pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
 use actions::{Action, Facts, Target};
 use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};
-use dialogs::{DialogEvent, MoveDialog, NameDialog, SendToAgentDialog};
+use dialogs::{MoveDialog, NameDialog};
 
 pub const VIEW: &str = "drive";
 

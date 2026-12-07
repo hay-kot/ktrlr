@@ -117,6 +117,8 @@
     "p": "inbox.details",
     "r": "inbox.refresh",
     "shift-a": "inbox.seen",
+    "s": "inbox.start_session",
+    "shift-s": "inbox.send",
     "/": "inbox.search",
     "escape": "inbox.escape"
   }

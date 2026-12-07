@@ -3,6 +3,7 @@
 //! the selected item's detail. The daemon owns everything: both only read through `inbox.*` ops
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
 
+pub mod handoff;
 pub mod header;
 pub mod panel;
 pub mod pull;
@@ -244,7 +245,7 @@ pub fn timeline(events: &[Value], now_secs: i64) -> Vec<Activity> {
 }
 
 impl Item {
-    fn from_row(row: &Value) -> Option<Item> {
+    pub(crate) fn from_row(row: &Value) -> Option<Item> {
         Some(Item {
             id: row["id"].as_str()?.to_owned(),
             title: text(row, "title").to_owned(),
@@ -314,8 +315,10 @@ pub enum InboxViewEvent {
     Keep(&'static str, Value),
     /// The inbox's title, once a read brings it: `open_inbox` can name the tab only after the panel has listed the inboxes.
     Titled(String),
-    /// The item's ⋮: the window opens the menu of the actions that apply to it, hung from `anchor`.
+    /// The item's ⋮: the window opens Start session, Send to session and the `actions.yml` actions that apply to it, hung from `anchor`.
     Actions { item: String, actions: Vec<crate::actions::Action>, anchor: Option<Bounds<Pixels>> },
+    /// Run a window command on an item from the detail's buttons: `inbox.start_session` or `inbox.send`.
+    Command(&'static str, Value),
 }
 
 impl EventEmitter<InboxViewEvent> for InboxView {}

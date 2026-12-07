@@ -280,6 +280,11 @@ pub fn default_name(repo: Option<&Repo>, prompt: &str) -> String {
     name_from(&repo.map(Repo::base_name).unwrap_or_default(), prompt)
 }
 
+/// A session name made from `text`'s first line, as the dialog makes one from a prompt.
+pub fn name_for(text: &str) -> String {
+    name_from("", text)
+}
+
 /// The first line of the prompt as a slug, else `base` (a repository or workspace name).
 fn name_from(base: &str, prompt: &str) -> String {
     let first_line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
@@ -364,7 +369,12 @@ pub enum Preselect {
 pub fn preselect(repos: &[Repo], want: Option<&str>) -> Preselect {
     if let Some(want) = want.filter(|w| !w.is_empty()) {
         let bare = want.strip_suffix("/.git").unwrap_or(want);
-        let names = |r: &Repo| [Some(r.name.as_str()), Some(r.remote.as_str()), r.path.as_deref()].into_iter().flatten().any(|v| !v.is_empty() && (v == want || v == bare)) || r.label().eq_ignore_ascii_case(want);
+        let wanted_label = owner_repo(want);
+        let names = |r: &Repo| {
+            [Some(r.name.as_str()), Some(r.remote.as_str()), r.path.as_deref()].into_iter().flatten().any(|v| !v.is_empty() && (v == want || v == bare))
+                || r.label().eq_ignore_ascii_case(want)
+                || wanted_label.as_deref().is_some_and(|w| owner_repo(&r.remote).is_some_and(|l| l.eq_ignore_ascii_case(w)))
+        };
         if let Some(i) = repos.iter().position(names) {
             return Preselect::Listed(i);
         }
@@ -417,6 +427,37 @@ pub fn create_input(repo: &Repo, machine: &str, name: &str, agent: Option<&str>,
     }
     if !prompt.trim().is_empty() {
         input["prompt"] = json!(prompt.trim());
+    }
+    input
+}
+
+/// What the dialog starts with when another record opens it, as an inbox item's Start session does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prefill {
+    /// The repository to preselect: a name, a remote or owner/repo, as `session.new`'s `repo`.
+    pub repo: Option<String>,
+    pub name: String,
+    pub prompt: String,
+    /// An existing branch of the repository to start on, such as a pull request's head.
+    pub branch: Option<String>,
+    /// The inbox item the session is for (`<machine>/i-...`), and how the dialog names it.
+    pub source_item: Option<(String, String)>,
+}
+
+/// The machine an item id names; a bare id is this machine's.
+fn item_machine(item: &str) -> &str {
+    item.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
+}
+
+/// Adds where the session comes from to `session.create` params: the branch to start on, for a repository cloned from a
+/// remote, and the item it is for. The item goes only to its own machine: a machine stores an item link as its own item.
+pub fn with_origin(mut input: Value, machine: &str, branch: &str, source_item: Option<&str>) -> Value {
+    let branch = branch.trim();
+    if !branch.is_empty() && input.get("remote").is_some() {
+        input["branch"] = json!(branch);
+    }
+    if let Some(item) = source_item.filter(|item| item_machine(item) == machine) {
+        input["source_item"] = json!(item);
     }
     input
 }
@@ -474,6 +515,7 @@ enum Field {
     Workspace,
     Machine,
     Name,
+    Branch,
     Prompt,
     Agent,
     Pin,
@@ -509,6 +551,10 @@ pub struct NewSession {
     agent: Entity<Select>,
     name: Entity<InputState>,
     prompt: Entity<TextareaState>,
+    /// The branch to start on: a field only when a prefill named one.
+    branch: Option<Entity<InputState>>,
+    /// The inbox item the session is for, and its label.
+    source_item: Option<(String, String)>,
     creating: bool,
     failure: Option<Failure>,
     /// The create that may have applied, and its key. The same create sent again repeats the key.
@@ -598,6 +644,8 @@ impl NewSession {
             agent,
             name,
             prompt,
+            branch: None,
+            source_item: None,
             creating: false,
             failure: None,
             unanswered: None,
@@ -626,6 +674,40 @@ impl NewSession {
         self.want_workspace = workspace;
         self.set_mode(Mode::Chat, window, cx);
         self
+    }
+
+    /// Starts with `prefill`'s repository, name, prompt, branch and item. The repository list may still be loading: it preselects when it arrives.
+    pub fn prefilled(mut self, prefill: Prefill, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if prefill.repo.is_some() {
+            self.want = prefill.repo;
+            if self.repos_load == Load::Ready(()) {
+                let repos = std::mem::take(&mut self.repos);
+                self.repos_loaded(Ok(repos), window, cx);
+            }
+        }
+        self.name.update(cx, |s, cx| s.set_value(prefill.name, window, cx));
+        self.prompt.update(cx, |s, cx| s.set_value(prefill.prompt, window, cx));
+        self.branch = prefill.branch.map(|branch| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("The repository's default branch"));
+            input.update(cx, |s, cx| s.set_value(branch, window, cx));
+            input
+        });
+        self.source_item = prefill.source_item;
+        self.failure = None;
+        self.refresh_name_placeholder(window, cx);
+        self
+    }
+
+    fn branch_text(&self, cx: &App) -> String {
+        self.branch.as_ref().map(|b| b.read(cx).value().trim().to_owned()).unwrap_or_default()
+    }
+
+    /// The line under the fields that names the item the session is for, or why it will not be linked.
+    fn source_line(&self) -> Option<String> {
+        let (item, label) = self.source_item.as_ref()?;
+        let theirs = item_machine(item);
+        let place = if theirs == LOCAL_MACHINE { "this computer" } else { theirs };
+        Some(if theirs == self.machine { format!("For {label}") } else { format!("For {label}. Not linked to it: the item is on {place}.") })
     }
 
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -904,6 +986,9 @@ impl NewSession {
     fn check(&self, cx: &App) -> Check {
         let name = self.effective_name(cx);
         match self.mode {
+            Mode::Code if !self.branch_text(cx).is_empty() && self.chosen.as_ref().is_some_and(|r| r.remote.is_empty()) => {
+                Check::Problem("A branch needs a repository with a remote. Clear Branch to use this folder as it is.".into())
+            }
             Mode::Code => check(self.chosen.as_ref(), &self.machine, &name, self.sessions.as_deref()),
             // A made chat keeps its name: only the pin is left to retry.
             Mode::Chat if self.made.is_some() => Check::Ready,
@@ -922,6 +1007,7 @@ impl NewSession {
         let Some(repo) = self.chosen.clone() else { return };
         let agent = self.agent.read(cx).selected().map(|a| a.value.to_string());
         let input = create_input(&repo, &self.machine, &self.effective_name(cx), agent.as_deref(), &self.prompt.read(cx).value());
+        let input = with_origin(input, &self.machine, &self.branch_text(cx), self.source_item.as_ref().map(|(item, _)| item.as_str()));
         let sent = match &self.unanswered {
             Some((same, key)) if *same == input => with_op_id(input.clone(), key),
             _ => input.clone(),
@@ -969,7 +1055,11 @@ impl NewSession {
             fields.push(Field::Machine);
         }
         match self.mode {
-            Mode::Code => fields.extend([Field::Repo, Field::Name, Field::Prompt, Field::Agent]),
+            Mode::Code => {
+                fields.extend([Field::Repo, Field::Name]);
+                fields.extend(self.branch.as_ref().map(|_| Field::Branch));
+                fields.extend([Field::Prompt, Field::Agent]);
+            }
             Mode::Chat => fields.extend([Field::Workspace, Field::Name, Field::Prompt, Field::Pin]),
         }
         fields
@@ -983,6 +1073,7 @@ impl NewSession {
             Field::Machine => self.machines.read(cx).has_focus(window, cx),
             Field::Agent => self.agent.read(cx).has_focus(window, cx),
             Field::Name => self.name.read(cx).focus_handle(cx).is_focused(window),
+            Field::Branch => self.branch.as_ref().is_some_and(|b| b.read(cx).focus_handle(cx).is_focused(window)),
             Field::Prompt => self.prompt.read(cx).focus_handle(cx).is_focused(window),
         })
     }
@@ -1001,6 +1092,10 @@ impl NewSession {
             Field::Machine => self.machines.read(cx).focus_handle().clone(),
             Field::Agent => self.agent.read(cx).focus_handle().clone(),
             Field::Name => self.name.read(cx).focus_handle(cx),
+            Field::Branch => match &self.branch {
+                Some(branch) => branch.read(cx).focus_handle(cx),
+                None => return,
+            },
             Field::Prompt => self.prompt.read(cx).focus_handle(cx),
         };
         handle.focus(window, cx);
@@ -1084,6 +1179,10 @@ impl NewSession {
     }
 }
 
+fn chat_mode(mode: Mode) -> bool {
+    mode == Mode::Chat
+}
+
 impl Render for NewSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.holds_focus(window, cx) {
@@ -1092,6 +1191,11 @@ impl Render for NewSession {
         self.sync_machines(cx);
         self.name.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         self.prompt.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        if let Some(branch) = &self.branch {
+            branch.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        }
+        let branch_field = self.branch.as_ref().filter(|_| !chat_mode(self.mode)).map(|b| text_field("Branch", true, b, b.read(cx).focus_handle(cx).is_focused(window)));
+        let source_line = self.source_line().filter(|_| !chat_mode(self.mode));
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let prompt_focused = self.prompt.read(cx).focus_handle(cx).is_focused(window);
         let check = self.check(cx);
@@ -1125,8 +1229,10 @@ impl Render for NewSession {
                 .when(many_machines, |d| d.child(form_field("Machine", false, self.machines.clone())))
                 .child(if chat { form_field(WORKSPACE_LABEL, false, self.workspace.clone()) } else { form_field("Repository", false, self.repo.clone()) })
                 .child(text_field(if chat { "Chat name" } else { "Session name" }, false, &self.name, name_focused))
+                .when_some(branch_field, |d, field| d.child(field))
                 .child(text_area_field("Prompt", true, &self.prompt, prompt_focused, 150.0))
                 .child(if chat { self.pin_row(pin_focused, cx).into_any_element() } else { form_field("Agent", true, self.agent.clone()).into_any_element() })
+                .when_some(source_line, |d, line| d.child(div().debug_selector(|| "ns-source-item".into()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(line)))
                 .error(band)
                 .actions(
                     Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))),
@@ -1145,7 +1251,7 @@ impl Render for NewSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items, name_taken, preselect, repo_item, repo_rows, slugify};
+    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Prefill, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items, name_taken, preselect, repo_item, repo_rows, slugify, with_origin};
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -1255,6 +1361,17 @@ mod tests {
         assert_eq!(preselect(&[], Some("nope")), Preselect::Nothing);
         let twice = vec![repo("hive", "git@github.com:hay-kot/hive.git", Some("/a/hive"), "local"), repo("hive", "git@github.com:hay-kot/hive.git", Some("/b/hive"), "box")];
         assert_eq!(preselect(&twice, Some("Hay-Kot/Hive")), Preselect::Listed(0), "owner/repo, first match");
+        assert_eq!(preselect(&twice, Some("https://github.com/hay-kot/hive.git")), Preselect::Listed(0), "a remote in another form names the same repository");
+    }
+
+    #[test]
+    fn the_origin_adds_a_branch_for_a_remote_and_links_only_an_item_of_the_starting_machine() {
+        let by_remote = json!({ "name": "x", "machine": "local", "remote": "git@h:o/app.git" });
+        assert_eq!(with_origin(by_remote.clone(), "local", " fix/login ", Some("local/i-1")), json!({ "name": "x", "machine": "local", "remote": "git@h:o/app.git", "branch": "fix/login", "source_item": "local/i-1" }));
+        assert_eq!(with_origin(by_remote.clone(), "box", "", Some("local/i-1")), by_remote, "an item of another machine is not linked; an empty branch is the default");
+        assert_eq!(with_origin(by_remote, "box", "", Some("box/i-1"))["source_item"], "box/i-1");
+        let by_path = json!({ "name": "x", "machine": "local", "path": "/code/app" });
+        assert_eq!(with_origin(by_path.clone(), "local", "main", None), by_path, "a folder keeps its branch");
     }
 
     struct Fake {
@@ -1379,6 +1496,60 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(*created.lock().unwrap(), vec![json!({ "name": "fix-the-bug", "machine": "local", "path": "/code/docs", "agent": "claude", "prompt": "Fix the bug" })]);
+    }
+
+    #[gpui::test]
+    fn a_prefilled_dialog_creates_on_the_items_branch_and_links_the_item(cx: &mut TestAppContext) {
+        struct Remotes(Fake);
+        impl Backend for Remotes {
+            fn machines(&self) -> Vec<Value> {
+                self.0.machines()
+            }
+            fn repos(&self, _: &str) -> Result<Vec<Repo>, Failure> {
+                Ok(vec![repo("app", "", Some("/code/app"), "local"), repo("api", "git@github.com:acme/api.git", Some("/code/api"), "local")])
+            }
+            fn sessions(&self) -> Result<Vec<SessionRef>, Failure> {
+                self.0.sessions()
+            }
+            fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
+                self.0.agents(machine)
+            }
+            fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure> {
+                self.0.workspaces(machine)
+            }
+            fn create(&self, input: Value) -> Result<Value, Failure> {
+                self.0.create(input)
+            }
+            fn pin(&self, session: &str) -> Result<(), Failure> {
+                self.0.pin(session)
+            }
+        }
+        cx.update(ktrlr_shell::init);
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let backend = Remotes(Fake { created: created.clone(), ..Fake::with_box() });
+        let prefill = Prefill {
+            repo: Some("https://github.com/acme/api.git".into()),
+            name: "fix-login".into(),
+            prompt: "Pull request acme/api #4: Fix login".into(),
+            branch: Some("fix/login".into()),
+            source_item: Some(("local/i-1a2b3c4d".into(), "acme/api #4".into())),
+        };
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(Arc::new(backend), None, Some("local".into()), window, cx).prefilled(prefill, window, cx))));
+        cx.run_until_parked();
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        assert_eq!(cx.read(|cx| dialog.read(cx).chosen.as_ref().map(|r| r.label())), Some("acme/api".into()), "the listed checkout of the item's repository");
+        assert!(cx.read(|cx| dialog.read(cx).fields().contains(&super::Field::Branch)));
+        assert_eq!(cx.read(|cx| dialog.read(cx).source_line()), Some("For acme/api #4".into()));
+
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        let sent = created.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((sent["remote"].as_str(), sent["branch"].as_str(), sent["source_item"].as_str(), sent["name"].as_str()), (Some("git@github.com:acme/api.git"), Some("fix/login"), Some("local/i-1a2b3c4d"), Some("fix-login")));
+        assert_eq!(sent["prompt"], "Pull request acme/api #4: Fix login");
+
+        dialog.update_in(cx, |d, window, cx| d.machine_picked("box".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| dialog.read(cx).source_line()), Some("For acme/api #4. Not linked to it: the item is on this computer.".into()), "the line says why before the create");
     }
 
     #[gpui::test]

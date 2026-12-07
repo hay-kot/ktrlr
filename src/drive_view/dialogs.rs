@@ -360,6 +360,11 @@ impl SendToAgentDialog {
         Self::build("Send to agent".into(), format!("Sends the path of {name}").into(), false, choices, window, cx)
     }
 
+    /// A picker for another view's send: `title` heads it and `about` says what the pick sends.
+    pub fn sends(title: &str, about: &str, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(title.to_owned().into(), about.to_owned().into(), false, choices, window, cx)
+    }
+
     /// Sends the draft comments on the document called `name`, which carry their quotes.
     pub fn for_comments(name: &str, count: usize, choices: Vec<AgentChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let about = format!("Sends {count} {} with their quotes", if count == 1 { "comment" } else { "comments" });

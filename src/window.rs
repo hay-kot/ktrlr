@@ -533,6 +533,9 @@ impl OverlayKind {
     }
 }
 
+/// What an inbox command says when it has no item to act on.
+const NO_INBOX_ITEM: &str = "no inbox item: name one with item, or select one in a focused inbox tab";
+
 const ERROR_TOAST_TIME: Duration = Duration::from_millis(8000);
 
 /// One overlay id per error text, so a repeat finds the toast already up.
@@ -821,6 +824,8 @@ pub struct AppWindow {
     item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
     /// The inputs of an `actions.yml` action that asks before it runs.
     action_dialog: Option<(Entity<crate::action_dialog::ActionDialog>, Subscription)>,
+    /// Send to session for an inbox item: Drive's session picker, with what the pick sends.
+    inbox_send: Option<(Entity<crate::drive_view::SendToAgentDialog>, Subscription)>,
     /// The name prompt of a create or rename in the Workflows and Inbox sections.
     create_dialog: Option<(Entity<crate::create_dialog::CreateDialog>, Subscription)>,
     /// The daemon writes the section commands would send, which a test reads instead of reaching a daemon.
@@ -1053,6 +1058,7 @@ impl AppWindow {
             risk_waiting: None,
             item_edit: None,
             action_dialog: None,
+            inbox_send: None,
             create_dialog: None,
             #[cfg(test)]
             sent_ops: Vec::new(),
@@ -1225,7 +1231,7 @@ impl AppWindow {
                             let done: DriveReply = Box::new(move |result| {
                                 let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })));
                             });
-                            if this.update_in(cx, |this, window, cx| if name == "file.edit" { this.file_edit(&args, false, done, window, cx) } else { this.drive_command(&name, &args, person, false, done, window, cx) }).is_err() {
+                            if this.update_in(cx, |this, window, cx| if name == "file.edit" { this.file_edit(&args, false, done, window, cx) } else if name == "inbox.send" { this.inbox_send(&args, person, false, done, window, cx) } else { this.drive_command(&name, &args, person, false, done, window, cx) }).is_err() {
                                 break;
                             }
                             continue;
@@ -2026,6 +2032,7 @@ impl AppWindow {
                 }
                 InboxViewEvent::Archive { item, archived } => this.run("inbox.archive", json!({ "item": item, "archived": archived }), window, cx),
                 InboxViewEvent::Actions { item, actions, anchor } => this.open_item_actions_menu(item, actions, *anchor, window, cx),
+                InboxViewEvent::Command(name, args) => this.run(name, args.clone(), window, cx),
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
@@ -6440,12 +6447,16 @@ impl AppWindow {
 
     /// The ⋮ menu of an inbox item: the actions of this machine's `actions.yml` that apply to its kind, in the file's order.
     fn open_item_actions_menu(&mut self, item: &str, actions: &[crate::actions::Action], anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        let rows: Vec<(String, &str, &str, Value, bool)> = actions
-            .iter()
-            .map(|a| {
+        let handoff = [
+            ("Start session...".to_owned(), "play", "inbox.start_session", json!({ "item": item }), false),
+            ("Send to session...".to_owned(), "message-square", "inbox.send", json!({ "item": item }), false),
+        ];
+        let rows: Vec<(String, &str, &str, Value, bool)> = handoff
+            .into_iter()
+            .chain(actions.iter().enumerate().map(|(i, a)| {
                 let label = if a.asks() { format!("{}...", a.label) } else { a.label.clone() };
-                (label, a.menu_icon(), "inbox.action", json!({ "item": item, "action": a.id }), false)
-            })
+                (label, a.menu_icon(), "inbox.action", json!({ "item": item, "action": a.id }), i == 0)
+            }))
             .collect();
         if let Some(bounds) = anchor {
             ktrlr_shell::clicked::set(bounds);
@@ -6489,6 +6500,140 @@ impl AppWindow {
             }
         })
         .detach();
+    }
+
+    /// The New Session dialog: on `machine` with `want` preselected, on the Chats segment when `chat` is set (with the
+    /// workspace to start on), and with `prefill`'s fields when another record opened it.
+    fn open_new_session(&mut self, want: Option<String>, machine: Option<String>, chat: Option<Option<String>>, prefill: Option<crate::new_session::Prefill>, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| {
+            let dialog = crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, machine, window, cx);
+            let dialog = match chat {
+                Some(workspace) => dialog.opened_on_chats(workspace, window, cx),
+                None => dialog,
+            };
+            match prefill {
+                Some(prefill) => dialog.prefilled(prefill, window, cx),
+                None => dialog,
+            }
+        });
+        let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::new_session::NewSessionEvent, window, cx| {
+            this.close_new_session(window, cx);
+            if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {
+                if this.model.space(id).is_some() {
+                    this.run("space.select", json!({ "id": id }), window, cx);
+                } else {
+                    this.pending_space = Some((id.clone(), std::time::Instant::now()));
+                }
+            }
+        });
+        self.new_session = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// The selected item of the focused inbox tab, else of the inbox pane that had the focus last.
+    fn focused_inbox_record(&self, window: &Window, cx: &App) -> Option<crate::inbox_view::Item> {
+        let in_pane = self.focused_pane.as_ref().and_then(|pane| self.inbox_views.get(pane));
+        let view = self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).or(in_pane)?;
+        view.0.read(cx).selected_item().cloned()
+    }
+
+    /// Reads `item` from its machine's daemon (`inbox_item.show`) off the UI thread, then runs `then` with it. A failure raises a toast.
+    fn with_inbox_item(&mut self, item: String, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, crate::inbox_view::Item, &mut Window, &mut Context<Self>) + 'static) {
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = item.clone();
+            let shown = cx.background_executor().spawn(async move { crate::daemon::call("inbox_item.show", json!({ "item": asked })) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match shown.map_err(|e| format!("{e:#}")).and_then(|row| crate::inbox_view::Item::from_row(&row).ok_or_else(|| format!("the daemon sent no item for {item}"))) {
+                Ok(item) => then(this, item, window, cx),
+                Err(error) => this.command_error("inbox_item.show", &error, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Start session: the New Session dialog on the item's machine, prefilled from the item, which the session records.
+    fn start_session_from(&mut self, item: &crate::inbox_view::Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_new_session(window, cx);
+        let prefill = crate::inbox_view::handoff::session_prefill(item);
+        let machine = item.id.split_once('/').map(|(machine, _)| machine.to_owned());
+        self.open_new_session(prefill.repo.clone(), machine, None, Some(prefill), window, cx);
+    }
+
+    /// `inbox.send`: types the item into `session`'s agent, or with no session asks a person which one. `done` answers the call.
+    fn inbox_send(&mut self, args: &Value, person: bool, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
+        let session = Self::owned(args, "session");
+        if session.is_none() && !person {
+            return done(Err("inbox.send needs session: the agent to send to, a session or chat id (box/s-1a2b on another machine)".to_owned()));
+        }
+        let named = Self::owned(args, "item");
+        let focused = if named.is_none() { self.focused_inbox_record(window, cx) } else { None };
+        if named.is_none() && focused.is_none() {
+            return done(Err(NO_INBOX_ITEM.to_owned()));
+        }
+        let go = move |this: &mut Self, item: crate::inbox_view::Item, window: &mut Window, cx: &mut Context<Self>| match session {
+            Some(session) => this.send_inbox_item(item, session, toast, done, window, cx),
+            None => {
+                this.open_inbox_send(item, window, cx);
+                done(Ok(json!({ "asked": "session" })));
+            }
+        };
+        match (named, focused) {
+            (Some(item), _) => self.with_inbox_item(item, window, cx, go),
+            (None, Some(item)) => go(self, item, window, cx),
+            (None, None) => {}
+        }
+    }
+
+    /// Send to session: Drive's picker of running sessions and chats on every machine. The item travels as text, so no row is faded for its machine.
+    fn open_inbox_send(&mut self, item: crate::inbox_view::Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_inbox_send(window, cx);
+        let items = crate::daemon::with_sessions(|s| s.items.clone());
+        let linked = crate::daemon::with_machines(|m| m.list());
+        let choices = crate::drive_view::agent_choices(&items, crate::tasks_view::many_machines(&items, &linked), None);
+        let label = crate::inbox_view::handoff::item_label(&item);
+        let dialog = cx.new(|cx| crate::drive_view::SendToAgentDialog::sends("Send to session", &format!("Sends {label}: its title, link and a summary"), choices, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &crate::drive_view::DialogEvent, window, cx| match event {
+            crate::drive_view::DialogEvent::Cancel => this.close_inbox_send(window, cx),
+            crate::drive_view::DialogEvent::Submit(session) => {
+                let _ = dialog;
+                this.send_inbox_item(item.clone(), session.clone(), false, Box::new(|_| {}), window, cx);
+            }
+        });
+        self.inbox_send = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// Types the item into `session`'s agent with `session.send`, never forced, so an agent waiting on a prompt refuses. The
+    /// answer closes an open Send to session dialog, or shows in its band; with no dialog a failure raises a toast when `toast`.
+    fn send_inbox_item(&mut self, item: crate::inbox_view::Item, session: String, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
+        let text = crate::inbox_view::handoff::item_text(&item);
+        let asked = session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let sent = cx.background_executor().spawn(async move { crate::daemon::call("session.send", json!({ "session": asked, "text": text })) }).await.map_err(|e| format!("{e:#}"));
+            let _ = this.update_in(cx, |this, window, cx| match sent {
+                Ok(_) => {
+                    this.close_inbox_send(window, cx);
+                    let label = crate::daemon::with_sessions(|s| s.items.get(&session).and_then(|i| i["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned))).unwrap_or_else(|| session.clone());
+                    this.layout_notice(&format!("Sent to {label}"), "", window, cx);
+                    done(Ok(json!({ "item": item.id, "session": session })));
+                }
+                Err(error) => {
+                    match &this.inbox_send {
+                        Some((dialog, _)) => dialog.update(cx, |d, cx| d.fail(error.clone(), cx)),
+                        None if toast => this.notice_error("Couldn't send the item", &error, window, cx),
+                        None => {}
+                    }
+                    done(Err(error));
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_inbox_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inbox_send.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn close_action_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6582,22 +6727,19 @@ impl AppWindow {
                 let machine = Self::owned(a, "machine").or(machine);
                 let chat = Self::arg(a, "kind") == Some("chat") || Self::arg(a, "workspace").is_some();
                 let workspace = Self::owned(a, "workspace");
-                let dialog = cx.new(|cx| {
-                    let dialog = crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, machine, window, cx);
-                    if chat { dialog.opened_on_chats(workspace, window, cx) } else { dialog }
-                });
-                let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::new_session::NewSessionEvent, window, cx| {
-                    this.close_new_session(window, cx);
-                    if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {
-                        if this.model.space(id).is_some() {
-                            this.run("space.select", json!({ "id": id }), window, cx);
-                        } else {
-                            this.pending_space = Some((id.clone(), std::time::Instant::now()));
-                        }
+                self.open_new_session(want, machine, chat.then_some(workspace), None, window, cx);
+            }
+            "inbox.start_session" => {
+                if !person {
+                    return self.fail("inbox.start_session opens the New Session dialog for a person: an agent calls session.create with source_item, and branch for a pull request's head");
+                }
+                match Self::owned(a, "item") {
+                    Some(item) => self.with_inbox_item(item, window, cx, |this, item, window, cx| this.start_session_from(&item, window, cx)),
+                    None => {
+                        let Some(item) = self.focused_inbox_record(window, cx) else { return self.fail(NO_INBOX_ITEM) };
+                        self.start_session_from(&item, window, cx);
                     }
-                });
-                self.new_session = Some((dialog, subscription));
-                cx.notify();
+                }
             }
             "chat.new" => {
                 let Some(id) = Self::owned(a, "workspace") else { return self.fail("chat.new needs workspace (an id from `ktrl workspace list`)") };
@@ -6901,6 +7043,14 @@ impl AppWindow {
                 self.drive_command(name, a, person, true, Box::new(move |result| {
                     if let Err(error) = result {
                         tracing::warn!("{command}: {error}");
+                    }
+                }), window, cx);
+            }
+            "inbox.send" => {
+                // A key, the palette or a menu has no one to read the reply; `ktrlr do` takes the asynchronous path and waits for the send.
+                self.inbox_send(a, person, true, Box::new(|result| {
+                    if let Err(error) = result {
+                        tracing::warn!("inbox.send: {error}");
                     }
                 }), window, cx);
             }
@@ -8982,6 +9132,7 @@ impl AppWindow {
                 "session_risk" => self.close_session_risk(window, cx),
                 "session_edit" => self.close_item_edit(window, cx),
                 "action" => self.close_action_dialog(window, cx),
+                "send" => self.close_inbox_send(window, cx),
                 "name" => self.close_create_dialog(window, cx),
                 "question" => self.close_question(window, cx),
                 _ => return false,
@@ -9019,6 +9170,9 @@ impl AppWindow {
         }
         if self.action_dialog.is_some() {
             open.push("action");
+        }
+        if self.inbox_send.is_some() {
+            open.push("send");
         }
         if self.create_dialog.is_some() {
             open.push("name");
@@ -11342,6 +11496,7 @@ impl Render for AppWindow {
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.action_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.inbox_send.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.create_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.drive_dialog(cx))
@@ -15659,6 +15814,16 @@ mod tests {
             assert!(this.run_as("inbox.open", json!({ "inbox": "in-mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
+            let error = |this: &mut super::AppWindow, args: serde_json::Value, person: bool, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+                let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let into = answer.clone();
+                this.inbox_send(&args, person, false, Box::new(move |r| *into.borrow_mut() = Some(r)), window, cx);
+                answer.take().and_then(Result::err).unwrap_or_default()
+            };
+            assert!(error(this, json!({}), false, window, cx).contains("needs session"), "an agent names the session");
+            assert!(error(this, json!({ "session": "s-1" }), true, window, cx).contains("no inbox item"), "nothing selected to send");
+            assert!(this.run_as("inbox.start_session", json!({}), false, window, cx)["error"].as_str().is_some_and(|e| e.contains("session.create")), "an agent is pointed at session.create");
+            assert!(this.run_as("inbox.start_session", json!({}), true, window, cx)["error"].as_str().is_some_and(|e| e.contains("no inbox item")));
             this.run_as("inbox.panel", json!({ "show": "sessions" }), false, window, cx);
             this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
             assert!(this.run_as("inbox.go", json!({}), false, window, cx).get("error").is_none(), "inbox.go goes to the panel even with no inbox to open");

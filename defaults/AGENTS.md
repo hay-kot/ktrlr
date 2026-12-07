@@ -3600,6 +3600,18 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   unarchives; without it the item's state flips. In an inbox tab with an item
   selected, `e` does the same (`view:inbox` in keys.json).
 - `inbox.action {item, action}` runs an item action of `actions.yml` on an item, through its dialog when the action asks for inputs or a machine (see "Actions on inbox items and sessions")
+- `inbox.start_session {item?}` opens the New Session dialog for an item on
+  its machine: its repository, a pull request's head branch, a name from its
+  title, and a first prompt with its title, link and a summary of its body. The
+  session keeps the item as `source_item`, and the item's detail lists the
+  sessions started from it. A person's call only: an agent calls
+  `session.create` with `source_item` (and `branch` for a pull request's head).
+  `s` in an inbox tab, the item's ⋮ and its detail pane do the same.
+- `inbox.send {item?, session?}` types the item's title, link and body summary
+  into a running session's or chat's agent (`session.send`, never forced) and
+  answers `{item, session}`. A person's call without `session` opens the Send
+  to session picker (every machine's running sessions and chats); an agent's
+  call needs it. `shift-s` in an inbox tab does the same.
 - `session.action {session, action}` runs a session or statusbar action of the session's machine's `actions.yml` on that session, through its dialog when it has inputs (see "Actions on inbox items and sessions")
 - The reading keys of an inbox tab (`view:inbox` in keys.json) work while the
   search box does not have the keyboard: `j`/`k` or down/up
