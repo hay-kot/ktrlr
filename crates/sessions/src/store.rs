@@ -570,10 +570,10 @@ impl SessionStore {
 
 /// A new session id: `s-` and eight base-36 characters.
 pub fn new_id() -> String {
-    ktrlr_tasks::random_id(ID_PREFIX)
+    ktrlr_kernel::random_id(ID_PREFIX)
 }
 
-pub use ktrlr_tasks::random_chars;
+pub use ktrlr_kernel::random_chars;
 
 /// A new record, active from `now`, with the default launch (`session.create` sets the real one).
 pub fn new_session(id: String, name: String, path: String, remote: String, owned: bool, props: Map<String, Value>, now: Timestamp) -> Session {

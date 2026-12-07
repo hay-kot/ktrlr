@@ -17,7 +17,7 @@ use std::time::Duration;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::{Catalog, Effect};
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 

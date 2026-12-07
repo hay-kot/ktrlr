@@ -4,7 +4,7 @@
 //! arrows move between chips; a chip's x removes it. Suggestions come from the
 //! tags already on sessions, chats and tasks. A paste of `a, b c` adds three.
 //!
-//! The rules are the daemon's (`ktrlr_tasks::tags::validate`): trimmed, at
+//! The rules are the daemon's (`ktrlr_kernel::tags::validate`): trimmed, at
 //! most 40 characters, no comma or control character, compared without case,
 //! the first spelling kept. The daemon stays the judge; this only says so early.
 

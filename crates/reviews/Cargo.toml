@@ -10,8 +10,8 @@ edition.workspace = true
 name = "reviews"
 
 [dependencies]
+ktrlr-kernel = { path = "../kernel" }
 ktrlr-gitdiff = { path = "../gitdiff" }
-ktrlr-tasks = { path = "../tasks" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

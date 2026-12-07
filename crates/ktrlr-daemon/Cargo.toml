@@ -7,6 +7,7 @@ publish.workspace = true
 edition.workspace = true
 
 [dependencies]
+ktrlr-kernel = { path = "../kernel" }
 anyhow = "1"
 base64 = "0.22"
 dunce = "1.0.5"

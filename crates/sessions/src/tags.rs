@@ -17,9 +17,9 @@ fn same(a: &str, b: &str) -> bool {
 /// Checks every tag and drops repeats, keeping the first spelling.
 pub fn check(tags: &[String]) -> Result<Vec<String>, SessionError> {
     for tag in tags {
-        ktrlr_tasks::tags::validate(tag).map_err(|e| SessionError::Invalid(e.to_string()))?;
+        ktrlr_kernel::tags::validate(tag).map_err(|e| SessionError::Invalid(e.to_string()))?;
     }
-    Ok(ktrlr_tasks::tags::normalize(tags))
+    Ok(ktrlr_kernel::tags::normalize(tags))
 }
 
 /// `current` with `add` joined and `remove` taken out, in that order. A tag already there keeps

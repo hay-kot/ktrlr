@@ -4,7 +4,7 @@
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

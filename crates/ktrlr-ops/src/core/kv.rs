@@ -58,7 +58,7 @@ pub struct KvEntry {
     /// Rises by one with each set or delete; 0 for a key never written.
     pub version: u64,
     /// When it last changed; null for a key never written.
-    pub updated_at: Option<ktrlr_tasks::Timestamp>,
+    pub updated_at: Option<ktrlr_kernel::Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

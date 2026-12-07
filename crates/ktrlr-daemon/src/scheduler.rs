@@ -35,7 +35,7 @@ use ktrlr_ops::agent::sessions::SessionSpec;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use runs::Links;
 use serde_json::{Map, Value, json};
 use sessions::{Kind, ScheduleState, State as SessionState};

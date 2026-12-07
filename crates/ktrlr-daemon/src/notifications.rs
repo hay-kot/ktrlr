@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ktrlr_ops::agent::notifications::{InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn, NotificationReadOut, ReadSelection};
 use ktrlr_proto::{RpcError, Topic};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use serde_json::json;
 use sessions::{NewNotification, Notification, NotificationKind, ReadWhich};
 

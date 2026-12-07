@@ -17,7 +17,7 @@ use core_client::types::Terminal;
 use ktrlr_ops::agent::rules::{AgentSource, RulesResolveOut};
 use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use runs::{Links, Run, StepStatus};
 use sessions::git::{self, GitRunner, SYSTEM};
 use sessions::view::SessionView;

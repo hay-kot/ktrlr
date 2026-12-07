@@ -3,7 +3,8 @@ use ktrlr_ops::core::tasks::{TaskArchive, TaskRestore, DEFAULT_PRUNE_AGE, PruneS
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use std::collections::BTreeMap;
 
-use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter, TaskError, Timestamp};
+use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter, TaskError};
+use ktrlr_kernel::Timestamp;
 
 use crate::{Ctx, EventHub, Router};
 

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use ktrlr_proto::glob::glob_match;
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
@@ -92,7 +92,7 @@ impl MemoryStore {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(Duration::from_millis(5000))?;
         migrate(&mut conn)?;
-        Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_tasks::random_id) })
+        Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }
 
     pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + Send + 'static) -> Self {
@@ -129,7 +129,7 @@ impl MemoryStore {
             params![id, new.scope.trim(), new.title.trim(), new.body, new.kind.trim(), status_or_active(&new.status), new.author.kind.as_str(), new.author.agent, new.author.session, new.author.user, Value::Object(new.props).to_string(), now.0, new.visibility.as_str()],
         )?;
         write_paths(&tx, &id, &new.paths)?;
-        write_tags(&tx, &id, &ktrlr_tasks::tags::normalize(&new.tags))?;
+        write_tags(&tx, &id, &ktrlr_kernel::tags::normalize(&new.tags))?;
         write_cites(&tx, &id, &new.cites)?;
         for link in &new.links {
             insert_link(&tx, &mut self.ids, &id, link, &author_name(&new.author), now)?;
@@ -493,7 +493,7 @@ fn secret_free(what: &str, text: &str) -> Result<(), MemoryError> {
 
 fn check_tags(tags: &[String]) -> Result<(), MemoryError> {
     for tag in tags.iter().filter(|t| !t.trim().is_empty()) {
-        ktrlr_tasks::tags::validate(tag).map_err(|e| MemoryError::Invalid(e.to_string()))?;
+        ktrlr_kernel::tags::validate(tag).map_err(|e| MemoryError::Invalid(e.to_string()))?;
     }
     Ok(())
 }
@@ -679,7 +679,7 @@ fn apply(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, befo
     if !update.add_tags.is_empty() || !update.remove_tags.is_empty() {
         check_tags(&update.add_tags)?;
         let mut tags = before.tags.clone();
-        for tag in ktrlr_tasks::tags::normalize(&update.add_tags) {
+        for tag in ktrlr_kernel::tags::normalize(&update.add_tags) {
             if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
                 tags.push(tag);
             }

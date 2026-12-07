@@ -9,7 +9,7 @@
 
 use ktrlr_ops::core::machines::LinkState;
 use ktrlr_proto::{Event, Message, Missed, Snapshot, Topic, notification};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use serde_json::{Value, json};
 use sessions::{LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 use sessions::view::SessionView;

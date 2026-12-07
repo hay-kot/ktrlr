@@ -7,6 +7,7 @@ publish.workspace = true
 edition.workspace = true
 
 [dependencies]
+ktrlr-kernel = { path = "../kernel" }
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 ktrlr-gitdiff = { path = "../gitdiff" }
 ktrlr-proto = { path = "../ktrlr-proto" }

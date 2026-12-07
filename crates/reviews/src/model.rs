@@ -4,7 +4,7 @@ use gitdiff::{Side, Target};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use ktrlr_tasks::Timestamp;
+pub use ktrlr_kernel::Timestamp;
 
 /// What this daemon calls its own machine in the rows it stores.
 pub const LOCAL_MACHINE: &str = "local";

@@ -2,15 +2,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+use ktrlr_kernel::{Timestamp, random_id};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError, Timestamp};
+use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError};
 use crate::tags;
 
 const MAX_DEPTH: u32 = 10;
-const ID_LENGTH: usize = 8;
-const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 const ITEM_PREFIX: &str = "t-";
 const COMMENT_PREFIX: &str = "tc-";
@@ -172,7 +171,7 @@ impl TaskStore {
         );
         let status = filter.status.map(Status::as_str).unwrap_or("");
         let items = query_items(&self.conn, &sql, named_params! { ":epic": epic, ":session": session, ":repo": repo, ":status": status, ":archived": filter.archived })?;
-        Ok(items.into_iter().filter(|item| tags::contains_all(&item.tags, &filter.tags)).collect())
+        Ok(items.into_iter().filter(|item| ktrlr_kernel::tags::contains_all(&item.tags, &filter.tags)).collect())
     }
 
     /// Every item in snapshot order: oldest first, `id` breaking ties.
@@ -504,24 +503,6 @@ fn migrate(conn: &mut Connection) -> Result<(), TaskError> {
     Ok(())
 }
 
-/// A new id: `prefix` and eight base-36 characters.
-pub fn random_id(prefix: &str) -> String {
-    format!("{prefix}{}", random_chars(ID_LENGTH))
-}
-
-/// Random lowercase letters and digits, for ids and folder names.
-pub fn random_chars(len: usize) -> String {
-    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    let mut out = String::with_capacity(len);
-    while out.len() < len {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < 252).take(len - out.len()) {
-            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
-        }
-    }
-    out
-}
 
 /// Retries once with a new id when the primary key is taken.
 fn insert_with_fresh_id(ids: &mut Box<dyn FnMut(&str) -> String + Send>, prefix: &str, mut insert: impl FnMut(&str) -> rusqlite::Result<usize>) -> Result<String, TaskError> {
@@ -648,17 +629,4 @@ fn collect_changes(conn: &Connection, primary: Option<(Change, &str)>, before: &
         }
     }
     Ok(changes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ID_ALPHABET, random_chars, random_id};
-
-    #[test]
-    fn ids_have_a_prefix_and_eight_characters() {
-        let id = random_id("rv-");
-        assert!(id.starts_with("rv-") && id.len() == 11 && id[3..].bytes().all(|b| ID_ALPHABET.contains(&b)), "{id}");
-        assert_ne!(random_id("rv-"), random_id("rv-"));
-        assert_eq!(random_chars(20).len(), 20);
-    }
 }

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use ktrlr_kernel::Timestamp;
+
 use crate::*;
 
 fn store() -> TaskStore {
@@ -336,19 +338,6 @@ fn removing_an_invalid_stored_tag_skips_validation() {
     s.conn_for_test().execute("UPDATE task_items SET tags = '[\"bad,tag\"]' WHERE id = ?", [&a.id]).unwrap();
     let (u, _) = s.update(&a.id, ItemUpdate { remove_tags: vec!["bad,tag".into()], ..Default::default() }).unwrap();
     assert!(u.tags.is_empty());
-}
-
-#[test]
-fn tag_rules() {
-    assert!(tags::validate("ok").is_ok());
-    assert!(tags::validate("  ").is_err());
-    assert!(tags::validate("a,b").is_err());
-    assert!(tags::validate("a\tb").is_err());
-    assert!(tags::validate(&"x".repeat(40)).is_ok());
-    assert!(tags::validate(&"x".repeat(41)).is_err());
-    assert!(tags::validate(&"é".repeat(40)).is_ok(), "length counts characters");
-    let input: Vec<String> = ["A", " a ", "", "b", "B"].map(String::from).to_vec();
-    assert_eq!(tags::normalize(&input), vec!["A", "b"]);
 }
 
 #[test]

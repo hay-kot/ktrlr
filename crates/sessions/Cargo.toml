@@ -10,9 +10,9 @@ edition.workspace = true
 name = "sessions"
 
 [dependencies]
+ktrlr-kernel = { path = "../kernel" }
 getrandom = "0.3"
 ktrlr-gitdiff = { path = "../gitdiff" }
-ktrlr-tasks = { path = "../tasks" }
 ktrlr-spawn = { path = "../spawn" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 schemars = "1"

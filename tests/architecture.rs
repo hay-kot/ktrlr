@@ -106,15 +106,15 @@ fn daemon_call_names_skip_core_handles_and_variables() {
 /// The workspace crates each crate may link (normal dependencies; the app's dev
 /// dependencies too). A crate missing here fails until someone places it.
 /// `.hive/design-docs/ktrlr-architecture.md`, "Repo layout", gives the roles.
-/// What a domain crate may link (until a kernel crate takes `Timestamp` and tags out of `ktrlr-tasks`).
-const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-tasks"];
+/// What a domain crate may link.
+const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel"];
 
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
     ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
-    ("ktrlr-daemon", &["ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
-    ("ktrlr-ops", &["ktrlr-proto", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    ("ktrlr-daemon", &["ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    ("ktrlr-ops", &["ktrlr-proto", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
     ("ktrlr-client", &["ktrlr-proto"]),
     ("ktrlr-core-client", &["ktrlr-spawn"]),
     ("ktrlr-shell", &[]),
@@ -123,7 +123,8 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-spawn", &[]),
     ("ktrlr-gitdiff", &["ktrlr-spawn"]),
     // Domain crates: the shared kernel below them, never the daemon, ops, client or shell.
-    ("ktrlr-tasks", &[]),
+    ("ktrlr-kernel", &[]),
+    ("ktrlr-tasks", &["ktrlr-kernel"]),
     ("ktrlr-flows", &[]),
     ("ktrlr-drive", DOMAIN),
     ("ktrlr-workspaces", DOMAIN),
@@ -132,7 +133,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-runs", DOMAIN),
     ("ktrlr-sessions", DOMAIN),
     // Inbox items come from flows: the one domain-to-domain edge.
-    ("ktrlr-inbox", &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-tasks", "ktrlr-flows"]),
+    ("ktrlr-inbox", &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-kernel", "ktrlr-flows"]),
 ];
 
 /// Outside crates that open a store. The app links none of them.

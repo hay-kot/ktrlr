@@ -92,7 +92,7 @@ impl Store {
             tx.pragma_update(None, "user_version", index as u32 + 1)?;
             tx.commit()?;
         }
-        Ok(Store { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_tasks::random_id) })
+        Ok(Store { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }
 
     /// Replaces the clock and the id source. Tests use it to get the same ids and times every run.

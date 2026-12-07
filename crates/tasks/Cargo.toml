@@ -7,11 +7,10 @@ publish.workspace = true
 edition.workspace = true
 
 [dependencies]
+ktrlr-kernel = { path = "../kernel" }
 clap = { version = "4", default-features = false, features = ["derive", "std"] }
-getrandom = "0.3"
 rusqlite = { version = "0.43", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-time = { version = "0.3", features = ["formatting", "parsing"] }

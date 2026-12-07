@@ -63,7 +63,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ktrlr_proto::{Paths, Topic};
-use ktrlr_tasks::{TaskStore, Timestamp};
+use ktrlr_kernel::Timestamp;
+use ktrlr_tasks::TaskStore;
 use runs::RunStore;
 use sessions::SessionStore;
 
@@ -217,7 +218,7 @@ pub struct State {
     /// The inboxes, the workflows with their sources, and the items. In memory until the daemon opens `inbox.db`.
     pub(crate) inbox: inbox::InboxState,
     /// When each app last reported input, by app id, on this daemon's clock. Not kept across restarts: it is only about where the person sits now.
-    pub(crate) active_apps: std::collections::BTreeMap<String, ktrlr_tasks::Timestamp>,
+    pub(crate) active_apps: std::collections::BTreeMap<String, ktrlr_kernel::Timestamp>,
 }
 
 impl State {

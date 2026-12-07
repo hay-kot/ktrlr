@@ -6,7 +6,7 @@ mod model;
 pub mod secrets;
 mod store;
 
-pub use ktrlr_tasks::Timestamp;
+pub use ktrlr_kernel::Timestamp;
 pub use model::{Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Listed, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, parse_scope, repo_scope, scope_kind};
 pub use store::{MEMORY_PREFIX, MemoryStore, covers};
 

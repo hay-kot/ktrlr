@@ -14,7 +14,8 @@ use std::time::Duration;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::agent::tasks::TaskListIn;
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_tasks::{Item, Status, StatusFilter, tags};
+use ktrlr_kernel::tags;
+use ktrlr_tasks::{Item, Status, StatusFilter};
 use serde_json::{Value, json};
 
 use super::qualify;

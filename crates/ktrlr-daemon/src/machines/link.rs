@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ktrlr_ops::core::machines::LinkState;
 use ktrlr_proto::{Snapshot, SubscribeResult, request};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use serde_json::json;
 
 use super::conn::Conn;

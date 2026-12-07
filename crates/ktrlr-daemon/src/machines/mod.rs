@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use runs::Links;
 use serde_json::Value;
 

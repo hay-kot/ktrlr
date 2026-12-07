@@ -13,7 +13,7 @@ use std::time::Duration;
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
 use ktrlr_ops::core::memory::{ALL_MACHINES, MAX_LIST_LIMIT, MemoryCopyIn, MemoryFilterIn, MemoryGraphIn, MemoryGraphOut, MemoryRow};
 use ktrlr_ops::agent::memory::MemoryRecallIn;
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 

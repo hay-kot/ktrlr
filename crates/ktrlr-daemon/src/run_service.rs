@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, DEFAULT_LOG_LIMIT, RunCancel, RunExec, RunExecIn, RunList, RunListOut, RunLogs, RunLogsOut, RunOut, RunRetry, RunShow};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use sessions::ItemKind;
 use runs::{Links, NewLine, Run, RunDetail, RunError, RunFilter, RunStore, Status, Step, StepStatus, Stream};
 use serde_json::Value;

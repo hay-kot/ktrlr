@@ -4518,6 +4518,7 @@ dependencies = [
  "ktrlr-flows",
  "ktrlr-gitdiff",
  "ktrlr-inbox",
+ "ktrlr-kernel",
  "ktrlr-memories",
  "ktrlr-ops",
  "ktrlr-proto",
@@ -4592,12 +4593,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-kernel"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "schemars",
+ "serde",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
 name = "ktrlr-memories"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ktrlr-kernel",
  "ktrlr-proto",
- "ktrlr-tasks",
  "rusqlite",
  "schemars",
  "serde",
@@ -4611,6 +4623,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ktrlr-gitdiff",
+ "ktrlr-kernel",
  "ktrlr-memories",
  "ktrlr-proto",
  "ktrlr-reviews",
@@ -4636,7 +4649,7 @@ name = "ktrlr-reviews"
 version = "0.1.0"
 dependencies = [
  "ktrlr-gitdiff",
- "ktrlr-tasks",
+ "ktrlr-kernel",
  "rusqlite",
  "schemars",
  "serde",
@@ -4649,7 +4662,7 @@ dependencies = [
 name = "ktrlr-runs"
 version = "0.1.0"
 dependencies = [
- "ktrlr-tasks",
+ "ktrlr-kernel",
  "rusqlite",
  "schemars",
  "serde",
@@ -4664,8 +4677,8 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "ktrlr-gitdiff",
+ "ktrlr-kernel",
  "ktrlr-spawn",
- "ktrlr-tasks",
  "rusqlite",
  "schemars",
  "serde",
@@ -4719,13 +4732,12 @@ name = "ktrlr-tasks"
 version = "0.1.0"
 dependencies = [
  "clap",
- "getrandom 0.3.4",
+ "ktrlr-kernel",
  "rusqlite",
  "schemars",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "time",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use ktrlr_ops::core::ports::{PortClose, PortCloseOut, PortForward, PortForwardIn, PortForwardView, PortList, PortListOut};
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 
 use crate::{Inner, Router, lock};
 

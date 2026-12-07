@@ -287,7 +287,7 @@ impl RunStore {
 
 /// A new run id: `r-` and eight base-36 characters.
 pub fn new_id() -> String {
-    ktrlr_tasks::random_id(ID_PREFIX)
+    ktrlr_kernel::random_id(ID_PREFIX)
 }
 
 fn bad(column: usize, what: String) -> rusqlite::Error {

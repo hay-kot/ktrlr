@@ -1,5 +1,5 @@
 use clap::ValueEnum;
-use ktrlr_tasks::Timestamp;
+use ktrlr_kernel::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
