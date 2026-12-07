@@ -6,6 +6,10 @@
 
 - Tool runs in the Conversation view are calmer. A run line has no rule under it and starts where the reply text starts, and its cards and their contents share one indent. While a run works, its line says what it did so far and the status line below names the current step. A failed call tones the line red at the same size, with no badge. File paths read relative to the session's folder, and the full path shows on hover. The feed ends with more room above the status line and composer.
 
+### Fixes
+
+- Folded inbox folders stay folded in the Inbox view, and an empty folder shows there. The view's own `kind:inbox` filter opened every folder and hid empty ones, as a search does.
+
 ## [0.1.140] - 2026-12-07
 
 ### Features
@@ -15,10 +19,6 @@
 - An interrupted turn in the Conversation view ends with a centred "Interrupted" divider.
 - Subagents in the Conversation view stay in their run: the run line reads "Waiting on 2 subagents" while they work, and each subagent is a card whose own steps and final report show when you open it, instead of being mixed into the main conversation.
 - Spacing in the Conversation view is the same everywhere. Your messages have the same space above and below them, and the last message sits the same distance from the composer.
-
-### Fixes
-
-- Folded inbox folders stay folded in the Inbox view, and an empty folder shows there. The view's own `kind:inbox` filter opened every folder and hid empty ones, as a search does.
 
 ## [0.1.139] - 2026-12-07
 
