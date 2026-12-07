@@ -63,9 +63,9 @@ ktrlr do sessions.focus
 
 The sidebar's sessions tree lists the ktrl daemon's coding sessions
 (`ktrl session create`), grouped by repo (worktrees under their repo),
-with each session's terminals and agent status. Repos and the sessions
-in each sort by name, A-Z, case-insensitive and natural (hive-2 before
-hive-10). Terminals of any other
+with each session's terminals and agent status. By default repos and the sessions in each sort by name, A-Z, case-insensitive and natural (hive-2 before hive-10).
+`sessions.sort {by?}` (or the section's sort menu) orders by `priority` (one flat list, the session that needs the person most first), `repo`, `machine` or `tag`; without `by` it opens the menu.
+Terminals of any other
 space show under Terminals. `sessions.focus` hands it the keyboard.
 A session's agent, branch, copied files and extra terminals can come from
 the daemon's per-repo rules (`rules` in `daemon.json`; `ktrl rules resolve`
@@ -187,7 +187,7 @@ on an inbox's or its folder's tags or a workflow's, `machine:`, title words): a 
 oldest, unread), `inbox.details {show?}` (the detail pane), `inbox.go` (Code page, Inbox panel and an inbox tab, `cmd-shift-i`) and keys `j k o enter e p r shift-a / esc` (`inbox.next|prev|open_url|details|seen|escape`). An inbox counts as read
 after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox local/in-3k9x0abq`). Inboxes and workflows are separate records of the daemon: `ktrl inbox create|update|delete` and `ktrl inbox folder ...` manage inboxes and folders (generated ids `in-...`, `fo-...`), `ktrl workflow create|get|put|delete|preview|refresh` manage the YAML workflows (`wf-...`), and a workflow's `deliver` nodes name the inboxes it fills. `ktrl workflow migrate --dry-run` shows how old workflows move.
 `workflow.open {workflow}` opens a workflow (`<machine>/<id>`, or `<id>` for this machine) as a graph in its own space; drag the canvas to pan, Cmd/Ctrl and
-scroll to zoom. The graph is read-only: a workflow changes by editing its YAML file (agents write it with their file tools; `file.edit {workflow}` or the tab's Open in editor opens it in the person's editor), and the tab follows each save. The side panel renders the workflow's and the clicked node's Markdown `description`; `workflow.panel` (or B, or the header's panel button) hides or shows it for every workflow tab, kept across restarts. Preview counts each node of the saved workflow. The tab is named after the workflow. Source nodes are `github` and `exec`; an exec node's command runs on the workflow's machine (the guide in `~/.config/ktrlr/AGENTS.md` has its output contract).
+scroll to zoom. The graph is read-only: a workflow changes by editing its YAML file (agents write it with their file tools; `file.edit {workflow}` or the tab's Open in editor opens it in the person's editor), and the tab follows each save. The side panel renders the workflow's and the clicked node's Markdown `description`; `workflow.panel` (or `b`, or the header's panel button) hides or shows it for every workflow tab, kept across restarts. Preview counts each node of the saved workflow. The tab is named after the workflow. Source nodes are `github` and `exec`; an exec node's command runs on the workflow's machine (the guide in `~/.config/ktrlr/AGENTS.md` has its output contract).
 
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a changed-files rail,
@@ -375,7 +375,7 @@ those files or the generated guide. The app rewrites them on start.
   `page.rename {id?, name}` (empty: the page's own name),
   `page.filter {id?, filter}` (what a Code tab's sidebar lists, sessions,
   chats, terminals and Pinned alike: machine:, repo:, tag:, status:,
-  kind:session|chat|terminal|inbox; a qualifier narrows only kinds with its field), `page.scope {id?, machine?}` (swaps only the
+  kind:session|chat|terminal|inbox|workflow|task|schedule|run|drive; a qualifier narrows only kinds with its field), `page.scope {id?, machine?}` (swaps only the
   machine: terms; none: every machine), `page.duplicate {id?}`. Code opens several tabs.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
