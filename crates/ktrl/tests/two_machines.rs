@@ -4860,12 +4860,11 @@ done
 #[cfg(unix)]
 struct Conversations {
     f: Fixture,
-    hub: Relay,
 }
 
 #[cfg(unix)]
 impl Conversations {
-    /// Both sessions are active claude sessions in their terminal view; the hub is linked and `hub` talks to it.
+    /// Both sessions are active claude sessions in their terminal view, and the hub is linked.
     fn new() -> Conversations {
         let machines = Machines::new();
         let folder = common::folder("ktrl-folder-");
@@ -4877,26 +4876,27 @@ impl Conversations {
             scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path("agent/claude").to_string_lossy(), State::Active);
         }
         machines.link(json!({}));
-        let mut hub = Relay::spawn(&machines.local.stdio_argv());
-        hub.call("hello", json!({"generation": 1}));
-        Conversations { f: Fixture { machines, folder }, hub }
+        Conversations { f: Fixture { machines, folder } }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let reply = self.hub.call(method, params);
-        assert!(reply["error"].is_null(), "{method}: {reply}");
-        reply["result"].clone()
+    /// `ktrl conversation <verb> <args>` on the local machine.
+    fn ktrl(&self, verb: &str, args: &[&str]) -> Value {
+        self.f.machines.local.json(&[&["conversation", verb], args].concat())
     }
 
-    fn switch(&mut self, view: &str) -> Value {
-        self.call("conversation.switch", json!({"session": Fixture::qualified(), "view": view}))
+    fn show(&self) -> Value {
+        self.ktrl("show", &[&Fixture::qualified()])
+    }
+
+    fn switch(&self, view: &str) -> Value {
+        self.ktrl("switch", &[&Fixture::qualified(), view])
     }
 
     /// The remote session's conversation, shown through the hub, once `pick` accepts it.
-    fn until(&mut self, pick: impl Fn(&Value) -> bool) -> Value {
+    fn until(&self, pick: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let view = self.call("conversation.show", json!({"session": Fixture::qualified()}));
+            let view = self.show();
             if pick(&view) {
                 return view;
             }
@@ -4906,9 +4906,9 @@ impl Conversations {
     }
 
     /// Sends a message to the remote session and waits for its stub to ask for the Write.
-    fn ask(&mut self) -> Value {
+    fn ask(&self) -> Value {
         self.switch("conversation");
-        self.call("conversation.send", json!({"session": Fixture::qualified(), "text": "make a file"}));
+        self.ktrl("send", &[&Fixture::qualified(), "make a file"]);
         self.until(|v| v["status"] == "blocked")
     }
 
@@ -4922,21 +4922,20 @@ impl Conversations {
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_show() {
-    let mut c = Conversations::new();
-    let shown = c.call("conversation.show", json!({"session": Fixture::qualified()}));
+    let c = Conversations::new();
+    let shown = c.show();
     assert_eq!((shown["session"].as_str(), shown["machine"].as_str(), shown["view"].as_str(), shown["agent"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("terminal"), Some("claude")), "{shown}");
 
     c.switch("conversation");
-    let there = c.call("conversation.show", json!({"session": Fixture::qualified()}));
-    assert_eq!(there["view"], "conversation", "{there}");
-    let here = c.call("conversation.show", json!({"session": format!("local/{SAME_ID}")}));
+    assert_eq!(c.show()["view"], "conversation");
+    let here = c.ktrl("show", &[&format!("local/{SAME_ID}")]);
     assert_eq!((here["machine"].as_str(), here["view"].as_str()), (Some("local"), Some("terminal")), "the local session with the same id stays in its terminal: {here}");
 }
 
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_switch() {
-    let mut c = Conversations::new();
+    let c = Conversations::new();
     let switched = c.switch("conversation");
     assert_eq!((switched["session"].as_str(), switched["view"].as_str()), (Some("box/s-same0001"), Some("conversation")), "{switched}");
     assert_eq!(c.f.there()["props"]["ktrlr.view"], "conversation");
@@ -4953,7 +4952,7 @@ fn two_machines_conversation_switch() {
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_send() {
-    let mut c = Conversations::new();
+    let c = Conversations::new();
     let asking = c.ask();
     assert_eq!(asking["session"], "box/s-same0001", "{asking}");
     assert!(c.remote_stdin().contains("make a file"), "{}", c.remote_stdin());
@@ -4964,23 +4963,23 @@ fn two_machines_conversation_send() {
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_answer() {
-    let mut c = Conversations::new();
+    let c = Conversations::new();
     c.ask();
-    c.call("conversation.answer", json!({"session": Fixture::qualified(), "request": "r1", "allow": true}));
+    c.ktrl("answer", &[&Fixture::qualified(), "r1", "--allow"]);
     let done = c.until(|v| v["status"] == "idle");
     assert!(done["items"].as_array().unwrap().iter().any(|i| i["kind"] == "assistant" && i["text"] == "done"), "{done}");
     assert!(c.remote_stdin().contains(r#""behavior":"allow""#), "{}", c.remote_stdin());
 
-    let unknown = c.hub.call("conversation.answer", json!({"session": Fixture::qualified(), "request": "r9", "allow": true}));
-    assert_eq!(unknown["error"]["data"]["kind"], "not_found", "the remote's own error comes back: {unknown}");
+    let unknown = c.f.machines.local.run(&["conversation", "answer", &Fixture::qualified(), "r9", "--allow"]);
+    assert_eq!(unknown.status.code(), Some(3), "the remote's own not_found comes back: {}", stderr(&unknown));
 }
 
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_interrupt() {
-    let mut c = Conversations::new();
+    let c = Conversations::new();
     c.ask();
-    let interrupted = c.call("conversation.interrupt", json!({"session": Fixture::qualified()}));
+    let interrupted = c.ktrl("interrupt", &[&Fixture::qualified()]);
     assert_eq!(interrupted["session"], "box/s-same0001", "{interrupted}");
     wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
 }
