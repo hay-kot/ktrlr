@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- An image comment's selected region, and the box being drawn, no longer fill with blue over the image. They show an outline with a faint tint, so the image under them stays visible. The selected region takes the amber edge of its highlighted card.
+
 ### Improvements
 
 - The sidebar's Sections menu groups its sections under headings: Pinned on top, then Work, Planning, Automation and Files. Workflows has its own icon instead of the Sessions branch.

@@ -277,9 +277,29 @@ const PICTURE_MARGIN: f32 = 28.0;
 /// Room left above a box the image scrolls to.
 const REVEAL_ROOM: f32 = 60.0;
 
+/// What a region's box shows as: at rest, the one the person selected (its card is highlighted), or being drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BoxLook {
+    Rest,
+    Selected,
+    Drawing,
+}
+
+/// A box's edge and fill. The fill is never more than a wash, so the image under the box stays visible
+/// (Hayden, t-m6o5c547: a selected box filled with `comment_mark` hid what it pointed at). Selected takes the
+/// warm edge its highlighted card wears.
+fn box_colors(look: BoxLook) -> (Hsla, Option<Hsla>) {
+    let edge = match look {
+        BoxLook::Rest => c("info"),
+        BoxLook::Selected => ui::warm(),
+        BoxLook::Drawing => c(DRAG),
+    };
+    (edge, (look != BoxLook::Rest).then(|| tokens::tint(edge, tokens::Tint::Wash)))
+}
+
 /// A region comment's box over the image: an `info` edge, as the text marks are `info` tints, with its card's number.
 fn mark(ix: usize, (left, top, width, height): (f32, f32, f32, f32), active: bool, sent: bool) -> AnyElement {
-    let info = c("info");
+    let (edge, fill) = box_colors(if active { BoxLook::Selected } else { BoxLook::Rest });
     let number = div()
         .absolute()
         .top(z(-1.0))
@@ -291,11 +311,11 @@ fn mark(ix: usize, (left, top, width, height): (f32, f32, f32, f32), active: boo
         .h(z(18.0))
         .px(z(4.0))
         .rounded(z(tokens::radius::SM))
-        .bg(info)
+        .bg(edge)
         .font_family(ui::mono())
         .text_size(z(tokens::text::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ui::button::ink_on(info))
+        .text_color(ui::button::ink_on(edge))
         .child((ix + 1).to_string());
     div()
         .debug_selector(move || format!("drive-picture-mark-{ix}"))
@@ -305,9 +325,9 @@ fn mark(ix: usize, (left, top, width, height): (f32, f32, f32, f32), active: boo
         .w(px(width))
         .h(px(height))
         .border_2()
-        .border_color(info)
+        .border_color(edge)
         .rounded(z(tokens::radius::SM))
-        .when(active, |d| d.bg(c("comment_mark")))
+        .when_some(fill, |d, fill| d.bg(fill))
         .when(sent && !active, |d| d.opacity(tokens::fade::INACTIVE))
         .child(number)
         .into_any_element()
@@ -315,7 +335,7 @@ fn mark(ix: usize, (left, top, width, height): (f32, f32, f32, f32), active: boo
 
 /// The box being drawn, and the one the open composer is for: in the drag colour.
 fn drawing((left, top, width, height): (f32, f32, f32, f32)) -> AnyElement {
-    let drag = c(DRAG);
+    let (edge, fill) = box_colors(BoxLook::Drawing);
     div()
         .debug_selector(|| "drive-picture-drawing".into())
         .absolute()
@@ -324,9 +344,9 @@ fn drawing((left, top, width, height): (f32, f32, f32, f32)) -> AnyElement {
         .w(px(width))
         .h(px(height))
         .border_2()
-        .border_color(drag)
+        .border_color(edge)
         .rounded(z(tokens::radius::SM))
-        .bg(tokens::tint(drag, tokens::Tint::Wash))
+        .when_some(fill, |d, fill| d.bg(fill))
         .into_any_element()
 }
 
@@ -346,7 +366,7 @@ fn storable(image: Image) -> Result<(Vec<u8>, &'static str), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Region, fit, region_of, shown_rect, utc_stamp};
+    use super::{BoxLook, Region, box_colors, fit, region_of, shown_rect, utc_stamp};
 
     #[test]
     fn a_region_drawn_at_one_scale_covers_the_same_pixels_at_another() {
@@ -377,6 +397,19 @@ mod tests {
         assert_eq!(utc_stamp(0), "1970-01-01-000000");
         assert_eq!(utc_stamp(1_765_052_130), "2025-12-06-201530");
         assert_eq!(utc_stamp(951_782_400), "2000-02-29-000000");
+    }
+
+    #[test]
+    fn a_region_box_never_fills_more_than_a_wash_and_a_selected_one_stands_out() {
+        let wash = crate::ui::tokens::Tint::Wash.alpha();
+        for look in [BoxLook::Rest, BoxLook::Selected, BoxLook::Drawing] {
+            let (edge, fill) = box_colors(look);
+            if let Some(fill) = fill {
+                assert!(fill.a <= edge.a * wash + f32::EPSILON, "{look:?} fills at {}, more than a wash", fill.a);
+            }
+        }
+        assert_eq!(box_colors(BoxLook::Rest).1, None, "a box at rest is an outline only");
+        assert_ne!(box_colors(BoxLook::Selected).0, box_colors(BoxLook::Rest).0, "the selected box has its own edge");
     }
 
     mod pointer {
