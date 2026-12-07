@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.105] - 2026-12-07
+
 ### Fixes
 
 - Errors in Settings, the welcome window, Add machine and the sidebar's machine rows show in red. They showed in amber, the colour for something that waits on you.
@@ -9,8 +11,9 @@
 
 ### Improvements
 
-- Mods get three more corner radius steps in `shell().radius`: `controlSm` (5) for a 20 px control, `control` (7) for a 28 px control and `dialog` (12) for a dialog. The shipped mods use them.
+- Inbox, folder and workflow rows have one Edit... entry that opens the same name and tags dialog as sessions, terminals and tasks, in place of separate Rename and Edit tags entries.
 - A selected task in the Tasks list shows the same way as a selected run, inbox item or session: a bar on its left edge and accent text, instead of a filled row.
+- Mods get three more corner radius steps in `shell().radius`: `controlSm` (5) for a 20 px control, `control` (7) for a 28 px control and `dialog` (12) for a dialog. The shipped mods use them.
 
 ## [0.1.104] - 2026-12-06
 
