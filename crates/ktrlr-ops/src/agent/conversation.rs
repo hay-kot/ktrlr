@@ -317,7 +317,7 @@ impl Op for ConversationSwitch {
         toolset: TOOLSET,
         summary: "Move a session's agent between its terminal and the conversation view (experimental)",
         guidance: "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. \
-                   To conversation: the agent terminal closes and the runtime resumes the same conversation when the next message is sent (claude --resume; codex thread/resume, whose app server starts at once to load the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. \
+                   To conversation: the agent terminal closes and the runtime starts the agent's structured process on the same conversation at once, idle until the first message, so it can list its models (claude --resume; codex thread/resume, which also loads the history; pi --session-id); the items load from the agent's own record. A codex session that has no thread yet gets the one codex picks on the first message, stored as agent_session_id. \
                    To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. \
                    A working agent fails with kind conflict unless force. A session whose agent has no structured mode fails with kind invalid. \
                    Answers the conversation view.",

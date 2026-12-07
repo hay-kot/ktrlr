@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -88,6 +88,8 @@ pub struct ConversationView {
     session: String,
     composer: Entity<TextareaState>,
     pending_send: bool,
+    /// Whether the composer was empty when the pane last drew its send button.
+    composer_empty: bool,
     /// Tool rows the person opened.
     open: HashSet<String>,
     /// Picks on open question cards: request, then question id, then the picked labels.
@@ -536,12 +538,20 @@ impl ConversationView {
         let session = props["session"].as_str().unwrap_or_default().to_owned();
         // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
         // first, so Enter commits the composition and never sends.
-        let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Ask anything").auto_grow(3, 10).submit_on_enter(true));
-        let subscription = cx.subscribe(&composer, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { secondary: false, shift: false } = event {
+        let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply").auto_grow(1, 10).submit_on_enter(true));
+        let subscription = cx.subscribe(&composer, |this, composer, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { secondary: false, shift: false } => {
                 this.pending_send = true;
                 cx.notify();
             }
+            // The pane is drawn cached, so the send button fades in or out only when emptiness flips, not per key.
+            InputEvent::Change => {
+                let empty = composer.read(cx).value().trim().is_empty();
+                if std::mem::replace(&mut this.composer_empty, empty) != empty {
+                    cx.notify();
+                }
+            }
+            _ => {}
         });
         // The pane is drawn cached: it draws again only when its own conversation or its session's name moved.
         let watch = daemon::watch_view(cx, |this: &mut Self, cx| {
@@ -584,7 +594,8 @@ impl ConversationView {
                 }
             }
         });
-        let list = ListState::new(0, ListAlignment::Top, px(1000.0));
+        // One row more than the items: the turn gap after the last one, so it scrolls with the feed (Hayden).
+        let list = ListState::new(1, ListAlignment::Top, px(1000.0));
         list.set_follow_mode(FollowMode::Tail);
         let jump_shown = std::rc::Rc::new(std::cell::Cell::new(false));
         // The pane is drawn cached, so a scroll redraws it only when the jump button may come or go. The handler runs
@@ -598,7 +609,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -625,7 +636,7 @@ impl ConversationView {
         };
         let old = self.seen_items.len();
         if items.len() < old {
-            self.list.reset(items.len());
+            self.list.reset(items.len() + 1);
         } else {
             if let Some(range) = remeasure {
                 self.list.remeasure_items(range);
@@ -665,7 +676,7 @@ impl ConversationView {
             let run_items = if ix == run.start { c.items[run.clone()].to_vec() } else { Vec::new() };
             Some((item, prev, run, run_items, open))
         }) else {
-            return div().into_any_element();
+            return div().h(z(space::TURN)).into_any_element();
         };
         let in_run = is_run_item(&item);
         if in_run && ix != run.start && !open {
@@ -1422,6 +1433,34 @@ impl ConversationView {
         self.call("conversation.interrupt", json!({}), cx);
     }
 
+    /// The input: one line that grows as the person writes, with the send button inside its right edge.
+    fn composer_box(&self, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = can_write && !self.composer_empty;
+        div()
+            .flex()
+            .items_end()
+            .gap(z(space::STACK))
+            .pl(z(14.0))
+            .pr(z(6.0))
+            .py(z(6.0))
+            .rounded(z(tokens::radius::XL))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("canvas"))
+            .child(div().flex_1().min_w_0().py(z(2.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
+            .child(
+                ui::icon_button("conversation-send", Icon::Send, false)
+                    .tooltip(ui::tip(if ready { "Send (Enter)" } else { "Send: write a message first" }))
+                    .when(!ready, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                    .when(ready, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.pending_send = true;
+                            cx.notify();
+                        }))
+                    }),
+            )
+    }
+
     fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         self.call("conversation.mode", json!({ "mode": mode }), cx);
     }
@@ -1513,17 +1552,11 @@ impl ConversationView {
     }
 
     /// The composer's model chip: the agent's model and effort, which opens the menu of its models and the effort
-    /// levels of the current one. It has no chip while the model is unknown and no list came. Until the agent has
-    /// listed its models (claude and pi do when their process starts) the chip only shows.
-    fn model_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let label = model_label(view)?;
+    /// levels of the current one. It is always there, so nothing moves when the list comes; until then it only shows,
+    /// and its tooltip says why.
+    fn model_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> AnyElement {
         let listed = !model_choices(view).is_empty();
-        let tip = match (can_write, listed) {
-            (false, _) => "Model: switch to the conversation view to change it",
-            (true, false) => "Model: the agent lists its models once it has started, so send a message first",
-            (true, true) => "Model and effort",
-        };
-        Some(self.chip(ChipMenu::Model, label, tip.to_owned(), false, can_write && listed, cx))
+        self.chip(ChipMenu::Model, model_label(view), model_tip(view, can_write), false, can_write && listed, cx)
     }
 
     fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -1826,17 +1859,33 @@ fn effort_label(level: &str) -> String {
 
 /// The chip's words: "Opus 4.8 \u{b7} High". The model's name is the listed one, or the agent's own word for it when it
 /// is not listed; the effort is left out when none is known.
-fn model_label(view: &Value) -> Option<SharedString> {
-    let name = match (current_choice(view), view["model"].as_str()) {
-        (Some(choice), _) => choice["label"].as_str()?.to_owned(),
+fn model_label(view: &Value) -> SharedString {
+    let name = match (current_choice(view).and_then(|c| c["label"].as_str()), view["model"].as_str()) {
+        (Some(label), _) => label.to_owned(),
         (None, Some(model)) => model.to_owned(),
-        (None, None) if !model_choices(view).is_empty() => "Model".to_owned(),
-        (None, None) => return None,
+        (None, None) => "Model".to_owned(),
     };
-    Some(match view["effort"].as_str() {
+    match view["effort"].as_str() {
         Some(effort) => format!("{name} \u{b7} {}", effort_label(effort)).into(),
         None => name.into(),
-    })
+    }
+}
+
+/// The model chip's tooltip: what it does, or why it cannot open yet. The agent lists its models over its own
+/// protocol once its process runs, which the view starts when it opens.
+fn model_tip(view: &Value, can_write: bool) -> String {
+    if !can_write {
+        return "Model: switch to the conversation view to change it".to_owned();
+    }
+    if !model_choices(view).is_empty() {
+        return "Model and effort".to_owned();
+    }
+    match (view["status"].as_str(), view["error"].as_str()) {
+        (Some("starting"), _) => "Model: the agent is starting; its models show in a moment".to_owned(),
+        (Some("stopped"), Some(error)) => format!("Model: the agent isn't running, so it can't list its models ({error})"),
+        (Some("stopped"), None) => "Model: the agent isn't running, so it can't list its models; send a message to start it".to_owned(),
+        _ => "Model: the agent didn't list its models, so it can't be changed here".to_owned(),
+    }
 }
 
 /// The model menu: every model the agent listed, then the effort levels of the current one, each with the current one checked.
@@ -1931,8 +1980,6 @@ impl Render for ConversationView {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                // The feed ends a turn gap above the status line and composer, so they read as their own block.
-                .pb(z(space::TURN))
                 .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item_at(ix, window, cx))).size_full())
                 .children(self.jump_button(cx))
                 .into_any_element()
@@ -1956,7 +2003,25 @@ impl Render for ConversationView {
                     .flex_none()
                     .px(padding)
                     .pb(z(space::TOP))
-                    .child(ui::text_area_bar(&self.composer, div().flex().items_center().gap(z(space::HAIR)).children(self.mode_chip(&view, can_write, cx)).children(self.model_chip(&view, can_write, cx)), "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL)).when(!can_write, |d| d.opacity(tokens::fade::DISABLED))),
+                    .flex()
+                    .flex_col()
+                    .gap(z(space::STACK))
+                    .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
+                    .child(self.composer_box(can_write, cx))
+                    .child(
+                        // Under the box, as in Claude's composer (Hayden): the hint, then the model and mode chips.
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(space::HAIR))
+                            .px(z(space::HAIR))
+                            .text_size(z(tokens::text::CAPTION))
+                            .text_color(c("dim"))
+                            .child(div().min_w_0().truncate().child("Enter to send \u{b7} Shift+Enter for a new line"))
+                            .child(div().flex_1())
+                            .when(!agent.is_empty(), |d| d.child(self.model_chip(&view, can_write, cx)))
+                            .children(self.mode_chip(&view, can_write, cx)),
+                    ),
             )
             .children(self.chip_menu(&view, cx))
             .into_any_element()
@@ -1979,11 +2044,16 @@ mod tests {
 
     #[test]
     fn the_model_chip_names_the_listed_model_and_the_effort() {
-        assert_eq!(model_label(&claude_models()).as_deref(), Some("Opus 4.8 \u{b7} High"), "a model the agent runs as its resolved id is found by it");
-        assert_eq!(model_label(&json!({"model": "gpt-6"})).as_deref(), Some("gpt-6"), "an unlisted model shows as its word");
-        assert_eq!(model_label(&json!({"model": "haiku", "effort": "xhigh", "models": [{"value": "haiku", "label": "Haiku 4"}]})).as_deref(), Some("Haiku 4 \u{b7} Extra high"));
-        assert_eq!(model_label(&json!({"models": [{"value": "haiku", "label": "Haiku 4"}]})).as_deref(), Some("Model"), "a list with no current model still opens");
-        assert_eq!(model_label(&json!({"view": "conversation"})), None, "nothing is known: no chip");
+        assert_eq!(model_label(&claude_models()), "Opus 4.8 \u{b7} High", "a model the agent runs as its resolved id is found by it");
+        assert_eq!(model_label(&json!({"model": "gpt-6"})), "gpt-6", "an unlisted model shows as its word");
+        assert_eq!(model_label(&json!({"model": "haiku", "effort": "xhigh", "models": [{"value": "haiku", "label": "Haiku 4"}]})), "Haiku 4 \u{b7} Extra high");
+        assert_eq!(model_label(&json!({"models": [{"value": "haiku", "label": "Haiku 4"}]})), "Model", "a list with no current model still opens");
+        assert_eq!(model_label(&json!({"view": "conversation"})), "Model", "nothing known yet: the chip keeps its place");
+        assert_eq!(super::model_tip(&claude_models(), true), "Model and effort");
+        assert!(super::model_tip(&json!({"status": "starting"}), true).contains("starting"));
+        assert!(super::model_tip(&json!({"status": "stopped", "error": "claude: not found"}), true).contains("claude: not found"), "a failed start says why");
+        assert!(super::model_tip(&json!({"status": "idle"}), true).contains("didn't list"));
+        assert!(super::model_tip(&claude_models(), false).contains("switch to the conversation view"));
     }
 
     #[test]

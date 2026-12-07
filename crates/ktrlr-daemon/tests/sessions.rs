@@ -7969,7 +7969,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert_eq!(kind(&error), "conflict", "a session in its terminal takes no conversation message");
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["status"].as_str()), (Some("conversation"), Some("claude"), Some("stopped")));
+    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["status"].as_str()), (Some("conversation"), Some("claude"), Some("starting")), "the view starts the agent without a turn");
     assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!((shown["state"].as_str(), shown["props"]["ktrlr.view"].as_str()), (Some("active"), Some("conversation")));
@@ -8135,10 +8135,12 @@ fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     assert_eq!((switched["model"].as_str(), switched["effort"].as_str()), (Some("claude-opus-4-8"), Some("low")), "the transcript's model, the command's effort: {switched}");
-    assert!(switched.get("models").is_none(), "claude lists its models once it runs: {switched}");
+    // The view starts claude without a turn, so the composer can offer its models before the first message.
+    let listed = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["models"].is_array());
+    assert!(listed["turn_started_at"].is_null() && listed["activity"].is_null(), "a process with no turn is idle: {listed}");
 
     conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
-    let listed = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["models"].is_array());
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["turn_started_at"].is_null());
     let values: Vec<&str> = listed["models"].as_array().unwrap().iter().map(|m| m["value"].as_str().unwrap()).collect();
     assert_eq!(values, ["opus", "sonnet", "haiku"], "the overflow model stays out: {listed}");
     assert_eq!(listed["models"][1]["efforts"], json!(["low", "high"]));

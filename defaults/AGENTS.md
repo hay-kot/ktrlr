@@ -1732,8 +1732,9 @@ a time.
   model_reasoning_effort=...`, pi `--model` and `--thinking`). Both launch
   lines pass them. The composer's model chip (for example "Opus 5 · High")
   opens the agent's models with the current one checked, then the current
-  model's effort levels. The agent lists its models once its process runs, so
-  before the first message the chip only shows the model. claude applies a
+  model's effort levels. The view starts the agent's process when it opens,
+  idle until the first message, so the list is there before you write; while
+  it is not, the chip only shows and its tooltip says why. claude applies a
   model at once; its effort needs a new process, so an idle one restarts on
   the next message and a working one refuses. codex and pi apply both at once.
   `conversation.show` answers `model`, `effort` and `models` (`value`, `label`,
@@ -2976,7 +2977,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the view, the `status` (starting, working, blocked, idle, stopped) and the
   `items`: user and assistant messages, thinking, tool calls and notices.
   `ktrl conversation send <session> "text"` sends the next turn and starts the
-  agent's process when none runs. A tool that asks has `status` asking and a
+  agent's process when none runs (a switch to the conversation, or opening
+  the view, already starts it idle). A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
   `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl conversation
   interrupt <session>` stops the current turn. `ktrl conversation mode

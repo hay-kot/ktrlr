@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- The conversation view's model chip works before you send the first message: the agent starts when the view opens, so its models are there at once. While the chip can't open yet, its tooltip says why. (Experimental.)
+
 ### Improvements
 
 - Edits in the conversation view show their changed lines as the diff view draws them, with syntax colours and context, for every file a Codex change touches, and a code session's edits link to its diff view.
+- The conversation view's composer is a single line that grows as you write, with a send button inside it and the hint, model and mode under it. The space under the last message scrolls with the conversation. (Experimental.)
 
 ## [0.1.147] - 2026-12-07
 

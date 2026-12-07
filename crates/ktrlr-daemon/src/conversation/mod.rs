@@ -2,7 +2,7 @@
 //! messages, tool calls and approvals instead of a terminal (`.hive/design-docs/2026-12-07-rich-chat-view.md`).
 //!
 //! One process holds a conversation at a time. `conversation.switch` hands it over: to the conversation view it closes
-//! the agent terminal, and the next send starts the structured process with `--resume`; back to the terminal it ends
+//! the agent terminal and starts the structured process with `--resume`, idle until a send; back to the terminal it ends
 //! that process and starts the agent terminal with its resume line. The agent's own transcript on disk is the record,
 //! so a daemon restart loses nothing: the next send resumes.
 //!
@@ -634,11 +634,19 @@ fn load(inner: &Arc<Inner>, session: &Session, command: &str, agent: Agent) -> R
             }
         }
     }
-    let mut state = inner.state();
-    let conversation = entry(&mut state, &session.id, agent);
-    if !conversation.loaded {
+    {
+        let mut state = inner.state();
+        let conversation = entry(&mut state, &session.id, agent);
+        if conversation.loaded {
+            return Ok(());
+        }
         conversation.transcript = transcript;
         conversation.loaded = true;
+    }
+    // claude and pi list their models only over their own protocol, so the process starts with the view: the
+    // composer's model chip works before the first message (Hayden, t-hc0fz5hb). It waits idle until a send.
+    if let Err(e) = ensure_process(inner, session, command, agent) {
+        entry(&mut inner.state(), &session.id, agent).error = Some(e.message);
     }
     Ok(())
 }
@@ -651,6 +659,12 @@ fn show(inner: &Arc<Inner>, reference: &str) -> Result<ConversationView, RpcErro
         load(inner, &session, &command, agent)?;
     }
     Ok(view_of(&inner.state(), &session, agent.map_or("", Agent::as_str), true))
+}
+
+/// Whether a turn runs, so stopping the process would cut it off. A starting process has no turn: the view starts one
+/// idle, and a send moves it to working at once.
+fn in_turn(status: ConversationStatus) -> bool {
+    matches!(status, ConversationStatus::Working | ConversationStatus::Blocked)
 }
 
 fn agent_terminal_working(state: &State, session: &Session) -> bool {
@@ -733,7 +747,7 @@ fn to_terminal(inner: &Arc<Inner>, session: Session, command: &str, agent: Agent
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, &session.id, agent);
-        if !force && matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked | ConversationStatus::Starting) {
+        if !force && in_turn(conversation.status) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
         }
         let process = conversation.process.take();
@@ -988,7 +1002,7 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
             Agent::Claude => (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), None),
             // codex takes its approval policy and sandbox when the thread opens, so the mode needs a new process.
             _ => {
-                if matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked | ConversationStatus::Starting) {
+                if in_turn(conversation.status) {
                     return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the mode when its turn ends"));
                 }
                 let process = conversation.process.take();
@@ -1047,7 +1061,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
         check_choice(agent, &conversation.models, current, model, effort)?;
         // claude takes an effort only at launch, so a changed one needs a new process. The relaunch has the model too.
         let restart = agent == Agent::Claude && effort.is_some_and(|e| settings.effort.or(conversation.seen_effort.as_deref()) != Some(e)) && conversation.process.is_some();
-        if restart && matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked | ConversationStatus::Starting) {
+        if restart && in_turn(conversation.status) {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("change the effort when its turn ends"));
         }
         conversation.error = None;
@@ -1269,7 +1283,8 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
             conversation.status = ConversationStatus::Blocked;
             status_moved = true;
         }
-        // codex is ready once it names its thread; claude starts its turn with its first record.
+        // codex is ready once it names its thread; claude and pi once they say anything. A process starts with the
+        // view, before any turn: a send sets the turn going itself.
         Signal::SessionId(id) if codex => {
             if conversation.status == ConversationStatus::Starting {
                 conversation.status = ConversationStatus::Idle;
@@ -1279,7 +1294,7 @@ fn apply(inner: &Arc<Inner>, session_id: &str, generation: u64, record: &Value) 
         }
         Signal::SessionId(_) | Signal::None => {
             if !codex && conversation.status == ConversationStatus::Starting {
-                conversation.status = ConversationStatus::Working;
+                conversation.status = ConversationStatus::Idle;
                 status_moved = true;
             }
         }

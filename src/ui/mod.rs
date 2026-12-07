@@ -308,12 +308,6 @@ pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
 /// A multi-line field in a bordered box, with a hint under the text (how to
 /// send it, say). Its height follows the state's rows or auto-grow.
 pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -> Div {
-    text_area_bar(state, div(), hint)
-}
-
-/// A text area whose bottom row carries `leading` controls on the left (a composer's mode or model chips) and the hint
-/// on the right.
-pub fn text_area_bar(state: &Entity<TextareaState>, leading: impl IntoElement, hint: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -325,7 +319,7 @@ pub fn text_area_bar(state: &Entity<TextareaState>, leading: impl IntoElement, h
         .border_color(c("border"))
         .bg(c("canvas"))
         .child(div().text_size(z(tokens::text::FIELD)).child(Textarea::new(state)))
-        .child(div().flex().items_center().gap(z(4.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(leading).child(div().flex_1()).child(hint.into()))
+        .child(div().flex().justify_end().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint.into()))
 }
 
 /// What a pane shows when it has nothing to show: a title and an optional body, centred. The bundled
