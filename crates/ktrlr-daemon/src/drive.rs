@@ -15,7 +15,7 @@ use ktrlr_drive::{DriveError, Index, Located, Root};
 use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
-use ktrlr_ops::agent::drive::{DriveInit, DriveInitIn, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
+use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
 use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -316,20 +316,19 @@ fn session_target(inner: &Inner, caller: Option<&Caller>, session: Option<&str>,
     resolve(&inner.state(), reference)
 }
 
-/// The checkout `drive.init` links and the Drive project it links to: the session's, else the git
-/// checkout that holds `cwd` with the project of its origin remote.
-fn init_target(inner: &Inner, caller: Option<&Caller>, input: &DriveInitIn) -> Result<(PathBuf, String), RpcError> {
-    if input.session.is_some() || caller.is_some() || input.cwd.is_none() {
-        let session = session_target(inner, caller, input.session.as_deref(), "drive.init")?;
-        let project = default_project(&session)?;
-        let folder = local_project(&project)?.to_owned();
-        if session.path.is_empty() {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("session {} has no checkout", session.id)));
+/// The checkout `op` is about and its Drive project folder: the named session's, else the calling
+/// session's, else the git checkout that holds `cwd` with the owner/repo of its origin remote.
+/// A session's checkout is `None` when it has no folder.
+fn checkout_project(inner: &Inner, caller: Option<&Caller>, session: Option<&str>, cwd: Option<&str>, op: &str) -> Result<(Option<PathBuf>, String), RpcError> {
+    let cwd = match cwd {
+        Some(cwd) if session.is_none() && caller.is_none() => cwd,
+        _ => {
+            let session = session_target(inner, caller, session, op)?;
+            let folder = local_project(&default_project(&session)?)?.to_owned();
+            return Ok(((!session.path.is_empty()).then(|| PathBuf::from(&session.path)), folder));
         }
-        return Ok((PathBuf::from(&session.path), folder));
-    }
+    };
     use sessions::git::GitRunner as _;
-    let cwd = input.cwd.as_deref().unwrap_or_default();
     let run = |args: &[&str]| sessions::git::SYSTEM.run(Some(Path::new(cwd)), args).map(|out| out.trim().to_owned());
     let top = run(&["rev-parse", "--show-toplevel"]).map_err(|_| RpcError::new(ErrorKind::Invalid, format!("{cwd} is in no git checkout")).hint("run it in a checkout, or name a session: --session <session>"))?;
     let remote = run(&["remote", "get-url", "origin"]).unwrap_or_default();
@@ -337,7 +336,7 @@ fn init_target(inner: &Inner, caller: Option<&Caller>, input: &DriveInitIn) -> R
     if repo.is_empty() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{top} has no origin remote of the form owner/repo, so it has no Drive project")));
     }
-    Ok((PathBuf::from(top), repo))
+    Ok((Some(PathBuf::from(top)), repo))
 }
 
 /// The Drive project of a session: `<owner>/<repo>`, or `workspaces/<name>` for a chat.
@@ -602,7 +601,7 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DrivePath>(|inner, caller, input| {
         let project = match input.project {
             Some(project) => project,
-            None => default_project(&session_target(inner, caller, input.session.as_deref(), "drive.path")?)?,
+            None => project_id(&checkout_project(inner, caller, input.session.as_deref(), input.cwd.as_deref(), "drive.path")?.1),
         };
         let folder = local_project(&project)?;
         let (path, created) = root(inner).project_folder(folder).map_err(error)?;
@@ -610,7 +609,8 @@ pub fn drive_handlers(router: &mut Router) {
     });
 
     router.bind_free::<DriveInit>(|inner, caller, input| {
-        let (checkout, project) = init_target(inner, caller, &input)?;
+        let (checkout, project) = checkout_project(inner, caller, input.session.as_deref(), input.cwd.as_deref(), "drive.init")?;
+        let checkout = checkout.ok_or_else(|| RpcError::new(ErrorKind::Invalid, "the session has no checkout to link"))?;
         let (target, created) = root(inner).project_folder(&project).map_err(error)?;
         let state = match ktrlr_drive::link_folder(&checkout, &input.link, &target, input.force).map_err(error)? {
             ktrlr_drive::LinkState::Created => LinkState::Created,

@@ -4182,22 +4182,27 @@ fn drive_init_links_the_session_checkout_once_and_never_replaces_a_folder() {
 }
 
 #[test]
-fn drive_init_outside_a_session_links_the_checkout_that_holds_cwd() {
+fn drive_path_and_init_outside_a_session_use_the_checkout_that_holds_cwd() {
     let (h, _) = drive_show_harness();
     let vault = h.dir.path().join("vault");
     let folder = PathBuf::from(h.folder("mine"));
     git(&folder, &["remote", "add", "origin", "git@github.com:acme/fresh.git"]);
     std::fs::create_dir_all(folder.join("src/deep")).unwrap();
 
+    let path = h.conn().call("drive.path", json!({"cwd": folder.join("src/deep")})).unwrap();
+    assert_eq!(path, json!({"project": "local/drive/acme/fresh", "root": vault.join("acme/fresh").to_string_lossy(), "created": true}), "drive.path finds the project as drive.init does");
+
     let made = h.conn().call("drive.init", json!({"cwd": folder.join("src/deep")})).unwrap();
-    assert_eq!((made["project"].as_str(), made["state"].as_str(), made["created"].as_bool()), (Some("local/drive/acme/fresh"), Some("created"), Some(true)), "{made}");
+    assert_eq!((made["project"].as_str(), made["state"].as_str(), made["created"].as_bool()), (Some("local/drive/acme/fresh"), Some("created"), Some(false)), "{made}");
     assert_eq!(std::fs::read_link(folder.join(".hive")).unwrap(), vault.join("acme/fresh"), "the link goes at the top of the checkout");
     assert!(!folder.join("src/deep/.hive").exists());
 
     let bare = PathBuf::from(h.folder("bare"));
-    assert_eq!(kind(&h.conn().call("drive.init", json!({"cwd": bare})).unwrap_err()), "invalid", "no origin remote");
     let outside = tempfile::tempdir().unwrap();
-    assert_eq!(kind(&h.conn().call("drive.init", json!({"cwd": outside.path()})).unwrap_err()), "invalid", "no checkout");
+    for op in ["drive.path", "drive.init"] {
+        assert_eq!(kind(&h.conn().call(op, json!({"cwd": bare})).unwrap_err()), "invalid", "{op}: no origin remote");
+        assert_eq!(kind(&h.conn().call(op, json!({"cwd": outside.path()})).unwrap_err()), "invalid", "{op}: no checkout");
+    }
 }
 
 fn add_terminal(h: &Harness, argv: &[&str], labels: &[(&str, &str)]) -> String {

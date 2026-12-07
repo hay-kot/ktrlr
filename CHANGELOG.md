@@ -6,6 +6,10 @@
 
 - An inbox item's detail pane shows where the item came from, and for a GitHub pull request who reviews it and how each review stands, and every check with its state; a check with a link opens it. `p` hides the detail pane so the list takes the whole tab. Try it: select a pull request in an inbox tab, then press `p`.
 
+### Fixes
+
+- `ktrl drive path` works in a plain checkout outside any session, as `ktrl drive init` does: the project is the owner/repo of the checkout's origin remote. Before, it failed with "drive.path needs a session".
+
 ## [0.1.109] - 2026-12-07
 
 ### Features

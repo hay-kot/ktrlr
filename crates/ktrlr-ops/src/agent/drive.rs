@@ -73,11 +73,15 @@ impl Op for DriveShow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DrivePathIn {
-    /// The session whose project to give: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION).
+    /// The session whose project to give: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION), else the git checkout that holds cwd.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
-    /// A project id from drive.projects (`<machine>/drive/<project>`), or one to make: `<machine>/drive/<owner>/<repo>`. Takes the place of the session's project.
+    /// A folder on the daemon's machine, for a caller outside any session: the project is owner/repo of the origin remote of the git checkout that holds it. ktrl fills it with its working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub cwd: Option<String>,
+    /// A project id from drive.projects (`<machine>/drive/<project>`), or one to make: `<machine>/drive/<owner>/<repo>`. Takes the place of the session's or the checkout's project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub project: Option<String>,
@@ -107,6 +111,7 @@ impl Op for DrivePath {
         guidance: "Answer with the absolute path of a Drive project's folder on its machine, and make the folder first when it is missing. \
                    Without project, the project is the session's own: owner/repo for a session of a repo, workspaces/<name> for a chat in a workspace folder of the Drive. \
                    session defaults to the calling session (KTRLR_SESSION), and the call runs on the session's machine. \
+                   With neither, the project is owner/repo of the origin remote of the git checkout on this machine that holds cwd, as drive.init finds it. \
                    With project, the call runs on the machine the id names; a new project must be <owner>/<repo>, shared or workspaces/<name>. \
                    The path is for programs of that machine: another machine cannot open it. \
                    `ktrl drive path` prints the path alone, for `$(ktrl drive path)`; add --json for the whole answer.",

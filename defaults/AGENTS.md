@@ -2938,7 +2938,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   absolute path of a Drive project's folder, one line, for
   `cd "$(ktrl drive path)"`; it makes the folder when it is missing.
   Without `--project` the project is the session's own (`--session`, default
-  the calling session) and the path is on the session's machine; `--project`
+  the calling session) and the path is on the session's machine; outside any
+  session it is the `<owner>/<repo>` of the origin remote of the git checkout
+  around the working folder, as `ktrl drive init` finds it; `--project`
   goes to the machine its id names, and a new `<owner>/<repo>` id makes that
   project. `--json` prints `{project, root, created}`. The path belongs to
   that machine: never open it from another one.

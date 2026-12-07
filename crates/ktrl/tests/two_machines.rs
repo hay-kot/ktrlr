@@ -2387,6 +2387,17 @@ fn two_machines_drive_path() {
 
     let own = local.run_as(SAME_ID, &["drive", "path"]);
     assert_eq!(String::from_utf8_lossy(&own.stdout), format!("{}\n", local.path("data/drive/hay-kot/ktrlr").display()), "{}", stderr(&own));
+
+    // A shell outside any session: the checkout around its folder names the project, on this machine.
+    let plain_checkout = common::folder("ktrl-plain-");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(plain_checkout.path()).args(args).status().unwrap().success());
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "git@github.com:acme/dotfiles.git"]);
+    std::fs::create_dir_all(plain_checkout.path().join("sub")).unwrap();
+    let outside = local.command(&["drive", "path"]).current_dir(plain_checkout.path().join("sub")).output().unwrap();
+    assert_eq!(outside.status.code(), Some(0), "{}", stderr(&outside));
+    assert_eq!(String::from_utf8_lossy(&outside.stdout), format!("{}\n", local.path("data/drive/acme/dotfiles").display()));
+    assert!(local.path("data/drive/acme/dotfiles").is_dir() && !machines.remote.path("data/drive/acme/dotfiles").exists(), "made on this machine only");
 }
 
 #[test]
