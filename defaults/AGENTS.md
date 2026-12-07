@@ -893,7 +893,9 @@ The main ones:
   `session.tasks {id?}` (show the session's own Tasks pane inside it: the tab that
   has one, else a new tab, filtered to the session's repository, or in a chat to the
   tasks assigned to it (`session:<id>`), so an orchestrator chat sees its backlog; a task
-  typed into a chat's pane is made on the chat's machine and assigned to it; Runs is global only,
+  typed into a chat's pane is made on the chat's machine and assigned to it; the pane keeps a
+  search typed into it, and its list or board choice, in its props (`query`, `mode`) through a
+  restart; Runs is global only,
   on its page: `runs.open {session?}` narrows it to a session),
   `session.stop {id?}`, `session.start {id?}`, `session.recycle {id?, force?}`,
   `session.delete {id?, force?}` (daemon sessions only; id defaults to the

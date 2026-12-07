@@ -6,6 +6,10 @@
 
 - The conversation view shows the agent's model and effort in a chip in the composer and lets you change them, for claude, codex and pi. They carry over when you switch to the terminal and back. (Experimental.)
 
+### Fixes
+
+- A session's or chat's Tasks pane keeps its own search and its list or board choice through a restart or an update. It used to come back with the session's default search.
+
 ### Improvements
 
 - A mod's view kind can use an icon file from its own folder, or any shared ui icon. A name that matches nothing shows the plain page icon, and `ktrlr check` warns about it.

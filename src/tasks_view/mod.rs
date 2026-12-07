@@ -714,7 +714,7 @@ impl TasksView {
         self.query.read(cx).typing(window, cx) || self.new_title.read(cx).focus_handle(cx).is_focused(window) || self.new_comment.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    fn query_text(&self, cx: &App) -> String {
+    pub(crate) fn query_text(&self, cx: &App) -> String {
         self.query.read(cx).text(cx)
     }
 
