@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.148] - 2026-12-07
+
 ### Features
 
 - Drag a session or chat in the sidebar to reorder it within its repository or workspace. The order is kept on the group's machine, so every window shows it. Terminals under a chat drag too, as they do under a session.
