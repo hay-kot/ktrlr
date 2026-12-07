@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.128] - 2026-12-07
+
 ### Fixes
 
 - An image comment's selected region, and the box being drawn, no longer fill with blue over the image. They show an outline with a faint tint, so the image under them stays visible. The selected region takes the amber edge of its highlighted card.
