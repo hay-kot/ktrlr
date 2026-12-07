@@ -6,21 +6,18 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 
-use super::{Icon, icon, input_style, program_mark, warm};
+use super::{Icon, MenuAt, icon, input_style, popover, program_mark, warm};
 use crate::settings::{color as c, z};
 
 /// Above the dialog the select sits in.
 pub(crate) const POPOVER_PRIORITY: usize = 40;
 const TRIGGER_HEIGHT: f32 = 40.0;
 const COMPACT_TRIGGER_HEIGHT: f32 = 28.0;
-const GAP: f32 = 6.0;
 const ITEM_ICON: f32 = 15.0;
 const SEARCH_HEIGHT: f32 = 40.0;
 const GROUP_HEADER_HEIGHT: f32 = 24.0;
 const ROWS_MAX: f32 = 300.0;
-/// Below this much room under the trigger, the popover opens upward if there is more room there.
-const ROOM_MIN: f32 = 180.0;
-const WINDOW_MARGIN: f32 = 12.0;
+const ROWS_MIN: f32 = 80.0;
 
 /// One choice. `value` identifies it to the owner; `detail` is a quiet second
 /// line in the popover; `hint` is a quiet caption at the row's right end;
@@ -347,6 +344,7 @@ impl Render for Select {
         let shown = self.selected.as_ref().map(|s| s.label.clone());
         let trigger = div()
             .id(self.id.clone())
+            .debug_selector(|| self.id.to_string())
             .track_focus(&self.focus)
             .relative()
             .flex()
@@ -368,21 +366,23 @@ impl Render for Select {
                     this.open("", window, cx);
                 }
             }))
-            .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full())
             .when_some(self.leading, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
             // Once any item carries a program mark the closed control shows the chosen item's mark,
             // so picking Custom does not shift the label.
             .when_some(self.selected.as_ref().filter(|_| self.items.iter().any(|i| i.program_icon.is_some())).and_then(SelectItem::mark), |d, mark| d.child(mark))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if shown.is_some() { c("foreground") } else { c("dim") }).child(shown.unwrap_or_else(|| self.placeholder.clone())))
             .child(icon(Icon::ChevronDown, 15.0, c("muted")));
-        div().relative().w_full().child(trigger).when(self.open, |d| d.child(self.popover(bounds, window, cx)))
+        // Measured on the wrapper, not the trigger: a canvas inside the trigger covers only its padding box, 2 px short of the border.
+        div().relative().w_full().child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full()).child(trigger).when(self.open, |d| d.child(self.popover(bounds, window, cx)))
     }
 }
 
 impl Select {
     fn popover(&self, trigger: Rc<Cell<Bounds<Pixels>>>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows(cx);
-        let place = Placement::fit(trigger.get(), window.viewport_size().height, if self.searchable { z(SEARCH_HEIGHT) } else { px(0.0) });
+        let button = trigger.get();
+        let search = if self.searchable { z(SEARCH_HEIGHT) } else { px(0.0) };
+        let rows_max = (popover::room(z(ROWS_MAX) + search, window.viewport_size(), Some(button), None) - search).max(z(ROWS_MIN));
         let chosen = self.selected.as_ref().map(|s| s.value.clone());
         let headers = group_headers(&rows);
         let body = if rows.is_empty() {
@@ -393,7 +393,7 @@ impl Select {
                 .flex()
                 .flex_col()
                 .gap(z(2.0))
-                .max_h(place.rows_max)
+                .max_h(rows_max)
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .p(z(6.0))
@@ -425,12 +425,10 @@ impl Select {
                 .into_any_element()
         };
         deferred(
+            popover::place(MenuAt::Below(button)).child(
             popover_chrome(SharedString::from(format!("{}-popover", self.id)))
-                .absolute()
-                .when(!place.above, |d| d.top(z(self.trigger_height() + GAP)))
-                .when(place.above, |d| d.bottom(z(self.trigger_height() + GAP)))
-                .left_0()
-                .w_full()
+                .debug_selector(|| format!("{}-popover", self.id))
+                .w(button.size.width)
                 .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if !trigger.get().contains(&event.position) {
                         this.close(window, cx);
@@ -438,6 +436,7 @@ impl Select {
                 }))
                 .when(self.searchable, |d| d.child(search_row(&self.search)))
                 .child(body),
+            ),
         )
         .with_priority(POPOVER_PRIORITY)
     }
@@ -528,25 +527,6 @@ pub(crate) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Statef
         .when(!at && hoverable, |d| d.hover(|s| s.bg(c("hover"))))
 }
 
-/// Where the popover opens and how tall its list may grow: below the trigger,
-/// or above it when the window has too little room below and more above.
-#[derive(Debug, PartialEq)]
-struct Placement {
-    above: bool,
-    rows_max: Pixels,
-}
-
-impl Placement {
-    fn fit(trigger: Bounds<Pixels>, window_height: Pixels, search: Pixels) -> Self {
-        let below = window_height - trigger.bottom() - z(GAP) - z(WINDOW_MARGIN);
-        let above_room = trigger.top() - z(GAP) - z(WINDOW_MARGIN);
-        let above = below < z(ROOM_MIN) && above_room > below;
-        let room = if above { above_room } else { below };
-        let rows_max = (room - search).min(z(ROWS_MAX)).max(z(80.0));
-        Placement { above, rows_max }
-    }
-}
-
 /// Scores how well `query` matches `text` as a fuzzy subsequence: word starts
 /// and runs count more, long gaps less. None: no match. The palette's scorer.
 pub fn fuzzy_score(query: &str, text: &str) -> Option<f32> {
@@ -585,22 +565,8 @@ pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Placement, SelectItem, fuzzy_filter, fuzzy_score, group_headers, scroll_index};
-    use crate::settings::z;
-    use gpui::{Bounds, point, px, size};
-
-    #[test]
-    fn the_popover_opens_below_and_flips_up_only_when_below_is_short() {
-        let trigger = |top: f32| Bounds::new(point(px(0.0), z(top)), size(px(400.0), z(40.0)));
-        let roomy = Placement::fit(trigger(100.0), z(900.0), z(40.0));
-        assert!(!roomy.above);
-        assert_eq!(roomy.rows_max, z(300.0));
-        let low = Placement::fit(trigger(700.0), z(800.0), z(40.0));
-        assert!(low.above, "{low:?}");
-        let tight = Placement::fit(trigger(100.0), z(400.0), z(40.0));
-        assert!(!tight.above);
-        assert!(tight.rows_max < z(300.0), "{tight:?}");
-    }
+    use super::{SelectItem, fuzzy_filter, fuzzy_score, group_headers, scroll_index};
+    use gpui::px;
 
     fn item(value: &str, label: &str) -> SelectItem {
         SelectItem::new(value, label)
@@ -661,5 +627,42 @@ mod tests {
     fn keywords_match_without_showing() {
         let items = vec![item("a", "app").keywords(["git@github.com:me/app.git"])];
         assert_eq!(fuzzy_filter("github", &items).len(), 1);
+    }
+
+    struct Host(gpui::Entity<super::Select>, f32);
+
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _, div};
+            div().size_full().child(div().absolute().top(px(self.1)).left(px(40.0)).w(px(300.0)).child(self.0.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn the_popover_hangs_below_its_trigger_and_flips_above_near_the_window_bottom(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(ktrlr_shell::init);
+        for (top, below) in [(40.0, true), (520.0, false)] {
+            let window = cx.open_window(gpui::size(px(800.0), px(600.0)), |window, cx| {
+                let select = cx.new(|cx| super::Select::new("pick", window, cx));
+                select.update(cx, |s, cx| s.set_items((0..12).map(|i| item(&format!("v{i}"), &format!("Item {i}"))).collect(), cx));
+                Host(select, top)
+            });
+            let host = window.root(cx).unwrap();
+            let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let select = cx.read(|cx| host.read(cx).0.clone());
+            cx.update(|window, app| select.update(app, |s, cx| s.open("", window, cx)));
+            cx.run_until_parked();
+            let trigger = cx.debug_bounds("pick").expect("the trigger laid out");
+            let list = cx.debug_bounds("pick-popover").expect("the popover laid out");
+            assert_eq!(list.size.width, trigger.size.width, "as wide as its trigger");
+            assert_eq!(list.left(), trigger.left());
+            if below {
+                assert_eq!(list.top(), trigger.bottom() + px(crate::ui::popover::GAP));
+            } else {
+                assert_eq!(list.bottom(), trigger.top() - px(crate::ui::popover::GAP), "no room below: above the trigger");
+            }
+        }
     }
 }

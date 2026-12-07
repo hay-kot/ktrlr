@@ -9730,7 +9730,7 @@ impl AppWindow {
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, mut h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
             if o.kind == OverlayKind::Popup {
-                h = popup_max_height(h, viewport, o.anchor, o.top.map(settings::z));
+                h = crate::ui::popover::room(h, viewport, o.anchor, o.top.map(settings::z));
             }
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
@@ -10070,35 +10070,15 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
         .map(|(_, _, _, id)| id)
 }
 
-/// A popup at `at`, or hanging from its button: below it, left edges
-/// aligned, and above it when there is no room below.
+/// A popup at `at`, or hanging from its button.
 fn position_popup(at: Point<Pixels>, button: Option<Bounds<Pixels>>, body: Stateful<Div>) -> Anchored {
-    let placed = match button {
-        Some(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), px(POPUP_GAP))),
-        None => anchored().position(point(at.x.max(px(POPUP_MARGIN)), at.y.max(px(POPUP_MARGIN)))),
-    };
-    placed.snap_to_window_with_margin(px(POPUP_MARGIN)).child(body)
+    crate::ui::popover::place(button.map_or(crate::ui::MenuAt::Pointer(at), crate::ui::MenuAt::Below)).child(body)
 }
 
-const POPUP_GAP: f32 = 4.0;
-const POPUP_MARGIN: f32 = 8.0;
 /// How long after a press closed a popup its click still counts as that press, not a new open.
 const POPUP_TOGGLE: Duration = Duration::from_millis(800);
 /// How far below the window's top a popup opened from a toast hangs, centered.
 const POPUP_FROM_TOAST_TOP: f32 = 60.0;
-
-/// How tall a popup may be: what it asked for, inside the window's margins.
-/// Hanging from a button or the top, only the room it has there, so a list
-/// scrolls instead of running past the window.
-fn popup_max_height(asked: Pixels, viewport: Size<Pixels>, button: Option<Bounds<Pixels>>, top: Option<Pixels>) -> Pixels {
-    let (gap, margin) = (px(POPUP_GAP), px(POPUP_MARGIN));
-    let room = match (button, top) {
-        (Some(b), _) => (viewport.height - b.bottom() - gap - margin).max(b.top() - gap - margin),
-        (None, Some(top)) => viewport.height - top - margin,
-        (None, None) => viewport.height - margin * 2.0,
-    };
-    asked.min(room.max(px(1.0)))
-}
 
 /// An overlay's blocks get ids of their own (`<overlay>/<id>`), and its mods learn the overlay.
 fn overlay_layout(mut n: Node, overlay: &str) -> Node {
@@ -15854,13 +15834,13 @@ export default class Pill extends View {
         use gpui::{Bounds, point, px, size};
         let window = size(px(800.), px(400.));
         let tall = px(520.);
-        assert_eq!(super::popup_max_height(tall, window, None, None), px(384.), "anywhere: the window less its margins");
-        assert_eq!(super::popup_max_height(px(200.), window, None, None), px(200.), "it asked for less");
+        assert_eq!(crate::ui::popover::room(tall, window, None, None), px(384.), "anywhere: the window less its margins");
+        assert_eq!(crate::ui::popover::room(px(200.), window, None, None), px(200.), "it asked for less");
         let pill = Bounds::new(point(px(700.), px(8.)), size(px(44.), px(26.)));
-        assert_eq!(super::popup_max_height(tall, window, Some(pill), None), px(400. - 34. - 4. - 8.), "below its pill");
+        assert_eq!(crate::ui::popover::room(tall, window, Some(pill), None), px(400. - 34. - 4. - 8.), "below its pill");
         let low = Bounds::new(point(px(20.), px(340.)), size(px(200.), px(40.)));
-        assert_eq!(super::popup_max_height(tall, window, Some(low), None), px(340. - 4. - 8.), "above a button near the bottom");
-        assert_eq!(super::popup_max_height(tall, window, None, Some(px(60.))), px(332.), "hanging from the top");
+        assert_eq!(crate::ui::popover::room(tall, window, Some(low), None), px(340. - 4. - 8.), "above a button near the bottom");
+        assert_eq!(crate::ui::popover::room(tall, window, None, Some(px(60.))), px(332.), "hanging from the top");
     }
 
     #[test]
@@ -19291,9 +19271,9 @@ export default class Probe extends View { render() { return div().child("probe")
             let b = button(y);
             assert_eq!(menu.left(), b.left(), "aligned to the button's left edge, not the pointer");
             if below {
-                assert_eq!(menu.top(), b.bottom() + px(super::POPUP_GAP));
+                assert_eq!(menu.top(), b.bottom() + px(crate::ui::popover::GAP));
             } else {
-                assert_eq!(menu.bottom(), b.top() - px(super::POPUP_GAP), "no room below: above the button");
+                assert_eq!(menu.bottom(), b.top() - px(crate::ui::popover::GAP), "no room below: above the button");
             }
         }
     }

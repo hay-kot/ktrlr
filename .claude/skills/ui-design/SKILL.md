@@ -46,8 +46,8 @@ A tree or list row shows where the keyboard is only when the keyboard put it the
 A menu or popover opened from a button sits below that button, left edges aligned, and flips above it when the window has no room below. It never opens at the pointer and never covers its button. Only a right-click context menu opens at the pointer.
 
 - Rust views: `ui::menu` takes a `ui::MenuAt`. Track the button with `ui::Anchors::track(key)` (the button must be `relative()`) and open with `anchors.below(key, pointer)`. See the Filter and status buttons in `src/tasks_view/`.
-- Mods: `openOverlay({ kind: "popup" })` without `at` from a click handler hangs from the clicked element on its own (`ktrlr_shell::clicked`, `position_popup` in `src/window.rs`). Pass `at` only for a right-click menu or a fixed place.
-- `ui::Select` already places its popover this way (`Placement::fit`).
+- Mods: `openOverlay({ kind: "popup" })` without `at` from a click handler hangs from the clicked element on its own (`ktrlr_shell::clicked`, `position_popup` in `src/window.rs`, which calls `popover::place`). Pass `at` only for a right-click menu or a fixed place.
+- One placement: `ui::popover::place(MenuAt)` hangs a Rust popover from its button (gap `popover::GAP`, window margin `popover::MARGIN`), and `popover::room` caps a list to the room on the side it opens. `ui::menu`, `FilterMenu`, `QueryField` completion and `ui::Select` all go through it, so a new popover calls it and keeps no gap, margin or flip rule of its own. `position_popup` for mods is `place` too.
 
 ## Rows and tabs act alike
 

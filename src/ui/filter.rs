@@ -18,7 +18,7 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
 use super::select::{fuzzy_score, popover_chrome, row, search_row};
-use super::{Icon, MenuAt, icon, input_style, placed, warm};
+use super::{Icon, MenuAt, icon, input_style, popover, warm};
 use super::mono;
 use crate::settings::{color as c, z};
 
@@ -405,7 +405,7 @@ impl Render for FilterMenu {
             .children(header)
             .child(search_row(&self.search))
             .child(body);
-        root.child(deferred(placed(self.at).child(popover)).with_priority(POPOVER_PRIORITY))
+        root.child(deferred(popover::place(self.at).child(popover)).with_priority(POPOVER_PRIORITY))
     }
 }
 

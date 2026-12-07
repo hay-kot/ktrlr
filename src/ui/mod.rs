@@ -13,6 +13,7 @@ pub mod form;
 pub mod form_section;
 pub mod icons;
 pub mod load;
+pub mod popover;
 pub mod query_field;
 pub mod select;
 pub mod shell;
@@ -36,6 +37,7 @@ pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
+pub use popover::{Anchors, MenuAt};
 pub use load::{Load, Place, failed_note, load_note};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
@@ -420,41 +422,6 @@ pub fn hover_only<E: InteractiveElement + Styled>(element: E, group: &'static st
     element.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
 }
 
-/// Where a popover menu opens. A menu from a button hangs from the button
-/// (below it, left edges aligned, above it when there is no room below);
-/// only a right-click menu opens at the pointer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MenuAt {
-    Below(Bounds<Pixels>),
-    Pointer(Point<Pixels>),
-}
-
-/// Gap between a button and the menu that hangs from it.
-const MENU_GAP: f32 = 4.0;
-
-/// Remembers where a view's menu buttons were last drawn, for `MenuAt::Below`:
-/// a click event carries only the pointer.
-#[derive(Clone, Default)]
-pub struct Anchors(Rc<std::cell::RefCell<std::collections::HashMap<SharedString, Bounds<Pixels>>>>);
-
-impl Anchors {
-    /// A child for the button (which must be `relative()`) that records its bounds as `key`.
-    pub fn track(&self, key: impl Into<SharedString>) -> impl IntoElement {
-        let (map, key) = (self.0.clone(), key.into());
-        canvas(move |bounds, _, _| _ = map.borrow_mut().insert(key, bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
-    }
-
-    /// Where `key` was last drawn.
-    pub fn bounds(&self, key: &str) -> Option<Bounds<Pixels>> {
-        self.0.borrow().get(key).copied()
-    }
-
-    /// Below the button `key`, else at `pointer` (it was never drawn).
-    pub fn below(&self, key: &str, pointer: Point<Pixels>) -> MenuAt {
-        self.0.borrow().get(key).map_or(MenuAt::Pointer(pointer), |b| MenuAt::Below(*b))
-    }
-}
-
 /// One line of a popover menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuEntry {
@@ -547,14 +514,5 @@ pub fn menu(
                     .into_any_element()
             }
         }));
-    deferred(placed(at).child(body)).with_priority(2)
-}
-
-/// The anchored frame a menu at `at` sits in, kept inside the window.
-pub(crate) fn placed(at: MenuAt) -> Anchored {
-    let frame = match at {
-        MenuAt::Below(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), z(MENU_GAP))),
-        MenuAt::Pointer(pointer) => anchored().position(pointer),
-    };
-    frame.snap_to_window_with_margin(px(8.0))
+    deferred(popover::place(at).child(body)).with_priority(2)
 }

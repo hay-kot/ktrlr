@@ -486,7 +486,7 @@ impl QueryField {
                 .p(z(4.0))
                 .children(rows);
         Some(
-            deferred(super::placed(MenuAt::Below(field)).child(list))
+            deferred(super::popover::place(MenuAt::Below(field)).child(list))
                 .with_priority(40)
                 .into_any_element(),
         )
