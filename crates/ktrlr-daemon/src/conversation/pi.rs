@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
+use super::attachments::Attachments;
 use super::{ModelNews, Signal, Transcript};
 
 /// The flag that puts pi in its structured mode.
@@ -397,9 +398,14 @@ impl Fold {
 
     /// The records that send the person's text. A prompt sent while a run goes must say how pi queues it: as a
     /// follow-up, it waits for the run to finish, the way claude queues a message sent mid-turn.
-    pub(crate) fn send(&mut self, text: &str) -> Vec<Value> {
+    pub(crate) fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         self.requests += 1;
-        let mut prompt = json!({ "id": format!("prompt-{}", self.requests), "type": "prompt", "message": text });
+        let (images, unread) = prompt_images(&attachments.images);
+        let rest = Attachments { images: unread, files: attachments.files.clone() };
+        let mut prompt = json!({ "id": format!("prompt-{}", self.requests), "type": "prompt", "message": rest.in_text(text) });
+        if !images.is_empty() {
+            prompt["images"] = Value::Array(images);
+        }
         if self.running {
             prompt["streamingBehavior"] = json!("followUp");
         }
@@ -410,6 +416,24 @@ impl Fold {
         self.requests += 1;
         Some(json!({ "id": format!("abort-{}", self.requests), "type": "abort" }))
     }
+}
+
+/// The largest image file sent as an image of the prompt; a larger one goes as a path in the text.
+const MAX_PROMPT_IMAGE: u64 = 8 * 1024 * 1024;
+
+/// The prompt's `images` (`{type: image, data, mimeType}`: pi takes the bytes, not a path) for the files that read, and
+/// the paths of those that did not, which then go in the text.
+fn prompt_images(paths: &[String]) -> (Vec<Value>, Vec<String>) {
+    use base64::Engine as _;
+    let (mut images, mut unread) = (Vec::new(), Vec::new());
+    for path in paths {
+        let read = std::fs::metadata(path).ok().filter(|m| m.len() <= MAX_PROMPT_IMAGE).and_then(|_| std::fs::read(path).ok());
+        match (read, super::images::media_type_of(Path::new(path))) {
+            (Some(bytes), Some(media_type)) => images.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": media_type })),
+            _ => unread.push(path.clone()),
+        }
+    }
+    (images, unread)
 }
 
 fn tool_execution(items: &mut Transcript, record: &Value) -> Vec<String> {
@@ -451,6 +475,18 @@ fn clip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_goes_as_image_data_on_the_prompt_and_another_file_as_a_path_in_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("shot.png");
+        std::fs::write(&shot, [1u8, 2, 3]).unwrap();
+        let attachments = Attachments { images: vec![shot.to_string_lossy().into_owned(), "/gone/x.png".into()], files: vec!["/a/n.md".into()] };
+        let prompt = Fold::default().send("look", &attachments).remove(0);
+        assert_eq!(prompt["images"], json!([{"type": "image", "data": "AQID", "mimeType": "image/png"}]));
+        assert_eq!(prompt["message"], "look\n\n/gone/x.png\n/a/n.md", "a file that cannot be read goes in the text");
+        assert!(Fold::default().send("hi", &Attachments::default())[0].get("images").is_none());
+    }
 
     const TOOL: &str = "call_1|fc_1";
 
@@ -569,11 +605,11 @@ mod tests {
     #[test]
     fn a_prompt_during_a_run_queues_as_a_follow_up() {
         let mut fold = Fold::default();
-        assert!(fold.send("first")[0].get("streamingBehavior").is_none());
+        assert!(fold.send("first", &Attachments::default())[0].get("streamingBehavior").is_none());
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_start"}));
-        assert_eq!(fold.send("second")[0]["streamingBehavior"], "followUp");
+        assert_eq!(fold.send("second", &Attachments::default())[0]["streamingBehavior"], "followUp");
         fold.apply(&mut Transcript::default(), &json!({"type":"agent_settled","aborted":false}));
-        assert!(fold.send("third")[0].get("streamingBehavior").is_none());
+        assert!(fold.send("third", &Attachments::default())[0].get("streamingBehavior").is_none());
         assert_eq!(fold.interrupt().unwrap()["type"], "abort");
     }
 

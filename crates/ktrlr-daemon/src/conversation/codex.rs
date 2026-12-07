@@ -14,6 +14,7 @@ use ktrlr_ops::agent::conversation::{ImageRef, Item, ItemKind, ModelChoice, Tool
 use serde_json::{Value, json};
 
 use super::claude::clip;
+use super::attachments::Attachments;
 use super::{ModelNews, Signal, Transcript};
 
 /// The line that runs `agent` (the session's codex command, wired) as an app server. codex parses its root flags before
@@ -210,7 +211,7 @@ pub(crate) struct Fold {
     thread: Option<String>,
     turn: Option<String>,
     /// Messages sent before the thread was known.
-    queued: Vec<String>,
+    queued: Vec<(String, Attachments)>,
     /// `cwd`, `approvalPolicy`, `sandbox` for `thread/start` and `thread/resume`.
     settings: Value,
     /// The model and effort every new turn asks for; none leaves codex's own choice.
@@ -262,18 +263,18 @@ impl Fold {
     }
 
     /// A message from the person: a new turn, or queued until the thread is known.
-    pub(crate) fn send(&mut self, text: &str) -> Vec<Value> {
+    pub(crate) fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         match self.thread.clone() {
-            Some(thread) => vec![self.turn_start(&thread, text)],
+            Some(thread) => vec![self.turn_start(&thread, text, attachments)],
             None => {
-                self.queued.push(text.to_owned());
+                self.queued.push((text.to_owned(), attachments.clone()));
                 Vec::new()
             }
         }
     }
 
-    fn turn_start(&mut self, thread: &str, text: &str) -> Value {
-        let mut params = json!({ "threadId": thread, "input": [{ "type": "text", "text": text }] });
+    fn turn_start(&mut self, thread: &str, text: &str, attachments: &Attachments) -> Value {
+        let mut params = json!({ "threadId": thread, "input": input_items(text, attachments) });
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }
@@ -348,7 +349,7 @@ impl Fold {
                     settle(item);
                 }
                 let queued = std::mem::take(&mut self.queued);
-                let out = queued.iter().map(|text| self.turn_start(&thread, text)).collect();
+                let out = queued.iter().map(|(text, attachments)| self.turn_start(&thread, text, attachments)).collect();
                 (changed, Signal::SessionId(thread), out)
             }
             Pending::Turn => {
@@ -517,6 +518,15 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
     Some(id)
 }
 
+/// `turn/start`'s input items: an image is a `localImage` item (codex reads the file), any other file a path in the
+/// text. A message of images alone has no text item.
+fn input_items(text: &str, attachments: &Attachments) -> Vec<Value> {
+    let words = attachments.files_in_text(text);
+    let mut items: Vec<Value> = if words.trim().is_empty() { Vec::new() } else { vec![json!({ "type": "text", "text": words })] };
+    items.extend(attachments.images.iter().map(|path| json!({ "type": "localImage", "path": path })));
+    items
+}
+
 /// The images of a person's message: `localImage` names a file, `image` a data URL. A web URL is left out: the
 /// daemon fetches nothing.
 fn user_images(items: &mut Transcript, content: &Value) -> Vec<ImageRef> {
@@ -547,6 +557,26 @@ fn settle(item: &mut Item) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_image_is_a_local_image_input_and_another_file_a_path_in_the_text() {
+        let attachments = Attachments { images: vec!["/a/my shot.png".into()], files: vec!["/a/n.md".into()] };
+        assert_eq!(input_items("look", &attachments), vec![json!({"type": "text", "text": "look\n\n/a/n.md"}), json!({"type": "localImage", "path": "/a/my shot.png"})], "a path with a space stays whole: it is a field, not text");
+        let alone = Attachments { images: vec!["/a/shot.png".into()], files: Vec::new() };
+        assert_eq!(input_items("", &alone), vec![json!({"type": "localImage", "path": "/a/shot.png"})]);
+        assert_eq!(input_items("hi", &Attachments::default()), vec![json!({"type": "text", "text": "hi"})]);
+    }
+
+    #[test]
+    fn a_queued_message_keeps_its_attachments_until_the_thread_opens() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        fold.start();
+        fold.send("hi", &Attachments { images: vec!["/a/shot.png".into()], files: Vec::new() });
+        run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
+        let (_, _, out) = run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th-1", "turns": []}}}));
+        assert_eq!(out[0]["params"]["input"][1], json!({"type": "localImage", "path": "/a/shot.png"}));
+    }
+
     fn run(fold: &mut Fold, items: &mut Transcript, record: Value) -> (Vec<String>, Signal, Vec<Value>) {
         fold.apply(items, &record)
     }
@@ -557,7 +587,7 @@ mod tests {
         let mut items = Transcript::default();
         let start = fold.start();
         assert_eq!(start[0]["method"], "initialize");
-        assert!(fold.send("hi").is_empty(), "no thread yet: the message waits");
+        assert!(fold.send("hi", &Attachments::default()).is_empty(), "no thread yet: the message waits");
         let (_, _, out) = run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
         assert_eq!(out[0]["method"], "initialized");
         assert_eq!(out[1]["method"], "thread/start");
@@ -566,7 +596,7 @@ mod tests {
         assert_eq!(signal, Signal::SessionId("th-1".into()));
         assert_eq!(out[0]["method"], "turn/start");
         assert_eq!(out[0]["params"]["input"][0]["text"], "hi");
-        assert_eq!(fold.send("again")[0]["params"]["threadId"], "th-1");
+        assert_eq!(fold.send("again", &Attachments::default())[0]["params"]["threadId"], "th-1");
     }
 
     #[test]
@@ -631,9 +661,9 @@ mod tests {
         assert_eq!((list.len(), list[0].value.as_str(), list[0].efforts.clone()), (1, "gpt-6", vec!["low".to_owned(), "high".to_owned()]));
         run(&mut fold, &mut items, json!({"id": out[1]["id"], "result": {"thread": {"id": "th-1", "turns": []}, "model": "gpt-6", "reasoningEffort": "low"}}));
         assert_eq!((fold.news.model.as_deref(), fold.news.effort.as_deref()), (Some("gpt-6"), Some("low")));
-        assert!(fold.send("one")[0]["params"].get("model").is_none());
+        assert!(fold.send("one", &Attachments::default())[0]["params"].get("model").is_none());
         fold.choose(Some("gpt-6"), Some("high"));
-        assert_eq!((fold.send("two")[0]["params"]["model"].clone(), fold.send("two")[0]["params"]["effort"].clone()), (json!("gpt-6"), json!("high")));
+        assert_eq!((fold.send("two", &Attachments::default())[0]["params"]["model"].clone(), fold.send("two", &Attachments::default())[0]["params"]["effort"].clone()), (json!("gpt-6"), json!("high")));
     }
 
     #[test]
@@ -677,7 +707,7 @@ mod tests {
         fold.start();
         run(&mut fold, &mut items, json!({"id": 1, "result": {}}));
         run(&mut fold, &mut items, json!({"id": 2, "result": {"thread": {"id": "th", "turns": []}}}));
-        fold.send("go");
+        fold.send("go", &Attachments::default());
         run(&mut fold, &mut items, json!({"id": 3, "result": {"turn": {"id": "tu"}}}));
         assert_eq!(fold.interrupt().unwrap()["params"], json!({"threadId": "th", "turnId": "tu"}));
         run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "userMessage", "id": "u", "content": []}}}));

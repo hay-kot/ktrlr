@@ -1744,6 +1744,25 @@ a time.
   `conversation.show` answers `model`, `effort` and `models` (`value`, `label`,
   `efforts`); `conversation.model {session, model?, effort?}` sets them from a
   script.
+- The `+` button on the left of the composer's bottom row opens a file picker
+  for files and images (Tab reaches it, Enter or Space opens it). Files can
+  also be dropped on the composer or anywhere in the conversation (a drop zone
+  shows while a drag is over it) or pasted with Cmd+V (copied files, or an
+  image, which is first saved to a file in the app's own `attachments` folder).
+  Each file is a chip above the text: images show a thumbnail, other files a
+  file icon and the name, and the x removes it. Backspace in an empty composer
+  removes the last chip. A file over 8 MB or a folder is refused with a note.
+  On send, the app uploads each file with `conversation.attach {session, name,
+  data}`, which writes it in the `attachments` folder of the data home of the
+  session's machine (also for a session on another machine) and answers its
+  path there; `conversation.send {session, text, attachments}` then names
+  those paths. The daemon gives them to the agent's own CLI the way it takes
+  them: claude gets the paths in the prompt text, as its own paste does (it
+  reads an image from a path); codex gets an image as a `localImage` input
+  item and another file as a path in the text; pi gets an image as an image on
+  the prompt and another file as a path in the text. An image shows as a
+  thumbnail in the message. If an upload or the send fails, the text and the
+  chips come back.
 - The composer sends with Enter; Shift+Enter is a new line, and Enter while an
   input method composes only commits the composition. The header's stop
   button, or Esc in the composer, interrupts a working turn. End or Cmd+Down
@@ -2980,9 +2999,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is refused without `--force`). `ktrl conversation show <session>` answers
   the view, the `status` (starting, working, blocked, idle, stopped) and the
   `items`: user and assistant messages, thinking, tool calls and notices.
-  `ktrl conversation send <session> "text"` sends the next turn and starts the
+  `ktrl conversation send <session> "text" [--attach <path>]...` sends the next turn and starts the
   agent's process when none runs (a switch to the conversation, or opening
-  the view, already starts it idle). A tool that asks has `status` asking and a
+  the view, already starts it idle). `--attach` names a file that exists on the
+  session's machine (absolute path; `ktrl conversation attach <session> <name>
+  --data <base64>` puts one there and answers its path, up to 8 MiB), and the
+  text may then be empty. A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
   `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl conversation
   interrupt <session>` stops the current turn. `ktrl conversation mode

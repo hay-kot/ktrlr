@@ -1198,6 +1198,72 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Write the bytes in data (base64) as a new file in the session's attachments folder on the machine that runs the session, and answer its absolute path there. Give that path to conversation.send as an attachment. The call runs on the session's machine, so a file reaches the agent on any machine. The file keeps the last segment of name with unsafe characters replaced; an earlier file of that name stays. A file over 8 MiB is too large.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "The file's bytes, base64 (standard alphabet, padded).",
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; only its last segment is used.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "name",
+          "data"
+        ],
+        "title": "ConversationAttachIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.attach",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file name it was stored under.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file's absolute path on the session's machine, to give `conversation.send` as an attachment.",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes written.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "path",
+          "name",
+          "size"
+        ],
+        "title": "ConversationAttached",
+        "type": "object"
+      },
+      "summary": "Put a file on a session's machine to attach to a message (experimental)",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer the bytes (base64) and media type of an image an item of conversation.show names in its images: one the person attached or a tool answered. The daemon of the session's machine reads it, from the agent's own record or the file the agent named. Fails with kind not_found when the conversation holds no such image or its file is gone.",
       "input_schema": {
@@ -2631,22 +2697,29 @@
     },
     {
       "effect": "write",
-      "guidance": "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. A message sent while the agent works is queued by the agent and runs after the turn. Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
+      "guidance": "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. A message sent while the agent works is queued by the agent and runs after the turn. attachments are files on the session's machine, each an absolute path of a file that exists. The agent's own CLI takes them its own way: claude gets the paths in the prompt text, as its own paste does (it reads an image from a path); codex gets an image as a localImage input item and any other file as a path in the text; pi gets an image as an image on the prompt and any other file as a path in the text. Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "attachments": {
+            "description": "Files to send with the message, as absolute paths on the session's machine (`conversation.attach` puts a file there).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "session": {
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
           },
           "text": {
-            "description": "The message to the agent.",
+            "default": "",
+            "description": "The message to the agent. May be empty when attachments are given.",
             "type": "string"
           }
         },
         "required": [
-          "session",
-          "text"
+          "session"
         ],
         "title": "ConversationSendIn",
         "type": "object"

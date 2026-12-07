@@ -12,6 +12,7 @@ use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use serde_json::{Value, json};
 
+use crate::conversation_attachments::{self as attach, Chips};
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
@@ -34,11 +35,17 @@ impl EventEmitter<ConversationViewEvent> for ConversationView {}
 
 /// Tool output lines drawn when a row is open. The daemon keeps 16 KiB of it.
 const OUTPUT_LINES: usize = 40;
+/// The hover group of the whole pane, whose drop zone shows while files are dragged over it.
+const DROP_GROUP: &str = "conversation-drop";
 /// A thumbnail's box, in design px: every image takes the same room, so a row never moves while its images load.
 const THUMB_WIDTH: f32 = 160.0;
 const THUMB_HEIGHT: f32 = 104.0;
 /// The least room either side of the column, in design px: a pane narrower than the column uses its whole width.
 const LANE_MARGIN: f32 = 20.0;
+/// An attachment chip above the composer's text, in design px: one height, so a picture arriving changes nothing.
+const FILE_CHIP_HEIGHT: f32 = 26.0;
+const FILE_CHIP_WIDTH: f32 = 220.0;
+const FILE_PICTURE: f32 = 20.0;
 /// Every vertical space in the conversation, in design px (Hayden on t-x3z7psac: spacing is consistent across the
 /// whole conversation). The design doc's "Spacing" table lists which gap uses which.
 mod space {
@@ -118,6 +125,11 @@ pub struct ConversationView {
     pane_width: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// The padding the list's rows were measured with: a width setting change remeasures them.
     seen_padding: Pixels,
+    /// The files of the message being written, and the pictures of the images among them, by path.
+    files: Chips,
+    file_thumbs: std::collections::HashMap<std::path::PathBuf, crate::conversation_image::Loaded>,
+    /// The `+` button's focus, so the keyboard reaches it.
+    attach_focus: FocusHandle,
     /// The menu that is open, hung from its chip in the composer.
     chip_menu: Option<ChipMenu>,
     menu_list: ui::MenuList,
@@ -574,6 +586,14 @@ impl ConversationView {
                 if !composer_focus.is_focused(window) {
                     return;
                 }
+                if is_backspace(&event.keystroke) && this.read(cx).composer.read(cx).value().is_empty() && this.update(cx, |this, cx| this.drop_last_file(cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if is_paste(&event.keystroke, event.keystroke.modifiers.secondary(cx)) && this.update(cx, |this, cx| this.paste_files(cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if is_shift_tab(&event.keystroke) {
                     let session = this.read(cx).session.clone();
                     if let Some(next) = daemon::with_conversation(&session, |c| c.and_then(|c| next_mode(&c.view)).map(str::to_owned)) {
@@ -609,7 +629,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, composer_empty: true, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -775,32 +795,162 @@ impl ConversationView {
     /// Calls a `conversation.*` op off the main thread; it answers the conversation's view.
     fn call(&mut self, method: &'static str, mut params: Value, cx: &mut Context<Self>) {
         params["session"] = json!(self.session);
-        let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            let reply = cx.background_executor().spawn(async move { daemon::call(method, params) }).await;
-            let _ = this.update(cx, |this, cx| {
-                match reply {
-                    Ok(reply) => {
-                        daemon::update_conversation_view(&session, reply);
-                        this.sync_list();
-                        this.error = None;
-                    }
-                    Err(e) => this.error = Some(e.message),
-                }
-                cx.notify();
-            });
+            let reply = cx.background_executor().spawn(async move { daemon::call(method, params).map_err(|e| e.message) }).await;
+            let _ = this.update(cx, |this, cx| this.take_reply(reply, cx));
         })
         .detach();
+    }
+
+    fn take_reply(&mut self, reply: Result<Value, String>, cx: &mut Context<Self>) {
+        match reply {
+            Ok(reply) => {
+                daemon::update_conversation_view(&self.session, reply);
+                self.sync_list();
+                self.error = None;
+            }
+            Err(message) => self.error = Some(message),
+        }
+        cx.notify();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = self.composer.read(cx);
         let message = crate::tasks_view::without_newline_before(&field.value(), field.cursor()).trim().to_owned();
-        if message.is_empty() {
+        if message.is_empty() && self.files.is_empty() {
             return;
         }
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
-        self.call("conversation.send", json!({ "text": message }), cx);
+        if self.files.is_empty() {
+            self.call("conversation.send", attach::send_params(&message, &[]), cx);
+            return;
+        }
+        let paths: Vec<std::path::PathBuf> = self.files.take().into_iter().map(|chip| chip.path).collect();
+        self.file_thumbs.clear();
+        self.send_with_files(message, paths, window, cx);
+    }
+
+    /// Sends the files to the session's machine one by one, then the message with their paths there. A failure puts
+    /// the message and the chips back, so nothing the person wrote or picked is lost.
+    fn send_with_files(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = cx
+                .background_executor()
+                .spawn({
+                    let (session, message, paths) = (session.clone(), message.clone(), paths.clone());
+                    async move {
+                        let uploaded = paths.iter().map(|path| attach::upload(&session, path)).collect::<Result<Vec<_>, _>>()?;
+                        let mut params = attach::send_params(&message, &uploaded);
+                        params["session"] = json!(session);
+                        daemon::call("conversation.send", params).map_err(|e| e.message)
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if reply.is_err() {
+                    this.restore(message, paths, window, cx);
+                }
+                this.take_reply(reply, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn restore(&mut self, message: String, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.read(cx).value().is_empty() {
+            self.composer.update(cx, |s, cx| s.set_value(message, window, cx));
+        }
+        self.keep_files(paths, cx);
+    }
+
+    /// Adds files the person picked, dropped or pasted as chips; one that cannot be attached says why above the composer.
+    fn add_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let (fit, refused): (Vec<_>, Vec<_>) = paths.into_iter().map(|path| attach::check(&path).map(|()| path)).partition(Result::is_ok);
+        self.keep_files(fit.into_iter().flatten().collect(), cx);
+        let refused: Vec<String> = refused.into_iter().filter_map(Result::err).collect();
+        if !refused.is_empty() {
+            self.error = Some(refused.join("; "));
+            cx.notify();
+        }
+    }
+
+    fn keep_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let fresh: Vec<_> = paths.iter().filter(|p| !self.files.holds(p) && attach::is_image(p)).cloned().collect();
+        self.files.add(paths);
+        for path in fresh {
+            self.load_thumbnail(path, cx);
+        }
+        cx.notify();
+    }
+
+    /// Decodes an image chip's picture off the main thread. A chip removed meanwhile drops the result.
+    fn load_thumbnail(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.file_thumbs.insert(path.clone(), crate::conversation_image::Loaded::Loading);
+        cx.spawn(async move |this, cx| {
+            let decoded = cx.background_executor().spawn({ let path = path.clone(); async move { attach::thumbnail(&path) } }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.files.holds(&path) {
+                    this.file_thumbs.insert(path, decoded.map_or(crate::conversation_image::Loaded::Failed, crate::conversation_image::Loaded::Ready));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn remove_file(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(chip) = self.files.remove(at) {
+            self.file_thumbs.remove(&chip.path);
+            cx.notify();
+        }
+    }
+
+    /// Backspace in an empty composer takes the last chip. Whether there was one.
+    fn drop_last_file(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(chip) = self.files.pop() else { return false };
+        self.file_thumbs.remove(&chip.path);
+        cx.notify();
+        true
+    }
+
+    fn writable(&self) -> bool {
+        daemon::with_conversation(&self.session, |c| c.is_some_and(|c| writable(&c.view)))
+    }
+
+    /// The file picker of the `+` button.
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        if !self.writable() {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let _ = this.update(cx, |this, cx| this.add_files(paths, cx));
+        })
+        .detach();
+    }
+
+    /// Cmd+V with copied files or an image on the clipboard makes chips. Whether it took the paste: text goes on to the
+    /// composer. A pasted image is written to a file of the app's own first, so it is a file like any other.
+    fn paste_files(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.writable() {
+            return false;
+        }
+        let Some(item) = cx.read_from_clipboard() else { return false };
+        if let Some(paths) = crate::terminal::copied_files(&item) {
+            self.add_files(paths, cx);
+            return true;
+        }
+        let Some((ext, bytes)) = item.text().is_none().then(|| crate::terminal::pasted_image(&item)).flatten() else { return false };
+        match attach::stash_pasted_image(ext, &bytes) {
+            Ok(path) => self.add_files(vec![path], cx),
+            Err(e) => {
+                self.error = Some(format!("The pasted image could not be saved: {e}"));
+                cx.notify();
+            }
+        }
+        true
     }
 
     /// Opens or closes the part `key` of item `id` (a tool row, an event, a paste) and remeasures that item's row.
@@ -1433,12 +1583,13 @@ impl ConversationView {
         self.call("conversation.interrupt", json!({}), cx);
     }
 
-    /// The input: one line that grows as the person writes, with the send button inside its right edge.
+    /// The input: one line that grows as the person writes, with the send button inside its right edge and the
+    /// attached files' chips above the text.
     fn composer_box(&self, can_write: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = can_write && !self.composer_empty;
+        let ready = can_write && (!self.composer_empty || !self.files.is_empty());
         div()
             .flex()
-            .items_end()
+            .flex_col()
             .gap(z(space::STACK))
             .pl(z(14.0))
             .pr(z(6.0))
@@ -1447,8 +1598,8 @@ impl ConversationView {
             .border_1()
             .border_color(c("border"))
             .bg(c("canvas"))
-            .child(div().flex_1().min_w_0().py(z(2.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
-            .child(
+            .children(self.file_chips(cx).map(|chips| chips.pt(z(2.0))))
+            .child(div().flex().items_end().gap(z(space::STACK)).child(div().flex_1().min_w_0().py(z(2.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer))).child(
                 ui::icon_button("conversation-send", Icon::Send, false)
                     .tooltip(ui::tip(if ready { "Send (Enter)" } else { "Send: write a message first" }))
                     .when(!ready, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
@@ -1458,7 +1609,7 @@ impl ConversationView {
                             cx.notify();
                         }))
                     }),
-            )
+            ))
     }
 
     fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
@@ -1531,6 +1682,51 @@ impl ConversationView {
         } else {
             chip.opacity(tokens::fade::DISABLED).cursor_default().into_any_element()
         }
+    }
+
+    /// The `+` button: a file picker for files and images. It takes focus, so Tab reaches it and Enter or Space opens it.
+    fn attach_button(&self, can_write: bool, cx: &mut Context<Self>) -> AnyElement {
+        let button = ui::icon_button("conversation-attach", Icon::Plus, false).size(z(20.0)).tooltip(ui::tip("Attach files or images"));
+        if !can_write {
+            return button.opacity(tokens::fade::DISABLED).cursor_default().into_any_element();
+        }
+        button.track_focus(&self.attach_focus).tab_stop(true).focus_visible(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))).into_any_element()
+    }
+
+    /// The picked files above the text, each with its picture or a file icon, its name and an x.
+    fn file_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let chips: Vec<AnyElement> = self.files.iter().enumerate().map(|(ix, chip)| self.file_chip(ix, chip, cx)).collect();
+        Some(div().flex().flex_wrap().gap(z(space::TIGHT)).children(chips))
+    }
+
+    fn file_chip(&self, ix: usize, chip: &attach::Chip, cx: &mut Context<Self>) -> AnyElement {
+        let picture = match self.file_thumbs.get(&chip.path) {
+            Some(loaded @ crate::conversation_image::Loaded::Ready(_)) => crate::conversation_image::element(loaded, ObjectFit::Cover),
+            _ => ui::icon(if chip.image { Icon::Image } else { Icon::Document }, 14.0, c("dim")).into_any_element(),
+        };
+        let (name, path): (SharedString, SharedString) = (chip.name.clone().into(), chip.path.to_string_lossy().into_owned().into());
+        div()
+            .id(SharedString::from(format!("conversation-file-{ix}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(space::TIGHT))
+            .h(z(FILE_CHIP_HEIGHT))
+            .max_w(z(FILE_CHIP_WIDTH))
+            .pl(z(space::TIGHT))
+            .rounded(z(tokens::radius::MD))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("code"))
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("foreground"))
+            .child(div().flex().flex_none().items_center().justify_center().size(z(FILE_PICTURE)).rounded(z(tokens::radius::SM)).overflow_hidden().child(picture))
+            .child(div().id(SharedString::from(format!("conversation-file-name-{ix}"))).min_w_0().truncate().tooltip(ui::tip(path)).child(name.clone()))
+            .child(ui::icon_button(SharedString::from(format!("conversation-file-remove-{ix}")), Icon::Close, false).size(z(FILE_PICTURE)).tooltip(ui::tip(format!("Remove {name}"))).on_click(cx.listener(move |this, _, _, cx| this.remove_file(ix, cx))))
+            .into_any_element()
     }
 
     /// The composer's mode chip: the agent's permission mode, which opens the menu of its modes. An agent with no
@@ -1928,6 +2124,22 @@ fn next_mode(view: &Value) -> Option<&str> {
     cycle.get(at.map_or(0, |i| i + 1) % cycle.len().max(1)).copied()
 }
 
+/// Backspace alone: in an empty composer it takes the last attachment chip.
+fn is_backspace(keystroke: &Keystroke) -> bool {
+    keystroke.key == "backspace" && !keystroke.modifiers.modified()
+}
+
+/// Cmd+V (Ctrl+V off macOS), where `secondary` says whether that modifier is down.
+fn is_paste(keystroke: &Keystroke, secondary: bool) -> bool {
+    let m = keystroke.modifiers;
+    keystroke.key == "v" && secondary && !(m.shift || m.alt)
+}
+
+/// Whether the view takes a message: the agent shows in the conversation view and has one.
+fn writable(view: &Value) -> bool {
+    view["view"] == "conversation" && view["agent"].as_str().is_some_and(|agent| !agent.is_empty())
+}
+
 fn is_shift_tab(keystroke: &Keystroke) -> bool {
     let m = keystroke.modifiers;
     keystroke.key == "tab" && m.shift && !(m.platform || m.control || m.alt || m.function)
@@ -1936,6 +2148,25 @@ fn is_shift_tab(keystroke: &Keystroke) -> bool {
 /// Esc in the composer interrupts a working agent, as it does in the agent's own terminal.
 fn interrupts_on(keystroke: &Keystroke, view: &Value) -> bool {
     keystroke.key == "escape" && !keystroke.modifiers.modified() && interruptible(view)
+}
+
+/// The highlight over the pane while files are dragged onto it: laid over the pane, so nothing moves.
+fn drop_zone() -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .invisible()
+        .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.visible())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(z(tokens::radius::XL))
+        .border_2()
+        .border_color(c(crate::settings::DRAG))
+        .bg(tokens::tint(c(crate::settings::DRAG), tokens::Tint::Wash))
+        .text_size(z(tokens::text::TITLE))
+        .text_color(c("foreground"))
+        .child("Drop to attach")
 }
 
 impl Render for ConversationView {
@@ -1985,9 +2216,10 @@ impl Render for ConversationView {
                 .into_any_element()
         };
         let error = self.error.clone().or_else(|| view["error"].as_str().map(str::to_owned));
-        let can_write = view["view"] == "conversation" && !agent.is_empty();
+        let can_write = writable(&view);
         div()
             .id("conversation-view")
+            .group(DROP_GROUP)
             .relative()
             .size_full()
             .flex()
@@ -2009,7 +2241,7 @@ impl Render for ConversationView {
                     .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
                     .child(self.composer_box(can_write, cx))
                     .child(
-                        // Under the box, as in Claude's composer (Hayden): the hint, then the model and mode chips.
+                        // Under the box, as in Claude's composer (Hayden): +, the hint, then the model and mode chips.
                         div()
                             .flex()
                             .items_center()
@@ -2017,6 +2249,7 @@ impl Render for ConversationView {
                             .px(z(space::HAIR))
                             .text_size(z(tokens::text::CAPTION))
                             .text_color(c("dim"))
+                            .child(self.attach_button(can_write, cx))
                             .child(div().min_w_0().truncate().child("Enter to send \u{b7} Shift+Enter for a new line"))
                             .child(div().flex_1())
                             .when(!agent.is_empty(), |d| d.child(self.model_chip(&view, can_write, cx)))
@@ -2024,6 +2257,7 @@ impl Render for ConversationView {
                     ),
             )
             .children(self.chip_menu(&view, cx))
+            .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))
             .into_any_element()
     }
 }
@@ -2031,7 +2265,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{ChipMenu, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2087,6 +2321,23 @@ mod tests {
         assert!(mode_info("claude", "bypassPermissions").risky && mode_info("codex", "full-access").risky && !mode_info("claude", "plan").risky);
         assert_eq!(mode_info("claude", "someNewMode").label, "someNewMode", "a mode the app does not know shows as its word");
         assert!(mode_entries(&json!({"view": "conversation"})).is_empty(), "pi offers no modes");
+    }
+
+    #[test]
+    fn backspace_and_paste_are_told_by_their_modifiers() {
+        fn key(text: &'static str) -> gpui::Keystroke {
+            gpui::Keystroke::parse(text).unwrap()
+        }
+        assert!(is_backspace(&key("backspace")));
+        assert!(!is_backspace(&key("alt-backspace")) && !is_backspace(&key("cmd-backspace")));
+        assert!(is_paste(&key("cmd-v"), true));
+        assert!(!is_paste(&key("cmd-v"), false) && !is_paste(&key("cmd-shift-v"), true) && !is_paste(&key("cmd-c"), true));
+    }
+
+    #[test]
+    fn only_a_conversation_view_with_an_agent_takes_files() {
+        assert!(writable(&json!({"view": "conversation", "agent": "claude"})));
+        assert!(!writable(&json!({"view": "terminal", "agent": "claude"})) && !writable(&json!({"view": "conversation", "agent": ""})));
     }
 
     #[test]

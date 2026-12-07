@@ -331,15 +331,23 @@ pub struct ConversationSendIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The message to the agent.
-    #[arg(index = 2)]
+    /// The message to the agent. May be empty when attachments are given.
+    #[arg(index = 2, default_value = "")]
+    #[serde(default)]
     pub text: String,
+    /// Files to send with the message, as absolute paths on the session's machine (`conversation.attach` puts a file there).
+    #[arg(long = "attach")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 impl Validate for ConversationSendIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.text.trim().is_empty() {
+        if self.text.trim().is_empty() && self.attachments.is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "text is empty"));
+        }
+        if let Some(path) = self.attachments.iter().find(|p| !std::path::Path::new(p.as_str()).is_absolute()) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("attachment {path} is not an absolute path")));
         }
         Ok(())
     }
@@ -356,6 +364,9 @@ impl Op for ConversationSend {
         summary: "Send a message to a session's agent in the conversation view (experimental)",
         guidance: "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. \
                    A message sent while the agent works is queued by the agent and runs after the turn. \
+                   attachments are files on the session's machine, each an absolute path of a file that exists. The agent's own CLI takes them its own way: \
+                   claude gets the paths in the prompt text, as its own paste does (it reads an image from a path); codex gets an image as a localImage input item and any other file as a path in the text; \
+                   pi gets an image as an image on the prompt and any other file as a path in the text. \
                    Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
     };
     type In = ConversationSendIn;
@@ -488,6 +499,57 @@ impl Op for ConversationModel {
     };
     type In = ConversationModelIn;
     type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationAttachIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The file's name; only its last segment is used.
+    #[arg(index = 2)]
+    pub name: String,
+    /// The file's bytes, base64 (standard alphabet, padded).
+    #[arg(long)]
+    pub data: String,
+}
+
+impl Validate for ConversationAttachIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.name.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "name is empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationAttached {
+    pub session: String,
+    pub machine: String,
+    /// The file's absolute path on the session's machine, to give `conversation.send` as an attachment.
+    pub path: String,
+    /// The file name it was stored under.
+    pub name: String,
+    /// Bytes written.
+    pub size: u64,
+}
+
+pub struct ConversationAttach;
+
+impl Op for ConversationAttach {
+    const SPEC: Spec = Spec {
+        name: "conversation.attach",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Put a file on a session's machine to attach to a message (experimental)",
+        guidance: "Write the bytes in data (base64) as a new file in the session's attachments folder on the machine that runs the session, and answer its absolute path there. \
+                   Give that path to conversation.send as an attachment. The call runs on the session's machine, so a file reaches the agent on any machine. \
+                   The file keeps the last segment of name with unsafe characters replaced; an earlier file of that name stays. A file over 8 MiB is too large.",
+    };
+    type In = ConversationAttachIn;
+    type Out = ConversationAttached;
 }
 
 pub struct ConversationInterrupt;

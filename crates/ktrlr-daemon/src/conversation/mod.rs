@@ -10,6 +10,7 @@
 //! machine's core. Each CLI has an adapter: claude (`claude.rs`), codex (`codex.rs`, coding sessions only: a chat's
 //! workspace command is a template codex has no resume form for) and pi (`pi.rs`).
 
+pub(crate) mod attachments;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod images;
@@ -23,13 +24,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAnswerIn, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, ItemKind, ModelChoice, ToolStatus, EFFORT_PROP, MODE_PROP, MODEL_PROP, VIEW_PROP};
+use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationAnswerIn, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, ItemKind, ModelChoice, ToolStatus, EFFORT_PROP, MODE_PROP, MODEL_PROP, VIEW_PROP};
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::view::Role;
 use sessions::{Kind, Session, State as SessionState};
 
+use self::attachments::Attachments;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec, update_record};
 use crate::{Inner, Router, State, lock};
 
@@ -331,11 +333,11 @@ impl Driver {
         }
     }
 
-    fn send(&mut self, text: &str) -> Vec<Value> {
+    fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value> {
         match self {
-            Driver::Claude(_) => vec![claude::user_message(text)],
-            Driver::Codex(fold) => fold.send(text),
-            Driver::Pi(fold) => fold.send(text),
+            Driver::Claude(_) => vec![claude::user_message(text, attachments)],
+            Driver::Codex(fold) => fold.send(text, attachments),
+            Driver::Pi(fold) => fold.send(text, attachments),
         }
     }
 
@@ -816,6 +818,7 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str) -> Result<(Session,
 
 fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationView, RpcError> {
     let (session, command, agent) = conversation_session(inner, &input.session)?;
+    let attachments = Attachments::of(&input.attachments)?;
     load(inner, &session, &command, agent)?;
     let stdin = ensure_process(inner, &session, &command, agent)?;
     let records = {
@@ -823,7 +826,11 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let id = format!("local-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
         let conversation = entry(&mut state, &session.id, agent);
         let now = now_ms();
-        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: input.text.clone(), tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images: Vec::new(), parent: None }).clone();
+        // The bubble shows the person's words and a thumbnail per image; the files that are not images show as the
+        // paths the agent got.
+        let images = attachments.images.iter().map(|path| conversation.transcript.images.file(path)).collect();
+        let shown = attachments.files_in_text(&input.text);
+        let item = conversation.transcript.entry(&id, || Item { id: id.clone(), kind: ItemKind::User, text: shown, tool: None, streaming: false, started_at: Some(now), ended_at: Some(now), event: None, images, parent: None }).clone();
         // A message sent while a turn runs joins it as a follow-up, so the turn keeps its start.
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
             conversation.turn_started_at = Some(now);
@@ -831,7 +838,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
         conversation.refresh_activity();
-        let records = conversation.driver.as_mut().map(|d| d.send(&input.text)).unwrap_or_default();
+        let records = conversation.driver.as_mut().map(|d| d.send(&input.text, &attachments)).unwrap_or_default();
         publish_item(&mut state, &session.id, &item);
         publish_changed(&mut state, &session);
         records
@@ -840,6 +847,23 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         write_record(&stdin, record)?;
     }
     Ok(view_of(&inner.state(), &session, agent.as_str(), false))
+}
+
+/// Writes an attachment's bytes in the attachments folder of this machine's data home, for `conversation.send` to name.
+/// It needs the session to exist but not to be in the conversation view, so a file can be put there first.
+fn attach(inner: &Arc<Inner>, input: ConversationAttachIn) -> Result<ConversationAttached, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    attachments::store(&attachments_folder(inner), &session.id, &session.machine, &input.name, &input.data)
+}
+
+fn attachments_folder(inner: &Inner) -> std::path::PathBuf {
+    inner.options.paths.data_home.join("attachments")
+}
+
+/// Removes the files `conversation.attach` stored for a session, when the session goes. The transcript keeps their
+/// paths, but nothing reads them again once the session is deleted.
+pub(crate) fn delete_attachments(inner: &Inner, session: &str) {
+    attachments::remove(&attachments_folder(inner), session);
 }
 
 /// Text for a session's agent, delivered to its conversation process when the session shows its agent in the
@@ -859,7 +883,7 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is {word}, not {wanted}; nothing sent", session.id)));
         }
     }
-    send(inner, ConversationSendIn { session: session.id.clone(), text: text.to_owned() })?;
+    send(inner, ConversationSendIn { session: session.id.clone(), text: text.to_owned(), attachments: Vec::new() })?;
     if options.wait {
         let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
         while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline {
@@ -1410,6 +1434,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationInterrupt>(|inner, _, input| interrupt(inner, &input.session));
     router.bind_free::<ConversationMode>(|inner, _, input| set_mode(inner, input));
     router.bind_free::<ConversationModel>(|inner, _, input| set_model(inner, input));
+    router.bind_free::<ConversationAttach>(|inner, _, input| attach(inner, input));
     router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
 }
 

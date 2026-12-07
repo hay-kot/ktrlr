@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use ktrlr_ops::agent::conversation::{EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
+use super::attachments::Attachments;
 use super::{ModelNews, Signal, Transcript};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
@@ -115,8 +116,9 @@ fn models_of(response: &Value) -> Vec<ModelChoice> {
         .collect()
 }
 
-pub(crate) fn user_message(text: &str) -> Value {
-    json!({ "type": "user", "message": { "role": "user", "content": text } })
+/// The paths go in the prompt text, as claude's own paste and drop put them; claude reads an image from a path.
+pub(crate) fn user_message(text: &str, attachments: &Attachments) -> Value {
+    json!({ "type": "user", "message": { "role": "user", "content": attachments.in_text(text) } })
 }
 
 pub(crate) fn interrupt(request_id: &str) -> Value {
@@ -591,6 +593,13 @@ pub(crate) fn clip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_with_attachments_carries_their_paths_in_its_content() {
+        let attachments = Attachments { images: vec!["/a/shot.png".into()], files: vec!["/a/n.md".into()] };
+        assert_eq!(user_message("look", &attachments)["message"]["content"], "look\n\n/a/shot.png\n/a/n.md");
+        assert_eq!(user_message("hi", &Attachments::default())["message"]["content"], "hi");
+    }
 
     fn fold(records: &[Value]) -> (Transcript, Vec<Signal>) {
         let mut items = Transcript::default();

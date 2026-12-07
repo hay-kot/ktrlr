@@ -5163,3 +5163,19 @@ fn two_machines_conversation_model() {
     assert_eq!(c.f.there()["props"]["ktrlr.model"], "sonnet", "the box's session keeps the model");
     assert!(c.f.here()["props"].get("ktrlr.model").is_none(), "the local session with the same id keeps its own");
 }
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_attach() {
+    let c = Conversations::new();
+    c.switch("conversation");
+    let stored = c.ktrl("attach", &[&Fixture::qualified(), "shot.png", "--data", "cG5n"]);
+    let path = stored["path"].as_str().unwrap().to_owned();
+    assert_eq!((stored["session"].as_str(), stored["machine"].as_str()), (Some("box/s-same0001"), Some(REMOTE)), "{stored}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"png", "the file is on the box");
+    assert!(path.starts_with(&*c.f.machines.remote.path("").to_string_lossy()), "under the box's own data home: {path}");
+    assert!(!c.f.machines.local.path("data/attachments").exists(), "nothing was written on the local machine");
+
+    c.ktrl("send", &[&Fixture::qualified(), "look", "--attach", &path]);
+    wait_for("the remote claude to read the path", || c.remote_stdin().contains(&path));
+}

@@ -1803,7 +1803,7 @@ fn stage_temporary_screenshot(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
 
 /// Files on the clipboard: their text is only the bare path, which an agent
 /// reads as words, not as an image to attach.
-fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
+pub(crate) fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
     item.entries().iter().find_map(|e| match e {
         ClipboardEntry::ExternalPaths(p) if !p.paths().is_empty() => Some(p.paths().to_vec()),
         _ => None,
@@ -1837,6 +1837,15 @@ fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
 }
 
 fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
+    let (ext, bytes) = pasted_image(item)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let path = std::env::temp_dir().join(format!("ktrlr-paste-{stamp}.{ext}"));
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+/// The clipboard's image as file bytes and the extension that names them. A TIFF or BMP becomes a PNG.
+pub(crate) fn pasted_image(item: &ClipboardItem) -> Option<(&'static str, Vec<u8>)> {
     let image = item.entries().iter().find_map(|e| match e {
         ClipboardEntry::Image(i) => Some(i),
         _ => None,
@@ -1849,10 +1858,7 @@ fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
         ImageFormat::Svg => "svg",
         _ => "png",
     };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let path = std::env::temp_dir().join(format!("ktrlr-paste-{stamp}.{ext}"));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
+    Some((ext, bytes.into_owned()))
 }
 
 fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {

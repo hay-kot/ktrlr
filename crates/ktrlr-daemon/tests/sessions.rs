@@ -8101,6 +8101,48 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     assert_eq!(again["mode"], "bypassPermissions", "{again}");
 }
 
+#[test]
+fn an_attachment_is_stored_on_the_machine_and_claude_gets_its_path_in_the_message() {
+    use base64::Engine as _;
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("attach");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE_MODELS).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "attach", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+
+    let data = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let shot = conn.call("conversation.attach", json!({"session": id, "name": "my shot.png", "data": data(b"png")})).unwrap();
+    let notes = conn.call("conversation.attach", json!({"session": id, "name": "../notes.md", "data": data(b"# notes")})).unwrap();
+    let (shot_path, notes_path) = (shot["path"].as_str().unwrap().to_owned(), notes["path"].as_str().unwrap().to_owned());
+    assert!(shot_path.starts_with(&h.paths.data_home.join("attachments").to_string_lossy().into_owned()), "{shot_path}");
+    assert_eq!((std::fs::read(&shot_path).unwrap(), shot["machine"].as_str()), (b"png".to_vec(), Some("local")));
+    assert!(shot_path.ends_with("/my_shot.png") && notes_path.ends_with("/notes.md"), "{shot_path} {notes_path}");
+
+    assert_eq!(kind(&conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": ["/nowhere/x.png"]})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": ["relative.png"]})).unwrap_err()), "invalid");
+    conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [shot_path, notes_path]})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+
+    // Parsed, not matched as text: key order differs between this crate's build and the app's.
+    wait_until("claude to get the message", || std::fs::read_to_string(bin.join("claude.stdin")).unwrap_or_default().lines().any(|l| l.contains("look")));
+    let stdin = std::fs::read_to_string(bin.join("claude.stdin")).unwrap();
+    let sent = stdin.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|r| r["type"] == "user").expect("a user message");
+    let content = sent["message"]["content"].as_str().unwrap();
+    assert!(content.starts_with("look\n\n") && content.contains(&shot_path) && content.contains(&notes_path), "{content}");
+
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    let message = shown["items"].as_array().unwrap().iter().find(|i| i["kind"] == "user").expect("the person's message");
+    assert_eq!((message["images"][0]["name"].as_str(), message["images"][0]["available"].as_bool()), (Some("my_shot.png"), Some(true)), "the image shows as a thumbnail: {message}");
+    assert!(message["text"].as_str().unwrap().contains(&notes_path), "{message}");
+}
+
 /// A `claude` that lists two models with `initialize` and takes `set_model`. A message "hold" starts a turn that does
 /// not end. It records its arguments and every line it reads.
 const STUB_CLAUDE_MODELS: &str = r#"#!/bin/sh

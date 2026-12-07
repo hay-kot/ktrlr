@@ -1023,6 +1023,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still being created", session.id)).hint(hint));
     }
     crate::conversation::forget(inner, &session.id);
+    crate::conversation::delete_attachments(inner, &session.id);
     if session.kind == Kind::Chat {
         chats::delete(inner, &session)?;
         return Ok(SessionDeleteOut { id: session.id, removed: false });

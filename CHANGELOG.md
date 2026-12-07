@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- The conversation view's composer attaches files and images: a + button opens the file picker, and you can drop files on the conversation or paste them with Cmd+V. They show as chips with a thumbnail for images, and go to the agent through its own CLI, also on another machine. Files up to 8 MiB each; they are deleted with their session. (Experimental.)
+
 ## [0.1.148] - 2026-12-07
 
 ### Features

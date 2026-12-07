@@ -60,6 +60,7 @@ mod spawn;
 mod sprites;
 mod status;
 mod run_view;
+mod conversation_attachments;
 mod conversation_image;
 mod conversation_view;
 mod diff_view;

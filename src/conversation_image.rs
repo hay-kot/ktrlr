@@ -36,10 +36,15 @@ pub fn load(session: &str, image: &str) -> Result<Arc<RenderImage>, String> {
     decode(&reply)
 }
 
-/// `conversation.image`'s answer as an image gpui draws: BGRA pixels, as `RenderImage` takes them.
+/// `conversation.image`'s answer as an image gpui draws.
 fn decode(reply: &Value) -> Result<Arc<RenderImage>, String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(reply["data"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
-    let mut pixels = image::load_from_memory(&bytes).map_err(|e| format!("{} ({})", e, reply["media_type"].as_str().unwrap_or_default()))?.into_rgba8();
+    decode_bytes(&bytes).map_err(|e| format!("{e} ({})", reply["media_type"].as_str().unwrap_or_default()))
+}
+
+/// An image file's bytes as an image gpui draws: BGRA pixels, as `RenderImage` takes them.
+pub fn decode_bytes(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
+    let mut pixels = image::load_from_memory(bytes).map_err(|e| e.to_string())?.into_rgba8();
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
