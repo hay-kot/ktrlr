@@ -125,8 +125,13 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
         snapshot.tags = Some(crate::item_tags::snapshot(state)?);
     }
     // Every memory is a large snapshot that only a hub's cache needs, so a subscriber to every topic does not get it.
+    // A memory store that can't be read (a memories.db from an older build) fails alone: `memory.*` ops say so, and
+    // every other topic still flows. Leaving the rows out keeps a hub's last cache instead of emptying it.
     if topics.contains(&Topic::Memories) {
-        snapshot.memories = Some(crate::memories::snapshot(state)?);
+        match crate::memories::snapshot(state) {
+            Ok(rows) => snapshot.memories = Some(rows),
+            Err(error) => tracing::warn!(error = %error.message, "memories left out of the events snapshot"),
+        }
     }
     crate::machines::qualify::own_snapshot(&mut snapshot);
     Ok(snapshot)

@@ -346,3 +346,30 @@ fn stop_replies_before_serve_returns() {
     assert_eq!(conn.call("daemon.stop", json!({})).unwrap(), json!({}));
     h.join();
 }
+
+#[test]
+fn an_old_memories_db_fails_alone_and_the_event_stream_still_flows() {
+    let h = Harness::start_with(|options| {
+        let db = options.paths.data_home.join("memories.db");
+        std::fs::create_dir_all(&options.paths.data_home).unwrap();
+        drop(memories::MemoryStore::open(&db).unwrap());
+        // A 0.1.114 to 0.1.118 store has no `scope` column, and no migration adds it.
+        rusqlite::Connection::open(&db).unwrap().execute_batch("ALTER TABLE memories RENAME COLUMN scope TO old_scope").unwrap();
+    });
+    let mut writer = h.greeted(None);
+    let seed = writer.call("task.create", json!({"title": "seed", "type": "epic"})).unwrap();
+
+    let mut subscriber = h.greeted(None);
+    let subscribed = subscriber.call("events.subscribe", json!({"topics": ["tasks", "memories"]})).expect("the stream starts without the memories");
+    let ids: Vec<String> = subscribed["snapshot"]["tasks"].as_array().unwrap().iter().map(id_of).collect();
+    assert_eq!(ids, [id_of(&seed)]);
+    assert_eq!(subscribed["snapshot"]["memories"], Value::Null, "{subscribed}");
+
+    let next = writer.call("task.create", json!({"title": "next", "type": "epic"})).unwrap();
+    let (_, kind, data) = subscriber.event();
+    assert_eq!((kind.as_str(), id_of(&data)), ("task.created", id_of(&next)));
+
+    let error = writer.call("memory.list", json!({})).unwrap_err();
+    assert_eq!(error["data"]["kind"], "unavailable", "{error}");
+    assert!(error["data"]["hint"].as_str().unwrap().contains("delete memories.db"), "{error}");
+}

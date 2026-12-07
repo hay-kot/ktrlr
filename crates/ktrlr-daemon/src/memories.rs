@@ -28,11 +28,22 @@ pub(crate) fn memory_error(error: MemoryError) -> RpcError {
         MemoryError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         MemoryError::SecretSuspected(..) => RpcError::new(ErrorKind::Invalid, error.to_string()).hint("leave the secret out: describe where it lives, or link a Drive document that names it"),
         MemoryError::TooNew { .. } => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        MemoryError::Db(cause) if stale_schema(&cause) => {
+            tracing::error!(error = %cause, "memories.db does not match this build");
+            RpcError::new(ErrorKind::Unavailable, "memories.db is from an older ktrlr build: delete memories.db from ktrlr's data folder and restart").hint("stop ktrlr, delete memories.db from its data folder, and start it again")
+        }
         MemoryError::Db(cause) => {
             tracing::error!(error = %cause, "memory store failed");
             RpcError::new(ErrorKind::Internal, "internal error")
         }
     }
+}
+
+/// A store whose tables lack what this build reads: a memories.db from 0.1.114 to 0.1.118, before the schema settled.
+/// Hayden's rule is no migration for it, so the person deletes the file.
+fn stale_schema(cause: &rusqlite::Error) -> bool {
+    let text = cause.to_string();
+    text.contains("no such column") || text.contains("no such table")
 }
 
 /// Publishes a write on the `memories` topic. Callers hold the state lock, so a snapshot never falls between a write and its event.

@@ -6,6 +6,10 @@
 
 - Runs take tags (`ktrl tag edit run <id>`, or Edit tags... on a run in Code's new Runs section). A run also counts its session's tags, so a project page on `tag:project/<name>` lists the runs of that project's sessions. The Runs section comes with the Runs feature, hidden until you show it from the Sections menu, and follows the filter (`kind:run`, `status:failed`, `tag:`).
 
+### Fixes
+
+- A `memories.db` from an earlier build no longer stops the app's live updates. Memories alone fail, with a message to delete the file.
+
 ### Improvements
 
 - The Tasks and Diff search fields keep a short placeholder that a narrow pane no longer cuts off; the Tasks filter syntax shows when you hover the field.
