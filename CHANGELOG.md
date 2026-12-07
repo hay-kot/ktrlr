@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Stopping the chat you are looking at keeps it on screen, with its Start and Delete buttons. The window used to move to the next session in the list, often another chat of the same workspace, and the next close or delete then stopped that chat instead.
+
 ## [0.1.142] - 2026-12-07
 
 ### Fixes

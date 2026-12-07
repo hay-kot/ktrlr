@@ -5353,7 +5353,9 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
+                let shown = self.model.active.clone();
                 self.model.remove_pane(block);
+                self.keep_ended_session_shown(shown, window, cx);
                 return self.sync(window, cx);
             }
         }
@@ -5787,6 +5789,7 @@ impl AppWindow {
         self.checking_closed = false;
         if generation != self.core_generation { return; }
         let mut changed = false;
+        let shown = self.model.active.clone();
         for (pane, addr, result) in checked {
             if self.chrome.find(&pane).and_then(Node::terminal) == Some(addr.as_str()) {
                 // A failed lookup is not evidence the program exited.
@@ -5802,7 +5805,22 @@ impl AppWindow {
                 }
             }
         }
-        if changed { self.sync(window, cx); }
+        if changed {
+            self.keep_ended_session_shown(shown, window, cx);
+            self.sync(window, cx);
+        }
+    }
+
+    /// The shown session's last pane went because its programs ended (a stop, an agent that exited): the
+    /// session stays shown, as its empty view, instead of the next space by position. That neighbor can be
+    /// another chat of the same workspace, and a close or delete without an id would then end it (t-m6wqm6qi).
+    fn keep_ended_session_shown(&mut self, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = shown.filter(|id| self.model.space(id).is_none()) else { return };
+        let opens = crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped"))));
+        if opens {
+            self.model.active = None;
+            self.show_empty_session(id, window, cx);
+        }
     }
 
     fn just_born(&self, addr: &str) -> bool {
@@ -6876,9 +6894,13 @@ impl AppWindow {
                 }).detach();
             }
             "space.close" => {
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
+                let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
                 // A session's space is its lifecycle's to end: Recycle asks only about work at risk.
                 // A chat has nothing to recycle: closing its space ends it, and Start brings it back.
+                if crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["state"] == "stopped")) && self.model.space(&id).is_none() {
+                    self.empty_session = None;
+                    return cx.notify();
+                }
                 if crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
                     let end = if Self::kind_refusal(&id, "session.recycle").is_some() { "session.stop" } else { "session.recycle" };
                     return self.dispatch(end, &json!({ "id": id }), person, window, cx);
@@ -14857,6 +14879,61 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.open".to_owned(), json!({ "session": "s-1", "terminal": "shell" }))]);
         assert!(view.update(cx, |this, _| this.pending_space.is_some()), "the new terminal's space is shown once it is adopted");
+    }
+
+    #[test]
+    fn a_stopped_chat_stays_shown_and_its_neighbor_is_untouched() {
+        in_own_process("ended_session_stays_shown");
+    }
+
+    /// Two chats of one workspace (t-m6wqm6qi): stopping the shown one ended its agent, the window
+    /// showed the next space, and the close or delete that followed without an id ended the other chat.
+    #[gpui::test]
+    fn ended_session_stays_shown(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("ended_session_stays_shown") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let chat = |id: &str, state: &str, agent: &str| json!({"id": id, "name": format!("chat {id}"), "kind": "chat", "workspace": "orc", "state": state, "path": "/ws/orc", "machine": "local",
+            "terminals": [{"name": "claude", "role": "agent", "address": agent}]});
+        crate::daemon::set_sessions_for_test(vec![chat("s-a", "active", "ta"), chat("s-b", "active", "tb")]);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.session_calls = fake.clone();
+            this.model.add_space("s-b", "chat s-b", "/ws/orc", crate::model::Tab::new("cb", "claude", "pb", "tb"));
+            this.model.add_space("s-a", "chat s-a", "/ws/orc", crate::model::Tab::new("ca", "claude", "pa", "ta"));
+            this.model.active = Some("s-a".into());
+        });
+
+        view.update_in(cx, |this, window, cx| {
+            let generation = this.core_generation;
+            this.checked_closed(generation, vec![("pa".into(), "ta".into(), Ok(json!({"state": "finished", "reason": "killed"})))], window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.model.space("s-a").is_none(), "its agent ended, so its pane went");
+            assert_ne!(this.model.active.as_deref(), Some("s-b"), "the other chat does not become the shown one");
+            assert_eq!(this.shown_empty_session().as_deref(), Some("s-a"), "the stopped chat stays shown, as its empty view");
+            assert!(this.model.space("s-b").is_some());
+        });
+
+        view.update_in(cx, |this, window, cx| this.run("session.stop", json!({}), window, cx));
+        view.update_in(cx, |this, window, cx| this.run_as("space.close", json!({}), true, window, cx));
+        cx.run_until_parked();
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2, "the stop and the close both reached the daemon: {calls:?}");
+        assert!(calls.iter().all(|(_, args)| args["session"] == "s-a"), "commands without an id reach only the shown chat: {calls:?}");
+
+        fake.calls.lock().unwrap().clear();
+        crate::daemon::set_sessions_for_test(vec![chat("s-a", "stopped", "ta"), chat("s-b", "active", "tb")]);
+        view.update_in(cx, |this, window, cx| this.run_as("space.close", json!({}), true, window, cx));
+        cx.run_until_parked();
+        assert!(fake.calls.lock().unwrap().is_empty(), "closing a stopped chat's empty view ends nothing");
+        view.update(cx, |this, _| {
+            assert_eq!(this.shown_empty_session(), None, "the empty view closed");
+            assert!(this.model.space("s-b").is_some(), "the other chat's space stays");
+        });
     }
 
     #[test]
