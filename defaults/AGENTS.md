@@ -1641,7 +1641,8 @@ a time.
   A working agent is refused.
 - The tab's composer sends with Cmd+Enter (Ctrl+Enter off macOS); Interrupt
   stops the turn; "Open in terminal" moves the agent back.
-- From the shell: `ktrl conversation show|switch|send|answer|interrupt <session>`.
+- From the shell: `ktrl conversation show|switch|send|answer|interrupt` (see
+  "The ktrl daemon").
 
 ```sh
 ktrlr do conversation.open
@@ -2817,6 +2818,21 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   repository and deletes the oldest above it. Both refuse with a `conflict` (the risk is in the error's
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
+- A session's agent in the conversation view (experimental, claude sessions
+  and codex coding sessions; see "The conversation view"): `ktrl conversation
+  switch <session> conversation|terminal [--force]` moves the agent between its
+  terminal and a structured process on the same conversation (a working agent
+  is refused without `--force`). `ktrl conversation show <session>` answers
+  the view, the `status` (starting, working, blocked, idle, stopped) and the
+  `items`: user and assistant messages, thinking, tool calls and notices.
+  `ktrl conversation send <session> "text"` sends the next turn and starts the
+  agent's process when none runs. A tool that asks has `status` asking and a
+  `request`: `ktrl conversation answer <session> <request> --allow`, or without
+  `--allow` (and `--message "why"`) to decline it. `ktrl conversation
+  interrupt <session>` stops the current turn. `send`, `answer` and
+  `interrupt` refuse a session in its terminal view with a `conflict`. A `box/` session id runs the
+  op on that machine's daemon, where the agent's process runs. Events:
+  `conversation.item` (one changed item) and `conversation.changed` (the view).
 - The new-session dialog (`session.new`) is the person's way to make one. It is
   part of the app, not a mod. Its Chats segment starts a chat instead (see "Chats"). A closed select shows the repository (owner/repo,
   from `repo.list`); it opens a searchable list on click or when you type
