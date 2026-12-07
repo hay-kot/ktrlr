@@ -1,29 +1,15 @@
 //! A long tree builds only the rows near its scroll position.
 //!
 //! With 100 sessions the sessions tree has 300+ rows, and building and laying
-//! out each of them on every scroll frame made scrolling choppy. Rows have a
-//! fixed height by kind, so the rows out of view become two spacers of the
+//! out each of them on every scroll frame made scrolling choppy. Every row is
+//! `tree::ROW_HEIGHT` tall, so the rows out of view become two spacers of the
 //! same total height: the scroll range, the section's measured height and
 //! every row's position stay what they were.
 
-use crate::sessions::tree::{NodeId, Row};
 use std::ops::Range;
 
-/// A group, session or missing-pin row: 30 px with 4 px above (`session_row`, `group_row`).
-const BOX_ROW: f32 = 34.0;
-/// A terminal row: 28 px, no gap (`terminal_row_body`).
-const TERMINAL_ROW: f32 = 28.0;
 /// The viewport assumed before the list has been laid out once.
 pub(super) const FIRST_VIEWPORT: f32 = 1200.0;
-
-/// A row's height before zoom. Keep it in step with the row builders: the
-/// `row_heights_match_the_rows_drawn` test checks them against each other.
-pub(super) fn row_height(row: &Row) -> f32 {
-    match row.id {
-        NodeId::Terminal { .. } => TERMINAL_ROW,
-        _ => BOX_ROW,
-    }
-}
 
 #[derive(Debug, PartialEq)]
 pub(super) struct InView {

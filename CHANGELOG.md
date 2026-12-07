@@ -14,6 +14,10 @@
 
 - Every menu has the same row height now, including the session, item, section, page and new menus that come from mods, and those menus fit their content instead of a fixed height.
 
+### Improvements
+
+- The Code sidebar's rows sit flush with indent guides running through sessions and terminals, as in Drive.
+
 ## [0.1.113] - 2026-12-07
 
 ### Features

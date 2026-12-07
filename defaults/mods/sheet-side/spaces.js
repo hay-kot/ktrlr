@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { GROUP_HEIGHT, ROW_INSET, ROW_RIGHT, ROW_STEP, guides, quietSelection } from "./rows.js";
 import { inkOn, spaces, machines, panes, run, openOverlay, daemonCall, hc, shared, setShared, watchFolder, window, checking, layoutOptions, shell } from "ktrlr";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
@@ -421,7 +421,7 @@ export class SpaceList {
       const folded = this.folded.has(m);
       const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(ROW_ICON).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(collapsed ? 26 : GROUP_HEIGHT).flex_none().when(!collapsed, el => el.mt(ROW_GAP).pl(ROW_INSET).pr(ROW_RIGHT)).gap(7).items_center().text_size(TEXT.caption).text_color(t.dim)
+      const head = h_flex().id(`machine-${m ?? "local"}`).h(collapsed ? 26 : GROUP_HEIGHT).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(ROW_RIGHT)).gap(7).items_center().text_size(TEXT.caption).text_color(t.dim)
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(RADIUS.md).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(collapsed ? t.hover : t.row_step))
         .on_click((_e, cx) => {
@@ -509,10 +509,10 @@ export class SpaceList {
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
-      .pl(ROW_INSET)
+      .pl(ROW_INSET + (tree ? ROW_STEP : 0))
       .pr(ROW_RIGHT)
-      .h(tree ? 28 : 30)
-      .when(!tree, (el) => el.mt(ROW_GAP))
+      .h(30)
+      .children(tree ? guides(t, 1) : [])
       .flex_none()
       .justify_center()
       .when(on, (el) => quietSelection(el, t))
@@ -552,7 +552,7 @@ export class SpaceList {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(ROW_ICON).flex_none().text_color(t.dim)))
+          .when(Boolean(tree), el => el.child(svg("mods/workspace-chrome/branch.svg").size(ROW_ICON).flex_none().text_color(t.dim)))
           .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(TEXT.field).child(emoji) : div().size(9).rounded(3).bg(fill))))

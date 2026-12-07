@@ -43,7 +43,7 @@ use dialogs::{DialogEvent, MoveDialog, NameDialog, SendToAgentDialog};
 
 pub const VIEW: &str = "drive";
 
-/// A tree row: the Code sidebar's (`session_row` in `window/session_tree.rs`, `rows.js` in sheet-side).
+/// A tree row: the Code sidebar's (`tree_shape` in `window/session_tree.rs`, `rows.js` in sheet-side).
 const ROW_HEIGHT: f32 = ui::tree::ROW_HEIGHT;
 /// The tree folds away from the reader's top bar. Narrower than `min` and the project picker
 /// clips its name; the reader keeps at least 40% of the view.

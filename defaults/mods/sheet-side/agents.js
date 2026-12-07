@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions, shell, tint } from "ktrlr";
 import { scopeOf } from "./menus.js";
-import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { GROUP_HEIGHT, ROW_INSET, ROW_RIGHT, ROW_STEP, guides, quietSelection } from "./rows.js";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -151,7 +151,7 @@ export class AgentList {
     const full = byPriority;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).h(30).mt(ROW_GAP).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center()
+    return h_flex().id(`agent-${a.address}`).h(30).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center()
       .when(a.focused, el => quietSelection(el, t))
       .hover(s => s.bg(t.row_step)).cursor_pointer()
       .on_hover((over, cx) => {
@@ -192,15 +192,13 @@ export class AgentList {
       .child(mark(t, a.status, byPriority));
   }
 
-  subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
+  subRow(t, parent, { terminal: k, status, depth }, shown, listed, byPriority) {
     const pic = appIcon(k.program, ROW_ICON, t);
-    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(ROW_INSET + 20).pr(ROW_RIGHT).flex_none().items_center()
+    return h_flex().id(`helper-${parent}-${k.address}`).h(30).relative().pl(ROW_INSET + ROW_STEP * depth).pr(ROW_RIGHT).gap(7).flex_none().items_center()
       .when(k.address === shown, el => quietSelection(el, t)).hover(s => s.bg(t.row_step)).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
-      .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
-        .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
-        .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
-      .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
+      .children(guides(t, depth))
+      .when(Boolean(pic), el => el.child(div().child(pic)))
       .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
       .child(mark(t, status, byPriority));
   }
@@ -215,12 +213,11 @@ export class AgentList {
       if (!families.has(k.parent)) families.set(k.parent, []);
       families.get(k.parent).push(k);
     }
-    const tree = (parent, lead = []) => {
+    const tree = (parent, depth = 1) => {
       const members = families.get(parent) ?? [];
-      return members.flatMap((k, i) => {
-        const last = i === members.length - 1;
+      return members.flatMap(k => {
         const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
-        return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"])];
+        return [{ terminal: k, status, depth }, ...tree(k.address, depth + 1)];
       });
     };
     const helpers = new Map(list.map(a => [a.address, tree(a.address)]));
@@ -262,7 +259,7 @@ export class AgentList {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
-      const header = h_flex().id(`agent-section-${id}`).mt(ROW_GAP).h(GROUP_HEIGHT).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center().text_size(TEXT.detail)
+      const header = h_flex().id(`agent-section-${id}`).h(GROUP_HEIGHT).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center().text_size(TEXT.detail)
         .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
         .hover(s => s.bg(t.row_step)).cursor_pointer()

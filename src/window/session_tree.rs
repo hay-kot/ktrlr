@@ -7,6 +7,7 @@
 //! clicks and keys into the window's own commands.
 
 use crate::ui::tokens;
+use crate::ui::tree;
 use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
@@ -26,12 +27,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
-const INDENT: f32 = 16.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
-/// The column a terminal's connector line is drawn in: as in Hive, its └
-/// starts under the session name's first letter and the icon follows it.
-const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
@@ -86,7 +83,7 @@ impl Render for PinDrag {
         let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center();
         let held = match self.row.id {
             NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false),
-            _ => held.h(z(30.0)).px(z(14.0)).child(label),
+            _ => tree_shape(held, 0).child(label),
         };
         ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
@@ -321,7 +318,7 @@ impl AppWindow {
     /// The rows of a scrolled tree to build now, from where the last frame left its scroll.
     fn rows_in_view(&self, rows: &[Row], scroll: &ScrollHandle) -> row_window::InView {
         let zoom = settings::zoom();
-        let heights: Vec<f32> = rows.iter().map(|r| row_window::row_height(r) * zoom).collect();
+        let heights = vec![tree::ROW_HEIGHT * zoom; rows.len()];
         let viewport = f32::from(scroll.bounds().size.height);
         let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * zoom };
         row_window::in_view(&heights, -f32::from(scroll.offset().y), viewport)
@@ -467,11 +464,7 @@ impl AppWindow {
         let (kind, id) = key.split_once(':').map(|(k, i)| (k.to_owned(), i.to_owned())).unwrap_or_default();
         let tip = format!("This {kind} is not loaded. Its machine may be offline, or it may have ended.");
         let unpin_id = format!("pinned-unpin-{key}");
-        el.h(z(30.0))
-            .mt(z(4.0))
-            .pl(z(14.0))
-            .pr(z(8.0))
-            .gap(z(8.0))
+        tree_shape(el, 0)
             .text_color(c("muted"))
             .opacity(tokens::fade::INACTIVE)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
@@ -1125,13 +1118,8 @@ impl AppWindow {
         let fold = row.id.is_older_fold();
         let menu = matches!(row.id, NodeId::Workspace(_)).then(|| row.id.clone());
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
-        el.group(BAND)
-            .mt(z(4.0))
-            .h(z(30.0))
+        tree_shape(el.group(BAND), row.depth)
             .flex_none()
-            .pl(z(14.0 + INDENT * row.depth as f32))
-            .pr(z(12.0))
-            .gap(z(7.0))
             .text_color(c("dim"))
             .text_size(z(tokens::text::DETAIL))
             .hover(|s| s.bg(c("row_step")))
@@ -1213,11 +1201,7 @@ impl AppWindow {
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
         let offline = row.offline.as_ref().map(Offline::reason);
         let dim = row.stopped || busy || offline.is_some();
-        el.h(z(30.0))
-            .mt(z(4.0))
-            .pl(z(14.0 + INDENT * row.depth.saturating_sub(1) as f32))
-            .pr(z(12.0))
-            .gap(z(8.0))
+        tree_shape(el, session_level(row.depth))
             .text_color(if dim { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
@@ -1519,33 +1503,45 @@ fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {
 }
 
 /// Working spins; blocked asks; done and idle are a check (brighter while unseen).
-/// A terminal row's stem, icon, label and status, shared by the row and its
+/// A terminal row's guides, icon, label and status, shared by the row and its
 /// drag preview so the row in hand looks like the row.
 fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool) -> E {
     let mono = settings::get().font_family.clone();
-    // Hive's guides read at a glance; `border` disappeared on the sidebar.
-    let line = c("dim");
-    let stem = div()
-        .relative()
-        .w(z(STEM))
-        .h_full()
-        .flex_none()
-        .child(div().absolute().left(z(4.0)).top_0().w(px(1.0)).when(row.last, |d| d.h(relative(0.5))).when(!row.last, |d| d.h_full()).bg(line))
-        .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line));
     let mark = match &row.icon {
         Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
         None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(">_").into_any_element(),
     };
-    // A pinned terminal stands alone: it has no session row to hang its connector from.
-    let el = if row.depth > 0 { el.child(stem) } else { el };
-    el.h(z(28.0))
-        .pl(z(14.0 + INDENT * row.depth.saturating_sub(2) as f32))
-        .pr(z(12.0))
-        .gap(z(6.0))
+    tree_shape(el, terminal_level(row.depth))
         .child(mark)
         .child(label)
         .children(row.machine.clone().map(machine_label))
         .children(trailing_status(row.status, closes))
+}
+
+/// The box every sidebar tree row shares (`tree::SIDEBAR`): `tree::ROW_HEIGHT` tall, flush with its
+/// neighbours so the guides run unbroken, indented `depth` steps with a guide per level. It is built here
+/// rather than with `Tree::row` because the callers' rows are already a `Stateful` with their own parts.
+/// A repo, machine or folder group is a band, as in Hive's sidebar: its sessions sit at the
+/// group's own inset, not one level under it. A session outside any group is at depth 0.
+fn session_level(depth: usize) -> usize {
+    depth.saturating_sub(1)
+}
+
+/// A session's terminals sit one level under the session. A pinned terminal on its own is at depth 0.
+fn terminal_level(depth: usize) -> usize {
+    match depth {
+        0 => 0,
+        d => session_level(d - 1) + 1,
+    }
+}
+
+fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
+    el.relative()
+        .h(z(tree::ROW_HEIGHT))
+        .pl(z(tree::SIDEBAR.indent(depth)))
+        .pr(z(tree::SIDEBAR.right()))
+        .gap(z(6.0))
+        .children(tree::SIDEBAR.guides(depth))
 }
 
 /// The status at a row's end. Where the row has a hover X, the X takes its

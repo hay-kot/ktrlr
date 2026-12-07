@@ -184,8 +184,8 @@ export default class SheetSide extends View {
         .child(this.rowList("sheet-terminals-rows", 8, this.terminals.rows(t, narrow))));
   }
 
-  // A section's rows: ROW_TOP above the first (with the row's own gap, the 8 px left under the
-  // last), so every section has the Rust sections' rhythm (ROWS_TOP in src/window/section_size.rs).
+  // A section's rows: ROW_TOP above the first, 8 px under the last, so every section has the
+  // Rust sections' rhythm (ROWS_TOP in src/window/section_size.rs).
   rowList(id, bottom, rows) {
     return v_flex().id(id).flex_none().when(rows.length > 0, el => el.pt(ROW_TOP)).pb(bottom)
       .on_size_change(size => this.height.setRows(size)).children(rows);
