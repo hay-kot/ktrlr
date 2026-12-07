@@ -230,6 +230,12 @@ impl Root {
         Ok(File { bytes, mime: mime_of(&full), modified: modified_of(&meta) })
     }
 
+    /// What is at `project/path`, the project folder when `path` is empty, under the path rules of `read`.
+    pub fn stat(&self, project: &str, path: &str) -> Result<EntryKind, DriveError> {
+        let full = self.resolve(project, path)?;
+        Ok(if self.checked_metadata(&full)?.is_dir() { EntryKind::Dir } else { kind_of(&full) })
+    }
+
     /// The folder or file at `project/path` under the root, once every segment is checked.
     fn resolve(&self, project: &str, path: &str) -> Result<PathBuf, DriveError> {
         let (existing, missing) = self.resolve_parent(project, path)?;
@@ -393,6 +399,16 @@ pub fn mime_of(path: &Path) -> &'static str {
         "wasm" => "application/wasm",
         _ => "application/octet-stream",
     }
+}
+
+/// `<project>/<path>` (`hay-kot/ktrlr/plans/a.md`, `shared/notes.md`) as its project and the path under it. The path is empty
+/// for the project folder itself. None when it does not start with a project: `shared`, `workspaces/<name>` or `<owner>/<repo>`.
+pub fn split_project(full: &str) -> Option<(&str, &str)> {
+    let full = full.trim_end_matches('/');
+    let take = if full == SHARED || full.starts_with(&format!("{SHARED}/")) { 1 } else { 2 };
+    let end = full.match_indices('/').nth(take - 1).map_or(full.len(), |(at, _)| at);
+    let (project, rest) = full.split_at(end);
+    is_project(&project.split('/').collect::<Vec<_>>()).then(|| (project, rest.trim_start_matches('/')))
 }
 
 /// A folder or file name Drive skips: dot names and `node_modules`.

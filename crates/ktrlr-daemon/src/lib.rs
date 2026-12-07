@@ -15,6 +15,7 @@ mod claude_trust;
 pub mod config;
 mod drive;
 mod drive_comments;
+mod drive_tags;
 mod events;
 mod file_watch;
 mod forge;

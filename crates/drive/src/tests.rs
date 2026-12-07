@@ -333,3 +333,19 @@ fn file_bytes_reads_any_absolute_path_as_bytes_with_its_mime() {
     assert!(matches!(file_bytes(dir.path()), Err(DriveError::Invalid(_))));
     assert!(matches!(file_bytes(&dir.path().join("gone.png")), Err(DriveError::NotFound(_))));
 }
+
+#[test]
+fn a_full_path_splits_at_its_project_and_stat_says_what_is_there() {
+    assert_eq!(split_project("hay-kot/ktrlr/plans/x.md"), Some(("hay-kot/ktrlr", "plans/x.md")));
+    assert_eq!(split_project("shared/notes.md"), Some(("shared", "notes.md")));
+    assert_eq!(split_project("workspaces/home/"), Some(("workspaces/home", "")));
+    assert_eq!(split_project("shared"), Some(("shared", "")));
+    assert_eq!(split_project("hay-kot"), None, "an owner alone is no project");
+    assert_eq!(split_project("workspaces"), None);
+    let (_dir, root) = vault();
+    assert_eq!(root.stat("hay-kot/ktrlr", "plans/x.md").unwrap(), EntryKind::Markdown);
+    assert_eq!(root.stat("hay-kot/ktrlr", "plans").unwrap(), EntryKind::Dir);
+    assert_eq!(root.stat("hay-kot/ktrlr", "").unwrap(), EntryKind::Dir);
+    assert!(matches!(root.stat("hay-kot/ktrlr", "gone.md"), Err(DriveError::NotFound(_))));
+    assert!(matches!(root.stat("hay-kot/ktrlr", "../recipinned"), Err(DriveError::Invalid(_))));
+}

@@ -711,6 +711,10 @@ impl DriveView {
             Action::CopyMarkdown => self.copy_markdown(project, path, window, cx),
             Action::SaveMarkdown => self.save_markdown(project, path, window, cx),
             Action::Delete => cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": path }) }),
+            Action::EditTags => {
+                let id = if path.is_empty() { project } else { format!("{project}/{path}") };
+                cx.emit(DriveEvent::Run { name: "drive.edit", args: json!({ "id": id }) });
+            }
         }
     }
 
@@ -1598,6 +1602,7 @@ impl DriveView {
             })
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
+            .when(!entry.tags.is_empty(), |row| row.child(ui::hidden_on_hover(div().flex_none().flex().items_center().child(crate::inbox_view::panel::tag_slot(&entry.tags)), ROW)))
             .child(slot.child(more))
             .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2390,7 +2395,7 @@ mod tests {
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {
-        Entry { path: path.into(), kind, title: None, modified: String::new() }
+        Entry { path: path.into(), kind, title: None, modified: String::new(), tags: Vec::new() }
     }
 
     #[gpui::test]

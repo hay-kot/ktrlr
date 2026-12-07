@@ -31,6 +31,8 @@ pub(super) const TASKS_SECTION_VIEW: &str = "tasks-panel";
 pub(super) const SCHEDULES_SECTION_VIEW: &str = "schedules-panel";
 /// The Code sidebar's Runs section (`{ "view": "runs-panel" }`), behind the Runs feature.
 pub(super) const RUNS_SECTION_VIEW: &str = "runs-panel";
+/// The Code sidebar's Drive section (`{ "view": "drive-panel" }`), behind the Drive feature.
+pub(super) const DRIVE_SECTION_VIEW: &str = "drive-panel";
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
@@ -144,6 +146,7 @@ enum Section {
     Tasks,
     Schedules,
     Runs,
+    Drive,
 }
 
 /// A session's tags by the key the sessions cache uses (bare here, `<machine>/<id>` elsewhere): a run counts its session's.
@@ -158,6 +161,7 @@ impl Section {
         match self {
             Section::Schedules => "schedules-section",
             Section::Runs => "runs-section",
+            Section::Drive => "drive-section",
             _ => "tasks-section",
         }
     }
@@ -167,6 +171,7 @@ impl Section {
         match self {
             Section::Schedules => "schedules-section-error",
             Section::Runs => "runs-section-error",
+            Section::Drive => "drive-section-error",
             _ => "tasks-section-error",
         }
     }
@@ -211,6 +216,7 @@ impl AppWindow {
             TASKS_SECTION_VIEW => self.render_tasks_section(block, cx),
             SCHEDULES_SECTION_VIEW => self.render_schedules_section(block, cx),
             RUNS_SECTION_VIEW => self.render_runs_section(block, cx),
+            DRIVE_SECTION_VIEW => self.render_drive_section(block, cx),
             crate::inbox_view::VIEW => match self.inbox_views.get(block) {
                 Some((inbox, _)) => inbox.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -299,7 +305,8 @@ impl AppWindow {
         let tasks = if crate::features::enabled("tasks") { crate::daemon::with_tasks(|t| crate::sidebar_list::task_facts(t.items.values())) } else { Vec::new() };
         let (workspaces, schedules) = if crate::features::enabled("chats") { crate::daemon::with_workspaces(|w| crate::sidebar_list::workspace_facts(w.items.values())) } else { Default::default() };
         let runs = if crate::features::enabled("runs") { crate::daemon::with_sessions_and_runs(|s, r| crate::sidebar_list::run_facts(r.newest_first(), &session_tags(s))) } else { Vec::new() };
-        let others: [(&str, &[crate::sessions::filter::InboxFacts]); 6] = [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("run", &runs), ("", &workspaces)];
+        let drive = if crate::features::enabled("drive") { crate::daemon::with_drive_tags(|d| crate::sidebar_list::drive_facts(d.items.values())) } else { Vec::new() };
+        let others: [(&str, &[crate::sessions::filter::InboxFacts]); 7] = [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("run", &runs), ("drive", &drive), ("", &workspaces)];
         let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &others, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
     }
@@ -540,6 +547,16 @@ impl AppWindow {
         self.render_listed_section(block, Section::Runs, entries, empty, cx)
     }
 
+    /// The Drive section: the tagged Drive documents and folders the tab's filter lets through, under their machines. A click opens a
+    /// document on the Drive page, or a folder's project; the menu has Open and Edit tags....
+    fn render_drive_section(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_code_filter_fields(cx);
+        let filter = self.code_filter();
+        let (any, entries) = crate::daemon::with_drive_tags(|d| (!d.items.is_empty(), crate::sidebar_list::drive(d.items.iter(), &filter)));
+        let empty = entries.is_empty().then_some(if any && !filter.is_empty() { "No Drive item matches the filter." } else { "No tagged Drive items yet. Tag a document from its menu in Drive." });
+        self.render_listed_section(block, Section::Drive, entries, empty, cx)
+    }
+
     /// A section of `sidebar_list` entries: its heading, a label per machine and a row per entry, its empty line, and the strip
     /// for the machines that do not answer.
     fn render_listed_section(&self, block: &str, kind: Section, entries: Vec<crate::sidebar_list::Entry>, empty: Option<&'static str>, cx: &mut Context<Self>) -> AnyElement {
@@ -593,6 +610,7 @@ impl AppWindow {
                     this.run("workspace.open", json!({ "id": workspace }), window, cx);
                 }
                 Section::Runs => this.run("runs.open", json!({ "id": open }), window, cx),
+                Section::Drive => this.run("drive.open", drive_open_args(&open), window, cx),
                 _ => this.run("tasks.open", json!({ "id": open }), window, cx),
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
@@ -623,6 +641,10 @@ impl AppWindow {
             (Section::Schedules, Some((workspace, _))) => items_menu(&[
                 ("Edit...".to_owned(), "square-pen", "schedule.edit", json!({ "id": id }), false),
                 ("Open workspace".to_owned(), "file-text", "workspace.open", json!({ "id": workspace }), false),
+            ]),
+            (Section::Drive, _) => items_menu(&[
+                ("Open".to_owned(), "file-text", "drive.open", drive_open_args(id), false),
+                ("Edit tags...".to_owned(), "tag", "drive.edit", json!({ "id": id }), false),
             ]),
             (Section::Runs, _) => items_menu(&[
                 ("Open".to_owned(), "file-text", "runs.open", json!({ "id": id }), false),
@@ -751,7 +773,7 @@ impl AppWindow {
         let section = block.to_owned();
         let menu_section = section.clone();
         let (chats, pinned, inbox, workflows) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox, kind == Section::Workflows);
-        let listed = matches!(kind, Section::Tasks | Section::Schedules | Section::Runs);
+        let listed = matches!(kind, Section::Tasks | Section::Schedules | Section::Runs | Section::Drive);
         let heading_id = match kind {
             Section::Pinned => "pinned-heading",
             Section::Inbox => "inbox-heading",
@@ -759,6 +781,7 @@ impl AppWindow {
             Section::Tasks => "tasks-heading",
             Section::Schedules => "schedules-heading",
             Section::Runs => "runs-heading",
+            Section::Drive => "drive-heading",
             Section::Sessions | Section::Chats => "sessions-heading",
         };
         let label = match kind {
@@ -770,6 +793,7 @@ impl AppWindow {
             Section::Tasks => "Tasks".to_owned(),
             Section::Schedules => "Schedules".to_owned(),
             Section::Runs => "Runs".to_owned(),
+            Section::Drive => "Drive".to_owned(),
         };
         let mut actions = Vec::new();
         match kind {
@@ -805,7 +829,7 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.run("workflow.new", json!({}), window, cx)))
                     .into_any_element(),
             ),
-            Section::Pinned | Section::Tasks | Section::Schedules | Section::Runs => {}
+            Section::Pinned | Section::Tasks | Section::Schedules | Section::Runs | Section::Drive => {}
         }
         if !pinned && !inbox && !workflows && !listed {
             actions.push(
@@ -1742,6 +1766,38 @@ fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
 }
 
 /// A row's trailing marks, which give their place to the menu button while the row is hovered.
+/// `drive.open`'s arguments for a tagged Drive item's id (`box/drive/<project>/<path>`): a document opens in its project, and a folder
+/// or the project folder opens the project.
+fn drive_open_args(id: &str) -> serde_json::Value {
+    let Some((machine, full)) = id.split_once("/drive/") else { return json!({}) };
+    let (project, path) = split_drive_project(full);
+    let project = format!("{machine}/drive/{project}");
+    if crate::sidebar_list::is_drive_document(path) { json!({ "project": project, "path": path }) } else { json!({ "project": project }) }
+}
+
+/// `<project>/<path>` at its project: `shared` is one segment, `workspaces/<name>` and `<owner>/<repo>` two.
+fn split_drive_project(full: &str) -> (&str, &str) {
+    let take = if full == "shared" || full.starts_with("shared/") { 1 } else { 2 };
+    match full.match_indices('/').nth(take - 1) {
+        Some((at, _)) => (&full[..at], &full[at + 1..]),
+        None => (full, ""),
+    }
+}
+
 fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {
     ui::hidden_on_hover(div().flex_none().flex().items_center().child(slot), group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drive_open_args;
+    use serde_json::json;
+
+    #[test]
+    fn a_tagged_drive_document_opens_in_its_project_and_a_folder_opens_the_project() {
+        assert_eq!(drive_open_args("box/drive/hay-kot/ktrlr/plans/a.md"), json!({ "project": "box/drive/hay-kot/ktrlr", "path": "plans/a.md" }));
+        assert_eq!(drive_open_args("local/drive/shared/notes.md"), json!({ "project": "local/drive/shared", "path": "notes.md" }));
+        assert_eq!(drive_open_args("local/drive/workspaces/home/plans"), json!({ "project": "local/drive/workspaces/home" }));
+        assert_eq!(drive_open_args("local/drive/shared"), json!({ "project": "local/drive/shared" }));
+    }
 }

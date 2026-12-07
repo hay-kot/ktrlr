@@ -126,6 +126,44 @@ pub fn run_facts<'a>(runs: impl IntoIterator<Item = &'a Value>, session_tags: &d
     runs.into_iter().map(|run| InboxFacts { machine: machine_of(run).to_owned(), tags: run_tags(run, session_tags).1 }).collect()
 }
 
+/// A Drive project's repository: `owner/repo` for a repo's project, None for `shared` and `workspaces/<name>`.
+fn drive_repo(project: &str) -> Option<&str> {
+    let project = project.split_once("/drive/").map_or(project, |(_, p)| p);
+    (project != "shared" && !project.starts_with("workspaces/")).then_some(project)
+}
+
+/// Whether a tagged Drive path is a document rather than a folder. A tag row does not say, and Drive's documents carry an extension
+/// (`.md`, `.html`, a picture's), so a name with one is a document.
+pub fn is_drive_document(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|name| name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty()))
+}
+
+/// The tagged Drive documents and folders that `filter` lets through, by machine and then by path. A Drive item is listed only once
+/// it has a tag, so an empty filter lists every tagged one. Its title is its file name, or its project's for the project folder.
+pub fn drive<'a>(items: impl IntoIterator<Item = (&'a String, &'a crate::daemon::DriveTagged)>, filter: &Filter) -> Vec<Entry> {
+    items
+        .into_iter()
+        .filter_map(|(id, item)| {
+            let project = item.project.split_once("/drive/").map_or(item.project.as_str(), |(_, p)| p);
+            let title = if item.path.is_empty() { project } else { item.path.rsplit('/').next().unwrap_or(&item.path) };
+            let name = if item.path.is_empty() { project.to_owned() } else { format!("{project}/{}", item.path) };
+            filter.matches_drive(&item.machine, drive_repo(&item.project), &item.tags, &name).then(|| Entry {
+                id: id.clone(),
+                machine: item.machine.clone(),
+                title: title.to_owned(),
+                icon: if is_drive_document(&item.path) { Icon::Document } else { Icon::Folder },
+                tone: "dim",
+                tags: item.tags.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The tagged Drive items as the Filter dropdown counts them.
+pub fn drive_facts<'a>(items: impl IntoIterator<Item = &'a crate::daemon::DriveTagged>) -> Vec<InboxFacts> {
+    items.into_iter().map(|item| InboxFacts { machine: item.machine.clone(), tags: item.tags.clone() }).collect()
+}
+
 /// The tags of a workspace row of `workspace.list` (or the workspaces topic).
 fn tags_of(row: &Value) -> Vec<String> {
     crate::session_tags::tags_of(&row["tags"])
@@ -197,7 +235,7 @@ pub fn rename_schedule(workspace: &Value, schedule: &str, name: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, RUNS_SHOWN, lines, rename_schedule, run_facts, runs, schedules, split_schedule, task_facts, tasks, workspace_facts};
+    use super::{Line, RUNS_SHOWN, drive, is_drive_document, lines, rename_schedule, run_facts, runs, schedules, split_schedule, task_facts, tasks, workspace_facts};
     use crate::sessions::filter::Filter;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -278,6 +316,26 @@ mod tests {
         let (own, schedules) = workspace_facts(&workspaces());
         assert_eq!((own.len(), schedules.len()), (2, 4));
         assert_eq!(own[0].tags, ["project/demo"]);
+    }
+
+    #[test]
+    fn a_tagged_drive_item_matches_by_its_tags_machine_and_its_projects_repo() {
+        use crate::daemon::DriveTagged;
+        let item = |machine: &str, project: &str, path: &str, tags: &[&str]| DriveTagged { machine: machine.into(), project: format!("{machine}/drive/{project}"), path: path.into(), tags: tags.iter().map(|t| (*t).to_owned()).collect() };
+        let items: BTreeMap<String, DriveTagged> = [
+            ("local/drive/hay-kot/ktrlr/plans/a.md", item("local", "hay-kot/ktrlr", "plans/a.md", &["project/demo"])),
+            ("box/drive/shared/plans", item("box", "shared", "plans", &["project/demo"])),
+            ("local/drive/workspaces/home", item("local", "workspaces/home", "", &["home"])),
+        ]
+        .into_iter()
+        .map(|(id, i)| (id.to_owned(), i))
+        .collect();
+        let shown = |filter: &str| drive(items.iter(), &Filter::parse(filter)).into_iter().map(|e| (e.id, e.title)).collect::<Vec<_>>();
+        assert_eq!(shown("tag:project/demo"), [("box/drive/shared/plans".to_owned(), "plans".to_owned()), ("local/drive/hay-kot/ktrlr/plans/a.md".to_owned(), "a.md".to_owned())]);
+        assert_eq!(shown("repo:hay-kot/ktrlr"), [("local/drive/hay-kot/ktrlr/plans/a.md".to_owned(), "a.md".to_owned())], "only a repo's project has a repo");
+        assert_eq!(shown("tag:home"), [("local/drive/workspaces/home".to_owned(), "workspaces/home".to_owned())], "a project folder shows its project");
+        assert!(shown("kind:run").is_empty());
+        assert!(is_drive_document("plans/a.md") && !is_drive_document("plans") && !is_drive_document(".hidden") && !is_drive_document(""));
     }
 
     #[test]

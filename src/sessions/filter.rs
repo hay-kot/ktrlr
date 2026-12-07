@@ -54,6 +54,7 @@ pub enum Kind {
     Task,
     Schedule,
     Run,
+    Drive,
 }
 
 impl Kind {
@@ -67,6 +68,7 @@ impl Kind {
             Kind::Task => "task",
             Kind::Schedule => "schedule",
             Kind::Run => "run",
+            Kind::Drive => "drive",
         }
     }
 }
@@ -144,6 +146,11 @@ impl Filter {
     /// Whether a run on `machine` passes. `tags` are its own and its session's; `status:` matches its status (`failed`, `running`).
     pub fn matches_run(&self, machine: &str, tags: &[String], status: &str, title: &str) -> bool {
         self.passes(&Item { kind: Kind::Run, machine: Some(machine), repo: None, status: Some(status), tags, name: title })
+    }
+
+    /// Whether a Drive document or folder on `machine` passes. `repo` is its project's repository, None for `shared` and a workspace's project.
+    pub fn matches_drive(&self, machine: &str, repo: Option<&str>, tags: &[String], name: &str) -> bool {
+        self.passes(&Item { kind: Kind::Drive, machine: Some(machine), repo: Some(repo), status: None, tags, name })
     }
 
     /// Whether a session or a chat passes, a chat also by its workspace's tags (`inherited`).

@@ -43,6 +43,9 @@ pub enum TagKind {
     Schedule,
     /// A run, by its id: `r-1a2b3c4d` or `box/r-1a2b3c4d`. A run also counts its session's tags on a Code page.
     Run,
+    /// A Drive document or folder, by its project id and its path: `local/drive/hay-kot/ktrlr/plans/a.md`. The project id alone
+    /// (`local/drive/hay-kot/ktrlr`) is the project folder.
+    Drive,
 }
 
 // No doc comment: clap would show it as the about text of every tag subcommand.
@@ -51,7 +54,7 @@ pub struct TagItem {
     /// What kind of item it is.
     #[arg(index = 1, value_enum)]
     pub kind: TagKind,
-    /// Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`, `wf-3k9x0abq`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`, `box/wf-3k9x0abq`). A workspace is `<machine>/workspace/<key>` and a schedule `<machine>/workspace/<key>#<schedule>`. A run is `r-1a2b3c4d` or `box/r-1a2b3c4d`.
+    /// Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`, `work/mine`, `wf-3k9x0abq`) or with its machine (`box/s-1a2b`, `local/t7`, `box/work/mine`, `box/wf-3k9x0abq`). A workspace is `<machine>/workspace/<key>` and a schedule `<machine>/workspace/<key>#<schedule>`. A run is `r-1a2b3c4d` or `box/r-1a2b3c4d`. A Drive document or folder is its project id with its path: `box/drive/hay-kot/ktrlr/plans/a.md`.
     #[arg(index = 2)]
     pub id: String,
 }
@@ -112,7 +115,7 @@ impl Op for TagEdit {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Add or remove tags on a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule or run",
+        summary: "Add or remove tags on a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule, run or Drive document or folder",
         guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
                    Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. \
                    A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. \
@@ -120,6 +123,7 @@ impl Op for TagEdit {
                    A workflow must be loaded on its machine; its tags go when workflow.delete removes it, and workflow.rename keeps them. \
                    A workspace or schedule must exist on its machine; a workspace's tags reach its chats and schedules on a Code page, and go with workspace.delete. \
                    A run must be kept on its machine; its tags go when the daemon prunes it (it keeps the newest 200 finished runs), and a run also counts its session's tags on a Code page. \
+                   A Drive document or folder (kind drive, <machine>/drive/<project>/<path>) must exist on its machine; its tags follow drive.move and go with drive.delete, and a file that goes another way (a shell mv) loses them when the daemon sees it gone. \
                    A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
     };
     type In = TagEditIn;
@@ -152,7 +156,7 @@ impl Op for TagSet {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Replace the tags of a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule or run",
+        summary: "Replace the tags of a session, chat, terminal, task, inbox, inbox folder, workflow, workspace, schedule, run or Drive document or folder",
         guidance: "Replace the item's tags with tags: repeats that differ only in case keep the first. This is for an editor that shows the whole list; \
                    an agent that adds or removes a tag uses tag.edit, so it never drops a tag someone else just added. Answer with the item's tags.",
     };
@@ -211,6 +215,9 @@ pub struct TagRow {
     /// Runs that carry it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub runs: u32,
+    /// Drive documents and folders that carry it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub drive: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

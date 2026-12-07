@@ -94,6 +94,8 @@ pub(crate) fn tag_item(machine: &str, row: &mut Value) {
         qualify_field(machine, row, "id");
     } else if machine != LOCAL {
         qualify_field(machine, row, "id");
+        // A Drive item's row also names its project, by the project's id.
+        qualify_field(machine, row, "project");
     }
 }
 

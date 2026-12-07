@@ -556,11 +556,11 @@ mod tests {
         let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let shipped = node(serde_json::from_str(&text).unwrap());
         let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
-        assert_eq!(ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "chats"]);
+        assert_eq!(ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"]);
 
         // The order the file had before: Sessions second, Agents after Spaces.
         let mut before = shipped.clone();
-        let old_order = ["pinned", "sessions", "terminals", "spaces", "agents", "inbox", "workflows", "tasks", "schedules", "runs", "chats"].map(String::from).to_vec();
+        let old_order = ["pinned", "sessions", "terminals", "spaces", "agents", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"].map(String::from).to_vec();
         reorder(before.find_mut("sidebar-lists").unwrap(), &old_order);
         let mut reordered = before.clone();
         assert!(move_to(&mut reordered, "chats", 0));

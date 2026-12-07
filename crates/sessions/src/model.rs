@@ -50,6 +50,9 @@ pub enum ItemKind {
     Schedule,
     /// A run, by its id (`r-1a2b3c4d`). Its tags go when the run store prunes it.
     Run,
+    /// A Drive document or folder, by `<project>/<path>` (`hay-kot/ktrlr/plans/a.md`), or `<project>` for the project folder.
+    /// Its tags follow drive.move and go when it is deleted.
+    Drive,
 }
 
 impl ItemKind {
@@ -64,6 +67,7 @@ impl ItemKind {
             ItemKind::Workspace => "workspace",
             ItemKind::Schedule => "schedule",
             ItemKind::Run => "run",
+            ItemKind::Drive => "drive",
         }
     }
 
@@ -78,6 +82,7 @@ impl ItemKind {
             "workspace" => Some(ItemKind::Workspace),
             "schedule" => Some(ItemKind::Schedule),
             "run" => Some(ItemKind::Run),
+            "drive" => Some(ItemKind::Drive),
             _ => None,
         }
     }
@@ -115,6 +120,8 @@ pub struct TagCount {
     pub schedules: u32,
     /// Runs that carry it.
     pub runs: u32,
+    /// Drive documents and folders that carry it.
+    pub drive: u32,
 }
 
 impl TagCount {
@@ -129,6 +136,7 @@ impl TagCount {
             ItemKind::Workspace => self.workspaces += 1,
             ItemKind::Schedule => self.schedules += 1,
             ItemKind::Run => self.runs += 1,
+            ItemKind::Drive => self.drive += 1,
         }
     }
 }

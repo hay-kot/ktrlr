@@ -44,6 +44,9 @@ pub struct DriveProject {
     /// The project folder's absolute path on its own machine, as that machine's OS writes it. Read it to show a path or to hand it to an agent of that machine; another machine cannot open it. Absent from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// The project folder's own tags (tag.edit with kind drive and the project id). Absent when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -108,6 +111,9 @@ pub struct DriveEntry {
     pub modified: String,
     /// Bytes; 0 for a folder.
     pub size: u64,
+    /// Its tags, in order (tag.edit with kind drive). Absent when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -128,7 +134,7 @@ impl Op for DriveList {
         summary: "List the folders and documents of a Drive project",
         guidance: "Answer with every folder and file under the project, at any depth, with paths relative to the project. \
                    Folders that start with a dot, node_modules and symlinks are left out. \
-                   kind is dir, markdown, html or other; title is set for Markdown and HTML. \
+                   kind is dir, markdown, html or other; title is set for Markdown and HTML; tags are the entry's own. \
                    project is the id drive.projects gave, which names the machine; the call runs on that machine.",
     };
     type In = DriveListIn;

@@ -94,6 +94,7 @@ pub struct Entry {
     pub title: Option<String>,
     /// RFC 3339, UTC, as the daemon gives it.
     pub modified: String,
+    pub tags: Vec<String>,
 }
 
 impl Entry {
@@ -103,6 +104,7 @@ impl Entry {
             kind: Kind::parse(v["kind"].as_str().unwrap_or_default()),
             title: v["title"].as_str().map(str::to_owned),
             modified: v["modified"].as_str().unwrap_or_default().to_owned(),
+            tags: crate::session_tags::tags_of(&v["tags"]),
         })
     }
 
@@ -796,7 +798,7 @@ mod tests {
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {
-        Entry { path: path.into(), kind, title: None, modified: String::new() }
+        Entry { path: path.into(), kind, title: None, modified: String::new(), tags: Vec::new() }
     }
 
     #[test]

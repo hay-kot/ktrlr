@@ -56,6 +56,7 @@ pub enum Action {
     CopyMarkdown,
     SaveMarkdown,
     Send,
+    EditTags,
     Delete,
 }
 
@@ -70,12 +71,13 @@ impl Action {
             Action::CopyMarkdown => "copy-markdown",
             Action::SaveMarkdown => "save-markdown",
             Action::Send => "send",
+            Action::EditTags => "edit-tags",
             Action::Delete => "delete",
         }
     }
 }
 
-const ALL: [Action; 9] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::Send, Action::Delete];
+const ALL: [Action; 10] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::Send, Action::EditTags, Action::Delete];
 
 pub fn parse(id: &str) -> Option<Action> {
     ALL.into_iter().find(|a| a.id() == id)
@@ -135,9 +137,8 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
         });
         out.push(write(Action::Move, "Move to\u{2026}", None));
     }
-    if !out.is_empty() {
-        out.push(MenuEntry::Separator);
-    }
+    out.push(write(Action::EditTags, "Edit tags\u{2026}", None));
+    out.push(MenuEntry::Separator);
     let reveal_blocked = if !facts.local { Some(format!("On {}", facts.machine)) } else { facts.root.is_none().then(|| NO_ROOT.to_owned()) };
     out.push(match reveal_blocked {
         Some(why) => MenuEntry::disabled(reveal_label(), None, why),
@@ -323,23 +324,23 @@ mod tests {
     }
 
     #[test]
-    fn the_root_offers_a_new_folder_reveal_and_copy_path_and_nothing_to_rename_or_delete() {
-        assert_eq!(labels(&entries(&Target::Root, &facts(), false)), ["New folder here\u{2026}", "-", &reveal(), "Copy path"]);
+    fn the_root_offers_a_new_folder_tags_reveal_and_copy_path_and_nothing_to_rename_or_delete() {
+        assert_eq!(labels(&entries(&Target::Root, &facts(), false)), ["New folder here\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path"]);
     }
 
     #[test]
     fn a_folder_offers_everything_and_a_document_no_new_folder() {
         let folder = labels(&entries(&Target::Folder("plans".into()), &facts(), false));
-        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete folder"]);
+        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "-", "Delete folder"]);
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts(), false));
-        assert_eq!(document, ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "Send to agent\u{2026}", "-", "Delete"]);
+        assert_eq!(document, ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Send to agent\u{2026}", "-", "Delete"]);
     }
 
     #[test]
     fn only_a_markdown_document_in_the_top_bar_offers_copy_and_save_as_markdown_after_copy_path() {
         let md = Facts { markdown: true, ..facts() };
         let document = Target::Document("plans/a.md".into());
-        assert_eq!(labels(&entries(&document, &md, true)), ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]);
+        assert_eq!(labels(&entries(&document, &md, true)), ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]);
         assert!(!labels(&entries(&document, &md, false)).iter().any(|l| l.contains("as Markdown")), "the tree menu has neither");
         assert!(!labels(&entries(&document, &facts(), true)).iter().any(|l| l.contains("as Markdown")), "an HTML or other file has neither");
         for target in [Target::Root, Target::Folder("plans".into())] {
@@ -384,6 +385,7 @@ mod tests {
                 "New folder here\u{2026} (faded: box is offline)",
                 "Rename (faded: box is offline)",
                 "Move to\u{2026} (faded: box is offline)",
+                "Edit tags\u{2026} (faded: box is offline)",
                 "-",
                 &format!("{} (faded: On box)", reveal()),
                 "Copy path",
@@ -500,14 +502,14 @@ mod tests {
 
     #[test]
     fn a_target_comes_from_its_entry() {
-        let entry = |path: &str, kind| Entry { path: path.into(), kind, title: None, modified: String::new() };
+        let entry = |path: &str, kind| Entry { path: path.into(), kind, title: None, modified: String::new(), tags: Vec::new() };
         assert_eq!(Target::of(&entry("plans", Kind::Dir)), Target::Folder("plans".into()));
         assert_eq!(Target::of(&entry("plans/a.md", Kind::Markdown)).path(), "plans/a.md");
         assert_eq!(Target::Root.path(), "");
     }
 
     fn dirs(paths: &[&str]) -> Vec<Entry> {
-        paths.iter().map(|p| Entry { path: (*p).into(), kind: if p.ends_with('/') { Kind::Dir } else { Kind::Markdown }, title: None, modified: String::new() }).map(|mut e| {
+        paths.iter().map(|p| Entry { path: (*p).into(), kind: if p.ends_with('/') { Kind::Dir } else { Kind::Markdown }, title: None, modified: String::new(), tags: Vec::new() }).map(|mut e| {
             e.path = e.path.trim_end_matches('/').to_owned();
             e
         }).collect()

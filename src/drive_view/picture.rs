@@ -408,7 +408,7 @@ mod tests {
                 Ok(Projects { projects: vec![Project { id: "local/drive/demo".into(), machine: "local".into(), kind: ProjectKind::Repo, name: "demo".into(), documents: 1, root: None }], unreachable: vec![] })
             }
             fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
-                Ok(vec![Entry { path: "shot.png".into(), kind: Kind::Image, title: None, modified: String::new() }])
+                Ok(vec![Entry { path: "shot.png".into(), kind: Kind::Image, title: None, modified: String::new(), tags: Vec::new() }])
             }
             fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
                 Ok(Document { project: project.into(), path: path.into(), kind: Kind::Image, title: None, front_matter: None, body: String::new(), modified: String::new(), pixels: Some(self.pixels) })

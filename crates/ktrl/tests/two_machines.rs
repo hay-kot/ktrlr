@@ -2127,6 +2127,47 @@ fn two_machines_drive_move() {
 }
 
 #[test]
+fn two_machines_tag_a_drive_document_on_the_machine_that_keeps_it() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let (mut events, _) = subscribe_to(local, &["tags"]);
+    let doc = "box/drive/hay-kot/ktrlr/plans/drive.md";
+    let edited = local.json(&["tag", "edit", "drive", doc, "--add", "project/demo"]);
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some(doc), json!(["project/demo"])), "{edited}");
+    let event = events.next_line(Duration::from_secs(10), |line| line["params"]["type"] == "tag.changed").expect("a tag.changed from box");
+    assert_eq!(event["params"]["data"], json!({"kind": "drive", "id": doc, "project": "box/drive/hay-kot/ktrlr", "path": "plans/drive.md", "tags": ["project/demo"]}), "{event}");
+    local.json(&["tag", "edit", "drive", "box/drive/hay-kot/ktrlr/plans", "--add", "plans"]);
+    local.json(&["tag", "edit", "drive", "box/drive/shared", "--add", "notes"]);
+
+    let entries = |project: &str| -> Vec<(String, Value)> { local.json(&["drive", "list", project])["entries"].as_array().unwrap().iter().map(|e| (e["path"].as_str().unwrap().to_owned(), e["tags"].clone())).collect() };
+    let there = entries("box/drive/hay-kot/ktrlr");
+    assert!(there.contains(&("plans/drive.md".into(), json!(["project/demo"]))) && there.contains(&("plans".into(), json!(["plans"]))), "{there:?}");
+    assert_eq!(entries("local/drive/shared"), [("notes.md".to_owned(), Value::Null)], "the local document of the same path is untouched");
+    let projects = drive_projects_with(local, &["drive", "projects"], 4);
+    let tagged: Vec<(&str, Value)> = projects["projects"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["tags"].clone())).filter(|(_, t)| !t.is_null()).collect();
+    assert_eq!(tagged, [("box/drive/shared", json!(["notes"]))], "{projects}");
+    let demo = local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "project/demo").cloned().unwrap();
+    assert_eq!((demo["machine"].as_str(), demo["drive"].as_u64()), (Some(REMOTE), Some(1)), "{demo}");
+
+    local.json(&["drive", "move", "box/drive/hay-kot/ktrlr", "plans", "archive"]);
+    let moved = entries("box/drive/hay-kot/ktrlr");
+    assert!(moved.contains(&("archive/drive.md".into(), json!(["project/demo"]))) && moved.contains(&("archive".into(), json!(["plans"]))), "a folder's move carries its tags and its documents': {moved:?}");
+    local.json(&["drive", "delete", "box/drive/hay-kot/ktrlr", "archive/drive.md"]);
+    common::wait_for("the deleted document's tag to go", || local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().all(|r| r["tag"] != "project/demo"));
+
+    let set = local.json(&["tag", "set", "drive", "box/drive/hay-kot/ktrlr/archive", "--tag", "old"]);
+    assert_eq!(set["tags"], json!(["old"]), "{set}");
+    let missing = local.run(&["tag", "edit", "drive", "box/drive/shared/nowhere.md", "--add", "x"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+    let no_project = local.run(&["tag", "edit", "drive", "box/drive/hay-kot", "--add", "x"]);
+    assert_eq!(no_project.status.code(), Some(2), "{}", stderr(&no_project));
+
+    local.json(&["tag", "edit", "drive", "local/drive/shared/notes.md", "--add", "gone-by-shell"]);
+    std::fs::remove_file(local.path("data/drive/shared/notes.md")).unwrap();
+    common::wait_for("the watcher to drop the tag of a file a shell removed", || local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().all(|r| r["tag"] != "gone-by-shell"));
+}
+
+#[test]
 fn two_machines_drive_delete() {
     let machines = drive_machines();
     let local = &machines.local;

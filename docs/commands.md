@@ -474,6 +474,14 @@ Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tag
 |---|---|
 | `id` | yes |
 
+## `drive.edit`
+
+Open Edit for a Drive document or folder (`local/drive/hay-kot/ktrlr/plans/a.md`; the project id alone is the project folder): its tags. A tagged item shows on a Code page whose filter it passes, in the Drive section. Edit tags... in a Drive row's menu or the Drive section does the same.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
 ## `run.edit`
 
 Open Edit for a run (`r-1a2b3c4d`, `box/r-1a2b3c4d`): its tags. A run also counts its session's tags on a Code page. The Edit tags... entry of a row's menu in the Runs section does the same.

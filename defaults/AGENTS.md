@@ -1816,7 +1816,13 @@ when the feature is on again; only closing a tab removes it.
   shown) lists the newest 50 runs the filter lets through (`kind:run`,
   `status:failed`, `tag:` on a run's own tags or its session's); a click
   opens it on the Runs page, and its menu has Edit tags... (`run.edit
-  {"id": "r-1a2b3c4d"}`). On a Tasks tab `page.filter` sets its
+  {"id": "r-1a2b3c4d"}`). With the Drive feature, a Drive section
+  (`{"view": "drive-panel"}`, hidden until shown) lists the tagged Drive
+  documents and folders the filter lets through (`kind:drive`, `tag:`,
+  `machine:`, `repo:` on a repo's project); a click opens a document on the
+  Drive page (a folder opens its project), and its menu has Edit tags...
+  (`drive.edit {"id": "local/drive/hay-kot/ktrlr/plans/a.md"}`), as a Drive
+  row's menu does. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
   shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does,
@@ -2727,9 +2733,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   edits), `workspace`
   (`local/workspace/homelab`; its tags count for its chats and schedules on a
   Code page, as a folder's do for its inboxes), `schedule`
-  (`local/workspace/homelab#daily`) or `run` (`r-1a2b3c4d`; its tags go when
+  (`local/workspace/homelab#daily`), `run` (`r-1a2b3c4d`; its tags go when
   the daemon prunes the run, and a run also counts its session's tags on a
-  Code page); the id may name
+  Code page) or `drive` (a Drive document or folder:
+  `local/drive/hay-kot/ktrlr/plans/a.md`, the project id alone for the
+  project folder; its tags follow `drive move` and go with `drive delete`, or
+  when the daemon sees the file gone, so a shell `mv` loses them); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic

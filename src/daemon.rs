@@ -439,6 +439,63 @@ impl TerminalTags {
     }
 }
 
+/// The tagged Drive documents and folders of every machine, as the `tags` topic sends them (`kind: drive` rows).
+#[derive(Debug, Default)]
+pub struct DriveTags {
+    /// By id as the hub names it: `local/drive/<project>/<path>`, `box/drive/<project>/<path>`.
+    pub items: BTreeMap<String, DriveTagged>,
+    seqs: HashMap<String, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriveTagged {
+    pub machine: String,
+    /// The project's id, `<machine>/drive/<project>`.
+    pub project: String,
+    /// Under the project; empty for the project folder.
+    pub path: String,
+    pub tags: Vec<String>,
+}
+
+impl DriveTags {
+    fn replace(&mut self, machine: &str, seq: u64, rows: &[Value]) {
+        self.forget(machine);
+        self.seqs.insert(machine.to_owned(), seq);
+        for row in rows {
+            self.set(machine, row);
+        }
+    }
+
+    fn apply(&mut self, machine: &str, seq: u64, data: &Value) {
+        if self.seqs.get(machine).is_some_and(|&last| seq <= last) {
+            return;
+        }
+        self.seqs.insert(machine.to_owned(), seq);
+        self.set(machine, data);
+    }
+
+    fn set(&mut self, machine: &str, row: &Value) {
+        let (Some("drive"), Some(id), Some(project)) = (row["kind"].as_str(), row["id"].as_str(), row["project"].as_str()) else { return };
+        let tags = crate::session_tags::tags_of(&row["tags"]);
+        if tags.is_empty() {
+            self.items.remove(id);
+        } else {
+            let path = row["path"].as_str().unwrap_or_default().to_owned();
+            self.items.insert(id.to_owned(), DriveTagged { machine: machine.to_owned(), project: project.to_owned(), path, tags });
+        }
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.items.retain(|_, item| item.machine != machine);
+        self.seqs.remove(machine);
+    }
+
+    /// The item's tags; none when it has none or its machine has not said.
+    pub fn of(&self, id: &str) -> &[String] {
+        self.items.get(id).map(|i| i.tags.as_slice()).unwrap_or_default()
+    }
+}
+
 /// The machine and the address or id on it that a pin names for an app id: `box/t7` is `("box", "t7")`, `t7` is `("local", "t7")`.
 pub fn pin_key(address: &str) -> (&str, &str) {
     address.split_once('/').unwrap_or((LOCAL_MACHINE, address))
@@ -644,6 +701,7 @@ struct Shared {
     machines: Machines,
     pins: Pins,
     terminal_tags: TerminalTags,
+    drive_tags: DriveTags,
     inbox_tags: Vec<String>,
     workflow_tags: Vec<String>,
     /// How many `schedule.changed` events each workspace (by its id on the machine that owns it) has had: a view refetches its schedules when its count moves.
@@ -712,7 +770,7 @@ impl Conversation {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -730,6 +788,7 @@ impl Shared {
         }
         if let Some(rows) = snapshot.tags {
             self.terminal_tags.replace(&machine, seq, &rows);
+            self.drive_tags.replace(&machine, seq, &rows);
         }
         if let Some(mut rows) = snapshot.reviews {
             rows.iter_mut().for_each(own_ids);
@@ -789,6 +848,11 @@ impl Shared {
             }
         } else if kind == "tag.changed" {
             self.terminal_tags.apply(&machine, seq, &data);
+            self.drive_tags.apply(&machine, seq, &data);
+            // An open Drive tree shows its rows' tags, so it lists the project again.
+            if data["kind"] == "drive" {
+                *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
+            }
             // The Inbox and Workflows panels show their items' tags (an inbox's and its folder's), so they read their lists again.
             if matches!(data["kind"].as_str(), Some("inbox" | "folder" | "workflow")) {
                 self.inbox_changes += 1;
@@ -835,6 +899,7 @@ impl Shared {
                 self.tasks.forget(&name);
                 self.workspaces.forget(&name);
                 self.terminal_tags.forget(&name);
+                self.drive_tags.forget(&name);
                 self.reviews.forget(&name);
             }
             return left;
@@ -1180,6 +1245,22 @@ pub fn set_workflow_tags(tags: Vec<String>) {
 /// Reads the terminal tags under the lock.
 pub fn with_terminal_tags<T>(f: impl FnOnce(&TerminalTags) -> T) -> T {
     f(&shared().terminal_tags)
+}
+
+/// Reads the tagged Drive items under the lock.
+pub fn with_drive_tags<T>(f: impl FnOnce(&DriveTags) -> T) -> T {
+    f(&shared().drive_tags)
+}
+
+/// Tagged Drive items as a running daemon would send them, for window tests: `tag.changed` rows of kind drive.
+#[cfg(test)]
+pub fn set_drive_tags_for_test(rows: &[Value]) {
+    change(|s| {
+        for row in rows {
+            let machine = row["id"].as_str().and_then(|id| id.split_once('/')).map_or(LOCAL_MACHINE, |(m, _)| m).to_owned();
+            s.drive_tags.set(&machine, row);
+        }
+    });
 }
 
 /// Terminal tags as a running daemon would send them, for window tests: `(address, tags)`.
@@ -1855,6 +1936,22 @@ mod tests {
         assert!(tags.of("t1").is_empty(), "an ended or untagged terminal has no tags");
         tags.forget("box");
         assert!(tags.of("box/t1").is_empty());
+    }
+
+    #[test]
+    fn drive_tags_follow_each_machine_and_ignore_other_kinds() {
+        let row = |id: &str, project: &str, path: &str, tags: &[&str]| json!({"kind": "drive", "id": id, "project": project, "path": path, "tags": tags});
+        let mut tags = DriveTags::default();
+        tags.replace("local", 2, &[row("local/drive/shared/a.md", "local/drive/shared", "a.md", &["x"]), json!({"kind": "terminal", "id": "t1", "tags": ["x"]})]);
+        tags.replace("box", 5, &[row("box/drive/shared", "box/drive/shared", "", &["y"])]);
+        assert_eq!(tags.items.len(), 2, "a terminal row is not a Drive item");
+        assert_eq!(tags.items["box/drive/shared"], DriveTagged { machine: "box".into(), project: "box/drive/shared".into(), path: String::new(), tags: vec!["y".into()] });
+        tags.apply("local", 2, &row("local/drive/shared/a.md", "local/drive/shared", "a.md", &[]));
+        assert_eq!(tags.of("local/drive/shared/a.md"), ["x"], "seq 2 is in the snapshot");
+        tags.apply("local", 3, &row("local/drive/shared/a.md", "local/drive/shared", "a.md", &[]));
+        assert!(tags.of("local/drive/shared/a.md").is_empty());
+        tags.forget("box");
+        assert!(tags.items.is_empty());
     }
 
     #[test]

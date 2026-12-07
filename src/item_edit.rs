@@ -1,5 +1,5 @@
-//! Edit session, chat, terminal, task, inbox, folder, workflow, workspace, schedule or run: its name and its tags in one dialog
-//! (a run has no name to change, so its dialog has only the tags),
+//! Edit session, chat, terminal, task, inbox, folder, workflow, workspace, schedule, run or Drive item: its name and its tags in one
+//! dialog (a run and a Drive item have only their tags here: a producer names a run, and Drive's Rename names a file),
 //! and the remote of a session whose create failed, so a retry clones another.
 //! It is built from the same dialog and fields as New Session, so the two look
 //! alike (t-3qbeh2ek). Every taggable kind uses this one dialog, so tags have
@@ -34,6 +34,8 @@ pub enum EditKind {
     Schedule,
     /// A run: its title is what its producer made, so the dialog edits only its tags.
     Run,
+    /// A Drive document or folder, by `<machine>/drive/<project>/<path>`: Drive's own Rename changes its name, so the dialog edits its tags.
+    Drive,
 }
 
 impl EditKind {
@@ -49,6 +51,7 @@ impl EditKind {
             EditKind::Workspace => "workspace",
             EditKind::Schedule => "schedule",
             EditKind::Run => "run",
+            EditKind::Drive => "Drive item",
         }
     }
 
@@ -64,6 +67,7 @@ impl EditKind {
             EditKind::Workspace => Icon::Chat,
             EditKind::Schedule => Icon::Clock,
             EditKind::Run => Icon::Play,
+            EditKind::Drive => Icon::Document,
         }
     }
 }
@@ -99,6 +103,11 @@ pub struct ItemEdit {
 impl EventEmitter<ItemEditEvent> for ItemEdit {}
 
 impl ItemEdit {
+    /// A kind whose name this dialog does not change, so it shows only the tags.
+    fn tags_only(&self) -> bool {
+        matches!(self.kind, EditKind::Run | EditKind::Drive)
+    }
+
     /// `placeholder` is what the name field shows when empty: a terminal's automatic name.
     pub fn new(id: impl Into<String>, kind: EditKind, name: String, placeholder: Option<String>, tags: Vec<String>, known: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = placeholder.unwrap_or_else(|| match kind {
@@ -218,7 +227,7 @@ impl Render for ItemEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
-            if self.kind == EditKind::Run {
+            if self.tags_only() {
                 let tags = self.tags.read(cx).focus_handle(cx);
                 window.focus(&tags, cx);
             } else {
@@ -237,7 +246,7 @@ impl Render for ItemEdit {
         let weak = cx.entity().downgrade();
         div().id("session-edit").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("session-edit-panel", format!("Edit {}", self.kind.word()), self.kind.icon())
-                .when(self.kind != EditKind::Run, |d| d.child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused)))
+                .when(!self.tags_only(), |d| d.child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused)))
                 .when_some(remote, |d, remote| d.child(remote))
                 .child(form_field("Tags", false, self.tags.clone()))
                 .error(self.error.clone().map(|e| error_band(e, None)))
@@ -273,7 +282,7 @@ pub fn patch(saved: &Saved) -> Option<serde_json::Value> {
 /// op of the kind and the tags to `tag.edit`. A schedule's name is the caller's to write: it rewrites its workspace's schedules list.
 pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static str, serde_json::Value)> {
     let mut writes = Vec::new();
-    if let Some(name) = saved.name.as_ref().filter(|_| !matches!(kind, EditKind::Schedule | EditKind::Run)) {
+    if let Some(name) = saved.name.as_ref().filter(|_| !matches!(kind, EditKind::Schedule | EditKind::Run | EditKind::Drive)) {
         writes.push(match kind {
             EditKind::Folder => ("inbox_folder.update", serde_json::json!({ "folder": id, "name": name })),
             EditKind::Workflow => ("workflow.rename", serde_json::json!({ "workflow": id, "title": name })),
@@ -288,6 +297,7 @@ pub fn record_writes(kind: EditKind, id: &str, saved: &Saved) -> Vec<(&'static s
         EditKind::Workspace => Some("workspace"),
         EditKind::Schedule => Some("schedule"),
         EditKind::Run => Some("run"),
+        EditKind::Drive => Some("drive"),
         _ => None,
     };
     if let (Some(wire_kind), false) = (wire_kind, saved.tags.is_empty()) {
@@ -327,5 +337,6 @@ mod tests {
         assert_eq!(record_writes(EditKind::Workspace, "box/workspace/ops", &saved), [("workspace.update", json!({ "workspace": "box/workspace/ops", "name": "Docs" })), tag_edit("workspace", "box/workspace/ops")]);
         assert_eq!(record_writes(EditKind::Schedule, "box/workspace/ops#daily", &saved), [tag_edit("schedule", "box/workspace/ops#daily")]);
         assert_eq!(record_writes(EditKind::Run, "box/r-1", &saved), [tag_edit("run", "box/r-1")], "a run has no name to write");
+        assert_eq!(record_writes(EditKind::Drive, "box/drive/shared/a.md", &saved), [tag_edit("drive", "box/drive/shared/a.md")], "Drive's Rename names a file");
     }
 }

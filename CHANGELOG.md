@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Drive documents and folders take tags (`ktrl tag edit drive local/drive/<project>/<path>`, or Edit tags... in a Drive row's menu). Tagged items show their tag mark in the Drive tree, and Code's new Drive section lists those the filter lets through, so a project page on `tag:project/<name>` lists that project's documents. Tags follow a Drive move and go when the file goes. The Drive section comes with the Drive feature, hidden until you show it from the Sections menu.
+
 ### Fixes
 
 - A pinned terminal of a session now follows its session on a filtered Code page, so a project page (`tag:project/<name>`) no longer shows the pinned terminals of other projects' sessions.

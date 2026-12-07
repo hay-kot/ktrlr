@@ -143,6 +143,14 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             crate::run_service::publish_detail(&mut state, "run.updated", id);
             Ok(TagsOut { kind, id: id.to_owned(), tags })
         }
+        TagKind::Drive => {
+            let item = crate::drive_tags::parse(id)?;
+            crate::drive::root(inner).stat(&item.project, &item.path).map_err(crate::drive::error)?;
+            let mut state = inner.state();
+            let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Drive, &item.target()), change)?;
+            state.hub.publish(Topic::Tags, "tag.changed", crate::drive_tags::row(&item, &tags));
+            Ok(TagsOut { kind, id: item.id(), tags })
+        }
         TagKind::Terminal => {
             // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
             // still holds its address and can restart, so it can carry tags, as it keeps its pin.
@@ -199,7 +207,7 @@ fn publish_terminal(state: &mut State, address: &str, tags: &[String]) {
     state.hub.publish(Topic::Tags, "tag.changed", terminal_row(address, tags));
 }
 
-/// The tagged terminals, inboxes, folders and workflows of this machine, as the `tags` topic's snapshot. A tag on an inbox, folder or workflow that no
+/// The tagged terminals, inboxes, folders, workflows, repos and Drive items of this machine, as the `tags` topic's snapshot. A tag on an inbox, folder or workflow that no
 /// inbox or workflow file has now stays in the table but is not shown.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(session_error)?;
@@ -213,6 +221,7 @@ pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     rows.extend(tagged.into_iter().filter(|(machine, id, _)| machine == LOCAL_MACHINE && state.inbox.has_workflow(id)).map(|(_, id, tags)| row("workflow", &id, &tags)));
     let tagged = state.sessions.tagged(ItemKind::Repo).map_err(session_error)?;
     rows.extend(tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, repo, tags)| row("repo", &repo, &tags)));
+    rows.extend(crate::drive_tags::snapshot(state));
     Ok(rows)
 }
 
@@ -245,7 +254,7 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0, workspaces: c.workspaces, schedules: c.schedules, runs: c.runs }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0, workspaces: c.workspaces, schedules: c.schedules, runs: c.runs, drive: c.drive }).collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {

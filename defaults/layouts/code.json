@@ -230,6 +230,20 @@
                   }
                 },
                 {
+                  "id": "drive",
+                  "title": "Drive",
+                  "type": "block",
+                  "background": "section_body",
+                  "hidden": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "view": "drive-panel"
+                  }
+                },
+                {
                   "id": "chats",
                   "title": "Chats",
                   "type": "block",

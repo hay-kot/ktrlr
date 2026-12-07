@@ -234,6 +234,7 @@ fn publish(inner: &Inner, project: Option<String>, paths: Vec<String>) {
 fn publish_with(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
     // Op writes, the watcher and a root change all publish here, so the index follows the same stream a client sees.
     inner.drive_index.queue(project.as_deref().and_then(|id| id.strip_prefix(&format!("{LOCAL}/drive/"))));
+    crate::drive_tags::follow_changes(inner, project.as_deref(), &paths, moves);
     let mut data = json!({ "machine": LOCAL, "project": project, "paths": paths });
     if !moves.is_empty() {
         data["moves"] = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
@@ -491,24 +492,29 @@ pub fn drive_handlers(router: &mut Router) {
             only_local(machine)?;
         }
         let drive = root(inner);
-        let projects = drive
-            .projects()
-            .map_err(error)?
+        let found = drive.projects().map_err(error)?;
+        let tags: Vec<Vec<String>> = {
+            let state = inner.state();
+            found.iter().map(|p| crate::drive_tags::of_project(&state, &p.path).0).collect()
+        };
+        let projects = found
             .into_iter()
-            .map(|p| {
+            .zip(tags)
+            .map(|(p, tags)| {
                 let folder = drive.project_path(&p.path).ok().map(|path| path.to_string_lossy().into_owned());
-                DriveProject { id: project_id(&p.path), machine: LOCAL.to_owned(), kind: project_kind(p.kind), name: p.name, documents: p.documents, root: folder }
+                DriveProject { id: project_id(&p.path), machine: LOCAL.to_owned(), kind: project_kind(p.kind), name: p.name, documents: p.documents, root: folder, tags }
             })
             .collect();
         Ok(DriveProjectsOut { projects, machines: Vec::new() })
     });
 
     router.bind_free::<DriveList>(|inner, _, input| {
-        let entries = root(inner)
-            .list(local_project(&input.project)?)
-            .map_err(error)?
+        let project = local_project(&input.project)?;
+        let listed = root(inner).list(project).map_err(error)?;
+        let (_, mut tags) = crate::drive_tags::of_project(&inner.state(), project);
+        let entries = listed
             .into_iter()
-            .map(|e| DriveEntry { path: e.path, kind: entry_kind(e.kind), title: e.title, modified: e.modified, size: e.size })
+            .map(|e| DriveEntry { tags: tags.remove(&e.path).unwrap_or_default(), path: e.path, kind: entry_kind(e.kind), title: e.title, modified: e.modified, size: e.size })
             .collect();
         Ok(DriveListOut { project: input.project, entries })
     });
