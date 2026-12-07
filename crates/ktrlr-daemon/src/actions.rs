@@ -5,9 +5,7 @@
 //! removes it. Every run is a run of kind `action`.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, SessionFacts, Shell, Target};
 use ::inbox::notify as template;
@@ -15,18 +13,16 @@ use ktrlr_ops::core::actions::{ActionInputRow, ActionList, ActionListIn, ActionL
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::runs::RunOut;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use notify::{RecursiveMode, Watcher};
 use runs::{Links, StepStatus};
 use serde_json::{Map, Value, json};
 
+use crate::config_file::{self, Watch};
 use crate::run_service::{self, ExecError, RunSpec};
 use crate::{Inner, Router, lock};
 
 pub(crate) const FILE: &str = "actions.yml";
 const ERROR_FILE: &str = "actions.error";
 const RUN_KIND: &str = "action";
-/// Editors save in several steps; one reload after the burst is enough.
-const DEBOUNCE: Duration = Duration::from_millis(100);
 /// A session name is at most `sessions::name::MAX_LENGTH`; the suffix keeps two launches from one item apart.
 const NAME_SUFFIX_LENGTH: usize = 4;
 
@@ -90,7 +86,7 @@ fn reload(inner: &Arc<Inner>) {
 }
 
 fn accept(inner: &Arc<Inner>, actions: Actions, text: String) {
-    let _ = std::fs::remove_file(error_path(inner));
+    config_file::clear_error(&error_path(inner));
     *lock(&inner.actions.loaded) = Loaded { actions, error: None, read_text: Some(text) };
     inner.state().hub.publish(Topic::Inbox, "action.changed", json!({ "machine": LOCAL, "error": null }));
 }
@@ -98,9 +94,7 @@ fn accept(inner: &Arc<Inner>, actions: Actions, text: String) {
 /// A file that does not read: the last good actions stay in force, and the reason goes beside the file and to subscribers.
 fn refuse(inner: &Arc<Inner>, error: &str, text: Option<String>) {
     tracing::warn!(%error, "actions.yml not applied");
-    if let Err(e) = std::fs::write(error_path(inner), format!("{error}\n")) {
-        tracing::warn!(error = %e, "cannot write the actions error file");
-    }
+    config_file::write_error(&error_path(inner), error);
     {
         let mut loaded = lock(&inner.actions.loaded);
         loaded.error = Some(error.to_owned());
@@ -115,7 +109,7 @@ fn refuse(inner: &Arc<Inner>, error: &str, text: Option<String>) {
 
 /// The file is gone: no actions and no error. A machine that never had one sends nothing.
 fn forget(inner: &Arc<Inner>) {
-    let _ = std::fs::remove_file(error_path(inner));
+    config_file::clear_error(&error_path(inner));
     let had_something = {
         let mut loaded = lock(&inner.actions.loaded);
         let had = loaded.read_text.is_some() || loaded.error.is_some();
@@ -127,77 +121,20 @@ fn forget(inner: &Arc<Inner>) {
     }
 }
 
-enum Signal {
-    Change,
-    /// The watch is live: read the file again, because a change before this point produced no event.
-    WatchLive,
-    Stop,
-}
-
-/// Keeps the watch and its reload thread alive. Dropping it stops both.
-struct Watch {
-    signals: Sender<Signal>,
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        let _ = self.signals.send(Signal::Stop);
-    }
-}
-
 fn start_watch(inner: &Arc<Inner>) -> Option<Watch> {
-    let folder = inner.options.paths.config_home.clone();
-    let (tx, rx) = channel::<Signal>();
-    let events = tx.clone();
     let reach = Arc::downgrade(inner);
-    let spawned = std::thread::Builder::new().name("actions-watch".into()).spawn(move || {
-        let _watcher = watch_file(&folder, events);
-        while let Ok(signal) = rx.recv() {
-            if matches!(signal, Signal::Stop) {
-                return;
-            }
-            while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
-                if matches!(next, Signal::Stop) {
-                    return;
-                }
-            }
-            let Some(inner) = reach.upgrade() else { return };
-            reload(&inner);
-        }
+    let watch = config_file::watch("actions-watch", &inner.options.paths.config_home, FILE, move |_settled| {
+        let Some(inner) = reach.upgrade() else { return false };
+        reload(&inner);
+        true
     });
-    match spawned {
-        Ok(_) => Some(Watch { signals: tx }),
+    match watch {
+        Ok(watch) => Some(watch),
         Err(e) => {
             tracing::warn!(error = %e, "cannot start the actions watcher");
             None
         }
     }
-}
-
-/// Watches the config folder, because an editor that saves by renaming a new file over `actions.yml` ends the watch of the old file.
-/// Only `actions.yml` counts: the reload writes `actions.error` into the same folder, and reacting to it would loop.
-fn watch_file(folder: &std::path::Path, signals: Sender<Signal>) -> Option<notify::RecommendedWatcher> {
-    let live = signals.clone();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == FILE))
-        {
-            let _ = signals.send(Signal::Change);
-        }
-    });
-    let mut watcher = match watcher {
-        Ok(watcher) => watcher,
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot start the actions watcher");
-            return None;
-        }
-    };
-    if let Err(e) = watcher.watch(folder, RecursiveMode::NonRecursive) {
-        tracing::warn!(error = %e, folder = %folder.display(), "cannot watch actions.yml");
-        return None;
-    }
-    let _ = live.send(Signal::WatchLive);
-    Some(watcher)
 }
 
 // ---- action.list -------------------------------------------------------------

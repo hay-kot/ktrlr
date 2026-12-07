@@ -4,19 +4,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use ktrlr_ops::agent::rules::{AgentsConfig, Rule};
-use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use tracing_subscriber::EnvFilter;
 
 pub const FILE: &str = "daemon.json";
 const ERROR_FILE: &str = "daemon.error";
-/// Editors save in several steps (truncate, write, rename); one load after the
-/// burst is enough.
-const DEBOUNCE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -245,14 +240,12 @@ pub fn load(home: &Path, previous: &Config) -> Config {
 pub fn load_with_error(home: &Path, previous: &Config) -> (Config, Option<String>) {
     match read(home) {
         Ok(config) => {
-            remove_if_present(&home.join(ERROR_FILE));
+            crate::config_file::clear_error(&home.join(ERROR_FILE));
             (config, None)
         }
         Err(reason) => {
             tracing::warn!(%reason, "daemon.json not applied");
-            if let Err(e) = fs::write(home.join(ERROR_FILE), format!("{reason}\n")) {
-                tracing::warn!(error = %e, "cannot write daemon.error");
-            }
+            crate::config_file::write_error(&home.join(ERROR_FILE), &reason);
             (previous.clone(), Some(reason))
         }
     }
@@ -518,32 +511,7 @@ fn validate_agent_workspaces(settings: &AgentWorkspacesConfig) -> Result<(), Str
     Ok(())
 }
 
-fn remove_if_present(path: &Path) {
-    if let Err(e) = fs::remove_file(path)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        tracing::warn!(error = %e, path = %path.display(), "cannot remove stale error file");
-    }
-}
-
-enum Signal {
-    /// `daemon.json` changed.
-    Edit,
-    /// The watch is live: read the file again, because an edit before this point produced no event.
-    WatchLive,
-    Stop,
-}
-
-/// Keeps the `daemon.json` watch and its reload thread alive. Dropping it stops both.
-pub struct Watch {
-    signals: mpsc::Sender<Signal>,
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        let _ = self.signals.send(Signal::Stop);
-    }
-}
+pub use crate::config_file::Watch;
 
 /// Watches `home` (created when missing) and calls `on_change` with the config
 /// after each change to `daemon.json`, starting from `initial` (and its
@@ -558,70 +526,27 @@ impl Drop for Watch {
 /// error differs from what the caller already has.
 pub fn watch(home: &Path, initial: Config, initial_error: Option<String>, on_change: impl Fn(Config, Option<String>) + Send + 'static) -> io::Result<Watch> {
     fs::create_dir_all(home)?;
-    let (tx, rx) = mpsc::channel::<Signal>();
-    let home = home.to_path_buf();
-    let events = tx.clone();
-    std::thread::Builder::new().name("daemon-config-watch".into()).spawn(move || {
-        let _watcher = start_watcher(&home, events);
-        let mut current = initial;
-        let mut current_error = initial_error;
-        while let Ok(signal) = rx.recv() {
-            let mut settled = matches!(signal, Signal::WatchLive);
-            match signal {
-                Signal::Stop => return,
-                Signal::Edit | Signal::WatchLive => {}
-            }
-            while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
-                match next {
-                    Signal::Stop => return,
-                    Signal::Edit => settled = false,
-                    Signal::WatchLive => {}
-                }
-            }
-            // Read and apply under the lock an op holds while it writes and applies: a read from before an op's
-            // write, applied after the op applied its own, would put the old config back until the next reload.
-            let _no_op_write = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (next, error) = load_with_error(&home, &current);
-            if settled && next == current && error == current_error {
-                continue;
-            }
-            current = next;
-            current_error = error.clone();
-            on_change(current.clone(), error);
+    let reload_home = home.to_path_buf();
+    let mut current = initial;
+    let mut current_error = initial_error;
+    crate::config_file::watch("daemon-config-watch", home, FILE, move |settled| {
+        // Read and apply under the lock an op holds while it writes and applies: a read from before an op's
+        // write, applied after the op applied its own, would put the old config back until the next reload.
+        let _no_op_write = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (next, error) = load_with_error(&reload_home, &current);
+        if settled && next == current && error == current_error {
+            return true;
         }
-    })?;
-    Ok(Watch { signals: tx })
-}
-
-/// Only `daemon.json` counts: the reload writes `daemon.error` into the same
-/// directory, and reacting to it would loop.
-fn start_watcher(home: &Path, signals: mpsc::Sender<Signal>) -> Option<notify::RecommendedWatcher> {
-    let live = signals.clone();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == FILE))
-        {
-            let _ = signals.send(Signal::Edit);
-        }
-    });
-    let mut watcher = match watcher {
-        Ok(watcher) => watcher,
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot start the daemon.json watcher");
-            return None;
-        }
-    };
-    if let Err(e) = watcher.watch(home, RecursiveMode::NonRecursive) {
-        tracing::warn!(error = %e, "cannot watch daemon.json");
-        return None;
-    }
-    let _ = live.send(Signal::WatchLive);
-    Some(watcher)
+        current = next;
+        current_error = error.clone();
+        on_change(current.clone(), error);
+        true
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Instant;
 
     use super::*;

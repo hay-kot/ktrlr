@@ -13,6 +13,7 @@ mod conversation;
 mod diff;
 mod claude_trust;
 pub mod config;
+mod config_file;
 mod drive;
 mod errors;
 mod drive_comments;
