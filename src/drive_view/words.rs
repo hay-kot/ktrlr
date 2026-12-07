@@ -1,5 +1,5 @@
 //! Every word the Drive pane shows for its grouping of documents: what one group is called and
-//! what the three kinds of group are called.
+//! what the four kinds of group are called.
 //!
 //! The naming is pending (Hayden, approval #27: "project", "scope" or "space"). Change it here
 //! and nowhere else. Identifiers, op names and ids keep the word "project".
@@ -11,6 +11,7 @@ const NOUN: &str = "project";
 const REPOS: &str = "Repos";
 const WORKSPACES: &str = "Workspaces";
 const SHARED: &str = "Shared";
+const PERSONAL: &str = "Personal";
 
 pub fn pick_placeholder() -> String {
     format!("Pick a {NOUN}")
@@ -38,5 +39,6 @@ pub fn group_label(kind: ProjectKind) -> &'static str {
         ProjectKind::Repo => REPOS,
         ProjectKind::Workspace => WORKSPACES,
         ProjectKind::Shared => SHARED,
+        ProjectKind::Personal => PERSONAL,
     }
 }

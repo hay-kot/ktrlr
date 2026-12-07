@@ -10,6 +10,7 @@ fn vault() -> (tempfile::TempDir, Root) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, "shared/notes.md", "# Shared notes\n");
+    write(root, "personal/about-me.md", "# About me\n");
     write(root, "workspaces/home/todo.md", "no heading\n");
     write(root, "hay-kot/ktrlr/plans/x.md", "---\ntitle: The plan\ntags: [a, b]\n---\n# Heading\nbody\n");
     write(root, "hay-kot/ktrlr/plans/page.html", "<html><head><TITLE> A page </TITLE></head></html>");
@@ -33,6 +34,7 @@ fn projects_follow_the_vault_layout_and_skip_dot_folders() {
             ("hay-kot/recipinned".to_owned(), ProjectKind::Repo, "hay-kot/recipinned".to_owned(), 0),
             ("shared".to_owned(), ProjectKind::Shared, "shared".to_owned(), 1),
             ("workspaces/home".to_owned(), ProjectKind::Workspace, "home".to_owned(), 1),
+            ("personal".to_owned(), ProjectKind::Personal, "personal".to_owned(), 1),
         ]
     );
 }
@@ -340,6 +342,8 @@ fn a_full_path_splits_at_its_project_and_stat_says_what_is_there() {
     assert_eq!(split_project("shared/notes.md"), Some(("shared", "notes.md")));
     assert_eq!(split_project("workspaces/home/"), Some(("workspaces/home", "")));
     assert_eq!(split_project("shared"), Some(("shared", "")));
+    assert_eq!(split_project("personal/notes/me.md"), Some(("personal", "notes/me.md")));
+    assert_eq!(split_project("personal"), Some(("personal", "")));
     assert_eq!(split_project("hay-kot"), None, "an owner alone is no project");
     assert_eq!(split_project("workspaces"), None);
     let (_dir, root) = vault();

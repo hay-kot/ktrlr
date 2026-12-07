@@ -236,6 +236,10 @@ impl MemoryStore {
             let at = bind(&mut values, viewer.clone().into());
             clauses.push(format!("(m.visibility = 'shared' OR m.author_user = {at})"));
         }
+        if let Some(owner) = &filter.owner {
+            let at = bind(&mut values, owner.clone().into());
+            clauses.push(format!("m.author_user = {at}"));
+        }
         if let Some(below) = filter.score_below {
             let at = bind(&mut values, below.into());
             clauses.push(format!("{SCORE} < {at}"));

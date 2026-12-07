@@ -3690,7 +3690,7 @@ fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     let mut conn = h.conn();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/personal"]);
 
     let first = h.dir.path().join("first");
     let second = h.dir.path().join("second");
@@ -3700,17 +3700,17 @@ fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 
     std::fs::write(&file, json!({"drive": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
-    wait_for_drive_projects(&mut conn, &["local/drive/shared"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/personal"]);
 
     std::fs::write(&file, json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
-    wait_for_drive_projects(&mut conn, &["local/drive/hay-kot/ktrlr", "local/drive/shared"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/hay-kot/ktrlr", "local/drive/shared", "local/drive/personal"]);
     assert!(second.join("shared").is_dir(), "a new root gets shared too");
 
     std::fs::write(&file, r#"{"drive": {"root": "relative/path"}}"#).unwrap();
     let invalid = sub.event_until(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("drive.root"), "{invalid}");
-    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr", "local/drive/shared"], "the last good root stays");
+    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr", "local/drive/shared", "local/drive/personal"], "the last good root stays");
 }
 
 #[test]
@@ -3718,10 +3718,10 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = subscribe_after_startup(&h, json!(["drive", "config"]));
-    wait_for_drive_projects(&mut conn, &["local/drive/shared"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/personal"]);
 
     conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/plan"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/plan", "local/drive/personal"]);
     sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
 
     let outside = tempfile::tempdir().unwrap();
@@ -3729,7 +3729,7 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
     conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
     // The external row is read by the same reload that made the folder of a normal one, so a wait on `plan` is no proof.
     conn.call("workspace.create", json!({"dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/later", "local/drive/workspaces/plan"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/later", "local/drive/workspaces/plan", "local/drive/personal"]);
 
     let root = h.dir.path().join("vault");
     std::fs::create_dir_all(&root).unwrap();

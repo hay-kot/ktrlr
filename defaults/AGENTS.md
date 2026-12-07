@@ -1022,7 +1022,7 @@ The main ones:
   click folds a folder), and the open document read as Markdown. `project` is
   an id from `ktrl drive projects`; `path` opens that document in it. With no
   project the page opens the first one, this machine's first. Every machine always
-  has a `shared` project and one `workspaces/<key>` project per agent workspace
+  has a `shared` project, a `personal` project and one `workspaces/<key>` project per agent workspace
   (not per external one), made by its daemon; a removed workspace keeps its
   documents. The page and the
   open document read again when `drive.changed` names them. A search field above the
@@ -1040,7 +1040,11 @@ The main ones:
   selected memory on the right with its body as Markdown. A repository project lists
   its `repo/<owner>/<name>` memories from every machine; a workspace project its
   `workspace/<key>` ones and the shared project the `global` ones, from its own machine.
-  Rows of a machine that did not answer show faded, as last seen, and the machine
+  The personal project (`personal`, in the picker's Personal group) lists your own
+  memories (`memory.list {mine: true}`): shared and private, every scope, every
+  machine, the same list on each machine's personal project. While daemon.json
+  names no user, a line under its Memories row asks for your name and opens the
+  welcome, whose first step sets it. Rows of a machine that did not answer show faded, as last seen, and the machine
   shows in the strip under the list. The page only reads: memories are written with
   `ktrl memory`. Opening a document leaves it. Drive also opens
   in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
@@ -2582,12 +2586,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   "Design"}, {"title": "Build", "blockers": ["a"]}]}`. The answer is the top
   item with `refs`, each ref with its task's id.
 - Memories are short lessons that people and agents keep, each with one scope:
-  `repo/owner/name`, `workspace/<key>`, `project/<name>` or `global` (another
-  `kind/value` is stored as given). `ktrl memory add "PATH differs over ssh"
+  `repo/owner/name`, `workspace/<key>`, `project/<name>`, `user/<name>` (about
+  the person, in no repo: "remember this about me"; `--scope user` is the
+  author's own) or `global` (another `kind/value` is stored as given). `ktrl memory add "PATH differs over ssh"
   --body "..." --scope repo/o/r --path "src/**" --link source:task:<id>` (the
   scope defaults to a session's repo or a chat's workspace; with neither it is
   required, and `--path` globs go with a `repo/` scope only),
-  `ktrl memory list [--scope repo/o/r | 'repo/*'] [--path src/x.rs] [--status all]` (a
+  `ktrl memory list [--scope repo/o/r | 'repo/*'] [--path src/x.rs] [--status all] [--mine]`
+  (`--mine`: only the user's own, shared and private, every scope; a
   machine that is offline lists from the daemon's last copy, marked `stale`
   with `as_of`; search, recall and graph give it no rows),
   `ktrl memory search "ssh path"`, `ktrl memory show <id>`,
@@ -3063,7 +3069,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `workspace update` (`schedules`). `schedule.changed` is sent on the
   `workspaces` topic when a schedule is paused, resumed or fires.
 - `ktrl drive projects [--machine box]` lists the Drive projects of every
-  machine: `shared`, `workspaces/<name>` and `<owner>/<repo>` folders under the
+  machine: `shared`, `personal`, `workspaces/<name>` and `<owner>/<repo>` folders under the
   machine's Drive root, each with its `id` (`<machine>/drive/<project>`, for
   example `local/drive/hay-kot/ktrlr`), `kind`, `name`, `documents` (the
   Markdown and HTML files in it) and `root` (the project folder's absolute path

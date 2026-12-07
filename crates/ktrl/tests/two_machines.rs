@@ -1976,18 +1976,22 @@ fn drive_projects_with(scratch: &Scratch, args: &[&str], want: usize) -> Value {
 fn two_machines_drive_projects() {
     let machines = drive_machines();
     let local = &machines.local;
-    let listed = drive_projects_with(local, &["drive", "projects"], 4);
+    let listed = drive_projects_with(local, &["drive", "projects"], 6);
     let rows: Vec<(&str, &str)> = listed["projects"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["machine"].as_str().unwrap())).collect();
-    assert_eq!(rows, [("local/drive/shared", "local"), ("box/drive/hay-kot/ktrlr", REMOTE), ("box/drive/shared", REMOTE), ("box/drive/workspaces/plan", REMOTE)], "{listed}");
+    assert_eq!(
+        rows,
+        [("local/drive/shared", "local"), ("local/drive/personal", "local"), ("box/drive/hay-kot/ktrlr", REMOTE), ("box/drive/shared", REMOTE), ("box/drive/workspaces/plan", REMOTE), ("box/drive/personal", REMOTE)],
+        "{listed}"
+    );
     let plan = listed["projects"].as_array().unwrap().iter().find(|p| p["id"] == "box/drive/workspaces/plan").unwrap();
     assert_eq!((plan["kind"].as_str(), plan["documents"].as_u64()), (Some("workspace"), Some(0)), "a remote agent workspace has its project with no document: {plan}");
     let states: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
     assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{listed}");
 
     let only_box = local.json(&["drive", "projects", "--machine", REMOTE]);
-    assert_eq!(only_box["projects"].as_array().unwrap().len(), 3, "{only_box}");
+    assert_eq!(only_box["projects"].as_array().unwrap().len(), 4, "{only_box}");
     let only_here = local.json(&["drive", "projects", "--machine", "local"]);
-    assert_eq!(only_here["projects"].as_array().unwrap().len(), 1, "{only_here}");
+    assert_eq!(only_here["projects"].as_array().unwrap().len(), 2, "{only_here}");
     assert_eq!(local.run(&["drive", "projects", "--machine", "nowhere"]).status.code(), Some(3));
 
     let own = machines.remote.json(&["drive", "projects"]);
@@ -2138,7 +2142,7 @@ fn two_machines_tag_a_drive_document_on_the_machine_that_keeps_it() {
     let there = entries("box/drive/hay-kot/ktrlr");
     assert!(there.contains(&("plans/drive.md".into(), json!(["project/demo"]))) && there.contains(&("plans".into(), json!(["plans"]))), "{there:?}");
     assert_eq!(entries("local/drive/shared"), [("notes.md".to_owned(), Value::Null)], "the local document of the same path is untouched");
-    let projects = drive_projects_with(local, &["drive", "projects"], 4);
+    let projects = drive_projects_with(local, &["drive", "projects"], 6);
     let tagged: Vec<(&str, Value)> = projects["projects"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["tags"].clone())).filter(|(_, t)| !t.is_null()).collect();
     assert_eq!(tagged, [("box/drive/shared", json!(["notes"]))], "{projects}");
     let demo = local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "project/demo").cloned().unwrap();
@@ -4708,6 +4712,34 @@ fn a_private_memory_stays_out_of_other_users_lists_across_machines() {
     assert_eq!((copy["author"]["user"].as_str(), copy["visibility"].as_str()), (Some("hayden-b"), Some("private")), "a copy keeps its owner and visibility: {copy}");
     let here = machines.local.json(&["memory", "list", "--machine", "local"]);
     assert!(!ids(&here).contains(&copy["id"].as_str().unwrap().to_owned()), "the copy stays out of the hub user's list: {here}");
+}
+
+/// t-mnhmjz2t: the Personal project lists `--mine`: the hub user's own memories, shared and private, in every scope and
+/// on every machine, and none of another user's. A bare `user` scope is the author's `user/<name>`.
+#[test]
+fn mine_lists_the_hub_users_own_memories_from_every_machine() {
+    let (machines, _, _) = two_users();
+    let here = machines.local.json(&["memory", "add", "hayden-a reviews on Fridays", "--scope", "user"]);
+    assert_eq!(here["scope"], "user/hayden-a", "{here}");
+    let there = machines.local.json(&["memory", "add", "hayden-a prefers rebase", "--scope", "user", "--visibility", "private", "--machine", REMOTE]);
+    assert_eq!(there["scope"], "user/hayden-a", "the hub's user owns it on box too: {there}");
+    let in_repo = machines.local.json(&["memory", "add", "hayden-a: acme/app needs the vpn", "--scope", "repo/acme/app", "--machine", REMOTE]);
+    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--scope", "user", "--visibility", "private"]);
+    assert_eq!(theirs["scope"], "user/hayden-b", "{theirs}");
+
+    let ids = |listed: &Value| {
+        let mut ids = listed["memories"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    let mine = machines.local.json(&["memory", "list", "--mine"]);
+    let mut want = [here["id"].as_str().unwrap().to_owned(), there["id"].as_str().unwrap().to_owned(), in_repo["id"].as_str().unwrap().to_owned()];
+    want.sort();
+    assert_eq!(ids(&mine), want, "the logins' memories and hayden-b's stay out: {mine}");
+    let on_box = machines.remote.json(&["memory", "list", "--mine"]);
+    assert_eq!(on_box["memories"].as_array().unwrap().len(), 1, "box's own user owns only its own: {on_box}");
+    let refused = machines.local.run(&["memory", "add", "x", "--scope", "user/"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
 }
 
 #[test]

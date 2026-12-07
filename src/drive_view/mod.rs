@@ -1907,7 +1907,7 @@ impl Render for DriveView {
             .flex_col()
             .child(self.picker_row())
             .child(self.render_search_field(cx))
-            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).when(self.project.is_some() && !self.searching(), |d| d.child(self.memories_row(cx))).child(self.render_tree(cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).when(self.project.is_some() && !self.searching(), |d| d.child(self.memories_row(cx)).children(self.name_hint(cx))).child(self.render_tree(cx)))
             .children(ui::connection_strip::strip("drive-machine-errors", banners(&self.projects, crate::daemon::machine_connected)));
         let (top, reader) = self.render_reader(cx);
         let menu = self.render_menu(cx);
@@ -2090,6 +2090,84 @@ mod tests {
             assert!(!v.memories_open(), "a document takes the reader back");
             assert_eq!(v.body(), Some("# Runs\n"));
         });
+    }
+
+    /// The personal project of t-mnhmjz2t: its own memories from every machine, and while daemon.json names no user a line
+    /// that opens the welcome to set it.
+    struct PersonalFake {
+        configured: bool,
+        asked: Mutex<Vec<super::memory_data::MemoryQuery>>,
+    }
+
+    impl Backend for PersonalFake {
+        fn projects(&self) -> Result<Projects, String> {
+            let personal = |machine: &str| Project { id: format!("{machine}/drive/personal"), machine: machine.into(), kind: super::data::ProjectKind::Personal, name: "personal".into(), documents: 0, root: None };
+            Ok(Projects { projects: vec![personal("local"), personal("box")], unreachable: vec![] })
+        }
+        fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+            Ok(vec![])
+        }
+        fn read(&self, _: &str, path: &str) -> Result<Document, ReadError> {
+            Err(ReadError::Other(format!("no {path}")))
+        }
+        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+            Err(FileError::NotFound(path.into()))
+        }
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!("no test writes through PersonalFake")
+        }
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!("no test writes through PersonalFake")
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!("no test writes through PersonalFake")
+        }
+        fn memories(&self, query: &super::memory_data::MemoryQuery) -> Result<super::memory_data::MemoryList, String> {
+            self.asked.lock().unwrap().push(query.clone());
+            let row = |id: &str, machine: &str, scope: &str| json!({ "id": id, "machine": machine, "scope": scope, "title": id, "kind": "lesson", "author_kind": "human", "user": "sam", "visibility": "private", "score": 0, "updated_at": "2026-12-05T12:00:00Z" });
+            let reply = json!({ "memories": [row("mem-me", "local", "user/sam"), row("box/mem-repo", "box", "repo/acme/app")], "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }] });
+            Ok(super::memory_data::MemoryList::from_json(&reply))
+        }
+        fn user(&self) -> Result<super::data::User, String> {
+            Ok(super::data::User { name: "sam".into(), configured: self.configured })
+        }
+    }
+
+    fn personal_view(cx: &mut gpui::TestAppContext, configured: bool) -> (Arc<PersonalFake>, gpui::Entity<DriveView>, std::rc::Rc<std::cell::RefCell<Vec<super::DriveEvent>>>, &mut gpui::VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(PersonalFake { configured, asked: Mutex::new(Vec::new()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.open(Some("box/drive/personal".into()), None, window, cx);
+            view
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = events.clone();
+        cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::DriveEvent, _| log.borrow_mut().push(event.clone())).detach());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (fake, view, events, cx)
+    }
+
+    #[gpui::test]
+    fn the_personal_project_lists_your_own_memories_and_asks_for_your_name_until_it_is_set(cx: &mut gpui::TestAppContext) {
+        let (fake, view, events, cx) = personal_view(cx, false);
+        assert!(fake.asked.lock().unwrap().iter().all(|q| q.mine && q.machine.is_none()), "box's personal project asks for mine on every machine");
+        view.update(cx, |v, _| assert_eq!(v.listed_memories(), ["mem-me", "box/mem-repo"]));
+        let memories = cx.debug_bounds("drive-memories").expect("the Memories row");
+        let hint = cx.debug_bounds("drive-personal-name").expect("a line asks for the name while daemon.json has none");
+        assert!(hint.top() >= memories.bottom(), "it sits under the Memories row");
+        cx.simulate_click(hint.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(matches!(events.borrow().last(), Some(super::DriveEvent::Run { name: "app.welcome", .. })), "{:?}", events.borrow());
+    }
+
+    #[gpui::test]
+    fn a_named_user_sees_no_name_prompt(cx: &mut gpui::TestAppContext) {
+        let (_, _, _, cx) = personal_view(cx, true);
+        assert!(cx.debug_bounds("drive-memories").is_some());
+        assert!(cx.debug_bounds("drive-personal-name").is_none());
     }
 
     #[gpui::test]

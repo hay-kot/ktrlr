@@ -1773,9 +1773,9 @@ fn drive_open_args(id: &str) -> serde_json::Value {
     if crate::sidebar_list::is_drive_document(path) { json!({ "project": project, "path": path }) } else { json!({ "project": project }) }
 }
 
-/// `<project>/<path>` at its project: `shared` is one segment, `workspaces/<name>` and `<owner>/<repo>` two.
+/// `<project>/<path>` at its project: `shared` and `personal` are one segment, `workspaces/<name>` and `<owner>/<repo>` two.
 fn split_drive_project(full: &str) -> (&str, &str) {
-    let take = if full == "shared" || full.starts_with("shared/") { 1 } else { 2 };
+    let take = if matches!(full.split('/').next(), Some("shared" | "personal")) { 1 } else { 2 };
     match full.match_indices('/').nth(take - 1) {
         Some((at, _)) => (&full[..at], &full[at + 1..]),
         None => (full, ""),

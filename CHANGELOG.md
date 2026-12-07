@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Drive has a Personal project on each machine. Its Memories row lists your own memories, shared and private, from every scope and machine (`ktrl memory list --mine`). Memories about you that belong to no repository go in your `user/<name>` scope: `ktrl memory add --scope user` files one there. Until daemon.json names you, a line under the Memories row asks for your name.
+
 ## [0.1.132] - 2026-12-07
 
 ### Improvements

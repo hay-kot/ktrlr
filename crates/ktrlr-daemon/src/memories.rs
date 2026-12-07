@@ -90,7 +90,16 @@ pub(crate) fn caller_author(state: &State, caller: Option<&Caller>) -> Author {
 /// The user whose lists a read fills: the one the call names (a hub names its own), else this daemon's. None, for
 /// include_private, leaves every memory in.
 fn viewer(state: &State, user: Option<&String>, include_private: bool) -> Option<String> {
-    (!include_private).then(|| user.filter(|u| !u.trim().is_empty()).cloned().unwrap_or_else(|| state.user.clone()))
+    (!include_private).then(|| reader(state, user))
+}
+
+fn reader(state: &State, user: Option<&String>) -> String {
+    user.filter(|u| !u.trim().is_empty()).cloned().unwrap_or_else(|| state.user.clone())
+}
+
+/// A bare `user` scope is the author's own: `user/<name>`.
+fn own_scope(scope: String, user: &str) -> String {
+    if scope.trim() == ::memories::USER_KIND { ::memories::user_scope(user) } else { scope }
 }
 
 /// The name a revision or a link records for who made it.
@@ -129,6 +138,7 @@ pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
         path: input.path.clone(),
         score_below: input.score_below,
         viewer: viewer(state, input.user.as_ref(), input.include_private),
+        owner: input.mine.then(|| reader(state, input.user.as_ref())),
         limit: input.limit.unwrap_or(DEFAULT_LIST_LIMIT),
     }
 }
@@ -149,7 +159,7 @@ fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
         author.user = owner;
     }
     let scope = match input.scope.filter(|s| !s.trim().is_empty()).or_else(|| caller_scope(ctx.state, ctx.caller)) {
-        Some(scope) => scope,
+        Some(scope) => own_scope(scope, &author.user),
         None => return Err(RpcError::new(ErrorKind::Invalid, "a memory needs a scope: the caller has no repo or workspace to default to").hint("ktrl memory add --scope repo/owner/name ...")),
     };
     let new = NewMemory {
@@ -172,12 +182,13 @@ fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
 }
 
 fn edit(ctx: &mut Ctx, input: MemoryEditIn) -> Result<Memory, RpcError> {
-    let by = label(&author(ctx.state, ctx.caller, input.author.clone()));
+    let actor = author(ctx.state, ctx.caller, input.author.clone());
+    let by = label(&actor);
     let (memory, change) = match input.revert_to {
         Some(rev) => ctx.state.memories.revert(&input.id, &by, rev),
         None => {
             let update = MemoryUpdate {
-                scope: input.scope,
+                scope: input.scope.map(|scope| own_scope(scope, &actor.user)),
                 title: input.title,
                 body: input.body,
                 kind: input.kind,

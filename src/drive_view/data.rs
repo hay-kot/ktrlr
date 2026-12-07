@@ -27,6 +27,8 @@ pub enum ProjectKind {
     Repo,
     Workspace,
     Shared,
+    /// The person's own: their memories from every machine, and the `personal` folder.
+    Personal,
 }
 
 impl ProjectKind {
@@ -35,6 +37,7 @@ impl ProjectKind {
         match text {
             "workspace" => ProjectKind::Workspace,
             "shared" => ProjectKind::Shared,
+            "personal" => ProjectKind::Personal,
             _ => ProjectKind::Repo,
         }
     }
@@ -411,6 +414,14 @@ pub struct Moved {
     pub moved: bool,
 }
 
+/// The user a daemon works for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    pub name: String,
+    /// daemon.json names it. False: `name` is the OS login name, which two people sharing machines may both have.
+    pub configured: bool,
+}
+
 pub trait Backend: Send + Sync + 'static {
     fn projects(&self) -> Result<Projects, String>;
     fn list(&self, project: &str) -> Result<Vec<Entry>, String>;
@@ -450,6 +461,10 @@ pub trait Backend: Send + Sync + 'static {
     /// One memory whole (`memory.show`), by its machine-qualified id.
     fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
         let _ = id;
+        Err(no_daemon().message)
+    }
+    /// The user this app's daemon works for (`user.show`): the owner of the Personal project's memories.
+    fn user(&self) -> Result<User, String> {
         Err(no_daemon().message)
     }
     /// The comments on a Markdown document (`drive.comments`).
@@ -531,11 +546,16 @@ impl Backend for DaemonBackend {
     }
 
     fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
-        let mut params = json!({ "scope": query.scope });
+        let mut params = if query.mine { json!({ "mine": true }) } else { json!({ "scope": query.scope }) };
         if let Some(machine) = &query.machine {
             params["machine"] = json!(machine);
         }
         call("memory.list", params).map(|reply| MemoryList::from_json(&reply))
+    }
+
+    fn user(&self) -> Result<User, String> {
+        let reply = call("user.show", json!({}))?;
+        Ok(User { name: reply["user"].as_str().unwrap_or_default().to_owned(), configured: reply["configured"].as_bool().unwrap_or(false) })
     }
 
     fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
@@ -744,13 +764,14 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(move |(i, _)| &path[..i])
 }
 
-/// The picker's order: repos, then workspaces, then shared. Within a group `local` comes first, then
+/// The picker's order: repos, then workspaces, then shared, then personal. Within a group `local` comes first, then
 /// the other machines by name, then the projects by name.
 pub fn grouped(projects: &[Project]) -> Vec<&Project> {
     let rank = |kind: ProjectKind| match kind {
         ProjectKind::Repo => 0,
         ProjectKind::Workspace => 1,
         ProjectKind::Shared => 2,
+        ProjectKind::Personal => 3,
     };
     let mut sorted: Vec<&Project> = projects.iter().collect();
     sorted.sort_by_key(|p| (rank(p.kind), p.machine != crate::daemon::LOCAL_MACHINE, &p.machine, &p.name));

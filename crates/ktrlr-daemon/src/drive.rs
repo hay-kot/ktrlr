@@ -97,7 +97,7 @@ fn settle(inner: &Arc<Inner>) {
     }
 }
 
-/// Makes `shared` and one `workspaces/<key>` folder per agent workspace of this machine, so each is
+/// Makes `shared`, `personal` and one `workspaces/<key>` folder per agent workspace of this machine, so each is
 /// a Drive project before anything is written to it. A removed workspace keeps its folder and
 /// documents. An external workspace (its key is a path) has no project, as `default_project` decides.
 /// Sends `drive.changed` for the whole Drive only when a folder was made.
@@ -108,7 +108,7 @@ pub(crate) fn ensure_projects(inner: &Inner) {
         return;
     }
     let keys: Vec<String> = inner.state().workspace_rows.iter().filter(|row| row.get("external").and_then(serde_json::Value::as_bool) != Some(true)).filter_map(|row| row.get("key")?.as_str().map(str::to_owned)).filter(|key| !key.starts_with('/')).collect();
-    let wanted = std::iter::once("shared".to_owned()).chain(keys.into_iter().map(|key| format!("workspaces/{key}")));
+    let wanted = ["shared", ktrlr_drive::PERSONAL].map(str::to_owned).into_iter().chain(keys.into_iter().map(|key| format!("workspaces/{key}")));
     let mut made = false;
     for project in wanted {
         match root.ensure_projects(std::slice::from_ref(&project)) {
@@ -395,6 +395,7 @@ fn project_kind(kind: ktrlr_drive::ProjectKind) -> ProjectKind {
         ktrlr_drive::ProjectKind::Repo => ProjectKind::Repo,
         ktrlr_drive::ProjectKind::Shared => ProjectKind::Shared,
         ktrlr_drive::ProjectKind::Workspace => ProjectKind::Workspace,
+        ktrlr_drive::ProjectKind::Personal => ProjectKind::Personal,
     }
 }
 

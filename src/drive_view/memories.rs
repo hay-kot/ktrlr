@@ -7,6 +7,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::data::User;
 use super::memory_data::{MemoryDetail, MemoryList, MemoryQuery, MemoryRow};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
@@ -27,13 +28,15 @@ pub(super) struct Memories {
     detail: Option<Load<MemoryDetail>>,
     pub(super) width: SideWidth,
     scroll: ScrollHandle,
-    /// `daemon::memory_changes()` and `daemon::connects()` at the last read.
-    seen: (u64, u64),
+    /// The user who owns the person's own list (`user.show`), read with that list only.
+    user: Option<User>,
+    /// `daemon::memory_changes()`, `daemon::connects()` and `daemon::daemon_config_changes()` at the last read.
+    seen: (u64, u64, u64),
 }
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), seen: (0, 0) }
+        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0) }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -61,7 +64,15 @@ impl DriveView {
             self.memories.list = None;
             return;
         };
-        self.memories.seen = (crate::daemon::memory_changes(), crate::daemon::connects());
+        self.memories.seen = seen();
+        if query.mine {
+            self.load(window, cx, |b| b.user(), |this, user, _, cx| {
+                this.memories.user = user.ok();
+                cx.notify();
+            });
+        } else {
+            self.memories.user = None;
+        }
         match &mut self.memories.list {
             Some((asked, load)) if *asked == query => {
                 if !matches!(load, Load::Ready(_)) {
@@ -108,7 +119,7 @@ impl DriveView {
             return;
         };
         let came_back = matches!(load, Load::Ready(list) if list.unreachable.iter().any(|(m, _)| crate::daemon::machine_connected(m)));
-        if matches!(load, Load::Failed(_)) || came_back || self.memories.seen != (crate::daemon::memory_changes(), crate::daemon::connects()) {
+        if matches!(load, Load::Failed(_)) || came_back || self.memories.seen != seen() {
             self.load_memories(window, cx);
         }
     }
@@ -212,9 +223,36 @@ impl DriveView {
         if self.memories.open { ui::quiet_selection(row) } else { row }.into_any_element()
     }
 
+    /// Under the personal project's Memories row while this machine's daemon.json names no user: its memories are
+    /// filed under the OS login name, which two people sharing machines may both have. A click opens the welcome,
+    /// whose first step sets the name.
+    pub(super) fn name_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let user = self.memories.user.as_ref().filter(|u| !u.configured)?;
+        let why = format!("Your memories are filed as {}, this computer's login name, until you set a name", user.name);
+        Some(
+            div()
+                .id("drive-personal-name")
+                .debug_selector(|| "drive-personal-name".into())
+                .flex_none()
+                .h(z(ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .pl(z(16.0))
+                .pr(z(12.0))
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("dim"))
+                .cursor_pointer()
+                .hover(|s| s.text_color(c("foreground")))
+                .child(div().min_w_0().truncate().child("Set your name to own these memories"))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(super::DriveEvent::Run { name: "app.welcome", args: serde_json::json!({}) })))
+                .into_any_element(),
+        )
+    }
+
     /// The page's top bar, in the reader's: the tree toggle, "Memories" and the scope.
     pub(super) fn memories_top_bar(&self, toggle: Option<Stateful<Div>>) -> Div {
-        let scope = self.memories.list.as_ref().map(|(q, _)| q.scope.clone()).unwrap_or_default();
+        let scope = self.memories.list.as_ref().map(|(q, _)| q.label()).unwrap_or_default();
         let mono = crate::settings::get().font_family.clone();
         div()
             .flex()
@@ -235,6 +273,7 @@ impl DriveView {
     /// The page: the list on the left, resizable from its edge, and the selected memory on the right.
     pub(super) fn render_memories(&self, cx: &mut Context<Self>) -> AnyElement {
         let empty_text = match &self.memories.list {
+            Some((query, _)) if query.mine => "None of your memories yet. Agents keep one about you with `ktrl memory add --scope user`.".to_owned(),
             Some((query, _)) => format!("No memories in {} yet.", query.scope),
             None => "No memories yet.".to_owned(),
         };
@@ -340,4 +379,8 @@ fn memory_detail(memory: &MemoryDetail) -> AnyElement {
                 .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form())),
         )
         .into_any_element()
+}
+
+fn seen() -> (u64, u64, u64) {
+    (crate::daemon::memory_changes(), crate::daemon::connects(), crate::daemon::daemon_config_changes())
 }

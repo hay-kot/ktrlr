@@ -149,7 +149,7 @@ pub struct MemoryAddIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
-    /// Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>` or `global`. Any other `kind/value` is kept as given. Default: the calling session's `repo/<its repo>`, or a chat's `workspace/<key>`; with neither, the add is refused.
+    /// Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `user/<name>` (about a person, in no repo) or `global`. A bare `user` is the author's own `user/<name>`. Any other `kind/value` is kept as given. Default: the calling session's `repo/<its repo>`, or a chat's `workspace/<key>`; with neither, the add is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub scope: Option<String>,
@@ -311,6 +311,10 @@ pub struct MemoryFilterIn {
     #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
     #[arg(long)]
     pub include_private: bool,
+    /// Only the memories of the user these lists are for (`user`, default the daemon's): shared and private, every scope.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub mine: bool,
     /// The user whose lists these are. Default: the daemon's user. The hub fills it in before it asks another machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
@@ -360,7 +364,8 @@ impl Op for MemoryList {
         guidance: "List active memories, newest change first, without their bodies: memory.show reads one whole. \
                    The filters narrow together. scope names one scope (repo/owner/name) or a whole kind (repo/*). status all lists every status. links answers each memory's links. \
                    The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. \
-                   machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+                   machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id. \
+                   mine lists only that user's own memories, shared and private, on every machine.",
     };
     type In = MemoryListIn;
     type Out = MemoryListOut;

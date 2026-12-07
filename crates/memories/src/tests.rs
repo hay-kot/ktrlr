@@ -265,6 +265,16 @@ fn a_private_memory_shows_only_in_its_owners_lists() {
     let (back, _) = store.revert(&private.id, "hayden", 1).unwrap();
     assert_eq!(back.visibility, Visibility::Private, "a revert restores the visibility");
 
+    let theirs = Author { user: "other".into(), ..human() };
+    let (their_own, _) = store.add(NewMemory { visibility: Visibility::Private, author: theirs, ..new("Their preference") }, None).unwrap();
+    let owned = |owner: &str| {
+        let mut ids: Vec<_> = store.list(&ListFilter { owner: Some(owner.into()), ..ListFilter::default() }).unwrap().into_iter().map(|m| m.id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(owned("hayden"), [shared.id.clone(), private.id.clone()], "owner lists a user's own memories, shared and private");
+    assert_eq!(owned("other"), [their_own.id.clone()]);
+
     let nobody = Author { user: String::new(), ..human() };
     let refused = store.add(NewMemory { visibility: Visibility::Private, author: nobody, ..new("Ownerless") }, None).unwrap_err();
     assert!(matches!(refused, MemoryError::Invalid(_)), "{refused}");
@@ -282,6 +292,7 @@ fn admits_agrees_with_the_stores_list() {
     let (b, _) = store.add(other, None).unwrap();
     store.add(NewMemory { visibility: Visibility::Private, kind: "convention".into(), ..new("c") }, None).unwrap();
     store.add(NewMemory { scope: "project/ktrlr".into(), paths: Vec::new(), ..new("p") }, None).unwrap();
+    store.add(NewMemory { scope: "user/other".into(), paths: Vec::new(), author: Author { user: "other".into(), ..human() }, ..new("o") }, None).unwrap();
     let (d, _) = store.add(new("d"), None).unwrap();
     store.retire(&d.id, "hayden", "replaced").unwrap();
     store.add_feedback(&b.id, feedback("wrong")).unwrap();
@@ -309,6 +320,9 @@ fn admits_agrees_with_the_stores_list() {
         ListFilter { score_below: Some(0), ..Default::default() },
         ListFilter { viewer: Some("hayden".into()), ..Default::default() },
         ListFilter { viewer: Some("other".into()), ..Default::default() },
+        ListFilter { owner: Some("hayden".into()), ..Default::default() },
+        ListFilter { owner: Some("other".into()), ..Default::default() },
+        ListFilter { scope: Some("user/*".into()), ..Default::default() },
     ];
     for filter in filters {
         let want: Vec<String> = store.list(&filter).unwrap().into_iter().map(|m| m.id).collect();
@@ -326,12 +340,12 @@ fn admits_agrees_with_the_stores_list() {
 #[test]
 fn scopes_are_checked_by_kind_and_paths_need_a_repo() {
     let mut store = store();
-    for good in ["global", "repo/grafana/loki", "workspace/homelab", "workspace//home/me/notes", "project/ktrlr", "service/billing", " project/ktrlr "] {
+    for good in ["global", "repo/grafana/loki", "workspace/homelab", "workspace//home/me/notes", "project/ktrlr", "user/hayden", "service/billing", " project/ktrlr "] {
         let paths = if good.trim().starts_with("repo/") { new("x").paths } else { Vec::new() };
         let (memory, _) = store.add(NewMemory { scope: good.into(), paths, ..new("x") }, None).unwrap();
         assert_eq!(memory.scope, good.trim());
     }
-    for bad in ["", "  ", "loki", "/x", "repo/loki", "repo/a/b/c", "repo/a/", "workspace/", "project/", "project/a/b", "service/", "a b/c", "repo/a b/c"] {
+    for bad in ["", "  ", "loki", "/x", "repo/loki", "repo/a/b/c", "repo/a/", "workspace/", "project/", "project/a/b", "user/", "user/a/b", "user", "service/", "a b/c", "repo/a b/c"] {
         let refused = store.add(NewMemory { scope: bad.into(), paths: Vec::new(), ..new("x") }, None).unwrap_err();
         assert!(matches!(refused, MemoryError::Invalid(_)), "{bad:?}: {refused}");
     }

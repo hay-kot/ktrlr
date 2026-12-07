@@ -286,11 +286,11 @@ Core ops. A run is one piece of background work the daemon does: a command, a se
 
 ### Drive
 
-Core ops, toolset `drive`. Drive is a folder of documents on each machine, laid out as Hive's vault: `shared`, `workspaces/<name>` and `<owner>/<repo>`. The daemon reads it from disk on every call, so a document an agent just wrote shows at once. Folders that start with a dot and `node_modules` are skipped, and so is any symlink: a path that goes through one is `invalid`. A project id names its machine: `<machine>/drive/<project>`, for example `local/drive/hay-kot/ktrlr`. A bare project name is `invalid`, and a machine that is not linked is `not_found`.
+Core ops, toolset `drive`. Drive is a folder of documents on each machine, laid out as Hive's vault: `shared`, `personal`, `workspaces/<name>` and `<owner>/<repo>`. The daemon reads it from disk on every call, so a document an agent just wrote shows at once. Folders that start with a dot and `node_modules` are skipped, and so is any symlink: a path that goes through one is `invalid`. A project id names its machine: `<machine>/drive/<project>`, for example `local/drive/hay-kot/ktrlr`. A bare project name is `invalid`, and a machine that is not linked is `not_found`.
 
 | Method | What it does |
 | --- | --- |
-| `drive.projects` | `{ projects, machines }`. Each project has `id`, `machine`, `kind` (`repo`, `shared`, `workspace`), `name` and `documents` (Markdown and HTML files at any depth). `machine` narrows the list |
+| `drive.projects` | `{ projects, machines }`. Each project has `id`, `machine`, `kind` (`repo`, `shared`, `workspace`, `personal`), `name` and `documents` (Markdown and HTML files at any depth). `machine` narrows the list |
 | `drive.list` | `{ project, entries }` for `project`: every folder and file at any depth, folders first, then by path. An entry has `path` (relative to the project), `kind` (`dir`, `markdown`, `html`, `other`), `title`, `modified` (RFC 3339, UTC) and `size` |
 | `drive.read` | `{ project, path, kind, title, front_matter, body, modified }` for the document at `path`. `front_matter` is the YAML block between a leading `---` line and the next one, as JSON; a block that does not parse stays in `body`. A file over 2 MiB or one that is not UTF-8 text is `invalid` |
 | `drive.file` | `{ project, path, mime, size, modified, data }` for the file at `path`: `data` is its bytes as base64 (standard alphabet, padded) and `mime` comes from the extension (`application/octet-stream` when unknown). It is `drive.read` for images, styles and HTML that is not UTF-8. A file over 8 MiB, a folder, a symlink on the path or a hidden folder or file (a dot name, `node_modules`) is `invalid` |

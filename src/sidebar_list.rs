@@ -126,10 +126,10 @@ pub fn run_facts<'a>(runs: impl IntoIterator<Item = &'a Value>, session_tags: &d
     runs.into_iter().map(|run| InboxFacts { machine: machine_of(run).to_owned(), tags: run_tags(run, session_tags).1 }).collect()
 }
 
-/// A Drive project's repository: `owner/repo` for a repo's project, None for `shared` and `workspaces/<name>`.
+/// A Drive project's repository: `owner/repo` for a repo's project, None for `shared`, `personal` and `workspaces/<name>`.
 fn drive_repo(project: &str) -> Option<&str> {
     let project = project.split_once("/drive/").map_or(project, |(_, p)| p);
-    (project != "shared" && !project.starts_with("workspaces/")).then_some(project)
+    (project != "shared" && project != "personal" && !project.starts_with("workspaces/")).then_some(project)
 }
 
 /// Whether a tagged Drive path is a document rather than a folder. A tag row does not say, and Drive's documents carry an extension

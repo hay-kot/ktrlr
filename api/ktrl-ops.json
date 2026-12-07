@@ -5020,7 +5020,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, workspaces/<name> and <owner>/<repo>. Every machine always has shared and one workspaces/<key> project for each of its agent workspaces, with or without documents in them. Folders that start with a dot and node_modules are not listed. Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. documents counts the Markdown and HTML files in it. root is the project folder's absolute path on its own machine. machines says which machines answered.",
+      "guidance": "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, personal, workspaces/<name> and <owner>/<repo>. Every machine always has shared, personal and one workspaces/<key> project for each of its agent workspaces, with or without documents in them. Folders that start with a dot and node_modules are not listed. Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. documents counts the Markdown and HTML files in it. root is the project folder's absolute path on its own machine. machines says which machines answered.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -5058,7 +5058,7 @@
                 "type": "string"
               },
               "name": {
-                "description": "`owner/repo` for a repo, the folder name for a workspace, `shared` for shared.",
+                "description": "`owner/repo` for a repo, the folder name for a workspace, `shared` for shared, `personal` for personal.",
                 "type": "string"
               },
               "root": {
@@ -5185,6 +5185,11 @@
                 "const": "workspace",
                 "description": "A `workspaces/<name>` folder.",
                 "type": "string"
+              },
+              {
+                "const": "personal",
+                "description": "The `personal` folder: the person's own documents, beside their memories.",
+                "type": "string"
               }
             ]
           },
@@ -5204,7 +5209,7 @@
             "type": "array"
           },
           "projects": {
-            "description": "This daemon's own projects first, then each linked machine's. Within a machine: repos by name, then shared, then workspaces.",
+            "description": "This daemon's own projects first, then each linked machine's. Within a machine: repos by name, then shared, then workspaces, then personal.",
             "items": {
               "$ref": "#/$defs/DriveProject"
             },
@@ -9363,7 +9368,7 @@
             ]
           },
           "scope": {
-            "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>` or `global`. Any other `kind/value` is kept as given. Default: the calling session's `repo/<its repo>`, or a chat's `workspace/<key>`; with neither, the add is refused.",
+            "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `user/<name>` (about a person, in no repo) or `global`. A bare `user` is the author's own `user/<name>`. Any other `kind/value` is kept as given. Default: the calling session's `repo/<its repo>`, or a chat's `workspace/<key>`; with neither, the add is refused.",
             "type": [
               "string",
               "null"
@@ -10834,6 +10839,10 @@
               "null"
             ]
           },
+          "mine": {
+            "description": "Only the memories of the user these lists are for (`user`, default the daemon's): shared and private, every scope.",
+            "type": "boolean"
+          },
           "path": {
             "description": "Only memories whose globs cover this file, relative to the repository root. A memory with no globs covers every file.",
             "type": [
@@ -11119,7 +11128,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. scope names one scope (repo/owner/name) or a whole kind (repo/*). status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. scope names one scope (repo/owner/name) or a whole kind (repo/*). status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id. mine lists only that user's own memories, shared and private, on every machine.",
       "input_schema": {
         "$defs": {
           "AuthorKind": {
@@ -11180,6 +11189,10 @@
               "string",
               "null"
             ]
+          },
+          "mine": {
+            "description": "Only the memories of the user these lists are for (`user`, default the daemon's): shared and private, every scope.",
+            "type": "boolean"
           },
           "path": {
             "description": "Only memories whose globs cover this file, relative to the repository root. A memory with no globs covers every file.",
@@ -12610,6 +12623,10 @@
               "string",
               "null"
             ]
+          },
+          "mine": {
+            "description": "Only the memories of the user these lists are for (`user`, default the daemon's): shared and private, every scope.",
+            "type": "boolean"
           },
           "path": {
             "description": "Only memories whose globs cover this file, relative to the repository root. A memory with no globs covers every file.",

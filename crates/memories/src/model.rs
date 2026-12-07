@@ -297,6 +297,8 @@ pub struct ListFilter {
     pub score_below: Option<i64>,
     /// The user whose lists these are: other users' private memories are left out. None leaves every memory in.
     pub viewer: Option<String>,
+    /// Only the memories this user owns (`author_user`, compared exactly), shared and private alike.
+    pub owner: Option<String>,
     /// 0 means no limit.
     pub limit: usize,
 }
@@ -329,6 +331,7 @@ impl ListFilter {
             && self.author_kind.is_none_or(|kind| kind == memory.author_kind)
             && tag.is_none_or(|tag| memory.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) || memory.scope.eq_ignore_ascii_case(tag) || self.tag_repos.iter().any(|r| repo_scope(r).eq_ignore_ascii_case(memory.scope)))
             && self.viewer.as_deref().is_none_or(|viewer| memory.visibility == Visibility::Shared || memory.author_user == viewer)
+            && self.owner.as_deref().is_none_or(|owner| memory.author_user == owner)
             && self.score_below.is_none_or(|below| memory.score < below)
             && self.path.as_deref().is_none_or(|path| crate::covers(memory.paths, path))
     }
@@ -342,7 +345,14 @@ pub fn repo_scope(repo: &str) -> String {
 const REPO_KIND: &str = "repo";
 const WORKSPACE_KIND: &str = "workspace";
 const PROJECT_KIND: &str = "project";
+/// A person's own memories, about them rather than a repo: `user/<name>`, the name as `user.show` gives it.
+pub const USER_KIND: &str = "user";
 const GLOBAL: &str = "global";
+
+/// The personal scope of `user`.
+pub fn user_scope(user: &str) -> String {
+    format!("{USER_KIND}/{user}")
+}
 
 /// The text of a scope before its first `/`, or all of it for `global`.
 pub fn scope_kind(scope: &str) -> &str {
@@ -352,7 +362,7 @@ pub fn scope_kind(scope: &str) -> &str {
 /// Checks a scope and returns it trimmed. Known kinds are validated; any other `kind/value` is kept as given.
 pub fn parse_scope(text: &str) -> Result<String, MemoryError> {
     let scope = text.trim();
-    let invalid = |why: &str| MemoryError::Invalid(format!("scope {scope:?} {why}: use repo/<owner>/<name>, workspace/<key>, project/<name> or global"));
+    let invalid = |why: &str| MemoryError::Invalid(format!("scope {scope:?} {why}: use repo/<owner>/<name>, workspace/<key>, project/<name>, user/<name> or global"));
     if scope.chars().any(char::is_control) || scope.len() > 200 {
         return Err(invalid("has a control character or is longer than 200 characters"));
     }
@@ -373,6 +383,7 @@ pub fn parse_scope(text: &str) -> Result<String, MemoryError> {
         }
         WORKSPACE_KIND if value.is_empty() => return Err(invalid("needs a workspace key")),
         PROJECT_KIND if value.is_empty() || value.contains('/') => return Err(invalid("needs a project name without a /")),
+        USER_KIND if value.is_empty() || value.contains('/') => return Err(invalid("needs a user name without a /")),
         _ if value.is_empty() => return Err(invalid("has no value after the /")),
         _ => {}
     }

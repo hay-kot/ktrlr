@@ -1,7 +1,8 @@
 //! The memories a Drive project's Memories page lists (`memory.list`) and the one it shows
 //! (`memory.show`), as the page needs them. A project names a memory scope: a repository's
 //! memories are the same on every machine, so the page lists them from all; a workspace's and the
-//! shared project's belong to their machine (`global` is everything on that machine).
+//! shared project's belong to their machine (`global` is everything on that machine). The
+//! personal project names no scope: it lists the person's own memories, every scope, every machine.
 
 use serde_json::Value;
 
@@ -10,21 +11,31 @@ use super::data::{Project, ProjectKind};
 /// What `memory.list` asks for a project: its scope, and the one machine it is on when the scope belongs to a machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryQuery {
+    /// Empty when `mine` asks instead.
     pub scope: String,
     /// None asks every machine.
     pub machine: Option<String>,
+    /// The user's own memories (`mine`), shared and private, in every scope.
+    pub mine: bool,
 }
 
 impl MemoryQuery {
     pub fn of(project: &Project) -> MemoryQuery {
         match project.kind {
-            ProjectKind::Repo => MemoryQuery { scope: format!("repo/{}", project.name), machine: None },
+            ProjectKind::Repo => MemoryQuery { scope: format!("repo/{}", project.name), machine: None, mine: false },
             ProjectKind::Workspace => {
                 let key = project.name.strip_prefix("workspaces/").unwrap_or(&project.name);
-                MemoryQuery { scope: format!("workspace/{key}"), machine: Some(project.machine.clone()) }
+                MemoryQuery { scope: format!("workspace/{key}"), machine: Some(project.machine.clone()), mine: false }
             }
-            ProjectKind::Shared => MemoryQuery { scope: "global".to_owned(), machine: Some(project.machine.clone()) },
+            ProjectKind::Shared => MemoryQuery { scope: "global".to_owned(), machine: Some(project.machine.clone()), mine: false },
+            // Every machine's personal project lists the same memories: they follow the person, not the folder.
+            ProjectKind::Personal => MemoryQuery { scope: String::new(), machine: None, mine: true },
         }
+    }
+
+    /// What the page names as the list's reach: the scope, or for the person's own list where it comes from.
+    pub fn label(&self) -> String {
+        if self.mine { "yours, every scope and machine".to_owned() } else { self.scope.clone() }
     }
 }
 
@@ -148,9 +159,18 @@ mod tests {
 
     #[test]
     fn a_repository_lists_from_every_machine_and_a_machines_own_project_from_that_machine() {
-        assert_eq!(MemoryQuery::of(&project("box", ProjectKind::Repo, "hay-kot/ktrlr")), MemoryQuery { scope: "repo/hay-kot/ktrlr".into(), machine: None });
-        assert_eq!(MemoryQuery::of(&project("box", ProjectKind::Workspace, "workspaces/homelab")), MemoryQuery { scope: "workspace/homelab".into(), machine: Some("box".into()) });
-        assert_eq!(MemoryQuery::of(&project("local", ProjectKind::Shared, "shared")), MemoryQuery { scope: "global".into(), machine: Some("local".into()) });
+        assert_eq!(MemoryQuery::of(&project("box", ProjectKind::Repo, "hay-kot/ktrlr")), MemoryQuery { scope: "repo/hay-kot/ktrlr".into(), machine: None, mine: false });
+        assert_eq!(MemoryQuery::of(&project("box", ProjectKind::Workspace, "workspaces/homelab")), MemoryQuery { scope: "workspace/homelab".into(), machine: Some("box".into()), mine: false });
+        assert_eq!(MemoryQuery::of(&project("local", ProjectKind::Shared, "shared")), MemoryQuery { scope: "global".into(), machine: Some("local".into()), mine: false });
+    }
+
+    /// t-mnhmjz2t: the personal project lists the person's own memories from every machine, whichever machine's folder it is.
+    #[test]
+    fn a_personal_project_lists_the_users_own_memories_from_every_machine() {
+        let mine = MemoryQuery { scope: String::new(), machine: None, mine: true };
+        assert_eq!(MemoryQuery::of(&project("box", ProjectKind::Personal, "personal")), mine);
+        assert_eq!(MemoryQuery::of(&project("local", ProjectKind::Personal, "personal")), mine);
+        assert_eq!(mine.label(), "yours, every scope and machine");
     }
 
     #[test]

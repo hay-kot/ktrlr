@@ -713,6 +713,8 @@ struct Shared {
     inbox_changes: u64,
     /// How many `memory.*` events came, from any machine: the Drive view's Memories page reads again when it moves.
     memory_changes: u64,
+    /// How many times this machine's `daemon.json` changed: a view that shows its user (`user.show`) reads it again.
+    daemon_config_changes: u64,
     /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
     drive_comment_changes: HashMap<(String, String), u64>,
     /// How many `diff.changed` events named each session, by the app's session id.
@@ -795,7 +797,7 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -912,6 +914,7 @@ impl Shared {
             // Other config files (an inbox workflow) send the same events with their own `file`; the workflow's error shows in the inbox panel.
             if data["file"] == DAEMON_CONFIG_FILE {
                 self.note_config_error(data["error"].as_str());
+                self.daemon_config_changes += 1;
             }
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
@@ -1688,6 +1691,11 @@ pub fn inbox_changes() -> u64 {
 /// How many `memory.*` events came, from any machine.
 pub fn memory_changes() -> u64 {
     shared().memory_changes
+}
+
+/// How many times this machine's `daemon.json` changed (its `config.changed` and `config.invalid` events).
+pub fn daemon_config_changes() -> u64 {
+    shared().daemon_config_changes
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{DriveError, EntryKind, MAX_READ_BYTES, Root, SHARED, WORKSPACES, file_stem, html_title, kind_of, split_front_matter, title_of, visible_dirs, walk};
+use super::{DriveError, EntryKind, MAX_READ_BYTES, PERSONAL, Root, SHARED, WORKSPACES, file_stem, html_title, kind_of, split_front_matter, title_of, visible_dirs, walk};
 
 /// Bumped when a table changes. `Index::open` refuses a file with another version, and the caller deletes it.
 const SCHEMA: &str = "1";
@@ -219,7 +219,7 @@ fn project_paths(root: &Root) -> Result<Vec<String>, DriveError> {
     let mut projects = Vec::new();
     for owner in visible_dirs(root.path())? {
         match owner.as_str() {
-            SHARED => projects.push(owner),
+            SHARED | PERSONAL => projects.push(owner),
             WORKSPACES => {
                 for name in visible_dirs(&root.path().join(WORKSPACES))? {
                     projects.push(format!("{WORKSPACES}/{name}"));

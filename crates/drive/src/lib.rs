@@ -27,7 +27,13 @@ pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 const TITLE_PEEK_BYTES: u64 = 64 * 1024;
 
 const SHARED: &str = "shared";
+pub const PERSONAL: &str = "personal";
 const WORKSPACES: &str = "workspaces";
+
+/// A project that is one folder at the root (`shared`, `personal`), not `<owner>/<repo>` or `workspaces/<name>`.
+fn single(segment: &str) -> bool {
+    segment == SHARED || segment == PERSONAL
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DriveError {
@@ -59,6 +65,7 @@ pub enum ProjectKind {
     Repo,
     Shared,
     Workspace,
+    Personal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +143,7 @@ impl Root {
         for owner in visible_dirs(&self.path)? {
             match owner.as_str() {
                 SHARED => projects.push(self.project(SHARED.into(), ProjectKind::Shared, SHARED.into())?),
+                PERSONAL => projects.push(self.project(PERSONAL.into(), ProjectKind::Personal, PERSONAL.into())?),
                 WORKSPACES => {
                     for name in visible_dirs(&self.path.join(WORKSPACES))? {
                         projects.push(self.project(format!("{WORKSPACES}/{name}"), ProjectKind::Workspace, name)?);
@@ -361,7 +369,7 @@ pub fn locate(relative: &Path) -> Located {
             _ => return Located::Ignored,
         }
     }
-    let depth = if parts.first() == Some(&SHARED) { 1 } else { 2 };
+    let depth = if parts.first().is_some_and(|first| single(first)) { 1 } else { 2 };
     if parts.len() < depth {
         return Located::Projects;
     }
@@ -402,10 +410,10 @@ pub fn mime_of(path: &Path) -> &'static str {
 }
 
 /// `<project>/<path>` (`hay-kot/ktrlr/plans/a.md`, `shared/notes.md`) as its project and the path under it. The path is empty
-/// for the project folder itself. None when it does not start with a project: `shared`, `workspaces/<name>` or `<owner>/<repo>`.
+/// for the project folder itself. None when it does not start with a project: `shared`, `personal`, `workspaces/<name>` or `<owner>/<repo>`.
 pub fn split_project(full: &str) -> Option<(&str, &str)> {
     let full = full.trim_end_matches('/');
-    let take = if full == SHARED || full.starts_with(&format!("{SHARED}/")) { 1 } else { 2 };
+    let take = if single(full.split('/').next().unwrap_or_default()) { 1 } else { 2 };
     let end = full.match_indices('/').nth(take - 1).map_or(full.len(), |(at, _)| at);
     let (project, rest) = full.split_at(end);
     is_project(&project.split('/').collect::<Vec<_>>()).then(|| (project, rest.trim_start_matches('/')))
@@ -419,16 +427,16 @@ pub fn is_hidden(name: &str) -> bool {
 fn project_segments(project: &str) -> Result<Vec<&str>, DriveError> {
     let parts = segments(project)?;
     if !is_project(&parts) {
-        return Err(DriveError::Invalid(format!("{project:?} is not a project: use shared, workspaces/<name> or <owner>/<repo>")));
+        return Err(DriveError::Invalid(format!("{project:?} is not a project: use shared, personal, workspaces/<name> or <owner>/<repo>")));
     }
     Ok(parts)
 }
 
 fn is_project(segments: &[&str]) -> bool {
     match segments {
-        [SHARED] => true,
+        [one] => single(one),
         [WORKSPACES, _] => true,
-        [owner, _] => *owner != SHARED && *owner != WORKSPACES,
+        [owner, _] => !single(owner) && *owner != WORKSPACES,
         _ => false,
     }
 }

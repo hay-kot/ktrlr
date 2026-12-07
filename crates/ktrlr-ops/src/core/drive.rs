@@ -29,6 +29,8 @@ pub enum ProjectKind {
     Shared,
     /// A `workspaces/<name>` folder.
     Workspace,
+    /// The `personal` folder: the person's own documents, beside their memories.
+    Personal,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -37,7 +39,7 @@ pub struct DriveProject {
     pub id: String,
     pub machine: String,
     pub kind: ProjectKind,
-    /// `owner/repo` for a repo, the folder name for a workspace, `shared` for shared.
+    /// `owner/repo` for a repo, the folder name for a workspace, `shared` for shared, `personal` for personal.
     pub name: String,
     /// Markdown and HTML files in the project, at any depth.
     pub documents: u32,
@@ -51,7 +53,7 @@ pub struct DriveProject {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DriveProjectsOut {
-    /// This daemon's own projects first, then each linked machine's. Within a machine: repos by name, then shared, then workspaces.
+    /// This daemon's own projects first, then each linked machine's. Within a machine: repos by name, then shared, then workspaces, then personal.
     pub projects: Vec<DriveProject>,
     /// Every machine the list asked, so a machine that is missing never looks like no rows.
     #[serde(default)]
@@ -67,8 +69,8 @@ impl Op for DriveProjects {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "List the projects in Drive",
-        guidance: "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, workspaces/<name> and <owner>/<repo>. \
-                   Every machine always has shared and one workspaces/<key> project for each of its agent workspaces, with or without documents in them. \
+        guidance: "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, personal, workspaces/<name> and <owner>/<repo>. \
+                   Every machine always has shared, personal and one workspaces/<key> project for each of its agent workspaces, with or without documents in them. \
                    Folders that start with a dot and node_modules are not listed. \
                    Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. \
                    documents counts the Markdown and HTML files in it. \
