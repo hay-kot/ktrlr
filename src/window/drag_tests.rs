@@ -256,13 +256,13 @@ fn pin_drag(cx: &mut gpui::TestAppContext) {
     let in_order = [pin("session", "s-1"), pin("session", "s-2"), pin("terminal", "t3")];
     crate::daemon::set_pins_for_test(in_order.to_vec());
     let fake = FakeCalls::new();
-    view.update_in(cx, |this, _, cx| {
+    view.update_in(cx, |this, _, _| {
         this.session_calls = fake.clone();
-        let rows = this.pinned_snapshot(cx).map(|(_, _, rows)| rows).expect("loaded");
+        let rows = this.pinned_snapshot().map(|(_, _, rows)| rows).expect("loaded");
         this.pinned_tree.toggle(&rows[0]);
     });
     let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows.into_iter().filter(|r| r.depth == 0).map(|r| r.id).collect::<Vec<_>>()).unwrap())
+        view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows.into_iter().filter(|r| r.depth == 0).map(|r| r.id).collect::<Vec<_>>()).unwrap())
     };
     let draw = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| window.draw(cx).clear(cx));

@@ -203,6 +203,7 @@ fn on_line(row: &Row, side: Side, line: u32) -> bool {
 
 /// The stream: each shown file's header in `order`, then its hunks' rows unless it is folded.
 /// `isolate` shows one file alone; `split` pairs the old and new sides' rows.
+#[cfg(test)]
 pub fn items(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool) -> Vec<Item> {
     items_with(files, order, loaded, expanded, folded, isolate, split, &Extras::default())
 }

@@ -1067,13 +1067,6 @@ pub fn push_notification_for_test(row: Value) {
     shared().notification_news.push(row);
 }
 
-/// Sets the unread count a window test shows, without waking the watchers of other tests.
-#[cfg(test)]
-pub fn set_notification_state_for_test(unread: u64) {
-    let mut s = shared();
-    s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
-}
-
 /// Sets the unread rows a window test's bell counts.
 #[cfg(test)]
 pub fn set_unread_notifications_for_test(rows: Vec<Value>) {
@@ -1360,12 +1353,6 @@ pub fn apply_event_for_test(event: Value) {
     });
 }
 
-/// A `task.list` reply, for window tests.
-#[cfg(test)]
-pub fn apply_listed_tasks_for_test(reply: &Value) {
-    change(|s| s.apply_listed_tasks(reply));
-}
-
 /// A `session.list` reply, for window tests.
 #[cfg(test)]
 pub fn apply_listed_for_test(reply: &Value) {
@@ -1384,14 +1371,6 @@ pub fn set_workspaces_for_test(rows: Vec<Value>) {
     change(|s| {
         s.workspaces = Workspaces::default();
         s.workspaces.replace(LOCAL_MACHINE, 1, rows);
-    });
-}
-
-/// One machine event, for window tests.
-#[cfg(test)]
-pub fn apply_machine_event_for_test(seq: u64, kind: &str, data: Value) {
-    change(|s| {
-        s.machines.apply(seq, kind, data);
     });
 }
 

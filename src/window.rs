@@ -4231,7 +4231,7 @@ impl AppWindow {
         let m = &self.model;
         let home = home();
         let view_kinds = crate::features::views();
-        let sessions: HashMap<String, crate::sessions::Session> = self.sessions(cx).into_iter().map(|s| (s.id.clone(), s)).collect();
+        let sessions: HashMap<String, crate::sessions::Session> = self.sessions().into_iter().map(|s| (s.id.clone(), s)).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         let space_colors = daemon_sessions.as_ref().map_or_else(|| mods::shared(crate::sessions::SPACE_COLORS), drop_daemon_session_colors).unwrap_or_default();
         let pins = crate::daemon::with_pins(|p| p.clone());
@@ -12083,9 +12083,9 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.switch_layout(Some("notes"), window, cx));
         view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(notes.as_str()), "Notes shows its form again"));
 
-        view.update(cx, |this, cx| {
+        view.update(cx, |this, _| {
             assert!(this.plain_terminal_tags().is_empty(), "a page space is not a terminal");
-            let ids: Vec<_> = this.session_tree.rows(&this.sessions(cx)).into_iter().map(|r| r.id).chain(this.chats_tree_rows(cx).1.into_iter().map(|r| r.id)).collect();
+            let ids: Vec<_> = this.session_tree.rows(&this.sessions()).into_iter().map(|r| r.id).chain(this.chats_tree_rows().1.into_iter().map(|r| r.id)).collect();
             assert!(ids.iter().all(|id| !matches!(id, NodeId::Session(s) if crate::model::is_page_space(s))), "{ids:?}");
         });
 
@@ -12151,7 +12151,7 @@ mod tests {
         };
         draw(cx);
         draw(cx);
-        let rows = view.update(cx, |this, cx| this.session_tree.rows(&this.tree_sessions(cx)));
+        let rows = view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()));
         let bounds = |cx: &mut gpui::VisualTestContext, row: &crate::sessions::tree::Row| cx.debug_bounds(Box::leak(format!("sessions-row-{}", row.id.key()).into_boxed_str()));
         let built = |cx: &mut gpui::VisualTestContext| rows.iter().enumerate().filter(|(_, r)| bounds(cx, r).is_some()).map(|(i, _)| i).collect::<Vec<_>>();
         let at_top = built(cx);
@@ -12330,7 +12330,7 @@ mod tests {
         let (long, room) = start(cx, "s\0s-2");
         assert_eq!(long, before, "a long name starts where a short one does");
         assert!(room >= gpui::px(0.0), "a long name ends inside its row, in an ellipsis");
-        let row = view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().find(|r| r.label == "hive-1").expect("row"));
+        let row = view.update(cx, |this, _| this.session_tree.rows(&this.sessions()).into_iter().find(|r| r.label == "hive-1").expect("row"));
         view.update_in(cx, |this, window, cx| this.start_tree_rename(&row, super::session_tree::Place::Tree, window, cx));
         draw(cx);
         draw(cx);
@@ -12818,12 +12818,12 @@ mod tests {
             json!({"id": "s-2", "name": "web", "state": "active", "path": "/r/web", "repo": "a/web", "machine": "local", "terminals": []}),
         ]);
         let repo = |name: &str| NodeId::Repo { machine: None, repo: Some(name.to_owned()) };
-        let folded = |this: &super::AppWindow, cx: &gpui::App, name: &str| {
-            let rows = this.session_tree.rows(&this.sessions(cx));
+        let folded = |this: &super::AppWindow, _: &gpui::App, name: &str| {
+            let rows = this.session_tree.rows(&this.sessions());
             rows.iter().find(|r| r.id == repo(name)).and_then(|r| r.expanded) == Some(false)
         };
-        let fold = |this: &mut super::AppWindow, cx: &gpui::App, name: &str| {
-            let rows = this.session_tree.rows(&this.sessions(cx));
+        let fold = |this: &mut super::AppWindow, _: &gpui::App, name: &str| {
+            let rows = this.session_tree.rows(&this.sessions());
             let row = rows.iter().find(|r| r.id == repo(name)).expect("a repo row").clone();
             this.session_tree.toggle(&row);
         };
@@ -12907,7 +12907,7 @@ mod tests {
             json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []}),
             json!({"id": "s-2", "name": "web", "state": "active", "path": "/r/web", "repo": "a/web", "machine": "box", "terminals": []}),
         ]);
-        let names = |this: &super::AppWindow, cx: &gpui::App| this.tree_sessions(cx).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let names = |this: &super::AppWindow, _: &gpui::App| this.tree_sessions().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.model.add_space("terminals", "", "/", crate::model::Tab::new("b", "", "pb", "t2"));
@@ -13835,7 +13835,7 @@ mod tests {
         crate::mods::set_shared(crate::sessions::SPACE_COLORS.into(), json!({ "s-1": "ansi6", "s1": "ansi5" }));
         view.update(cx, |this, cx| this.publish_model(cx));
         assert_eq!(crate::mods::shared(crate::sessions::SPACE_COLORS), Some(json!({ "s1": "ansi5" })));
-        let tree_color = view.update(cx, |this, cx| this.sessions(cx).into_iter().find(|s| s.id == "s-1").map(|s| s.color));
+        let tree_color = view.update(cx, |this, _| this.sessions().into_iter().find(|s| s.id == "s-1").map(|s| s.color));
         assert_eq!(tree_color, Some(None), "a session with no color prop shows none");
     }
 
@@ -13871,7 +13871,7 @@ mod tests {
             assert_eq!(this.tree_close_command(&NodeId::Session("s-2".into())), Some(("session.recycle", json!({ "id": "s-2" }))));
             assert_eq!(this.tree_close_command(&NodeId::Session("p1".into())), None, "a plain space has no lifecycle");
 
-            let rows = this.session_tree.rows(&this.sessions(cx));
+            let rows = this.session_tree.rows(&this.sessions());
             let stopped = rows.iter().find(|r| r.id == NodeId::Session("s-2".into())).expect("a stopped session keeps its row");
             assert!(stopped.stopped);
             assert!(!rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap().stopped);
@@ -13980,9 +13980,9 @@ mod tests {
         ]);
         let workspace = |id: &str, machine: &str, name: &str| json!({"id": id, "machine": machine, "name": name, "key": name});
         crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab"), workspace("local/workspace/empty", "local", "empty")]);
-        let code_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.session_tree.rows(&this.tree_sessions(cx)).into_iter().map(|r| r.id).collect::<Vec<_>>());
-        let chat_rows = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.chats_tree_rows(cx).1.into_iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>());
-        let pinned_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows.into_iter().map(|r| r.id).collect::<Vec<_>>()));
+        let code_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()).into_iter().map(|r| r.id).collect::<Vec<_>>());
+        let chat_rows = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.chats_tree_rows().1.into_iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>());
+        let pinned_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows.into_iter().map(|r| r.id).collect::<Vec<_>>()));
         let code_page = crate::pages::Tab { id: "code".into(), kind: "code".into(), ..Default::default() };
         let on_code_page = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.page_shows(&code_page, id));
 
@@ -14004,7 +14004,7 @@ mod tests {
 
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "dns", "/ws", crate::model::Tab::new("a", "a", "pc", "t-c"));
-            let row = this.chats_tree_rows(cx).1.into_iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
+            let row = this.chats_tree_rows().1.into_iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
             let action = this.chats_tree.click(&row);
             this.session_tree_open(action, window, cx);
             assert_eq!(this.model.active.as_deref(), Some("s-1"), "a click on a chat row in the Chats section shows that chat");
@@ -14083,7 +14083,7 @@ mod tests {
             this.cwds.insert("t1".into(), "/work/api".into());
         });
         let want = "api".to_owned();
-        let rows = view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows)).expect("pins and sessions loaded");
+        let rows = view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows)).expect("pins and sessions loaded");
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].missing, "the terminal is in the model, so its pin is not missing");
         assert_eq!(rows[0].label, want, "the Terminals row's label: the folder of a bare shell, not the address");
@@ -14156,7 +14156,7 @@ mod tests {
         let fake = FakeCalls::new();
         view.update(cx, |this, _| this.session_calls = fake.clone());
         let tree = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().map(|r| (r.id, r.offline.is_some())).collect::<Vec<_>>())
+            view.update(cx, |this, _| this.session_tree.rows(&this.sessions()).into_iter().map(|r| (r.id, r.offline.is_some())).collect::<Vec<_>>())
         };
         let local = NodeId::Session("s-1a2b".into());
         let remote = NodeId::Session("box/s-1a2b".into());
@@ -14352,7 +14352,7 @@ mod tests {
             assert_eq!(view.update(cx, |this, _| this.shown_empty_session()).as_deref(), Some("s-1"), "{state}: the empty view shows");
             assert!(cx.debug_bounds("empty-session-buttons").is_some(), "{state}: its buttons are drawn");
             assert!(cx.debug_bounds("empty-new-terminal").is_none());
-            let rows = view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)));
+            let rows = view.update(cx, |this, _| this.session_tree.rows(&this.sessions()));
             assert!(rows.iter().any(|r| r.id == NodeId::Session("s-1".into()) && r.active), "{state}: the row stays and is the shown one");
         }
 
@@ -14389,7 +14389,7 @@ mod tests {
         crate::daemon::set_sessions_for_test(both());
         let fake = FakeCalls::new();
         let ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().map(|r| r.id).collect::<Vec<_>>())
+            view.update(cx, |this, _| this.session_tree.rows(&this.sessions()).into_iter().map(|r| r.id).collect::<Vec<_>>())
         };
         let session = NodeId::Session("s-1".into());
         let terminal = NodeId::Terminal { session: "s-1".into(), pane: "t1".into() };
@@ -14430,9 +14430,9 @@ mod tests {
         let toasts = view.update(cx, |this, _| this.overlays.len());
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap()[0], ("session.recycle".to_owned(), json!({ "session": "s-1", "force": true })));
-        view.update(cx, |this, cx| {
+        view.update(cx, |this, _| {
             assert!(this.pending.is_empty());
-            let rows = this.session_tree.rows(&this.sessions(cx));
+            let rows = this.session_tree.rows(&this.sessions());
             let row = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).expect("the row comes back");
             let note = row.note.clone().expect("marked failed");
             assert_eq!((note.text.as_str(), note.failed), ("recycle failed", true));
@@ -14468,15 +14468,15 @@ mod tests {
         crate::daemon::set_sessions_for_test(both());
         *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Internal, "no"));
         view.update_in(cx, |this, window, cx| this.run("session.stop", json!({ "id": "s-1" }), window, cx));
-        view.update(cx, |this, cx| {
-            let rows = this.session_tree.rows(&this.sessions(cx));
+        view.update(cx, |this, _| {
+            let rows = this.session_tree.rows(&this.sessions());
             let row = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
             assert_eq!(row.note.as_ref().map(|n| (n.text.as_str(), n.failed)), Some(("stopping\u{2026}", false)));
             assert!(!row.stopped && !rows.iter().any(|r| matches!(&r.id, NodeId::Terminal { session, .. } if session == "s-1")));
         });
         cx.run_until_parked();
-        view.update(cx, |this, cx| {
-            let rows = this.session_tree.rows(&this.sessions(cx));
+        view.update(cx, |this, _| {
+            let rows = this.session_tree.rows(&this.sessions());
             let row = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
             assert_eq!(row.note.as_ref().map(|n| n.text.as_str()), Some("stop failed"));
             assert_eq!(row.count, 1);
@@ -14805,7 +14805,7 @@ mod tests {
             this.session_calls = fake.clone();
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
-            let rows = this.session_tree.rows(&this.sessions(cx));
+            let rows = this.session_tree.rows(&this.sessions());
             let note = |id: &str| rows.iter().find(|r| r.id == NodeId::Session(id.into())).and_then(|r| r.note.clone()).expect("a note");
             let (creating, failed) = (note("s-1"), note("s-2"));
             assert_eq!((creating.text.as_str(), creating.busy, creating.failed), ("Start terminals", true, false), "the row shows the step the run is on");
@@ -14988,7 +14988,7 @@ mod tests {
             this.run("tab.close", json!({ "id": "a" }), window, cx);
             assert!(this.model.space("s-1").is_none() && this.question.is_none());
             assert_eq!(this.tab_target(Some("s-1".into())), Ok("s-1".into()), "a new terminal can bring the session's space back");
-            assert!(this.session_tree.rows(&this.sessions(cx)).iter().any(|r| r.id == NodeId::Session("s-1".into())), "the session stays in the tree");
+            assert!(this.session_tree.rows(&this.sessions()).iter().any(|r| r.id == NodeId::Session("s-1".into())), "the session stays in the tree");
 
             // A plain space asks, with plurals and its name.
             this.run("space.close", json!({ "id": "p1" }), window, cx);
@@ -15506,7 +15506,7 @@ mod tests {
         let pin = |kind: &str, target: &str| json!({"machine": "local", "kind": kind, "target": target, "pinned_at": "2026-12-05T10:00:00Z"});
         crate::daemon::set_pins_for_test(vec![pin("session", "s-1"), pin("session", "s-2"), pin("terminal", "t3"), pin("terminal", "t4")]);
         let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows.into_iter().filter(|r| r.depth == 0).map(|r| r.id).collect::<Vec<_>>()).unwrap())
+            view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows.into_iter().filter(|r| r.depth == 0).map(|r| r.id).collect::<Vec<_>>()).unwrap())
         };
         assert_eq!(shown(&view, cx).len(), 4, "no filter: every pin");
         view.update_in(cx, |this, window, cx| this.run("page.filter", json!({ "filter": "tag:project/demo" }), window, cx));
@@ -15667,9 +15667,9 @@ mod tests {
         assert!(cx.debug_bounds("schedules-section-row-local/workspace/demo#daily").is_some(), "a schedule of a tagged workspace");
         assert!(cx.debug_bounds("schedules-section-row-local/workspace/home#tagged").is_some(), "a schedule with the tag");
         assert!(cx.debug_bounds("schedules-section-row-local/workspace/home#plain").is_none(), "an untagged schedule of an untagged workspace is filtered out");
-        view.update(cx, |this, cx| {
+        view.update(cx, |this, _| {
             use crate::sessions::tree::NodeId;
-            let ids: Vec<NodeId> = this.chats_tree_rows(cx).1.into_iter().map(|r| r.id).collect();
+            let ids: Vec<NodeId> = this.chats_tree_rows().1.into_iter().map(|r| r.id).collect();
             assert!(ids.contains(&NodeId::Session("s-in-demo".into())), "a chat of a tagged workspace: {ids:?}");
             assert!(!ids.contains(&NodeId::Session("s-at-home".into())), "a chat of an untagged workspace is filtered out: {ids:?}");
         });
@@ -17810,9 +17810,9 @@ export default class TestSettings extends Settings {
             }));
             assert_eq!(made["space"], crate::model::TERMINALS_SPACE, "{made}");
         }
-        let (spaces, tabs, active, sessions) = cx.update(|_, cx| view.read_with(cx, |this, cx| {
+        let (spaces, tabs, active, sessions) = cx.update(|_, cx| view.read_with(cx, |this, _| {
             let space = this.model.space(crate::model::TERMINALS_SPACE).unwrap();
-            (this.model.spaces.len(), space.tabs.len(), this.model.active.clone(), this.sessions(cx).len())
+            (this.model.spaces.len(), space.tabs.len(), this.model.active.clone(), this.sessions().len())
         }));
         assert_eq!((spaces, tabs), (1, 2), "the second tab joins the first");
         assert_eq!(active.as_deref(), Some(crate::model::TERMINALS_SPACE));

@@ -440,10 +440,12 @@ impl InboxView {
         &self.inbox
     }
 
+    #[cfg(test)]
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
 
+    #[cfg(test)]
     pub fn item_ids(&self) -> Vec<&str> {
         self.items.iter().map(|i| i.id.as_str()).collect()
     }

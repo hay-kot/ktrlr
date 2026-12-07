@@ -192,12 +192,6 @@ impl TagInput {
         self.typed.trim()
     }
 
-    /// Commits what is typed. False when it is not a valid tag (the field says why).
-    pub fn commit_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let typed = self.typed.clone();
-        self.commit(&typed, window, cx)
-    }
-
     fn suggestions(&self) -> Vec<String> {
         self.tags.suggestions(&self.typed, &self.known)
     }

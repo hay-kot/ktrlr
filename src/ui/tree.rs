@@ -42,9 +42,6 @@ pub struct Tree {
 /// Drive's and the diff pane's file trees.
 pub const FILES: Tree = Tree { left: 10.0, right: 10.0, folds: true, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
 
-/// A tree inside a sidebar section, at the sections' row insets. Its levels do not fold.
-pub const SIDEBAR: Tree = Tree { left: 16.0, right: 12.0, folds: false, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
-
 /// A flat list in a dialog's bordered box (Drive's Send to agent): one inset on both sides, so a row's text, its
 /// trailing columns and the section labels line up with the box's edge.
 pub const LIST: Tree = Tree { left: 12.0, right: 12.0, folds: false, gap_above: 0.0, part_gap: 6.0, leaf_height: ROW_HEIGHT, connectors: false };
@@ -145,7 +142,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILES, SESSIONS, SIDEBAR, STEP, Tree};
+    use super::{FILES, SESSIONS, STEP, Tree};
     use crate::ui::sidebar_icons;
 
     fn guides_hang_between_parent_and_child(tree: Tree, lead: f32) {
@@ -163,15 +160,9 @@ mod tests {
     }
 
     #[test]
-    fn a_sidebar_guide_hangs_from_its_parents_icon() {
-        guides_hang_between_parent_and_child(SIDEBAR, sidebar_icons::ROW_ICON);
-    }
-
-    #[test]
     fn a_row_draws_one_guide_per_level_above_it() {
         assert_eq!(FILES.guides(0).count(), 0);
         assert_eq!(FILES.guides(3).count(), 3);
-        assert_eq!(SIDEBAR.guides(1).count(), 1);
     }
 
     #[test]

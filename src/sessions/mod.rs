@@ -189,8 +189,6 @@ pub struct SessionTerminal {
 /// What the window knows about a terminal beyond the model.
 #[derive(Clone, Debug, Default)]
 pub struct TerminalFacts {
-    /// The title its program set.
-    pub title: Option<String>,
     /// Its program as `programs::of` shows it: key, name, icon, tint, agent.
     pub program: Option<serde_json::Value>,
 }

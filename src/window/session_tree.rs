@@ -178,16 +178,14 @@ impl Section {
 }
 
 impl AppWindow {
-    pub(super) fn sessions(&self, cx: &App) -> Vec<Session> {
+    pub(super) fn sessions(&self) -> Vec<Session> {
         let m = &self.model;
         let mut facts = HashMap::new();
         for tab in m.spaces.iter().flat_map(|s| &s.tabs) {
             for node in tab.root.terminals() {
                 let Some(addr) = node.terminal() else { continue };
-                let title = self.terms.get(&node.id).map(|t| t.view.read(cx).title.clone())
-                    .or_else(|| self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned));
                 let program = self.live.contains_key(addr).then(|| self.program(addr));
-                facts.insert(addr.to_owned(), TerminalFacts { title, program });
+                facts.insert(addr.to_owned(), TerminalFacts { program });
             }
         }
         let focused = m.focused_pane();
@@ -257,17 +255,17 @@ impl AppWindow {
     }
 
     /// The sessions the shown page tab's filter lets through, for the Sessions tree: the code sessions.
-    pub(super) fn tree_sessions(&self, cx: &App) -> Vec<Session> {
+    pub(super) fn tree_sessions(&self) -> Vec<Session> {
         let filter = self.code_filter();
-        self.sessions(cx).into_iter().filter(|s| s.in_sessions_tree() && filter.matches(s)).collect()
+        self.sessions().into_iter().filter(|s| s.in_sessions_tree() && filter.matches(s)).collect()
     }
 
     /// The Chats library's chats the shown page tab's filter lets through, and its rows: every machine's workspaces that hold one.
-    pub(super) fn chats_tree_rows(&self, cx: &App) -> (Vec<Session>, Vec<Row>) {
+    pub(super) fn chats_tree_rows(&self) -> (Vec<Session>, Vec<Row>) {
         let filter = self.code_filter();
         let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
-        let chats: Vec<Session> = self.sessions(cx).into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
+        let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
         (chats, rows)
@@ -307,17 +305,17 @@ impl AppWindow {
         let runs = if crate::features::enabled("runs") { crate::daemon::with_sessions_and_runs(|s, r| crate::sidebar_list::run_facts(r.newest_first(), &session_tags(s))) } else { Vec::new() };
         let drive = if crate::features::enabled("drive") { crate::daemon::with_drive_tags(|d| crate::sidebar_list::drive_facts(d.items.values())) } else { Vec::new() };
         let others: [(&str, &[crate::sessions::filter::InboxFacts]); 7] = [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("run", &runs), ("drive", &drive), ("", &workspaces)];
-        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &others, &self.code_filter.read(cx).text(cx));
+        let fields = crate::sessions::filter::fields(&self.sessions(), &terminals, &others, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
     }
 
     fn render_session_tree(&self, block: &str, chats: bool, cx: &mut Context<Self>) -> AnyElement {
         let (sessions, rows, tree) = if chats {
-            let (sessions, rows) = self.chats_tree_rows(cx);
+            let (sessions, rows) = self.chats_tree_rows();
             (sessions, rows, &self.chats_tree)
         } else {
             self.sync_code_filter_fields(cx);
-            let sessions = self.tree_sessions(cx);
+            let sessions = self.tree_sessions();
             let rows = self.session_tree.rows(&sessions);
             (sessions, rows, &self.session_tree)
         };
@@ -381,7 +379,7 @@ impl AppWindow {
     }
 
     /// The pins, every session and the Pinned rows. None until the daemon has sent its pins and its sessions: a pin is not "missing" while its target is still loading.
-    pub(super) fn pinned_snapshot(&self, cx: &App) -> Option<(Vec<PinEntry>, Vec<Session>, Vec<Row>)> {
+    pub(super) fn pinned_snapshot(&self) -> Option<(Vec<PinEntry>, Vec<Session>, Vec<Row>)> {
         let (mut pins, seq) = crate::daemon::with_pins(|p| p.loaded.then(|| (p.ordered().to_vec(), p.seq)))?;
         if let Some((_, order)) = self.pending_pin_order.as_ref().filter(|(at, _)| *at == seq) {
             pins.sort_by_key(|p| order.iter().position(|k| *k == p.key()));
@@ -391,7 +389,7 @@ impl AppWindow {
         }
         let filter = self.code_filter();
         pins.retain(|p| filter.shows_machine(Some(p.machine.as_str())));
-        let sessions = self.sessions(cx);
+        let sessions = self.sessions();
         let loose = self.loose_terminals(&pins, &sessions);
         // A pin whose item is gone or still loading stays, so its row can say so; a terminal of a session answers to its session's pin.
         let tags = crate::daemon::with_terminal_tags(|t| t.clone());
@@ -436,7 +434,7 @@ impl AppWindow {
 
     /// The Pinned section: chats, sessions and terminals in the order they were pinned, whatever machine they are on.
     fn render_pinned(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
-        let snapshot = self.pinned_snapshot(cx);
+        let snapshot = self.pinned_snapshot();
         let load = match &snapshot {
             Some((pins, ..)) => ui::Load::Ready(pins.len()),
             None => ui::Load::Loading,
@@ -1552,7 +1550,7 @@ impl AppWindow {
             return self.open_code_search(window, cx);
         }
         let Some(key) = self.tree_nav_key(k, window, cx) else { return };
-        let rows = self.session_tree.rows(&self.tree_sessions(cx));
+        let rows = self.session_tree.rows(&self.tree_sessions());
         let action = self.session_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();
@@ -1577,7 +1575,7 @@ impl AppWindow {
     fn chats_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let Some(key) = self.tree_nav_key(k, window, cx) else { return };
-        let rows = self.chats_tree_rows(cx).1;
+        let rows = self.chats_tree_rows().1;
         let action = self.chats_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();
@@ -1586,7 +1584,7 @@ impl AppWindow {
     fn pinned_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let Some(key) = self.tree_nav_key(k, window, cx) else { return };
-        let rows = self.pinned_snapshot(cx).map(|(_, _, rows)| rows).unwrap_or_default();
+        let rows = self.pinned_snapshot().map(|(_, _, rows)| rows).unwrap_or_default();
         let action = self.pinned_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();
