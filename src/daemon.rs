@@ -1172,6 +1172,13 @@ pub fn update_runs(f: impl FnOnce(&mut Runs)) {
     change(|s| f(&mut s.runs));
 }
 
+/// Held by every test that sets runs: the daemon's state is one static, and tests run in parallel.
+#[cfg(test)]
+pub fn runs_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Runs as a running daemon would send them, for window tests.
 #[cfg(test)]
 pub fn set_runs_for_test(items: Vec<Value>) {

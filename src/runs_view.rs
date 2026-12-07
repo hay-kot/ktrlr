@@ -430,6 +430,7 @@ mod tests {
         }
         cx.update(ktrlr_shell::init);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-5cc5w7z3", "name": "fix the login race", "state": "active", "terminals": []})]);
+        let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![run("r-1", "command", "failed", "s-5cc5w7z3")]);
         let window = cx.open_window(size(px(240.), px(400.)), |_, cx| {
             let runs = cx.new(|cx| {
@@ -454,6 +455,7 @@ mod tests {
     fn the_filter_menu_takes_arrows_enter_and_escape(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext as _, Modifiers};
         cx.update(ktrlr_shell::init);
+        let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![json!({"run": run("r-1", "command", "failed", "")}), json!({"run": run("r-2", "command", "succeeded", "")})]);
         let (view, cx) = cx.add_window_view(|_, cx| super::RunsView::new(cx));
         cx.run_until_parked();

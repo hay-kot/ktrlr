@@ -14354,6 +14354,7 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let detail = |id: &str, status: &str, error: Option<&str>, steps: serde_json::Value| json!({"run": {"id": id, "machine": "local", "kind": "session.create", "title": format!("Create session {id}"), "status": status, "error": error,
             "created_at": "2026-12-05T10:00:00Z", "started_at": "2026-12-05T10:00:00Z", "links": {"session_id": "s-2"}}, "steps": steps});
+        let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![
             detail("r-1", "running", None, json!([{"idx": 0, "title": "Clone", "status": "succeeded"}, {"idx": 1, "title": "Start terminals", "status": "running"}])),
             detail("r-2", "failed", Some("fatal: repository 'x' not found"), json!([{"idx": 0, "title": "Clone", "status": "failed", "started_at": "2026-12-05T10:00:00Z", "ended_at": "2026-12-05T10:00:02Z"}])),
@@ -14463,6 +14464,7 @@ mod tests {
         let detail = |id: &str, kind: &str, status: &str, at: &str, session: &str, steps: serde_json::Value| json!({"run": {"id": id, "machine": "local", "kind": kind, "title": format!("Run {id}"), "status": status, "error": null,
             "created_at": at, "started_at": at, "links": {"session_id": session}}, "steps": steps});
         let failed_step = json!([{"idx": 0, "title": "Clone", "status": "failed"}]);
+        let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![
             detail("r-1", "session.create", "running", "2026-12-05T10:00:00Z", "s-1", json!([])),
             detail("r-2", "session.create", "failed", "2026-12-05T10:01:00Z", "s-2", failed_step),
