@@ -4,6 +4,7 @@
 
 use super::{Note, Offline, Session, SessionTerminal, Workspace, rollup};
 use crate::daemon::{PinEntry, PinKind};
+use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -157,6 +158,16 @@ pub struct Row {
     pub created_at: Option<i64>,
 }
 
+impl NavItem for Row {
+    fn depth(&self) -> usize {
+        self.depth
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        self.expanded
+    }
+}
+
 /// The whole days a session created at `created_at` has lived by `now` (Unix seconds), when that is at
 /// least `threshold` days: its age badge. None below it, with no stamp, or when `threshold` is 0 (off).
 pub fn age_days(created_at: Option<i64>, now: i64, threshold: u32) -> Option<i64> {
@@ -278,17 +289,6 @@ pub struct LooseTerminal {
 pub enum Action {
     /// Show a session, focus a terminal, or open a workspace's editor.
     Open(NodeId),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Key {
-    Up,
-    Down,
-    Left,
-    Right,
-    Home,
-    End,
-    Enter,
 }
 
 impl TreeState {
@@ -612,36 +612,15 @@ impl TreeState {
 
     /// Moves the cursor or changes expand state; Enter opens. `rows` are the
     /// visible rows before the key.
-    pub fn key(&mut self, key: Key, rows: &[Row]) -> Option<Action> {
-        if rows.is_empty() {
-            return None;
-        }
-        let Some(at) = self.cursor_at(rows) else {
-            self.cursor = Some(rows[0].id.clone());
-            return None;
-        };
-        let row = &rows[at];
-        let to = match key {
-            Key::Up => at.saturating_sub(1),
-            Key::Down => (at + 1).min(rows.len() - 1),
-            Key::Home => 0,
-            Key::End => rows.len() - 1,
-            Key::Right => match row.expanded {
-                Some(false) => {
-                    self.toggle(row);
-                    at
-                }
-                Some(true) if rows.get(at + 1).is_some_and(|r| r.depth > row.depth) => at + 1,
-                _ => at,
-            },
-            Key::Left => match row.expanded {
-                Some(true) => {
-                    self.toggle(row);
-                    at
-                }
-                _ => rows[..at].iter().rposition(|r| r.depth < row.depth).unwrap_or(at),
-            },
-            Key::Enter => {
+    pub fn key(&mut self, key: NavKey, rows: &[Row]) -> Option<Action> {
+        let at = match step(self.cursor_at(rows), key, rows, PAGE, Edge::Clamp) {
+            Nav::Move(to) => to,
+            Nav::Fold(at, _) => {
+                self.toggle(&rows[at]);
+                at
+            }
+            Nav::Activate(at) => {
+                let row = &rows[at];
                 self.cursor = Some(row.id.clone());
                 // Right and Left fold a workspace, so Enter is free to open its editor.
                 return match row.id {
@@ -652,8 +631,13 @@ impl TreeState {
                     }
                 };
             }
+            // A key pins a cursor that was only the shown session, so a later change of that session does not move it.
+            Nav::Stay => match self.cursor_at(rows) {
+                Some(at) => at,
+                None => return None,
+            },
         };
-        self.cursor = Some(rows[to].id.clone());
+        self.cursor = Some(rows[at].id.clone());
         None
     }
 
@@ -957,27 +941,27 @@ mod tests {
         let mut rows = state.rows(&sessions);
         assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api", "the cursor starts on the shown session");
         for _ in 0..3 {
-            state.key(Key::Down, &rows);
+            state.key(NavKey::Down, &rows);
         }
         assert_eq!(state.cursor, Some(NodeId::Session("docs".into())));
-        state.key(Key::Left, &rows);
+        state.key(NavKey::Left, &rows);
         rows = state.rows(&sessions);
         assert!(outline(&rows).contains(&"  > docs [blocked]".to_owned()), "left on an open session closes it");
-        state.key(Key::Right, &rows);
+        state.key(NavKey::Right, &rows);
         rows = state.rows(&sessions);
         assert!(outline(&rows).contains(&"  v docs [blocked]".to_owned()));
-        state.key(Key::Right, &rows);
+        state.key(NavKey::Right, &rows);
         assert_eq!(state.cursor, Some(NodeId::Terminal { session: "docs".into(), pane: "p3".into() }));
-        assert_eq!(state.key(Key::Enter, &rows), Some(Action::Open(NodeId::Terminal { session: "docs".into(), pane: "p3".into() })));
-        state.key(Key::Left, &rows);
+        assert_eq!(state.key(NavKey::Enter, &rows), Some(Action::Open(NodeId::Terminal { session: "docs".into(), pane: "p3".into() })));
+        state.key(NavKey::Left, &rows);
         assert_eq!(state.cursor, Some(NodeId::Session("docs".into())), "left on a leaf goes to its parent");
-        state.key(Key::Home, &rows);
-        assert_eq!(state.key(Key::Enter, &rows), None, "enter on a repo toggles it");
+        state.key(NavKey::Home, &rows);
+        assert_eq!(state.key(NavKey::Enter, &rows), None, "enter on a repo toggles it");
         rows = state.rows(&sessions);
         assert_eq!(outline(&rows)[..2], ["> Hive".to_owned(), "v ktrlr [blocked]".to_owned()]);
-        state.key(Key::End, &rows);
+        state.key(NavKey::End, &rows);
         assert_eq!(state.cursor, Some(NodeId::Terminal { session: "notes".into(), pane: "p4".into() }));
-        state.key(Key::Down, &rows);
+        state.key(NavKey::Down, &rows);
         assert_eq!(state.cursor, Some(NodeId::Terminal { session: "notes".into(), pane: "p4".into() }), "down stops at the end");
     }
 
@@ -997,8 +981,8 @@ mod tests {
     fn enter_opens_a_workspace_editor_while_left_folds_it() {
         let rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW);
         let mut state = TreeState { cursor: Some(rows[0].id.clone()), ..Default::default() };
-        assert_eq!(state.key(Key::Enter, &rows), Some(Action::Open(NodeId::Workspace("local/workspace/homelab".into()))));
-        assert_eq!(state.key(Key::Left, &rows), None);
+        assert_eq!(state.key(NavKey::Enter, &rows), Some(Action::Open(NodeId::Workspace("local/workspace/homelab".into()))));
+        assert_eq!(state.key(NavKey::Left, &rows), None);
         assert!(!outline(&state.workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW)).iter().any(|l| l.contains("fix-dns")), "Left folded it");
     }
 
@@ -1008,7 +992,7 @@ mod tests {
         let mut state = TreeState { cursor: Some(NodeId::Session("gone".into())), ..Default::default() };
         let rows = state.rows(&sessions);
         assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api");
-        state.key(Key::Down, &rows);
+        state.key(NavKey::Down, &rows);
         assert_eq!(state.cursor, Some(NodeId::Terminal { session: "api".into(), pane: "p1".into() }));
     }
 

@@ -8,6 +8,7 @@ pub mod panel;
 pub mod pull;
 pub mod query;
 
+use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -525,8 +526,12 @@ impl InboxView {
     /// Moves the selection `by` rows through the open list and stops at its ends. With nothing selected it takes the first row.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> Option<String> {
         let ids = self.visible_ids();
-        let last = ids.len().checked_sub(1)?;
-        let at = self.selected.as_ref().and_then(|s| ids.iter().position(|id| id == s)).map_or(0, |p| p.saturating_add_signed(by).min(last));
+        let cursor = self.selected.as_ref().and_then(|s| ids.iter().position(|id| id == s));
+        let key = if by < 0 { NavKey::Up } else { NavKey::Down };
+        let at = match list_nav::step(cursor, key, &list_nav::flat(ids.len()), list_nav::PAGE, Edge::Clamp) {
+            Nav::Move(to) => to,
+            _ => cursor?,
+        };
         let id = ids[at].clone();
         self.keyboard = true;
         self.select(id.clone(), cx);

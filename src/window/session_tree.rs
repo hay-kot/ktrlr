@@ -11,11 +11,12 @@ use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
-use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
+use crate::sessions::tree::{Action, LooseTerminal, NodeId, Row};
 use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
 use crate::status::AgentStatus;
+use crate::ui::list_nav::{NavKey, nav_key};
 use crate::ui::{self, Icon, Tip, hover_only, icon, sidebar_icons};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -276,7 +277,7 @@ impl AppWindow {
         } else {
             (Place::Tree, &self.session_tree_focus, self.session_tree_keys, &self.sessions_scroll)
         };
-        let cursor = (keys && self.session_tree_by_keyboard).then(|| tree.cursor_at(&rows)).flatten();
+        let cursor = (keys && self.session_tree_by_keyboard.shows()).then(|| tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
@@ -301,7 +302,7 @@ impl AppWindow {
             .text_size(z(tokens::text::FIELD))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| if chats { this.chats_key(ev, window, cx) } else { this.session_tree_key(ev, window, cx) }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                this.session_tree_by_keyboard = false;
+                this.session_tree_by_keyboard.pointer();
                 focus_on_click.focus(window, cx);
                 cx.notify();
             }))
@@ -390,7 +391,7 @@ impl AppWindow {
             None => ui::Load::Loading,
         };
         let (pins, sessions, rows) = snapshot.unwrap_or_default();
-        let cursor = (self.pinned_keys && self.session_tree_by_keyboard).then(|| self.pinned_tree.cursor_at(&rows)).flatten();
+        let cursor = (self.pinned_keys && self.session_tree_by_keyboard.shows()).then(|| self.pinned_tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let body = if narrow {
             let marks = pins.iter().filter(|p| p.kind == PinKind::Session).filter_map(|p| sessions.iter().find(|s| s.id == p.app_id()));
@@ -419,7 +420,7 @@ impl AppWindow {
             .text_size(z(tokens::text::FIELD))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.pinned_key(ev, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.session_tree_by_keyboard = false;
+                this.session_tree_by_keyboard.pointer();
                 this.pinned_focus.focus(window, cx);
                 cx.notify();
             }))
@@ -1353,36 +1354,32 @@ impl AppWindow {
             cx.stop_propagation();
             return self.open_code_search(window, cx);
         }
-        if k.modifiers.modified() {
-            return;
-        }
-        if k.key == "escape" {
-            cx.stop_propagation();
-            self.leave_session_tree(window, cx);
-            return;
-        }
-        let Some(key) = nav_key(&k.key) else { return };
-        cx.stop_propagation();
-        self.session_tree_by_keyboard = true;
+        let Some(key) = self.tree_nav_key(k, window, cx) else { return };
         let rows = self.session_tree.rows(&self.tree_sessions(cx));
         let action = self.session_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();
     }
 
-    fn chats_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
+    /// The cursor key in `k` for one of the trees, once Escape (hands the keyboard back) and modified presses (not the tree's) are out of the way.
+    fn tree_nav_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> Option<NavKey> {
         if k.modifiers.modified() {
-            return;
+            return None;
         }
         if k.key == "escape" {
             cx.stop_propagation();
             self.leave_session_tree(window, cx);
-            return;
+            return None;
         }
-        let Some(key) = nav_key(&k.key) else { return };
+        let key = nav_key(&k.key)?;
         cx.stop_propagation();
-        self.session_tree_by_keyboard = true;
+        self.session_tree_by_keyboard.key();
+        Some(key)
+    }
+
+    fn chats_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let Some(key) = self.tree_nav_key(k, window, cx) else { return };
         let rows = self.chats_tree_rows(cx).1;
         let action = self.chats_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
@@ -1391,17 +1388,7 @@ impl AppWindow {
 
     fn pinned_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.modifiers.modified() {
-            return;
-        }
-        if k.key == "escape" {
-            cx.stop_propagation();
-            self.leave_session_tree(window, cx);
-            return;
-        }
-        let Some(key) = nav_key(&k.key) else { return };
-        cx.stop_propagation();
-        self.session_tree_by_keyboard = true;
+        let Some(key) = self.tree_nav_key(k, window, cx) else { return };
         let rows = self.pinned_snapshot(cx).map(|(_, _, rows)| rows).unwrap_or_default();
         let action = self.pinned_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
@@ -1458,7 +1445,7 @@ impl AppWindow {
         } else {
             self.chats_tree.cursor = None;
         }
-        self.session_tree_by_keyboard = true;
+        self.session_tree_by_keyboard.key();
         self.tree_focus().focus(window, cx);
         cx.notify();
         Ok(())
@@ -1477,20 +1464,6 @@ impl AppWindow {
             }
         })
     }
-}
-
-/// The arrow, Home, End and Enter keys a tree takes.
-fn nav_key(key: &str) -> Option<Key> {
-    Some(match key {
-        "up" => Key::Up,
-        "down" => Key::Down,
-        "left" => Key::Left,
-        "right" => Key::Right,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "enter" | "space" => Key::Enter,
-        _ => return None,
-    })
 }
 
 /// A pinned row's machine, when it is not this computer.

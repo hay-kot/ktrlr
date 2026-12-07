@@ -9,6 +9,7 @@
 //! keystroke interceptor (`App::intercept_keystrokes`), because the search
 //! input binds the arrows, Enter and Esc as actions that run first.
 
+use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -228,11 +229,9 @@ impl FilterMenu {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.rows(cx).len();
-        if count == 0 {
-            return;
-        }
-        self.cursor = (self.cursor as isize + by).rem_euclid(count as isize) as usize;
+        let key = if by < 0 { NavKey::Up } else { NavKey::Down };
+        let Nav::Move(to) = list_nav::step(Some(self.cursor), key, &list_nav::flat(self.rows(cx).len()), list_nav::PAGE, Edge::Wrap) else { return };
+        self.cursor = to;
         self.scroll.scroll_to_item(self.cursor, ScrollStrategy::Nearest);
         cx.notify();
     }

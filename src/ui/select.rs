@@ -1,3 +1,4 @@
+use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -286,11 +287,9 @@ impl Select {
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
-        let count = rows.len();
-        if count == 0 {
-            return;
-        }
-        self.at = (self.at as isize + by).rem_euclid(count as isize) as usize;
+        let key = if by < 0 { NavKey::Up } else { NavKey::Down };
+        let Nav::Move(to) = list_nav::step(Some(self.at), key, &list_nav::flat(rows.len()), list_nav::PAGE, Edge::Wrap) else { return };
+        self.at = to;
         self.scroll.scroll_to_item(scroll_index(&rows, self.at));
         cx.notify();
     }

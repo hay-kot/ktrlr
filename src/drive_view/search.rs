@@ -2,6 +2,7 @@
 //! the hits drawn in the tree's well in place of Recent and Files. Opening a hit keeps the query's words, and
 //! the reader paints them once the document's parse has landed (`comments::paint_marks`, which also paints comments).
 
+use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
 use std::ops::Range;
 use std::time::Duration;
@@ -134,10 +135,14 @@ impl DriveView {
         if keystroke.modifiers.modified() || !self.search.active() || !self.search.input.read(cx).focus_handle(cx).is_focused(window) {
             return false;
         }
-        let last = self.search.hits().len().saturating_sub(1);
+        let hits = list_nav::flat(self.search.hits().len());
         match keystroke.key.as_str() {
-            "down" => self.search.selected = (self.search.selected + 1).min(last),
-            "up" => self.search.selected = self.search.selected.saturating_sub(1),
+            key @ ("down" | "up") => {
+                let key = if key == "up" { NavKey::Up } else { NavKey::Down };
+                if let Nav::Move(to) = list_nav::step(Some(self.search.selected), key, &hits, list_nav::PAGE, Edge::Clamp) {
+                    self.search.selected = to;
+                }
+            }
             "enter" => self.open_hit(self.search.selected, window, cx),
             "escape" => self.clear_search(window, cx),
             _ => return false,

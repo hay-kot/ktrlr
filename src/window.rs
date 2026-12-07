@@ -875,7 +875,7 @@ pub struct AppWindow {
     pinned_keys: bool,
     /// The keyboard, not a click, put the tree's focus where it is: only then
     /// does the cursor show (focus-visible, ui-design skill).
-    session_tree_by_keyboard: bool,
+    session_tree_by_keyboard: crate::ui::list_nav::ByKeyboard,
     /// The tree row being renamed in place.
     tree_rename: Option<session_tree::TreeRename>,
     /// Where each terminal row of the session tree was drawn, so a drag can lift the whole row.
@@ -1071,7 +1071,7 @@ impl AppWindow {
             session_tree_keys: false,
             chats_keys: false,
             pinned_keys: false,
-            session_tree_by_keyboard: false,
+            session_tree_by_keyboard: Default::default(),
             sidebar_places: HashMap::new(),
             sidebar_tab: None,
             tree_keyboard_back: false,
@@ -2963,7 +2963,7 @@ impl AppWindow {
         if arriving == self.sidebar_tab {
             return;
         }
-        let leaving_keyboard = self.session_tree_by_keyboard && (self.session_tree_focus.is_focused(window) || self.chats_focus.is_focused(window));
+        let leaving_keyboard = self.session_tree_by_keyboard.shows() && (self.session_tree_focus.is_focused(window) || self.chats_focus.is_focused(window));
         let order = self.session_tree.order;
         let mut place = self.sidebar_places.remove(arriving.as_deref().unwrap_or_default()).unwrap_or_else(|| SidebarPlace {
             session_tree: crate::sessions::tree::TreeState::new(order),
@@ -3151,7 +3151,7 @@ impl AppWindow {
         self.sync(window, cx);
         // sync moves the keyboard only to a pane the page shows; without one, the old page's terminal would keep it and pull its session back.
         if std::mem::take(&mut self.tree_keyboard_back) {
-            self.session_tree_by_keyboard = true;
+            self.session_tree_by_keyboard.key();
             let tree = self.tree_focus().clone();
             window.focus(&tree, cx);
         } else if self.model.focused_pane().is_none() {
@@ -12429,7 +12429,7 @@ mod tests {
             this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
             fold(this, cx, "a/web");
             this.session_tree.cursor = Some(NodeId::Session("s-1".into()));
-            this.session_tree_by_keyboard = true;
+            this.session_tree_by_keyboard.key();
             window.focus(&this.session_tree_focus, cx);
 
             let chats = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a Chats tab").to_owned();
@@ -12454,7 +12454,7 @@ mod tests {
                 assert!(folded(this, cx, "a/app") && !folded(this, cx, "a/web"));
                 assert_eq!(this.session_tree.cursor, Some(NodeId::Session("s-2".into())));
                 window.focus(&this.session_tree_focus, cx);
-                this.session_tree_by_keyboard = false;
+                this.session_tree_by_keyboard.pointer();
             }
         });
 
@@ -15618,7 +15618,7 @@ mod tests {
         cx.run_until_parked();
         let shows_cursor = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            view.update(cx, |this, _| (this.session_tree_keys, this.session_tree_by_keyboard))
+            view.update(cx, |this, _| (this.session_tree_keys, this.session_tree_by_keyboard.shows()))
         };
         let size = cx.update(|window, _| window.viewport_size());
         cx.simulate_click(gpui::point(size.width / 2.0, size.height / 2.0), Default::default());

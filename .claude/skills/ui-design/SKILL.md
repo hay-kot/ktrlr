@@ -40,6 +40,7 @@ A selected row in a tree or a flat list gets a 2 px `focus` bar on its left edge
 A tree or list row shows where the keyboard is only when the keyboard put it there (focus-visible): arrow keys, or a command such as `sessions.focus`. A click never draws a focus mark. The mark has selection's shape, fainter (a dimmer left bar and the hover tint), never a box outline: a box cuts through the tree's guide lines.
 
 - `ui::keyboard_focus` in `src/ui/mod.rs`; the session tree tracks how it got focus in `session_tree_by_keyboard` (test: `the_session_tree_shows_its_cursor_only_for_the_keyboard`).
+- Every list, tree and menu cursor steps through `ui::list_nav::step` (one APG key table, `NavKey` from `nav_key`), and `ui::list_nav::ByKeyboard` holds focus-visible. A new view calls them instead of matching arrow keys itself; `session_tree_by_keyboard` is one.
 
 ## Menus hang from their button
 

@@ -2,6 +2,7 @@
 //! `new_session.rs`. A dialog only collects the answer: the view calls the daemon, and a refusal comes back
 //! through `fail` so the dialog stays open with the op's own text.
 
+use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::tokens;
 use std::ops::Range;
 use std::rc::Rc;
@@ -202,13 +203,9 @@ impl MoveDialog {
 
     /// The highlight moves over the rows that can be picked and stops at the ends.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let pickable: Vec<usize> = self.choices.iter().enumerate().filter(|(_, c)| !c.current).map(|(i, _)| i).collect();
-        let at = self.highlighted.and_then(|h| pickable.iter().position(|&i| i == h));
-        let next = match at {
-            Some(at) => at.saturating_add_signed(by).min(pickable.len().saturating_sub(1)),
-            None => 0,
-        };
-        if let Some(&row) = pickable.get(next) {
+        let current: Vec<bool> = self.choices.iter().map(|c| c.current).collect();
+        let cursor = self.highlighted.filter(|&h| !current.get(h).copied().unwrap_or(true));
+        if let Nav::Move(row) = list_nav::step(cursor, if by < 0 { NavKey::Up } else { NavKey::Down }, &current, list_nav::PAGE, Edge::Clamp) {
             self.highlighted = Some(row);
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             cx.notify();
@@ -422,13 +419,9 @@ impl SendToAgentDialog {
 
     /// The highlight moves over the rows that can be picked and stops at the ends.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let pickable: Vec<usize> = self.choices.iter().enumerate().filter(|(_, c)| c.disabled.is_none()).map(|(i, _)| i).collect();
-        let at = self.highlighted.and_then(|h| pickable.iter().position(|&i| i == h));
-        let next = match at {
-            Some(at) => at.saturating_add_signed(by).min(pickable.len().saturating_sub(1)),
-            None => 0,
-        };
-        if let Some(&row) = pickable.get(next) {
+        let disabled: Vec<bool> = self.choices.iter().map(|c| c.disabled.is_some()).collect();
+        let cursor = self.highlighted.filter(|&h| !disabled.get(h).copied().unwrap_or(true));
+        if let Nav::Move(row) = list_nav::step(cursor, if by < 0 { NavKey::Up } else { NavKey::Down }, &disabled, list_nav::PAGE, Edge::Clamp) {
             self.highlighted = Some(row);
             self.scroll.scroll_to_item(self.child_index(row));
             cx.notify();
