@@ -5,6 +5,7 @@
 ### Features
 
 - Runs take tags (`ktrl tag edit run <id>`, or Edit tags... on a run in Code's new Runs section). A run also counts its session's tags, so a project page on `tag:project/<name>` lists the runs of that project's sessions. The Runs section comes with the Runs feature, hidden until you show it from the Sections menu, and follows the filter (`kind:run`, `status:failed`, `tag:`).
+- Experimental conversation view for claude sessions (Settings > Features > Conversation view, off by default). A session's agent shows as messages, tool calls you open, and Allow and Decline buttons on a tool that asks, with a box to write in. The agent stays the claude CLI and keeps its conversation when you move it back to its terminal (`conversation.open`, `conversation.switch`, `ktrl conversation ...`).
 
 ### Fixes
 
@@ -24,7 +25,6 @@
 ### Features
 
 - `actions.yml` actions with `targets: [session]` show in a session row's menu, and `targets: [statusbar]` as buttons on the session status bar. They run on the session's machine, in its folder, with the session in `KTRLR_SESSION_*` variables. `ktrl action run <id> --session <id>` does the same from the shell.
-- Experimental conversation view for claude sessions (Settings > Features > Conversation view, off by default). A session's agent shows as messages, tool calls you open, and Allow and Decline buttons on a tool that asks, with a box to write in. The agent stays the claude CLI and keeps its conversation when you move it back to its terminal (`conversation.open`, `conversation.switch`, `ktrl conversation ...`).
 
 ### Fixes
 
