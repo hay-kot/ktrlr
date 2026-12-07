@@ -297,9 +297,10 @@ export interface ViewKind {
   kind: string;
   title: string;
   icon: string;
-  /** The spaces it opens in: "sessions" (a coding session), "terminals" (any
-   *  other space). Empty: both. "commands": none; only its own commands open it.
-   *  Menus offer it only there, and the app refuses it elsewhere. */
+  /** The spaces it opens in: "code" (a code session), "chats" (a chat), "sessions"
+   *  (both), "terminals" (any other space). Empty: all of them. "commands": none;
+   *  only its own commands open it. Menus offer it only there, and the app refuses
+   *  it elsewhere. */
   where: string[];
 }
 

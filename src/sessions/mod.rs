@@ -389,6 +389,20 @@ pub fn is_session(space: &str, plain: bool, daemon: Option<&std::collections::Ha
     daemon.map_or(!plain, |ids| ids.contains(space))
 }
 
+/// The kind of space `space` is, for the views that open in it. `daemon` is the daemon's
+/// sessions by id once it answered; until then a space that is not plain counts as a code
+/// session, as in `is_session`.
+pub fn place_of(space: &str, plain: bool, daemon: Option<&std::collections::BTreeMap<String, serde_json::Value>>) -> crate::features::Place {
+    use crate::features::Place;
+    match daemon.map(|items| items.get(space)) {
+        None if plain => Place::Terminals,
+        None => Place::Code,
+        Some(Some(item)) if item["kind"] == "chat" => Place::Chat,
+        Some(Some(_)) => Place::Code,
+        Some(None) => Place::Terminals,
+    }
+}
+
 /// A repo's name from its git common dir: the folder holding `.git`, a bare
 /// repo's own name, or the folder holding a hidden bare repo (`<project>/.bare`).
 pub fn repo_name(common: &str) -> String {
@@ -449,6 +463,20 @@ mod tests {
         assert!(!is_session("terminals", true, Some(&ids)));
         assert!(is_session("p3", false, None), "before the daemon answers nothing moves");
         assert!(!is_session("terminals", true, None));
+    }
+
+    #[test]
+    fn a_space_is_code_chat_or_terminals() {
+        use crate::features::Place;
+        use serde_json::json;
+        let items: std::collections::BTreeMap<String, serde_json::Value> =
+            [("s-1".to_owned(), json!({ "kind": "code" })), ("c-1".to_owned(), json!({ "kind": "chat" })), ("s-2".to_owned(), json!({}))].into();
+        assert_eq!(place_of("s-1", false, Some(&items)), Place::Code);
+        assert_eq!(place_of("c-1", false, Some(&items)), Place::Chat);
+        assert_eq!(place_of("s-2", false, Some(&items)), Place::Code, "a record without a kind is a code session");
+        assert_eq!(place_of("p3", false, Some(&items)), Place::Terminals);
+        assert_eq!(place_of("p3", false, None), Place::Code, "before the daemon answers nothing moves");
+        assert_eq!(place_of("terminals", true, None), Place::Terminals);
     }
 
     #[test]

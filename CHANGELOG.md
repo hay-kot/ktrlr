@@ -6,6 +6,7 @@
 
 - Repository memories: `ktrl memory add`, `list`, `search`, `show`, `edit`, `retire`, `restore`, `feedback`, `revisions` and `delete` keep short lessons about a repository, scoped to paths, with links to tasks, reviews, sessions and Drive documents. People and agents use the same commands, every change keeps a revision you can undo, and a memory that looks like it holds a secret is refused. `ktrl memory recall` ranks a repository's memories against the files a session's branch changed and flags a memory whose cited code is gone. Each memory lives on one machine; list and search show every machine.
 - Arrow keys work in the Tasks list, the Runs list and the Drive file tree. In Tasks and Drive the arrows, Home, End and Page keys move a marker, Enter opens the task or file, and Left and Right fold and unfold. In Runs the keys move the selected run.
+- A mod's view kind can open only in code sessions (`"where": ["code"]`) or only in chats (`"where": ["chats"]`). `sessions` still means both. The Tasks view now opens only in code sessions, as chats already refused `session.tasks`.
 
 ## [0.1.113] - 2026-12-07
 

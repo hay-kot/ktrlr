@@ -1884,18 +1884,21 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("viewKinds", {
             let reads = reads.clone();
             move |a| {
-                // With a space: only the kinds that open there (Tasks only in a session).
-                let session = a.string(0).ok().map(|id| {
+                // With a space: only the kinds that open there (Tasks only in a code session).
+                let place = a.string(0).ok().map(|id| {
+                    use crate::features::Place;
                     let spaces = read_value(&reads, "spaces", |s| &s.spaces);
-                    // A session with no terminals has no space yet.
-                    spaces.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or_else(
-                        || crate::daemon::with_sessions(|d| d.items.contains_key(id)),
-                        |s| s["session"] == true,
-                    )
+                    let listed = spaces.as_array().into_iter().flatten().find(|s| s["id"] == id).map(|s| s["session"] == true);
+                    // A session with no terminals has no space yet, so the daemon's record decides.
+                    crate::daemon::with_sessions(|d| match (d.items.get(id), listed) {
+                        (Some(item), _) if item["kind"] == "chat" => Place::Chat,
+                        (Some(_), _) | (None, Some(true)) => Place::Code,
+                        _ => Place::Terminals,
+                    })
                 });
                 let kinds: Vec<Value> = crate::features::views()
                     .iter()
-                    .filter(|v| session.is_none_or(|session| v.fits(session)))
+                    .filter(|v| place.is_none_or(|place| v.fits(place)))
                     .map(|v| json!({ "kind": v.kind, "title": v.title, "icon": v.icon, "where": v.places }))
                     .collect();
                 Ok(to_host(&Value::Array(kinds)))

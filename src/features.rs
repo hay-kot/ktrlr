@@ -80,10 +80,11 @@ pub struct SessionView {
     /// The mod that draws it, as a mod pane (`Content::Mod`); set from its folder name.
     #[serde(default, rename = "mod", skip_serializing_if = "Option::is_none")]
     pub mod_name: Option<String>,
-    /// The spaces it belongs in: `sessions` (coding sessions), `terminals`
-    /// (every other space: the plain terminals and spaces no session owns). Empty: both.
-    /// `commands`: no space lists it; only its own commands open it (the workspace editor
-    /// needs a workspace or a create flow, so a bare one from the + menu would be empty).
+    /// The spaces it belongs in: `code` (code sessions), `chats` (chat sessions), `sessions`
+    /// (both), `terminals` (every other space: the plain terminals and spaces no session owns).
+    /// Empty: all of them. `commands`: no space lists it; only its own commands open it (the
+    /// workspace editor needs a workspace or a create flow, so a bare one from the + menu would
+    /// be empty). `sessions` predates `code` and `chats` and is part of the mod contract.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<String>,
     /// The view draws its own header row, so its pane frame draws none: one row above the content, not two.
@@ -114,12 +115,48 @@ pub fn view_kind_of<'a>(kinds: &'a [SessionView], content: &crate::layout::Conte
     }
 }
 
+/// The kind of space a view opens in, as `where` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Code,
+    Chat,
+    /// Plain terminals and any space no session owns.
+    Terminals,
+}
+
+impl Place {
+    fn named(self, place: &str) -> bool {
+        match place {
+            "sessions" => matches!(self, Place::Code | Place::Chat),
+            "code" => self == Place::Code,
+            "chats" => self == Place::Chat,
+            "terminals" => self == Place::Terminals,
+            _ => false,
+        }
+    }
+}
+
 impl SessionView {
-    /// Whether it opens in a space: a coding session, or any other (the
-    /// terminals the sidebar lists under Terminals). The one gate every menu
+    /// Whether it opens in a space of this kind. The one gate every menu
     /// and command uses (`viewKinds(space)`, `tab.new`, `pane.split`).
-    pub fn fits(&self, session: bool) -> bool {
-        self.places.is_empty() || self.places.iter().any(|w| w == if session { "sessions" } else { "terminals" })
+    pub fn fits(&self, place: Place) -> bool {
+        self.places.is_empty() || self.places.iter().any(|w| place.named(w))
+    }
+
+    /// The error a command returns when it does not fit the space it was asked for.
+    pub fn misplaced(&self) -> String {
+        let has = |w: &str| self.places.iter().any(|p| p == w);
+        if self.places.iter().all(|p| p == "commands") {
+            return format!("{} opens only from its own commands", self.title);
+        }
+        let wheres = match (has("sessions") || (has("code") && has("chats")), has("code"), has("chats"), has("terminals")) {
+            (true, _, _, false) => "a session",
+            (false, true, false, false) => "a code session",
+            (false, false, true, false) => "a chat",
+            (false, false, false, true) => "the terminals",
+            _ => "another kind of space",
+        };
+        format!("{} opens only in {wheres}", self.title)
     }
 }
 
@@ -457,11 +494,44 @@ mod tests {
     }
 
     #[test]
-    fn a_commands_only_view_fits_no_space() {
-        let view: SessionView = serde_json::from_str(r#"{ "kind": "workspace", "title": "Workspace", "view": "workspace", "where": ["commands"] }"#).unwrap();
-        assert!(!view.fits(true) && !view.fits(false));
+    fn each_where_value_fits_its_places() {
+        use Place::{Chat, Code, Terminals};
+        let cases: [(&str, &[Place]); 7] = [
+            ("[]", &[Code, Chat, Terminals]),
+            (r#"["sessions"]"#, &[Code, Chat]),
+            (r#"["code"]"#, &[Code]),
+            (r#"["chats"]"#, &[Chat]),
+            (r#"["terminals"]"#, &[Terminals]),
+            (r#"["chats", "terminals"]"#, &[Chat, Terminals]),
+            (r#"["commands"]"#, &[]),
+        ];
+        for (places, fits) in cases {
+            let view: SessionView = serde_json::from_str(&format!(r#"{{ "kind": "x", "title": "X", "where": {places} }}"#)).unwrap();
+            for place in [Code, Chat, Terminals] {
+                assert_eq!(view.fits(place), fits.contains(&place), "where {places} in {place:?}");
+            }
+        }
         let anywhere: SessionView = serde_json::from_str(r#"{ "kind": "x", "title": "X" }"#).unwrap();
-        assert!(anywhere.fits(true) && anywhere.fits(false));
+        assert!([Code, Chat, Terminals].into_iter().all(|p| anywhere.fits(p)), "no where: everywhere");
+    }
+
+    #[test]
+    fn shipped_views_use_the_narrowest_place() {
+        let view = |kind: &str| registry().iter().flat_map(|f| &f.adds.views).find(|v| v.kind == kind).unwrap();
+        let tasks = view("tasks");
+        assert!(tasks.fits(Place::Code) && !tasks.fits(Place::Chat), "a chat refuses session.tasks: it has no repo");
+        assert!(view("diff").fits(Place::Chat), "diff.open in a chat shows why it has nothing to show");
+        assert!(view("drive").fits(Place::Chat), "a chat has its workspace's Drive project");
+    }
+
+    #[test]
+    fn a_refusal_names_where_the_view_opens() {
+        let view = |places: &str| serde_json::from_str::<SessionView>(&format!(r#"{{ "kind": "x", "title": "Notes", "where": {places} }}"#)).unwrap().misplaced();
+        assert_eq!(view(r#"["sessions"]"#), "Notes opens only in a session");
+        assert_eq!(view(r#"["code"]"#), "Notes opens only in a code session");
+        assert_eq!(view(r#"["chats"]"#), "Notes opens only in a chat");
+        assert_eq!(view(r#"["code", "chats"]"#), "Notes opens only in a session");
+        assert_eq!(view(r#"["commands"]"#), "Notes opens only from its own commands");
     }
 
     #[test]

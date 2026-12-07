@@ -2887,12 +2887,9 @@ impl AppWindow {
             return Err(format!("no view kind {view:?} (see viewKinds())"));
         };
         let plain = model::is_window_space(space) || self.model.space(space).map_or(space == model::terminals_space(self.machine_of(space).as_deref()), |s| s.holds_plain_terminals());
-        let daemon: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
-        if !kind.fits(crate::sessions::is_session(space, plain, daemon.as_ref())) {
-            return Err(match kind.places.iter().any(|w| w == "commands") {
-                true => format!("{} opens only from its own commands", kind.title),
-                false => format!("{} opens only in a coding session", kind.title),
-            });
+        let place = crate::daemon::with_sessions(|d| crate::sessions::place_of(space, plain, d.loaded.then_some(&d.items)));
+        if !kind.fits(place) {
+            return Err(kind.misplaced());
         }
         let mut props = if props.is_object() { props } else { json!({}) };
         // A diff reads its space's session: a session's space id is its session id.
@@ -12672,7 +12669,7 @@ mod tests {
             assert_eq!(this.layout_name, layout, "no page switch");
             let runs = this.run_as("session.runs", json!({ "id": "s-1" }), false, window, cx);
             assert!(runs["error"].is_string(), "Runs is global only (hc-m6cqxgqf): {runs}");
-            assert!(!crate::features::views().iter().any(|k| k.kind == "runs" && k.fits(true)), "no session offers a Runs pane");
+            assert!(!crate::features::views().iter().any(|k| k.kind == "runs" && (k.fits(crate::features::Place::Code) || k.fits(crate::features::Place::Chat))), "no session offers a Runs pane");
 
             let again = this.run_as("session.tasks", json!({ "id": "s-1" }), false, window, cx);
             assert_eq!(again["pane"], tasks["pane"], "a second ask shows the pane it has");
@@ -12716,7 +12713,7 @@ mod tests {
             let again = this.run_as("diff.open", json!({}), false, window, cx);
             assert_eq!(again["pane"], opened["pane"], "the shown session's diff tab is shown again, not a second one");
             let plain = this.run_as("diff.open", json!({ "session": "terminals" }), false, window, cx);
-            assert!(plain["error"].as_str().is_some_and(|e| e.contains("only in a coding session")), "plain terminals have no diff: {plain}");
+            assert_eq!(plain["error"], "Diff opens only in a session", "plain terminals have no diff: {plain}");
         });
     }
 
@@ -12752,7 +12749,7 @@ mod tests {
             assert_ne!(one.entity_id(), two.entity_id(), "two tasks panes keep their own filters");
             assert!(this.run_as("tab.new", json!({ "view": "nope" }), false, window, cx)["error"].as_str().unwrap().contains("no view kind"));
             let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "tasks" }), false, window, cx);
-            assert!(plain["error"].as_str().is_some_and(|e| e.contains("only in a coding session")), "Tasks belongs to sessions: {plain}");
+            assert_eq!(plain["error"], "Tasks opens only in a code session", "Tasks belongs to code sessions: {plain}");
             // A person's click that fails says so once.
             this.model.add_space("terminals", "", "/", crate::model::Tab::new("tt", "", "pt", "t9"));
             let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
@@ -13339,11 +13336,22 @@ mod tests {
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("mod.json"), r#"{ "place": "none", "views": [{ "kind": "notes", "title": "Notes", "icon": "code", "where": ["sessions"] }] }"#).unwrap();
         std::fs::write(notes.join("main.js"), "export default () => null;").unwrap();
+        // t-5f6of725: one mod per narrower where value.
+        for (name, place) in [("chatnotes", "chats"), ("codenotes", "code")] {
+            let dir = home.join("mods").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("mod.json"), format!(r#"{{ "place": "none", "views": [{{ "kind": "{name}", "title": "{name}", "icon": "code", "where": ["{place}"] }}] }}"#)).unwrap();
+            std::fs::write(dir.join("main.js"), "export default () => null;").unwrap();
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []}),
+            json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": []}),
+        ]);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("c-1", "", "/ws", crate::model::Tab::new("c", "", "pc", "t2"));
             this.model.add_space("terminals", "", "/", crate::model::Tab::new("tt", "", "pt", "t9"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
@@ -13359,12 +13367,22 @@ mod tests {
             let split = this.run_as("pane.split", json!({ "direction": "down", "pane": "pa", "view": "notes" }), false, window, cx);
             assert!(split["pane"].is_string(), "{split}");
             let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "notes" }), false, window, cx);
-            assert!(plain["error"].as_str().is_some_and(|e| e.contains("only in a coding session")), "its where holds: {plain}");
+            assert!(plain["error"].as_str().is_some_and(|e| e.contains("only in a session")), "its where holds: {plain}");
+            let in_chat = this.run_as("tab.new", json!({ "space": "c-1", "view": "notes" }), false, window, cx);
+            assert!(in_chat["pane"].is_string(), "sessions still means chats too: {in_chat}");
+            let opens = |this: &mut super::AppWindow, space: &str, kind: &str, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+                this.run_as("tab.new", json!({ "space": space, "view": kind }), false, window, cx)["pane"].is_string()
+            };
+            assert!(opens(this, "c-1", "chatnotes", window, cx) && !opens(this, "s-1", "chatnotes", window, cx), "chats: only a chat");
+            assert!(opens(this, "s-1", "codenotes", window, cx) && !opens(this, "c-1", "codenotes", window, cx), "code: only a code session");
+            assert!(!opens(this, "terminals", "chatnotes", window, cx) && !opens(this, "terminals", "codenotes", window, cx));
+            let refused = this.run_as("tab.new", json!({ "space": "s-1", "view": "chatnotes" }), false, window, cx);
+            assert_eq!(refused["error"], "chatnotes opens only in a chat", "{refused}");
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let panes = view.update(cx, |_, _| crate::mods::panes_for_test());
         let shown = panes.as_array().unwrap().iter().filter(|p| p["mod"] == "notes").collect::<Vec<_>>();
-        assert_eq!(shown.len(), 2);
+        assert_eq!(shown.len(), 3);
         assert!(shown.iter().all(|p| p["view"] == "notes" && p["title"] == "Notes" && p["icon"] == "code"), "a header names it as its kind: {shown:?}");
     }
 
