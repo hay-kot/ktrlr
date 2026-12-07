@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 use common::Scratch;
 use serde_json::Value;
 
-#[cfg(unix)]
-const AGENT: &str = r#"#!/bin/sh
+const AGENT_SH: &str = r#"#!/bin/sh
 st() { printf '\033]7501;state=%s:app=fake\033\\' "$1"; }
 st idle
 while IFS= read -r line; do
@@ -22,6 +21,32 @@ while IFS= read -r line; do
   if [ "$line" = block ]; then st blocked; else st idle; fi
 done
 "#;
+
+/// AGENT_SH for Windows, where the daemon starts agents through PowerShell.
+const AGENT_PS1: &str = r#"function st($s) { [Console]::Write([char]27 + "]7501;state=" + $s + ":app=fake" + [char]27 + "\") }
+st idle
+while ($null -ne ($line = [Console]::ReadLine())) {
+  st working
+  Write-Output "got: $line"
+  if ($line -eq 'block') { st blocked } else { st idle }
+}
+"#;
+
+/// Writes the fake agent into `dir` and answers the command that starts it and the terminal name it gets.
+fn fake_agent(dir: &std::path::Path) -> (String, &'static str) {
+    if cfg!(windows) {
+        let agent = dir.join("agent.ps1");
+        std::fs::write(&agent, AGENT_PS1).unwrap();
+        (format!("powershell -NoProfile -ExecutionPolicy Bypass -File '{}'", agent.display()), "powershell")
+    } else {
+        let agent = dir.join("agent.sh");
+        std::fs::write(&agent, AGENT_SH).unwrap();
+        (format!("sh {}", agent.display()), "sh")
+    }
+}
+
+/// An agent that only waits: a shell of the OS.
+const IDLE_AGENT: &str = if cfg!(windows) { "cmd" } else { "sh" };
 
 fn pinned_hc() -> Option<PathBuf> {
     let hc = match std::env::var_os("KTRLR_TEST_HC") {
@@ -83,8 +108,6 @@ fn core_or_skip() -> Option<PathBuf> {
     hc
 }
 
-// The agent and the setup commands start through a POSIX shell; on Windows that is t-5ojpo5kp.
-#[cfg(unix)]
 #[test]
 fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     let Some(hc) = core_or_skip() else { return };
@@ -95,13 +118,11 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
     assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
-    let agent = scratch.dir.path().join("agent.sh");
-    std::fs::write(&agent, AGENT).unwrap();
-    let agent_command = format!("sh {}", agent.display());
+    let (agent_command, agent_name) = fake_agent(scratch.dir.path());
 
     let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", &agent_command, "--wait"]);
     let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["sh", "shell"]);
+    assert_eq!(names, [agent_name, "shell"]);
 
     run.wait_for("the agent's first report", || run.agent_status() == "idle");
     let sent = run.json(&["session", "send", "demo", "hello", "--wait", "--timeout", "15"]);
@@ -123,8 +144,6 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
 /// ktrl takes over. Its sessions' terminals live in herdr-core, so they keep
 /// running, and the new daemon finds the session active with the same
 /// terminal, which still answers.
-// The agent and the setup commands start through a POSIX shell; on Windows that is t-5ojpo5kp.
-#[cfg(unix)]
 #[test]
 fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     let Some(hc) = core_or_skip() else { return };
@@ -134,9 +153,8 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
     assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
-    let agent = scratch.dir.path().join("agent.sh");
-    std::fs::write(&agent, AGENT).unwrap();
-    let created = run.json(&["session", "create", "kept", "--path", folder.to_str().unwrap(), "--agent", &format!("sh {}", agent.display()), "--wait"]);
+    let (agent_command, _) = fake_agent(scratch.dir.path());
+    let created = run.json(&["session", "create", "kept", "--path", folder.to_str().unwrap(), "--agent", &agent_command, "--wait"]);
     run.wait_for("the agent's first report", || run.agent_status() == "idle");
     let before = run.json(&["daemon", "status"])["pid"].clone();
 
@@ -150,8 +168,6 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
 }
 
 /// The fake core in the daemon tests cannot show what core reports when a kept terminal's program ends; this does.
-// The agent and the setup commands start through a POSIX shell; on Windows that is t-5ojpo5kp.
-#[cfg(unix)]
 #[test]
 fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
     let Some(hc) = core_or_skip() else { return };
@@ -163,14 +179,14 @@ fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
     assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
-    let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", "sh", "--wait"]);
+    let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", IDLE_AGENT, "--wait"]);
     assert_eq!(created["state"], "active", "{created}");
 
     let detail = run.json(&["run", "show", created["run_id"].as_str().unwrap()]);
     let setup = detail["steps"].as_array().unwrap().iter().find(|s| s["title"] == "Setup commands").unwrap_or_else(|| panic!("{detail}"));
     assert_eq!((setup["status"].as_str(), setup["exit_code"].as_i64()), (Some("failed"), Some(7)), "{detail}");
     let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["sh", "shell"], "the agent starts after a failed setup");
+    assert_eq!(names, [IDLE_AGENT, "shell"], "the agent starts after a failed setup");
 }
 
 /// A session with only a shell, which core starts with its own default shell, so it runs on every OS.

@@ -34,6 +34,7 @@ mod repo_folders;
 mod repo_info;
 mod reviews;
 mod platform;
+mod powershell;
 mod router;
 pub mod rules;
 mod rules_copy;

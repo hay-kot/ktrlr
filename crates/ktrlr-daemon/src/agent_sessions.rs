@@ -498,6 +498,13 @@ pub(crate) fn resolve(state: &State, reference: &str) -> Result<Session, RpcErro
 /// interactive shell when the agent exits (the app's `unix_agent_argv`). The
 /// prompt is a separate argument, so no quoting of it is needed.
 pub(crate) fn agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<String> {
+    if cfg!(windows) {
+        return crate::powershell::agent_argv(shell, agent, prompt);
+    }
+    posix_agent_argv(shell, agent, prompt)
+}
+
+fn posix_agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<String> {
     let name = Path::new(shell).file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let mut argv: Vec<String> = match name {
         "sh" | "bash" | "zsh" | "dash" | "ksh" => vec![shell.into(), "-lic".into(), format!("{agent} \"$@\"; exec \"$0\" -li"), shell.into()],
@@ -512,6 +519,13 @@ pub(crate) fn agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<
 /// The login shell's argv that runs `command` and nothing after it: when the command exits, so does the terminal.
 /// `agent_argv` keeps a shell open behind the agent; a chat is the agent, so it uses this.
 pub(crate) fn command_argv(shell: &str, command: &str) -> Vec<String> {
+    if cfg!(windows) {
+        return crate::powershell::command_argv(shell, command);
+    }
+    posix_command_argv(shell, command)
+}
+
+fn posix_command_argv(shell: &str, command: &str) -> Vec<String> {
     let name = Path::new(shell).file_name().and_then(|s| s.to_str()).unwrap_or_default();
     match name {
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => vec![shell.into(), "-lic".into(), command.into()],
@@ -635,6 +649,10 @@ pub(crate) fn fail_leftovers(store: &mut sessions::SessionStore) {
 }
 
 pub(crate) fn login_shell() -> String {
+    // On Windows SHELL comes from Git Bash or MSYS, as a POSIX path core cannot start.
+    if cfg!(windows) {
+        return crate::powershell::find();
+    }
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
 
@@ -1233,9 +1251,9 @@ mod tests {
 
     #[test]
     fn an_agent_runs_in_the_login_shell_and_leaves_it_open() {
-        assert_eq!(agent_argv("/bin/zsh", "claude --verbose", Some("fix it")), ["/bin/zsh", "-lic", "claude --verbose \"$@\"; exec \"$0\" -li", "/bin/zsh", "fix it"]);
-        assert_eq!(agent_argv("/opt/fish", "claude", None), ["/opt/fish", "-lic", "claude $argv; exec /opt/fish -li"]);
-        assert_eq!(agent_argv("/usr/bin/nu", "claude", None)[..2], ["/bin/sh", "-lc"]);
+        assert_eq!(posix_agent_argv("/bin/zsh", "claude --verbose", Some("fix it")), ["/bin/zsh", "-lic", "claude --verbose \"$@\"; exec \"$0\" -li", "/bin/zsh", "fix it"]);
+        assert_eq!(posix_agent_argv("/opt/fish", "claude", None), ["/opt/fish", "-lic", "claude $argv; exec /opt/fish -li"]);
+        assert_eq!(posix_agent_argv("/usr/bin/nu", "claude", None)[..2], ["/bin/sh", "-lc"]);
     }
 
     #[test]

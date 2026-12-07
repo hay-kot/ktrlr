@@ -836,7 +836,7 @@ pub(crate) fn which_all(commands: &[String]) -> Result<Vec<Option<String>>, Stri
 
 /// Where Windows finds `command` from PATH, trying each PATHEXT ending (`claude` is `claude.cmd` there). Windows has no
 /// login shell whose profile changes PATH, so the daemon's own PATH is the one a launcher's command gets.
-fn on_path(command: &str) -> Option<String> {
+pub(crate) fn on_path(command: &str) -> Option<String> {
     let path = std::env::var_os("PATH")?;
     let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
     find_on_path(command, std::env::split_paths(&path), &pathext).map(|p| p.to_string_lossy().into_owned())

@@ -17103,7 +17103,7 @@
             "description": "One session to create: every field of a single create. Entries of `sessions` are this.",
             "properties": {
               "agent": {
-                "description": "The agent command, run by the login shell in the checkout. Default: claude.",
+                "description": "The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.",
                 "type": [
                   "string",
                   "null"
@@ -17195,7 +17195,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
-            "description": "The agent command, run by the login shell in the checkout. Default: claude.",
+            "description": "The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.",
             "type": [
               "string",
               "null"

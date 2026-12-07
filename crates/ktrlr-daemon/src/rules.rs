@@ -107,7 +107,11 @@ fn profile_command(profile: &AgentProfile) -> String {
     env.chain(std::iter::once(profile.command.trim().to_owned())).chain(flags).collect::<Vec<_>>().join(" ")
 }
 
+/// A word for the line the login shell runs: PowerShell's quoting on Windows (`powershell.rs`), POSIX elsewhere.
 pub(crate) fn shell_word(word: &str) -> String {
+    if cfg!(windows) {
+        return crate::powershell::word(word);
+    }
     let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
     if plain { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }

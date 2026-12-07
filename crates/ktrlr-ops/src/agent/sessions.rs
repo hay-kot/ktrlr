@@ -44,7 +44,7 @@ pub struct SessionSpec {
     /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    /// The agent command, run by the login shell in the checkout. Default: claude.
+    /// The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Start no agent, only shells.
@@ -148,7 +148,7 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub workspace: Option<String>,
-    /// The agent command, run by the login shell in the checkout. Default: claude.
+    /// The agent command, run by the login shell in the checkout (PowerShell on Windows). Default: claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,

@@ -84,7 +84,9 @@ pub(crate) fn run(inner: &Arc<Inner>, run: &RunHandle, session: &Session, comman
     if let Ok(old) = inner.terminals.list(&labels, true) {
         old.iter().for_each(|t| drop(inner.terminals.kill(&t.address)));
     }
-    let spec = run_spec(&inner.machines.machine_id, session, None, SETUP_TERMINAL, Role::Shell, argv(&login_shell(), &script(commands)));
+    let shell = login_shell();
+    let argv = if cfg!(windows) { crate::powershell::setup_argv(&shell, &crate::powershell::setup_script(commands, FAILED_MARKER)) } else { argv(&shell, &script(commands)) };
+    let spec = run_spec(&inner.machines.machine_id, session, None, SETUP_TERMINAL, Role::Shell, argv);
     let address = match inner.terminals.run(&spec) {
         Ok(address) => address,
         Err(e) => {
