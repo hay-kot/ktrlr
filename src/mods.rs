@@ -657,7 +657,20 @@ pub fn set_shared(key: String, value: Value) {
 }
 
 fn with_shared<R>(f: impl FnOnce(&mut SharedStore) -> R) -> R {
-    SHARED.with_borrow_mut(|slot| f(slot.get_or_insert_with(|| SharedStore::load(app_dir().join("shared.json")))))
+    SHARED.with_borrow_mut(|slot| f(slot.get_or_insert_with(first_shared_store)))
+}
+
+#[cfg(not(test))]
+fn first_shared_store() -> SharedStore {
+    SharedStore::load(app_dir().join("shared.json"))
+}
+
+/// Unit tests run on many threads that share one app dir. With the file, one test that folded
+/// Drive's tree folded it in every view another thread built meanwhile (t-0m7iu3fq), so each test
+/// thread keeps its shared values in memory only.
+#[cfg(test)]
+fn first_shared_store() -> SharedStore {
+    SharedStore { values: Default::default(), path: app_dir().join("shared.json"), writable: false, writer: None }
 }
 
 /// Called after mod close handlers, so their last changes reach disk before exit.
@@ -2793,6 +2806,14 @@ mod tests {
         assert_eq!(next[0]["installed"], true);
         assert_eq!(next[1]["key"], "claude-alt");
         assert_eq!(next[1]["installed"], true);
+    }
+
+    #[test]
+    fn a_test_thread_s_shared_values_never_reach_another_test_thread() {
+        set_shared("isolation.probe".into(), json!({ "hidden": true }));
+        finish_shared();
+        assert_eq!(std::thread::spawn(|| shared("isolation.probe")).join().unwrap(), None);
+        set_shared("isolation.probe".into(), Value::Null);
     }
 
     #[test]
