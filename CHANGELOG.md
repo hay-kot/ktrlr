@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.135] - 2026-12-07
+
 ### Features
 
 - The Conversation view shows the agent at work: a line under the transcript names what it does now ("Thinking", "Running bun test", "Writing login.ts") with the turn's elapsed time and a Stop action, and the header counts the turn too. The view follows new output while you are at the end; scroll up and it stays put, with a round button that jumps back to the latest and a dot for messages that arrived meanwhile.
@@ -9,6 +11,13 @@
 ### Fixes
 
 - The Conversation view streams more of claude's turn: a thought shows while claude thinks, and a tool row opens as soon as claude starts writing the call, naming its file or command before the input is complete. The last words of a burst of text no longer wait for the next record, and an answer settles for every client when the turn ends.
+- Sidebar section lists no longer have extra room above and below their rows.
+- On Settings > Alerts, toggles and pickers sit at the card's right edge, as they do on Features.
+
+### Improvements
+
+- The Code sidebar has one Sidebar sections button, at the top. The inbox swap button is gone; the inbox panel is still on cmd-shift-i and in the palette, and the Sections menu shows and hides the Inbox and Workflows sections.
+- The workspace editor's MCP servers and skill packages use the same card rows as Settings > Features, with the switch at the card's right edge.
 
 ## [0.1.134] - 2026-12-07
 
