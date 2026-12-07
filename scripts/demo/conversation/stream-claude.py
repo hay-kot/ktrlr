@@ -7,6 +7,9 @@ word. Nothing in it is real, and it never calls a model.
 
     stream-claude.py [claude's flags]     (reads JSONL on stdin, writes JSONL on stdout)
 
+A message that contains "ask" gets a question instead: an AskUserQuestion call that waits on the
+person's answer (a can_use_tool control request), then a short reply that names the answer.
+
 DEMO_STREAM_SPEED scales every delay (default 1; 0.2 for a quick run).
 """
 import json
@@ -72,17 +75,50 @@ def turn(session_id):
     out({"type": "result", "subtype": "success", "is_error": False, "result": " ".join(ANSWER), "session_id": session_id})
 
 
+QUESTIONS = [{"question": "Which store should the limiter use?", "header": "Store", "multiSelect": False, "options": [
+    {"label": "In memory", "description": "Simplest; resets on restart and is per process."},
+    {"label": "Redis", "description": "Shared across instances; needs the Redis client."},
+]}]
+
+
+def ask(session_id):
+    """Starts a question turn; answers it with `answered` once the control response arrives."""
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    tool = f"toolu_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": tool, "name": "AskUserQuestion", "input": {"questions": QUESTIONS}}]}})
+    out({"type": "control_request", "request_id": f"ask-{tool}", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": QUESTIONS}, "tool_use_id": tool}})
+    return tool
+
+
+def answered(session_id, tool, response):
+    picked = ", ".join((response.get("updatedInput") or {}).get("answers", {}).values()) or "no answer"
+    out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": f"User answered: {picked}", "is_error": False}]}})
+    text = f"Going with **{picked}**."
+    reply = f"msg_{uuid.uuid4().hex[:12]}"
+    out({"type": "assistant", "session_id": session_id, "message": {"id": reply, "content": [{"type": "text", "text": text}]}})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session_id})
+
+
 def main():
     args = sys.argv[1:]
     session_id = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), str(uuid.uuid4()))
     out({"type": "system", "subtype": "init", "session_id": session_id})
+    asking = None
     for line in sys.stdin:
         try:
             record = json.loads(line)
         except ValueError:
             continue
         if record.get("type") == "user":
-            turn(session_id)
+            content = record.get("message", {}).get("content", "")
+            if isinstance(content, str) and "ask" in content.lower():
+                asking = ask(session_id)
+            else:
+                turn(session_id)
+        elif record.get("type") == "control_response" and asking:
+            answered(session_id, asking, record.get("response", {}).get("response", {}))
+            asking = None
         elif record.get("type") == "control_request":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": record.get("request_id")}})
 

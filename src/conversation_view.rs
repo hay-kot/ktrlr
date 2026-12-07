@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, TextareaState};
+use gpui_base::input::{Input, InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -35,10 +35,41 @@ const THUMB_WIDTH: f32 = 160.0;
 const THUMB_HEIGHT: f32 = 104.0;
 /// The least room either side of the column, in design px: a pane narrower than the column uses its whole width.
 const LANE_MARGIN: f32 = 20.0;
-/// Space between items of one turn, and the larger space above each of the person's messages, which is what marks
-/// where a turn starts.
-const ITEM_GAP: f32 = 12.0;
-const TURN_GAP: f32 = 32.0;
+/// Every vertical space in the conversation, in design px (Hayden on t-x3z7psac: spacing is consistent across the
+/// whole conversation). The design doc's "Spacing" table lists which gap uses which.
+mod space {
+    /// Above and below each of the person's messages, and from the last row to the composer: what marks a turn.
+    pub const TURN: f32 = 32.0;
+    /// Between the blocks of one turn: a reply's paragraphs and the run lines, events and cards between them.
+    pub const BLOCK: f32 = 14.0;
+    /// Inside a block: a card's sections, a bubble's parts, thumbnails under their message.
+    pub const STACK: f32 = 6.0;
+    /// Between the cards of an open run, and between a label and its detail.
+    pub const TIGHT: f32 = 4.0;
+    /// Between a label and its detail line.
+    pub const HAIR: f32 = 2.0;
+    /// Between the items laid out on one row: icon, words, mark.
+    pub const ROW: f32 = 8.0;
+    /// Above the first row.
+    pub const TOP: f32 = 16.0;
+    /// Inside a question card, between its questions and around its edge.
+    pub const CARD: f32 = 14.0;
+}
+
+/// The least height of every one-line dim row (run lines, events, card headers, the interrupt divider): about the
+/// text's own line height, so the space around a row is the gap that `gap_before` gives it, not slack inside the row.
+const DIM_ROW: f32 = 22.0;
+
+/// The space above the row of `kind`, after a row of `prev` (`None` for the first). `same_run` says both are cards
+/// of one open run.
+fn gap_before(prev: Option<&str>, kind: &str, same_run: bool) -> f32 {
+    match prev {
+        None => space::TOP,
+        Some(_) if same_run => space::TIGHT,
+        Some(prev) if prev == "user" || kind == "user" => space::TURN,
+        Some(_) => space::BLOCK,
+    }
+}
 /// Lines of a tool's output shown before "Show all", and of a diff or a new file shown in a card.
 const CLIPPED_LINES: usize = 10;
 const PREVIEW_LINES: usize = 12;
@@ -51,6 +82,10 @@ pub struct ConversationView {
     pending_send: bool,
     /// Tool rows the person opened.
     open: HashSet<String>,
+    /// Picks on open question cards: request, then question id, then the picked labels.
+    picked: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
+    /// Each open question's "Other" field, by request and question id.
+    others: std::collections::HashMap<(String, String), Entity<InputState>>,
     /// Lays out only the items in view, so a long conversation costs what the pane shows. It follows the end while
     /// the person has not scrolled up.
     list: ListState,
@@ -294,6 +329,12 @@ fn live_step(item: &Value) -> String {
     if item["kind"] == "thinking" {
         return "Thinking".to_owned();
     }
+    if !questions_of(&item["tool"]).is_empty() {
+        return "Asking you".to_owned();
+    }
+    if item["tool"]["status"] == "asking" {
+        return "Waiting for your approval".to_owned();
+    }
     let name = item["tool"]["name"].as_str().unwrap_or_default();
     let input = &item["tool"]["input"];
     let file = base_name(path_of(input));
@@ -415,19 +456,19 @@ fn tool_frame() -> Div {
 
 /// A section of a tool frame with a copy button in its corner.
 fn copy_section(key: String, shown: String, copy: String, window: &mut Window, cx: &mut App) -> Div {
-    div().relative().p(z(8.0)).pr(z(36.0)).child(shown).child(div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx)))
+    div().relative().p(z(space::ROW)).pr(z(36.0)).child(shown).child(div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx)))
 }
 
 fn diff_section(lines: Vec<(char, String)>, hidden: usize) -> Div {
     div()
         .flex()
         .flex_col()
-        .py(z(4.0))
+        .py(z(space::TIGHT))
         .children(lines.into_iter().map(|(sign, line)| {
             let (fg, bg) = if sign == '+' { (c("git_added"), c("diff_added_bg")) } else { (c("git_removed"), c("diff_removed_bg")) };
             div().px(z(8.0)).bg(bg).text_color(fg).child(format!("{sign} {line}"))
         }))
-        .when(hidden > 0, |d| d.child(div().px(z(8.0)).pt(z(4.0)).text_color(c("dim")).child(format!("{hidden} more lines"))))
+        .when(hidden > 0, |d| d.child(div().px(z(8.0)).pt(z(space::TIGHT)).text_color(c("dim")).child(format!("{hidden} more lines"))))
 }
 
 fn todo_section(input: &Value) -> Div {
@@ -437,9 +478,9 @@ fn todo_section(input: &Value) -> Div {
             Some("in_progress") => (Icon::StatusInProgress, c("foreground")),
             _ => (Icon::StatusOpen, c("dim")),
         };
-        div().flex().items_center().gap(z(8.0)).text_color(tone).child(ui::icon(icon, sidebar_icons::ROW_ICON, tone)).child(div().min_w_0().child(text(&todo, "content")))
+        div().flex().items_center().gap(z(space::ROW)).text_color(tone).child(ui::icon(icon, sidebar_icons::ROW_ICON, tone)).child(div().min_w_0().child(text(&todo, "content")))
     });
-    div().flex().flex_col().gap(z(4.0)).p(z(8.0)).children(rows)
+    div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(rows)
 }
 
 /// An unknown tool's input as rows: strings raw, anything nested as pretty JSON.
@@ -449,7 +490,7 @@ fn input_rows(input: &Value) -> Vec<Div> {
         .iter()
         .map(|(key, value)| {
             let shown = value.as_str().map_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default(), str::to_owned);
-            div().flex().gap(z(8.0)).child(div().flex_none().text_color(c("dim")).child(key.clone())).child(div().min_w_0().child(shown))
+            div().flex().gap(z(space::ROW)).child(div().flex_none().text_color(c("dim")).child(key.clone())).child(div().min_w_0().child(shown))
         })
         .collect()
 }
@@ -509,7 +550,7 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -564,16 +605,17 @@ impl ConversationView {
     /// A run of tool calls and thinking is one line: the run's first row draws it, and the other rows have no height
     /// until the run opens.
     fn render_item_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some((item, run, run_items, open)) = daemon::with_conversation(&self.session, |c| {
+        let Some((item, prev, run, run_items, open)) = daemon::with_conversation(&self.session, |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
+            let prev = ix.checked_sub(1).and_then(|p| c.items[p]["kind"].as_str().map(str::to_owned));
             if !is_run_item(&item) {
-                return Some((item, ix..ix + 1, Vec::new(), false));
+                return Some((item, prev, ix..ix + 1, Vec::new(), false));
             }
             let run = run_bounds(&c.items, ix);
             let open = self.open.contains(&run_key(c.items[run.start]["id"].as_str().unwrap_or_default())) || c.items[run.clone()].iter().any(is_asking);
             let run_items = if ix == run.start { c.items[run.clone()].to_vec() } else { Vec::new() };
-            Some((item, run, run_items, open))
+            Some((item, prev, run, run_items, open))
         }) else {
             return div().into_any_element();
         };
@@ -581,14 +623,10 @@ impl ConversationView {
         if in_run && ix != run.start && !open {
             return div().into_any_element();
         }
-        let top = match (ix, item["kind"].as_str()) {
-            (0, _) => 16.0,
-            (_, Some("user")) => TURN_GAP - ITEM_GAP,
-            _ => 0.0,
-        };
-        let bottom = if in_run && open && ix + 1 < run.end { 4.0 } else { ITEM_GAP };
+        let kind = item["kind"].as_str().unwrap_or_default();
+        let top = gap_before(prev.as_deref(), kind, in_run && ix != run.start);
         let body = if in_run { self.render_run_row(ix == run.start, &run_items, &item, open, window, cx) } else { self.render_item(&item, window, cx) };
-        div().px(self.lane_padding()).pb(z(bottom)).pt(z(top)).child(body).into_any_element()
+        div().px(self.lane_padding()).pt(z(top)).child(body).into_any_element()
     }
 
     /// A row of a run: the first row draws the run's line (and the overview when open), every open row its card.
@@ -599,7 +637,7 @@ impl ConversationView {
         div()
             .flex()
             .flex_col()
-            .gap(z(4.0))
+            .gap(z(space::TIGHT))
             .children(line)
             .when_some(overview, |d, overview| d.child(div().px(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(overview)))
             .children(card)
@@ -615,8 +653,8 @@ impl ConversationView {
             .id(SharedString::from(format!("conversation-run-{first_id}")))
             .flex()
             .items_center()
-            .gap(z(8.0))
-            .h(z(tokens::size::LIST_ROW))
+            .gap(z(space::ROW))
+            .min_h(z(DIM_ROW))
             .px(z(8.0))
             .border_b_1()
             .border_color(c("border"))
@@ -730,7 +768,7 @@ impl ConversationView {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .gap(z(6.0))
+                    .gap(z(space::STACK))
                     .when(!images.is_empty(), |d| d.child(self.thumbnails(&id, &images, cx)))
                     .when(!segments.is_empty(), |d| d.child(self.bubble(&id, segments, cx)))
                     .into_any_element()
@@ -761,7 +799,7 @@ impl ConversationView {
             .tooltip(ui::tip("Copy as plain text"))
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain.clone())))
             .child("Plain text");
-        let buttons = ui::hover_only(div().absolute().top_0().right_0().flex().items_center().gap(z(2.0)).rounded(z(tokens::radius::MD)).bg(c("surface")), REPLY_GROUP).child(ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx)).child(plain_button);
+        let buttons = ui::hover_only(div().absolute().top_0().right_0().flex().items_center().gap(z(space::HAIR)).rounded(z(tokens::radius::MD)).bg(c("surface")), REPLY_GROUP).child(ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx)).child(plain_button);
         div().relative().w_full().group(REPLY_GROUP).child(body).child(buttons).into_any_element()
     }
 
@@ -781,13 +819,13 @@ impl ConversationView {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(z(4.0))
+                        .gap(z(space::TIGHT))
                         .child(
                             div()
                                 .id(SharedString::from(format!("conversation-paste-{key}")))
                                 .flex()
                                 .items_center()
-                                .gap(z(6.0))
+                                .gap(z(space::STACK))
                                 .cursor_pointer()
                                 .text_size(z(tokens::text::DETAIL))
                                 .text_color(c("dim"))
@@ -803,13 +841,17 @@ impl ConversationView {
             .collect();
         // The agent's reply size and line height, so both sides of the conversation read alike.
         let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
-        div().flex().flex_col().gap(z(6.0)).max_w(relative(0.8)).px(z(14.0)).py(z(8.0)).rounded(z(tokens::radius::XL)).bg(c("row_step")).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).children(parts)
+        div().flex().flex_col().gap(z(space::STACK)).max_w(relative(0.8)).px(z(14.0)).py(z(space::ROW)).rounded(z(tokens::radius::XL)).bg(c("row_step")).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).children(parts)
     }
 
     /// A message the agent's harness wrote (a background task's end, hook feedback, a compaction): one dim line
     /// that opens to the raw message, never a bubble of the person's.
     fn render_event(&mut self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
         let event = &item["event"];
+        if event["kind"] == "interrupted" {
+            let rule = || div().flex_1().h(px(1.0)).bg(c("border"));
+            return div().flex().items_center().gap(z(space::BLOCK)).min_h(z(DIM_ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(rule()).child("Interrupted").child(rule()).into_any_element();
+        }
         let failed = event["failed"] == true;
         let open = self.open.contains(id);
         let icon = match event["kind"].as_str().unwrap_or_default() {
@@ -828,14 +870,14 @@ impl ConversationView {
         div()
             .flex()
             .flex_col()
-            .gap(z(4.0))
+            .gap(z(space::TIGHT))
             .child(
                 div()
                     .id(SharedString::from(format!("conversation-event-{id}")))
                     .flex()
                     .items_center()
-                    .gap(z(8.0))
-                    .h(z(tokens::size::LIST_ROW))
+                    .gap(z(space::ROW))
+                    .min_h(z(DIM_ROW))
                     .px(z(8.0))
                     .rounded(z(tokens::radius::MD))
                     .cursor_pointer()
@@ -871,7 +913,7 @@ impl ConversationView {
 
     fn thumbnails(&mut self, owner: &str, images: &[Value], cx: &mut Context<Self>) -> impl IntoElement {
         let thumbnails: Vec<AnyElement> = images.iter().enumerate().map(|(n, image)| self.thumbnail(owner, n, image, cx)).collect();
-        div().flex().flex_wrap().gap(z(8.0)).children(thumbnails)
+        div().flex().flex_wrap().gap(z(space::ROW)).children(thumbnails)
     }
 
     /// One image at a glance, with its name; a click opens it full size. An image the daemon cannot read is a chip
@@ -894,7 +936,7 @@ impl ConversationView {
             .id(element_id)
             .flex()
             .flex_col()
-            .gap(z(4.0))
+            .gap(z(space::TIGHT))
             .w(z(THUMB_WIDTH))
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
@@ -929,7 +971,7 @@ impl ConversationView {
             return card;
         }
         // The images sit in the card's own row, so they come and go with the run.
-        div().flex().flex_col().gap(z(6.0)).child(card).child(div().pl(z(28.0)).child(self.thumbnails(&id, &images, cx))).into_any_element()
+        div().flex().flex_col().gap(z(space::STACK)).child(card).child(div().pl(z(28.0)).child(self.thumbnails(&id, &images, cx))).into_any_element()
     }
 
     fn render_thought(&self, id: &str, item: &Value, cx: &mut Context<Self>) -> AnyElement {
@@ -945,14 +987,14 @@ impl ConversationView {
         div()
             .flex()
             .flex_col()
-            .gap(z(4.0))
+            .gap(z(space::TIGHT))
             .child(
                 div()
                     .id(SharedString::from(format!("conversation-thought-{id}")))
                     .flex()
                     .items_center()
-                    .gap(z(8.0))
-                    .h(z(tokens::size::LIST_ROW))
+                    .gap(z(space::ROW))
+                    .min_h(z(DIM_ROW))
                     .px(z(8.0))
                     .rounded(z(tokens::radius::MD))
                     .cursor_pointer()
@@ -966,7 +1008,146 @@ impl ConversationView {
             .into_any_element()
     }
 
-    fn render_tool(&self, id: &str, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The agent's questions as a card where the turn stopped: options to pick, an Other field, and Answer. Once
+    /// answered it is one dim line with the answer the tool returned.
+    fn question_card(&mut self, id: &str, questions: &[Question], asking: Option<String>, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(request) = asking else {
+            let asked = questions.first().map_or_else(String::new, |q| q.question.clone());
+            let answer = first_line(tool["output"].as_str().unwrap_or_default()).to_owned();
+            let line = if answer.is_empty() { format!("Asked: {asked}") } else { format!("Asked: {asked} \u{b7} {answer}") };
+            return div()
+                .flex()
+                .items_center()
+                .gap(z(space::ROW))
+                .min_h(z(DIM_ROW))
+                .px(z(8.0))
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("dim"))
+                .child(ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")))
+                .child(div().flex_1().min_w_0().truncate().child(line))
+                .into_any_element();
+        };
+        let reader = crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation);
+        let mut card = div().flex().flex_col().gap(z(space::CARD)).p(z(space::CARD)).rounded(z(tokens::radius::XL)).border_1().border_color(c("border")).bg(c("row_step"));
+        for (n, question) in questions.iter().enumerate() {
+            let picked = self.picked.get(&request).and_then(|p| p.get(&question.id)).cloned().unwrap_or_default();
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .gap(z(space::TIGHT))
+                .when(!question.header.is_empty(), |d| d.child(div().flex().child(ui::chip(question.header.clone(), None, ui::Tone::Neutral))))
+                .child(div().pb(z(space::TIGHT)).text_size(z(reader.text_size)).child(question.question.clone()));
+            for (o, option) in question.options.iter().enumerate() {
+                let on = picked.contains(&option.label);
+                let mark = match (question.multi, on) {
+                    (true, true) => Icon::Check,
+                    (true, false) => Icon::StatusOpen,
+                    (false, true) => Icon::StatusDone,
+                    (false, false) => Icon::StatusOpen,
+                };
+                let (request, qid, label, multi, item) = (request.clone(), question.id.clone(), option.label.clone(), question.multi, id.to_owned());
+                block = block.child(
+                    div()
+                        .id(SharedString::from(format!("conversation-option-{id}-{n}-{o}")))
+                        .flex()
+                        .items_start()
+                        .gap(z(space::ROW))
+                        .px(z(8.0))
+                        .py(z(space::STACK))
+                        .rounded(z(tokens::radius::MD))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c("hover")))
+                        .when(on, |d| d.bg(c("selected")))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick(&item, &request, &qid, &label, multi, cx)))
+                        .child(div().pt(z(space::HAIR)).child(ui::icon(mark, sidebar_icons::ROW_ICON, if on { c("accent") } else { c("dim") })))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(div().text_size(z(tokens::text::BODY)).child(option.label.clone()))
+                                .when(!option.description.is_empty(), |d| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(option.description.clone()))),
+                        ),
+                );
+            }
+            if question.other {
+                let field = self.other_field(&request, &question.id, id, window, cx);
+                block = block.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(z(space::ROW))
+                        .px(z(8.0))
+                        .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Other"))
+                        .child(div().flex_1().min_w_0().h(z(tokens::size::LIST_ROW)).flex().items_center().px(z(8.0)).rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).bg(c("canvas")).text_size(z(tokens::text::BODY)).child(Input::new(&field))),
+                );
+            }
+            card = card.child(block);
+        }
+        let (answer_request, skip_request) = (request.clone(), request);
+        card.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(z(space::ROW))
+                .child(Button::new(SharedString::from(format!("conversation-skip-{id}")), "Skip", ButtonKind::Secondary).compact().on_click(cx.listener(move |this, _, _, cx| {
+                    this.call("conversation.answer", json!({ "request": skip_request, "allow": false, "message": "The person did not answer." }), cx);
+                })))
+                .child(Button::new(SharedString::from(format!("conversation-answer-{id}")), "Answer", ButtonKind::Primary).compact().on_click(cx.listener(move |this, _, _, cx| this.submit_answers(&answer_request, cx)))),
+        )
+        .into_any_element()
+    }
+
+    fn pick(&mut self, item: &str, request: &str, question: &str, label: &str, multi: bool, cx: &mut Context<Self>) {
+        let picked = self.picked.entry(request.to_owned()).or_default().entry(question.to_owned()).or_default();
+        let had = picked.iter().any(|l| l == label);
+        if !multi {
+            picked.clear();
+        }
+        if had {
+            picked.retain(|l| l != label);
+        } else {
+            picked.push(label.to_owned());
+        }
+        self.remeasure_item(item);
+        cx.notify();
+    }
+
+    fn other_field(&mut self, request: &str, question: &str, item: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let key = (request.to_owned(), question.to_owned());
+        if let Some(field) = self.others.get(&key) {
+            return field.clone();
+        }
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Type an answer"));
+        let (request, _item) = (request.to_owned(), item.to_owned());
+        cx.subscribe(&field, move |this, _, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.submit_answers(&request, cx);
+            }
+        })
+        .detach();
+        self.others.insert(key, field.clone());
+        field
+    }
+
+    /// Sends the picks and typed answers of `request`'s questions; typed text counts as one more answer.
+    fn submit_answers(&mut self, request: &str, cx: &mut Context<Self>) {
+        let mut answers: std::collections::BTreeMap<String, Vec<String>> = self.picked.remove(request).unwrap_or_default().into_iter().collect();
+        let typed: Vec<(String, String)> = self.others.iter().filter(|((r, _), _)| r == request).map(|((_, q), field)| (q.clone(), field.read(cx).value().trim().to_owned())).filter(|(_, t)| !t.is_empty()).collect();
+        for (question, text) in typed {
+            answers.entry(question).or_default().push(text);
+        }
+        self.others.retain(|(r, _), _| r != request);
+        self.call("conversation.answer", json!({ "request": request, "answers": answers }), cx);
+    }
+
+    fn remeasure_item(&mut self, id: &str) {
+        if let Some(ix) = daemon::with_conversation(&self.session, |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id))) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    fn render_tool(&mut self, id: &str, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let status = tool["status"].as_str().unwrap_or_default();
         let open = self.open.contains(id);
         let mark: AnyElement = match status {
@@ -981,8 +1162,8 @@ impl ConversationView {
             .id(SharedString::from(format!("conversation-tool-{id}")))
             .flex()
             .items_center()
-            .gap(z(8.0))
-            .h(z(tokens::size::LIST_ROW))
+            .gap(z(space::ROW))
+            .min_h(z(DIM_ROW))
             .px(z(8.0))
             .rounded(z(tokens::radius::MD))
             .cursor_pointer()
@@ -994,10 +1175,14 @@ impl ConversationView {
             .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
             .child(div().flex_none().child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
+        let questions = questions_of(tool);
+        if !questions.is_empty() {
+            return self.question_card(id, &questions, asking, tool, window, cx);
+        }
         div()
             .flex()
             .flex_col()
-            .gap(z(4.0))
+            .gap(z(space::TIGHT))
             .child(header)
             .when_some(asking, |d, request| {
                 let (allow, decline) = (request.clone(), request);
@@ -1007,7 +1192,7 @@ impl ConversationView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(z(8.0))
+                        .gap(z(space::ROW))
                         .pl(z(28.0))
                         .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The agent asks to run this."))
                         .child(Button::new(SharedString::from(format!("conversation-decline-{id}")), "Decline", ButtonKind::Secondary).compact().on_click(move |_, _, cx| {
@@ -1043,7 +1228,7 @@ impl ConversationView {
                 let content = input["content"].as_str().unwrap_or_default();
                 let total = content.lines().count();
                 let lines: Vec<(char, String)> = content.lines().take(PREVIEW_LINES).map(|l| ('+', l.to_owned())).collect();
-                frame = frame.child(div().px(z(8.0)).pt(z(8.0)).text_color(c("dim")).child("Created")).child(diff_section(lines, total.saturating_sub(PREVIEW_LINES)));
+                frame = frame.child(div().px(z(8.0)).pt(z(space::ROW)).text_color(c("dim")).child("Created")).child(diff_section(lines, total.saturating_sub(PREVIEW_LINES)));
             }
             ToolKind::Todo => {
                 frame = frame.child(todo_section(input));
@@ -1059,7 +1244,7 @@ impl ConversationView {
             ToolKind::Other => {
                 let rows = input_rows(input);
                 if !rows.is_empty() {
-                    frame = frame.child(div().flex().flex_col().gap(z(4.0)).p(z(8.0)).children(rows));
+                    frame = frame.child(div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(rows));
                 }
                 if !output.is_empty() {
                     frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
@@ -1081,7 +1266,7 @@ impl ConversationView {
                 div()
                     .id(SharedString::from(format!("conversation-all-{id}")))
                     .px(z(8.0))
-                    .pb(z(8.0))
+                    .pb(z(space::ROW))
                     .text_color(c("dim"))
                     .cursor_pointer()
                     .hover(|s| s.text_color(c("foreground")))
@@ -1109,7 +1294,7 @@ impl ConversationView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(z(6.0))
+                    .gap(z(space::STACK))
                     .text_size(z(tokens::text::DETAIL))
                     .text_color(c("dim"))
                     .when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON)))
@@ -1118,7 +1303,7 @@ impl ConversationView {
             )
             .child(div().flex_1())
             .child(
-                div().flex().flex_none().items_center().gap(z(2.0))
+                div().flex().flex_none().items_center().gap(z(space::HAIR))
                     .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
@@ -1141,7 +1326,8 @@ impl ConversationView {
     /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
     /// height when no turn runs, so the transcript never jumps when one starts or ends.
     fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
-        let line = div().id("conversation-live").flex_none().h(z(tokens::size::LIST_ROW)).px(self.lane_padding() + z(8.0)).flex().items_center().gap(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        // One turn gap tall, always: the space from the last row to the composer, with or without a turn running.
+        let line = div().id("conversation-live").flex_none().h(z(space::TURN)).px(self.lane_padding() + z(8.0)).flex().items_center().gap(z(space::ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         let Some(words) = view["activity"].as_str().map(str::to_owned) else { return line };
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
         line.child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
@@ -1260,8 +1446,8 @@ fn code_block(raw: &str) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .gap(z(6.0))
-        .p(z(8.0))
+        .gap(z(space::STACK))
+        .p(z(space::ROW))
         .rounded(z(tokens::radius::MD))
         .border_1()
         .border_color(c("border"))
@@ -1284,6 +1470,46 @@ fn turn_clock(id: &'static str, started_at: u64) -> impl IntoElement {
 /// Whether the agent in `view` (a `conversation.show` answer) has a turn to interrupt.
 fn interruptible(view: &Value) -> bool {
     view["view"] == "conversation" && matches!(view["status"].as_str(), Some("working" | "starting" | "blocked"))
+}
+
+/// One question of a question tool, as both claude's AskUserQuestion and codex's request_user_input put it.
+#[derive(Debug, PartialEq)]
+struct Question {
+    /// What the answer is keyed by: codex's `id`, claude's question text.
+    id: String,
+    header: String,
+    question: String,
+    options: Vec<QuestionOption>,
+    multi: bool,
+    /// Whether a typed answer is allowed: always for claude, `isOther` for codex.
+    other: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct QuestionOption {
+    label: String,
+    description: String,
+}
+
+fn questions_of(tool: &Value) -> Vec<Question> {
+    let codex = tool["name"] == "request_user_input";
+    if !(codex || tool["name"] == "AskUserQuestion") {
+        return Vec::new();
+    }
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    tool["input"]["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| Question {
+            id: if codex { s(&q["id"]) } else { s(&q["question"]) },
+            header: s(&q["header"]),
+            question: s(&q["question"]),
+            options: q["options"].as_array().into_iter().flatten().map(|o| QuestionOption { label: s(&o["label"]), description: s(&o["description"]) }).collect(),
+            multi: q["multiSelect"] == true,
+            other: !codex || q["isOther"] == true,
+        })
+        .collect()
 }
 
 /// End, or Cmd+Down (Ctrl+End off macOS), in an empty composer jumps to the latest message: there the keys would move
@@ -1361,13 +1587,12 @@ impl Render for ConversationView {
             .child(self.header(&view, cx))
             .child(body)
             .child(self.live_line(&view, cx))
-            .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
+            .when_some(error, |d, error| d.child(div().flex_none().px(padding).py(z(space::STACK)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
             .child(
                 div()
                     .flex_none()
                     .px(padding)
-                    .pb(z(16.0))
-                    .pt(z(8.0))
+                    .pb(z(space::TOP))
                     .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
                     .child(ui::text_area(&self.composer, "Enter to send \u{b7} Shift+Enter for a new line").rounded(z(tokens::radius::XL))),
             )
@@ -1378,7 +1603,7 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
+    use super::{Question, QuestionOption, gap_before, questions_of, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_pairs, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, summarize_run, tool_header, tool_summary};
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -1391,6 +1616,25 @@ mod tests {
         assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"})));
         assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"})));
+    }
+
+    #[test]
+    fn a_persons_message_has_the_same_space_above_and_below() {
+        assert_eq!(gap_before(Some("assistant"), "user", false), gap_before(Some("user"), "assistant", false));
+        assert_eq!(gap_before(Some("user"), "tool", false), super::space::TURN, "a run right after the message keeps the turn gap");
+        assert_eq!(gap_before(Some("assistant"), "tool", false), super::space::BLOCK);
+        assert_eq!(gap_before(Some("tool"), "tool", true), super::space::TIGHT);
+        assert_eq!(gap_before(None, "user", false), super::space::TOP);
+    }
+
+    #[test]
+    fn question_tools_of_claude_and_codex_read_alike() {
+        let claude = json!({"name": "AskUserQuestion", "input": {"questions": [{"question": "Which database?", "header": "DB", "options": [{"label": "Postgres", "description": "server"}], "multiSelect": true}]}});
+        assert_eq!(questions_of(&claude), [Question { id: "Which database?".into(), header: "DB".into(), question: "Which database?".into(), options: vec![QuestionOption { label: "Postgres".into(), description: "server".into() }], multi: true, other: true }]);
+        let codex = json!({"name": "request_user_input", "input": {"questions": [{"id": "db", "question": "Which?", "options": [], "isOther": false}]}});
+        let q = &questions_of(&codex)[0];
+        assert_eq!((q.id.as_str(), q.other, q.multi), ("db", false, false));
+        assert!(questions_of(&json!({"name": "Bash", "input": {"questions": []}})).is_empty());
     }
 
     #[test]

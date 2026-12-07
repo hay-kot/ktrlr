@@ -1689,6 +1689,14 @@ a time.
   card per call: shell commands with their output, edits as a small diff,
   todos as a checklist. A tool that asks keeps its run open. Hovering an
   answer offers Copy (its Markdown) and Plain text.
+- A question from the agent (claude's AskUserQuestion, codex's
+  request_user_input) is a card where the turn stopped: options to pick, an
+  Other field, Answer and Skip. `conversation.answer {session, request,
+  answers}` answers it from a script: `answers` maps each question's id
+  (claude: the question text) to the picked labels or typed text, for example
+  `{"Which database?": ["Postgres"]}`. pi has no question tool; its extension
+  prompts are still declined. An interrupted turn ends with an "Interrupted"
+  divider (an `event` item of kind `interrupted`).
 - Messages the agent's harness wrote (a background task's end, hook feedback,
   a compaction summary, a message from another session, a `!` command) are
   `event` items: one dim line that opens to the raw message, never the

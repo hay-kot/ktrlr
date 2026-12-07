@@ -100,6 +100,12 @@ pub(crate) fn answer(request: &Value, allow: bool) -> Value {
     json!({ "id": request, "result": { "decision": if allow { "accept" } else { "decline" } } })
 }
 
+/// The answer to `item/tool/requestUserInput`: no answers declines every question.
+pub(crate) fn answer_questions(request: &Value, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Value {
+    let answers: serde_json::Map<String, Value> = answers.into_iter().flatten().map(|(id, picked)| (id.clone(), json!({ "answers": picked }))).collect();
+    json!({ "id": request, "result": { "answers": answers } })
+}
+
 /// What a reply of ours answers.
 enum Pending {
     Initialize,
@@ -241,6 +247,18 @@ impl Fold {
                 let request = id.to_string();
                 let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
+                call.status = ToolStatus::Asking;
+                call.request = Some(request.clone());
+                (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
+            }
+            // EXPERIMENTAL in codex's schema; the question card answers it through `conversation.answer`'s answers.
+            "item/tool/requestUserInput" => {
+                let tool = params["itemId"].as_str().map_or_else(|| format!("ask-{id}"), str::to_owned);
+                let request = id.to_string();
+                let input = json!({ "questions": params["questions"] });
+                let item = items.entry(&tool, || Item { id: tool.clone(), kind: ItemKind::Tool, text: String::new(), tool: Some(ToolCall { name: "request_user_input".into(), input: input.clone(), ..ToolCall::default() }), streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new() });
+                let call = item.tool.get_or_insert_with(ToolCall::default);
+                call.input = input;
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
                 (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
@@ -474,6 +492,12 @@ mod tests {
         run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "touch a", "commandActions": [], "status": "inProgress"}}}));
         assert_eq!(items.items[1].tool.as_ref().unwrap().status, ToolStatus::Asking, "a repeat of the item keeps the question");
         assert_eq!(answer(&json!(0), true), json!({"id": 0, "result": {"decision": "accept"}}));
+        let (changed, signal, out) = run(&mut fold, &mut items, json!({"method": "item/tool/requestUserInput", "id": 7, "params": {"itemId": "q", "questions": [{"id": "db", "question": "Which database?", "options": [{"label": "Postgres"}]}]}}));
+        assert_eq!((changed, signal, out.len()), (vec!["q".to_owned()], Signal::Asking { request: "7".into(), tool: "q".into() }, 0));
+        assert_eq!(items.get("q").unwrap().tool.as_ref().unwrap().input["questions"][0]["id"], "db");
+        let answers = [("db".to_owned(), vec!["Postgres".to_owned()])].into();
+        assert_eq!(answer_questions(&json!(7), Some(&answers)), json!({"id": 7, "result": {"answers": {"db": {"answers": ["Postgres"]}}}}));
+        assert_eq!(answer_questions(&json!(7), None), json!({"id": 7, "result": {"answers": {}}}), "no answers declines");
         let (_, signal, _) = run(&mut fold, &mut items, json!({"method": "turn/completed", "params": {"turn": {"id": "tu", "status": "failed", "error": {"message": "quota"}}}}));
         assert_eq!(signal, Signal::TurnDone { error: Some("quota".into()) });
         let (_, _, out) = run(&mut fold, &mut items, json!({"method": "account/chatgptAuthTokens/refresh", "id": 7, "params": {}}));

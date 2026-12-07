@@ -8,6 +8,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::core::tasks::is_false;
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -104,6 +105,8 @@ pub enum EventKind {
     Message,
     /// A shell command the person ran in the agent's prompt, or its output.
     Command,
+    /// The person interrupted the turn.
+    Interrupted,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -329,6 +332,16 @@ pub struct ConversationAnswerIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub message: Option<String>,
+    /// Answers to the agent's questions (claude's AskUserQuestion, codex's request_user_input): by question id, the
+    /// picked option labels or typed text, for example '{"Which database?": ["Postgres"]}'. claude's question id is
+    /// its text. Answering implies `allow`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_answers)]
+    pub answers: Option<BTreeMap<String, Vec<String>>>,
+}
+
+fn parse_answers(text: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    serde_json::from_str(text).map_err(|e| format!("answers must be a JSON object of string lists, for example '{{\"q1\": [\"Yes\"]}}': {e}"))
 }
 
 impl Validate for ConversationAnswerIn {}

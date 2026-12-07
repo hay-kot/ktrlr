@@ -726,6 +726,19 @@
             "description": "Let the tool run. Without it the tool is declined.",
             "type": "boolean"
           },
+          "answers": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Answers to the agent's questions (claude's AskUserQuestion, codex's request_user_input): by question id, the\npicked option labels or typed text, for example '{\"Which database?\": [\"Postgres\"]}'. claude's question id is\nits text. Answering implies `allow`.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "message": {
             "description": "Why it is declined, for the agent to read.",
             "type": [
@@ -819,6 +832,11 @@
               {
                 "const": "command",
                 "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
                 "type": "string"
               }
             ]
@@ -1250,6 +1268,11 @@
                 "const": "command",
                 "description": "A shell command the person ran in the agent's prompt, or its output.",
                 "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
               }
             ]
           },
@@ -1628,6 +1651,11 @@
                 "const": "command",
                 "description": "A shell command the person ran in the agent's prompt, or its output.",
                 "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
               }
             ]
           },
@@ -2000,6 +2028,11 @@
               {
                 "const": "command",
                 "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
                 "type": "string"
               }
             ]
@@ -2392,6 +2425,11 @@
               {
                 "const": "command",
                 "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
                 "type": "string"
               }
             ]

@@ -35,8 +35,14 @@ pub(crate) fn interrupt(request_id: &str) -> Value {
     json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "interrupt" } })
 }
 
-pub(crate) fn answer(request_id: &str, input: &Value, allow: bool, message: Option<&str>) -> Value {
-    let response = if allow {
+/// `answers` fill AskUserQuestion's input the way claude's own prompt does: each question's text to its labels,
+/// joined with ", ".
+pub(crate) fn answer(request_id: &str, input: &Value, allow: bool, message: Option<&str>, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Value {
+    let response = if let Some(answers) = answers {
+        let mut input = input.clone();
+        input["answers"] = answers.iter().map(|(question, picked)| (question.clone(), Value::String(picked.join(", ")))).collect::<serde_json::Map<_, _>>().into();
+        json!({ "behavior": "allow", "updatedInput": input })
+    } else if allow {
         json!({ "behavior": "allow", "updatedInput": input })
     } else {
         json!({ "behavior": "deny", "message": message.filter(|m| !m.trim().is_empty()).unwrap_or("The person declined this tool call.") })
@@ -334,7 +340,11 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
     }
     let words = without_reminders(text);
     let trimmed = words.trim_start();
-    if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:") || trimmed.starts_with("[Request interrupted")) {
+    if trimmed.starts_with("[Request interrupted") {
+        items.entry(id, || Item { id: id.to_owned(), kind: ItemKind::Event, text: trimmed.to_owned(), tool: None, streaming: false, started_at: None, ended_at: None, event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }), images: Vec::new() });
+        return vec![id.to_owned()];
+    }
+    if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:")) {
         return Vec::new();
     }
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -589,6 +599,19 @@ mod tests {
     fn harness_fixture() -> Transcript {
         let records: Vec<Value> = include_str!("fixtures/claude-harness.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         fold(&records).0
+    }
+
+    #[test]
+    fn an_interrupt_is_an_event_and_answers_fill_ask_user_question() {
+        let (items, _) = fold(&[json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "[Request interrupted by user]"}})]);
+        let item = items.get("u1").expect("the interrupt is kept");
+        assert_eq!(item.event.as_ref().map(|e| e.kind), Some(EventKind::Interrupted));
+        let input = json!({"questions": [{"question": "Which database?", "options": [{"label": "Postgres"}, {"label": "SQLite"}], "multiSelect": true}]});
+        let answers = [("Which database?".to_owned(), vec!["Postgres".to_owned(), "SQLite".to_owned()])].into();
+        let record = answer("r1", &input, false, None, Some(&answers));
+        assert_eq!(record["response"]["response"]["behavior"], "allow", "an answer lets the question tool finish");
+        assert_eq!(record["response"]["response"]["updatedInput"]["answers"], json!({"Which database?": "Postgres, SQLite"}));
+        assert_eq!(record["response"]["response"]["updatedInput"]["questions"], input["questions"]);
     }
 
     #[test]

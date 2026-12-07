@@ -137,10 +137,11 @@ impl Driver {
     }
 
     /// `held` is what `asking` kept for the request: claude's tool input, codex's request id.
-    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>) -> Value {
+    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Value {
         match self {
-            Driver::Claude(_) => claude::answer(request, held, allow, message),
-            Driver::Codex(_) => codex::answer(held, allow),
+            Driver::Claude(_) => claude::answer(request, held, allow, message, answers),
+            Driver::Codex(_) if held["questions"] == true => codex::answer_questions(&held["id"], answers),
+            Driver::Codex(_) => codex::answer(&held["id"], allow),
             // pi never asks, so nothing is held to answer; the runtime refuses an answer before it gets here.
             Driver::Pi(_) => Value::Null,
         }
@@ -158,7 +159,7 @@ impl Driver {
     fn held_for(&self, request: &str, tool_input: Value) -> Value {
         match self {
             Driver::Claude(_) => tool_input,
-            Driver::Codex(_) => serde_json::from_str(request).unwrap_or(Value::Null),
+            Driver::Codex(_) => json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "questions": tool_input.get("questions").is_some() }),
             Driver::Pi(_) => Value::Null,
         }
     }
@@ -641,11 +642,12 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         let (Some(stdin), Some(driver)) = (conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)), conversation.driver.as_ref()) else {
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is not running", session.id)));
         };
-        let record = driver.answer(&input.request, &held, input.allow, input.message.as_deref());
+        let allow = input.allow || input.answers.is_some();
+        let record = driver.answer(&input.request, &held, allow, input.message.as_deref(), input.answers.as_ref());
         let changed = conversation.transcript.items.iter_mut().find(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(input.request.as_str()))).map(|item| {
             let tool = item.tool.as_mut().expect("found by its tool");
             tool.request = None;
-            tool.status = if input.allow { ToolStatus::Running } else { ToolStatus::Denied };
+            tool.status = if allow { ToolStatus::Running } else { ToolStatus::Denied };
             stamp(item, now_ms());
             item.clone()
         });
