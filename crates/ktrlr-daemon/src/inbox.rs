@@ -493,11 +493,44 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
     rows.truncate(limit);
     let sort_key = |item: &Item| if input.archived { item.archived_at.unwrap_or_default() } else { item.last_event_at };
     let next = more.then(|| rows.last().map(|row| Cursor { at: sort_key(&row.item), id: row.item.id.clone() }.to_string())).flatten();
+    let reach = ItemTagReach::of(state, &input.inbox)?;
     let items = rows
         .into_iter()
-        .map(|row| InboxItemRow { id: row.item.id, machine: LOCAL.to_owned(), title: row.item.title, url: row.item.url, kind: row.item.kind, state: row.item.state, last_event_at: row.item.last_event_at, unread: row.unread, archived_at: row.item.archived_at, archived_actor: row.item.archived_actor, archived_reason: row.item.archived_reason, payload: row.item.payload })
+        .map(|row| {
+            let tags = reach.tags(row.item.payload["repo"].as_str());
+            InboxItemRow { id: row.item.id, machine: LOCAL.to_owned(), title: row.item.title, url: row.item.url, kind: row.item.kind, state: row.item.state, last_event_at: row.item.last_event_at, unread: row.unread, archived_at: row.item.archived_at, archived_actor: row.item.archived_actor, archived_reason: row.item.archived_reason, tags, payload: row.item.payload }
+        })
         .collect();
     Ok(InboxItemListOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), items, next })
+}
+
+/// The tags an inbox's items carry: the inbox's, its folder's and their repository's, all as this machine keeps them.
+/// Items have no tags of their own: they come and go with their source, so a project reaches them through its repositories and inboxes.
+struct ItemTagReach {
+    inbox: Vec<String>,
+    repos: Vec<(String, Vec<String>)>,
+}
+
+impl ItemTagReach {
+    fn of(state: &State, inbox: &str) -> Result<ItemTagReach, RpcError> {
+        let mut tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, inbox)).map_err(session_error)?;
+        if let Some(folder) = state.inbox.store.inbox(inbox).map_err(store_error)?.folder {
+            tags.extend(state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder)).map_err(session_error)?);
+        }
+        let repos = state.sessions.tagged(ItemKind::Repo).map_err(session_error)?.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, repo, tags)| (repo, tags)).collect();
+        Ok(ItemTagReach { inbox: tags, repos })
+    }
+
+    fn tags(&self, repo: Option<&str>) -> Vec<String> {
+        let of_repo = repo.and_then(|repo| self.repos.iter().find(|(r, _)| r.eq_ignore_ascii_case(repo))).map(|(_, tags)| tags.as_slice()).unwrap_or_default();
+        let mut tags: Vec<String> = Vec::new();
+        for tag in self.inbox.iter().chain(of_repo) {
+            if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                tags.push(tag.clone());
+            }
+        }
+        tags
+    }
 }
 
 fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShowOut, RpcError> {

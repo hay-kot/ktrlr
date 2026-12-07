@@ -806,7 +806,7 @@ Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<id>` (
 
 ## `inbox.search`
 
-In an inbox tab, put the keyboard in the search box, or with query set the search: `author:octo repo:acme/app kind:pr state:open is:unread`, `-` negates, a comma lists values, and other words match the title or `repo#num`. It filters the loaded open and archived items; the tab keeps it. The `/` key does it.
+In an inbox tab, put the keyboard in the search box, or with query set the search: `author:octo repo:acme/app kind:pr state:open tag:work is:unread` (`tag:` matches the tags of the item's inbox, its folder and its repository), `-` negates, a comma lists values, and other words match the title or `repo#num`. It filters the loaded open and archived items; the tab keeps it. The `/` key does it.
 
 | Argument | Required |
 |---|---|

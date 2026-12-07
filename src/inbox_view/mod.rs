@@ -196,6 +196,8 @@ pub struct Item {
     pub archived_at: Option<i64>,
     /// `merged`, `closed` or `manual`.
     pub archived_reason: Option<String>,
+    /// What its inbox, that inbox's folder and its repository are tagged with, on the machine that keeps the inbox.
+    pub tags: Vec<String>,
     pub payload: Value,
 }
 
@@ -254,6 +256,7 @@ impl Item {
             archived_at: row["archived_at"].as_i64(),
             unread: row["unread"].as_bool().unwrap_or(false) && row["archived_at"].is_null(),
             archived_reason: row["archived_reason"].as_str().map(str::to_owned),
+            tags: row["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
             payload: row["payload"].clone(),
         })
     }
@@ -381,7 +384,7 @@ impl InboxView {
     pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inbox = props["inbox"].as_str().unwrap_or_default().to_owned();
         let query_text = props["query"].as_str().unwrap_or_default().to_owned();
-        let search = cx.new(|cx| QueryField::new("inbox-search", "Filter", &query::GRAMMAR, window, cx).sidebar("Search by title or repo#num, or filter by author: repo: kind: state: is:unread"));
+        let search = cx.new(|cx| QueryField::new("inbox-search", "Filter", &query::GRAMMAR, window, cx).sidebar("Search by title or repo#num, or filter by author: repo: kind: state: tag: is:unread"));
         search.update(cx, |s, cx| s.set_text(query_text.clone(), false, window, cx));
         let search_events = cx.subscribe_in(&search, window, |this, _, event: &QueryEvent, window, cx| match event {
             QueryEvent::Change(text) => this.set_query(text, cx),
@@ -1111,7 +1114,7 @@ mod tests {
     fn the_archived_group_starts_collapsed_and_an_archived_item_offers_unarchive(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) } };
+        let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({}) } };
         view.update(visual, |v, cx| {
             v.apply(Ok(Loaded { title: None, items: vec![], actions: None }), cx);
             v.apply_archived(Ok(vec![old]), cx);
@@ -1133,7 +1136,7 @@ mod tests {
     fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({}) };
+        let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-row-a").is_some() && visual.debug_bounds("inbox-row-b").is_some());
@@ -1157,7 +1160,7 @@ mod tests {
         use crate::status::{Check, Review};
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        let pr = Item { id: "a".into(), title: "a".into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) };
+        let pr = Item { id: "a".into(), title: "a".into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({}) };
         let detail = PullDetail { reviewers: vec![Reviewer { login: "octo".into(), review: Review::Approved }], checks: vec![CheckRow { name: "build".into(), check: Check::Failing, url: "https://ci/1".into() }] };
         view.update(visual, |v, cx| {
             v.apply(Ok(Loaded { title: None, items: vec![pr], actions: None }), cx);
@@ -1215,7 +1218,7 @@ mod tests {
     fn the_reading_keys_move_through_what_the_search_and_sort_show(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        let item = |id: &str, at: i64, unread: bool, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
+        let item = |id: &str, at: i64, unread: bool, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({"author": author}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", 3, true, "octo"), item("b", 2, false, "mona"), item("c", 1, true, "octo")], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort control is always there");
@@ -1249,7 +1252,7 @@ mod tests {
     fn a_click_puts_the_keyboard_in_the_filter_and_typing_searches(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
-        let item = |id: &str, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
+        let item = |id: &str, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({"author": author}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", "octo"), item("b", "mona")], actions: None }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-refresh").is_some(), "Refresh sits with the filter row's icons");

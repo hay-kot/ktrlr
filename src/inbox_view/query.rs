@@ -1,7 +1,8 @@
 //! The inbox view's search box, in the grammar of the Code filter and the tasks search
-//! (`ui::QueryField`): `author:octo repo:acme/app kind:pr state:open is:unread fix`.
+//! (`ui::QueryField`): `author:octo repo:acme/app kind:pr state:open tag:work is:unread fix`.
 //! A qualifier takes a comma list (any of them) and a leading `-` negates it. The other words
-//! match an item's title or its `repo#num`. Everything must match. It filters the items the view
+//! match an item's title or its `repo#num`. Everything must match. An item's tags are the ones its
+//! inbox, folder and repository carry. It filters the items the view
 //! has loaded, on this computer.
 
 use std::collections::BTreeMap;
@@ -12,10 +13,10 @@ use crate::sessions::filter::toggle_among;
 use crate::ui::query_field::Grammar;
 use crate::ui::{FilterField, FilterValue, Icon};
 
-const KEYS: [&str; 5] = ["author:", "repo:", "kind:", "state:", "is:"];
+const KEYS: [&str; 6] = ["author:", "repo:", "kind:", "state:", "tag:", "is:"];
 
 /// The search box's keys, for `ui::QueryField`.
-pub static GRAMMAR: Grammar = Grammar { keys: &KEYS, lists: &["author", "repo", "kind", "state", "is"], toggle, count: |text| Query::parse(text).rules.len() };
+pub static GRAMMAR: Grammar = Grammar { keys: &KEYS, lists: &["author", "repo", "kind", "state", "tag", "is"], toggle, count: |text| Query::parse(text).rules.len() };
 
 fn toggle(text: &str, key: &str, value: &str) -> String {
     toggle_among(&KEYS, text, key, value)
@@ -27,6 +28,7 @@ enum Key {
     Repo,
     Kind,
     State,
+    Tag,
     Is,
 }
 
@@ -47,6 +49,7 @@ impl Query {
                     "repo" => Key::Repo,
                     "kind" => Key::Kind,
                     "state" => Key::State,
+                    "tag" => Key::Tag,
                     "is" => Key::Is,
                     _ => return None,
                 };
@@ -76,6 +79,7 @@ impl Query {
                 }
                 Key::Kind => values.contains(&item.kind.to_lowercase()),
                 Key::State => values.contains(&item.state.to_lowercase()),
+                Key::Tag => item.tags.iter().any(|t| values.contains(&t.to_lowercase())),
                 Key::Is => values.iter().any(|v| v == "unread" && unread),
             };
             hit != *negated
@@ -89,11 +93,10 @@ impl Query {
 pub fn fields(items: &[&Item], text: &str) -> Vec<FilterField> {
     let q = Query::parse(text);
     let checked = |key: Key, value: &str| q.rules.iter().any(|(_, k, values)| *k == key && values.iter().any(|v| v.eq_ignore_ascii_case(value)));
-    let field = |key: &str, label: &str, icon: Icon, which: Key, of: &dyn Fn(&Item) -> String| {
+    let field = |key: &str, label: &str, icon: Icon, which: Key, of: &dyn Fn(&Item) -> Vec<String>| {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for item in items {
-            let value = of(item);
-            if !value.is_empty() {
+            for value in of(item).into_iter().filter(|v| !v.is_empty()) {
                 *counts.entry(value).or_insert(0) += 1;
             }
         }
@@ -109,10 +112,11 @@ pub fn fields(items: &[&Item], text: &str) -> Vec<FilterField> {
         FilterField { key: key.to_owned().into(), label: label.to_owned().into(), icon, values }
     };
     vec![
-        field("author", "Author", Icon::User, Key::Author, &|i| text_of(i, "author")),
-        field("repo", "Repository", Icon::GitBranch, Key::Repo, &|i| text_of(i, "repo")),
-        field("kind", "Kind", Icon::Terminal, Key::Kind, &|i| i.kind.clone()),
-        field("state", "State", Icon::StatusInProgress, Key::State, &|i| i.state.clone()),
+        field("author", "Author", Icon::User, Key::Author, &|i| vec![text_of(i, "author")]),
+        field("repo", "Repository", Icon::GitBranch, Key::Repo, &|i| vec![text_of(i, "repo")]),
+        field("kind", "Kind", Icon::Terminal, Key::Kind, &|i| vec![i.kind.clone()]),
+        field("state", "State", Icon::StatusInProgress, Key::State, &|i| vec![i.state.clone()]),
+        field("tag", "Tag", Icon::Tag, Key::Tag, &|i| i.tags.clone()),
     ]
 }
 
@@ -128,7 +132,7 @@ mod tests {
     use crate::inbox_view::Item;
 
     fn item(title: &str, kind: &str, state: &str, repo: &str, num: u64, author: &str) -> Item {
-        Item { id: format!("local/{title}"), title: title.into(), url: String::new(), kind: kind.into(), state: state.into(), last_event_at: 0, unread: false, archived_at: None, archived_reason: None, payload: json!({"repo": repo, "num": num, "author": author}) }
+        Item { id: format!("local/{title}"), title: title.into(), url: String::new(), kind: kind.into(), state: state.into(), last_event_at: 0, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({"repo": repo, "num": num, "author": author}) }
     }
 
     fn passes(q: &str, i: &Item, unread: bool) -> bool {
@@ -146,6 +150,17 @@ mod tests {
         assert!(passes("kind:pr", &pr, false) && !passes("kind:pr", &issue, false) && passes("kind:issue", &issue, false));
         assert!(passes("state:open", &pr, false) && !passes("state:open", &issue, false) && passes("-state:open", &issue, false));
         assert!(!passes("is:unread", &pr, false) && passes("is:unread", &pr, true) && passes("-is:unread", &pr, false));
+    }
+
+    #[test]
+    fn tag_matches_any_tag_the_item_carries() {
+        let tagged = Item { tags: vec!["project/Demo".into(), "work".into()], ..item("a", "pr", "open", "acme/app", 1, "octo") };
+        let bare = item("b", "pr", "open", "acme/app", 2, "octo");
+        assert!(passes("tag:project/demo", &tagged, false) && !passes("tag:project/demo", &bare, false), "tags compare without case");
+        assert!(passes("tag:nope,work", &tagged, false) && !passes("-tag:work", &tagged, false) && passes("-tag:work", &bare, false));
+        let built = fields(&[&tagged, &bare], "tag:gone");
+        let tag = built.iter().find(|f| f.key == "tag").unwrap();
+        assert_eq!(tag.values.iter().map(|v| (v.value.to_string(), v.count, v.checked)).collect::<Vec<_>>(), [("gone".into(), 0, true), ("project/Demo".into(), 1, false), ("work".into(), 1, false)]);
     }
 
     #[test]

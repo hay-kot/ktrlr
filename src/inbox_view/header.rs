@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn the_container_line_reads_repo_and_number_as_hive_does() {
-        let item = |payload| Item { id: "x".into(), title: String::new(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 0, unread: false, archived_at: None, archived_reason: None, payload };
+        let item = |payload| Item { id: "x".into(), title: String::new(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 0, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload };
         assert_eq!(container_line(&item(json!({"repo": "acme/api", "num": 412}))), "acme/api #412");
         assert_eq!(container_line(&item(json!({"repo": "acme/api"}))), "acme/api");
         assert_eq!(container_line(&item(json!({}))), "");

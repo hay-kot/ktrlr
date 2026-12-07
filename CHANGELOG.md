@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- The inbox search takes `tag:`, and its Filter dropdown lists tags. An item matches the tags of its inbox, that inbox's folder and its repository, so `tag:project/<name>` finds a project's pull requests once its repo is tagged.
+
 ### Improvements
 
 - Settings opens larger and grows with the window (up to 1180 by 860), keeps one size as you switch pages, and centers each page so wide windows stay readable. Overlays take `minWidth`, `maxWidth`, `minHeight` and `maxHeight` to hold a share of the window in bounds.

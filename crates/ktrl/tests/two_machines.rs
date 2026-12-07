@@ -3225,6 +3225,18 @@ fn item_titles(listed: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn two_machines_inbox_items_carry_the_tags_of_the_machine_that_keeps_them() {
+    let machines = inbox_machines();
+    machines.remote.json(&["tag", "set", "repo", "acme/app", "--tag", "project/box"]);
+    machines.local.json(&["tag", "set", "repo", "acme/app", "--tag", "project/here"]);
+    machines.local.json(&["tag", "set", "inbox", "box/in-same0001", "--tag", "work"]);
+    let there = machines.local.json(&["inbox", "item", "list", "box/in-same0001"]);
+    assert_eq!(there["items"][0]["tags"], json!(["work", "project/box"]), "box's inbox and box's repo tags: {there}");
+    let here = machines.local.json(&["inbox", "item", "list", "in-same0001"]);
+    assert_eq!(here["items"][0]["tags"], json!(["project/here"]), "{here}");
+}
+
+#[test]
 fn two_machines_inbox_list() {
     let machines = inbox_machines();
     let all = machines.local.json(&["inbox", "list"]);

@@ -7480,6 +7480,14 @@
                 "description": "The state at the source, lowercase: `open`, `closed` or `merged`.",
                 "type": "string"
               },
+              "tags": {
+                "default": [],
+                "description": "The tags the item gets from the listed inbox, its folder and the item's repository on the machine that keeps the inbox. Items have no tags of their own.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "title": {
                 "type": "string"
               },

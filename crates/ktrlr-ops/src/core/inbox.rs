@@ -472,6 +472,9 @@ pub struct InboxItemRow {
     pub archived_actor: Option<String>,
     /// `merged` or `closed` for a system archive, `manual` for a manual one. Null for an open item.
     pub archived_reason: Option<String>,
+    /// The tags the item gets from the listed inbox, its folder and the item's repository on the machine that keeps the inbox. Items have no tags of their own.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// The source's fields. For GitHub: id, kind, repo, num, title, author, state, updatedAt, labels, branch, ci, review, additions, deletions, url.
     pub payload: Value,
 }

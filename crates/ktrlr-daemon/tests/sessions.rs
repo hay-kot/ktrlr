@@ -5160,6 +5160,13 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     assert_eq!(first["payload"]["id"], "acme/app#8");
     assert_eq!((first["payload"]["ci"].as_str(), first["payload"]["review"].as_str(), first["payload"]["branch"].as_str()), (Some("pending"), Some("review_required"), Some("feat/8")));
     assert_eq!(items["next"], Value::Null);
+    assert_eq!(first["tags"], json!([]), "{first}");
+    conn.call("tag.set", json!({"kind": "inbox", "id": qualified, "tags": ["work"]})).unwrap();
+    conn.call("tag.set", json!({"kind": "folder", "id": folder["id"], "tags": ["prs", "WORK"]})).unwrap();
+    conn.call("tag.set", json!({"kind": "repo", "id": "ACME/app", "tags": ["project/app"]})).unwrap();
+    conn.call("tag.set", json!({"kind": "repo", "id": "acme/other", "tags": ["elsewhere"]})).unwrap();
+    let tagged = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap();
+    assert_eq!(tagged["items"][0]["tags"], json!(["work", "prs", "project/app"]), "an item carries its inbox's, folder's and repository's tags, once each: {tagged}");
     let paged = conn
         .call("inbox_item.list", json!({"inbox": mine, "limit": 1}))
         .unwrap();

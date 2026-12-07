@@ -3560,9 +3560,11 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 - The search box at the top of the tab filters the loaded items, open and
   archived, in the same grammar as the Code filter: `author:octo,mona`
   `repo:acme/app` (or the repo's last part) `kind:pr|issue` `state:open`
-  `is:unread`, `-` negates a qualifier, and other words match the title or
-  `repo#num`; every part must match. Its Filter dropdown lists the authors,
-  repositories, kinds and states of the loaded items with counts, and ticking
+  `tag:work` `is:unread`, `-` negates a qualifier, and other words match the
+  title or `repo#num`; every part must match. An item has no tags of its own:
+  `tag:` matches its inbox's, that inbox's folder's and its repository's tags
+  on the machine that keeps the inbox. Its Filter dropdown lists the authors,
+  repositories, kinds, states and tags of the loaded items with counts, and ticking
   one writes its token. `inbox.sort {order?}` orders the open list: `newest`
   (default), `oldest`, or `unread` (newest first, with unread ahead of read
   inside each Today, Yesterday, This week and Older divider); without `order`
