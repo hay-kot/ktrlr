@@ -64,6 +64,12 @@ pub struct Spec {
 /// One op. `In` is the single declaration of its arguments: serde for RPC,
 /// schemars for MCP, clap::Args for the CLI. Doc comments on its fields feed
 /// both clap help and the JSON schema.
+///
+/// `Out` is the reply's wire shape, served to the app, mods, the CLI and MCP.
+/// Prefer a reply struct declared next to the op. An `Out` that reuses a domain
+/// record (`SessionView`, `Memory`, `Review`, `Notification`, `Item`, ...) makes
+/// that record's serde shape public API: renaming or retyping one of its fields
+/// is a protocol change for every op that returns it.
 pub trait Op: 'static {
     const SPEC: Spec;
     type In: Serialize + DeserializeOwned + JsonSchema + clap::Args + Validate;
