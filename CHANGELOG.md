@@ -4,6 +4,7 @@
 
 ### Features
 
+- A `<details>` block in Markdown draws closed with a triangle beside its summary, as on GitHub, and a click opens it. Renovate's release notes in inbox items fold away this way.
 - Inbox folders nest. A folder's menu has New folder inside... and Move to folder..., and the Inbox section indents each folder's inboxes and folders under it. Deleting a folder moves what it held up one level instead of out of every folder. `ktrl inbox folder create|update` take a parent.
 
 ## [0.1.138] - 2026-12-07

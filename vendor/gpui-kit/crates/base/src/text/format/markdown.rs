@@ -1362,15 +1362,7 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
         _ => panic!("expected root node"),
     };
 
-    let has_surfaces = cx.markdown_extensions.has_block_surfaces();
-    let blocks = root
-        .children
-        .into_iter()
-        .map(|node| match node {
-            Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
-            node => ast_to_node(source, node, cx),
-        })
-        .collect();
+    let blocks = nodes_to_blocks(source, root.children, cx, true);
     ParsedDocument {
         source: source.to_string().into(),
         blocks: Arc::new(blocks),
@@ -1387,11 +1379,7 @@ fn blockquote_to_node(
     let Some(name) = take_surface_marker(source, &mut quote, cx) else {
         return ast_to_node(source, Node::Blockquote(quote), cx);
     };
-    let children = quote
-        .children
-        .into_iter()
-        .map(|child| ast_to_node(source, child, cx))
-        .collect();
+    let children = nodes_to_blocks(source, quote.children, cx, false);
     BlockNode::Surface {
         name,
         children,
@@ -1537,15 +1525,264 @@ fn task_marker_span(source: &str, item: &mdast::ListItem, cx: &NodeContext) -> O
     })
 }
 
+fn custom_block(
+    source: &str,
+    value: &mdast::Node,
+    span: Option<Span>,
+    cx: &NodeContext,
+) -> Option<BlockNode> {
+    let parse_cx = MarkdownParseContext::new(source, cx.offset);
+    let mut node = cx.markdown_extensions.parse_block(value, &parse_cx)?;
+    node.set_span(span);
+    Some(BlockNode::Custom {
+        node,
+        state: Default::default(),
+    })
+}
+
+/// A `<details>` whose closing tag has not been read yet.
+struct OpenDetails {
+    summary: Option<String>,
+    open: bool,
+    children: Vec<BlockNode>,
+    start: Option<usize>,
+}
+
+impl OpenDetails {
+    fn finish(self, end: usize, cx: &NodeContext) -> BlockNode {
+        let summary = self
+            .summary
+            .filter(|summary| !summary.trim().is_empty())
+            .unwrap_or_else(|| "Details".to_string());
+        BlockNode::Details {
+            summary: Paragraph::new(summary),
+            open: self.open,
+            children: self.children,
+            span: self.start.map(|start| Span {
+                start: cx.offset + start,
+                end: cx.offset + end.max(start),
+            }),
+        }
+    }
+}
+
+/// One tag-level piece of an HTML block that holds `<details>` markup.
+enum DetailsPiece<'a> {
+    Open { open: bool },
+    Summary(String),
+    Close,
+    Other(&'a str),
+}
+
+fn starts_with_tag(text: &str, name: &str) -> bool {
+    let Some(head) = text.get(..name.len()) else {
+        return false;
+    };
+    head.eq_ignore_ascii_case(name)
+        && text[name.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '>' || c == '/')
+}
+
+fn find_ignore_case(text: &str, needle: &str) -> Option<usize> {
+    text.to_ascii_lowercase().find(needle)
+}
+
+fn mentions_details(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("<details") || lower.contains("</details")
+}
+
+fn summary_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+        .trim()
+        .to_string()
+}
+
+/// Splits an HTML block into `<details>`, `<summary>` and `</details>` tags
+/// and the markup between them.
+fn split_details_html(value: &str) -> Vec<DetailsPiece<'_>> {
+    let mut pieces = Vec::new();
+    let mut rest = value;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if starts_with_tag(rest, "<details") {
+            let Some(end) = rest.find('>') else {
+                pieces.push(DetailsPiece::Open { open: false });
+                break;
+            };
+            let open = rest["<details".len()..end]
+                .split(|c: char| c.is_whitespace() || c == '=' || c == '"' || c == '\'')
+                .any(|word| word.eq_ignore_ascii_case("open"));
+            pieces.push(DetailsPiece::Open { open });
+            rest = &rest[end + 1..];
+        } else if starts_with_tag(rest, "</details") {
+            pieces.push(DetailsPiece::Close);
+            rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
+        } else if starts_with_tag(rest, "<summary") {
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            let inner = &rest[end + 1..];
+            let (content, after) = match find_ignore_case(inner, "</summary>") {
+                Some(close) => (&inner[..close], &inner[close + "</summary>".len()..]),
+                None => (inner, ""),
+            };
+            pieces.push(DetailsPiece::Summary(summary_text(content)));
+            rest = after;
+        } else {
+            let next = [
+                find_ignore_case(&rest[1..], "<details"),
+                find_ignore_case(&rest[1..], "</details"),
+                find_ignore_case(&rest[1..], "<summary"),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(rest.len(), |at| at + 1);
+            let next = (0..=next)
+                .rev()
+                .find(|&at| rest.is_char_boundary(at))
+                .unwrap_or(rest.len());
+            pieces.push(DetailsPiece::Other(&rest[..next.max(1)]));
+            rest = &rest[next.max(1)..];
+        }
+    }
+    pieces
+}
+
+/// Maps sibling nodes to blocks. HTML blocks from `<details>` to the matching
+/// `</details>` become one [`BlockNode::Details`], because markdown-rs hands
+/// the tags and the content between them over as unrelated siblings. An
+/// unclosed `<details>` runs to the end of the siblings, as it does while its
+/// text is still streaming in.
+///
+/// HERDR (B39): without raw HTML the tags are literal text, so nothing groups.
+fn nodes_to_blocks(
+    source: &str,
+    nodes: Vec<Node>,
+    cx: &mut NodeContext,
+    top_level: bool,
+) -> Vec<BlockNode> {
+    let surfaces = top_level && cx.markdown_extensions.has_block_surfaces();
+    let groups = cx.markdown_extensions.renders_raw_html();
+    let mut blocks = Vec::new();
+    let mut open: Vec<OpenDetails> = Vec::new();
+    let mut last_end = 0;
+
+    for node in nodes {
+        let position = node.position().cloned();
+        if let Some(position) = &position {
+            last_end = position.end.offset;
+        }
+        let block = match node {
+            Node::Html(html)
+                if groups
+                    && (mentions_details(&html.value)
+                        || open.last().is_some_and(|details| {
+                            details.summary.is_none()
+                                && details.children.is_empty()
+                                && starts_with_tag(html.value.trim_start(), "<summary")
+                        })) =>
+            {
+                let node = Node::Html(html);
+                let span = new_span(position.clone(), cx);
+                if let Some(custom) = custom_block(source, &node, span, cx) {
+                    custom
+                } else {
+                    let Node::Html(html) = node else {
+                        unreachable!()
+                    };
+                    group_details_html(source, &html.value, position, cx, &mut open, &mut blocks);
+                    continue;
+                }
+            }
+            Node::Blockquote(quote) if surfaces => blockquote_to_node(source, quote, cx),
+            node => ast_to_node(source, node, cx),
+        };
+        open.last_mut()
+            .map_or(&mut blocks, |details| &mut details.children)
+            .push(block);
+    }
+
+    while let Some(details) = open.pop() {
+        let block = details.finish(last_end, cx);
+        open.last_mut()
+            .map_or(&mut blocks, |details| &mut details.children)
+            .push(block);
+    }
+    blocks
+}
+
+fn group_details_html(
+    source: &str,
+    html: &str,
+    position: Option<markdown::unist::Position>,
+    cx: &mut NodeContext,
+    open: &mut Vec<OpenDetails>,
+    blocks: &mut Vec<BlockNode>,
+) {
+    let end = position.as_ref().map_or(0, |position| position.end.offset);
+    for piece in split_details_html(html) {
+        match piece {
+            DetailsPiece::Open { open: is_open } => open.push(OpenDetails {
+                summary: None,
+                open: is_open,
+                children: Vec::new(),
+                start: position.as_ref().map(|position| position.start.offset),
+            }),
+            DetailsPiece::Summary(text) => {
+                if let Some(details) = open.last_mut()
+                    && details.summary.is_none()
+                    && details.children.is_empty()
+                {
+                    details.summary = Some(text);
+                }
+            }
+            DetailsPiece::Close => {
+                if let Some(details) = open.pop() {
+                    let block = details.finish(end, cx);
+                    open.last_mut()
+                        .map_or(&mut *blocks, |details| &mut details.children)
+                        .push(block);
+                }
+            }
+            DetailsPiece::Other(markup) => {
+                let node = Node::Html(mdast::Html {
+                    value: markup.to_string(),
+                    position: None,
+                });
+                let block = ast_to_node(source, node, cx);
+                open.last_mut()
+                    .map_or(&mut *blocks, |details| &mut details.children)
+                    .push(block);
+            }
+        }
+    }
+}
+
 fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockNode {
     let span = new_span(value.position().cloned(), cx);
-    let parse_cx = MarkdownParseContext::new(source, cx.offset);
-    if let Some(mut node) = cx.markdown_extensions.parse_block(&value, &parse_cx) {
-        node.set_span(span);
-        return BlockNode::Custom {
-            node,
-            state: Default::default(),
-        };
+    if let Some(custom) = custom_block(source, &value, span, cx) {
+        return custom;
     }
 
     match value {
@@ -1557,11 +1794,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             BlockNode::Paragraph(paragraph)
         }
         Node::Blockquote(val) => {
-            let children = val
-                .children
-                .into_iter()
-                .map(|c| ast_to_node(source, c, cx))
-                .collect();
+            let children = nodes_to_blocks(source, val.children, cx, false);
             BlockNode::Blockquote {
                 children,
                 span: new_span(val.position, cx),
@@ -1582,11 +1815,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         }
         Node::ListItem(val) => {
             let task_marker = task_marker_span(source, &val, cx);
-            let children = val
-                .children
-                .into_iter()
-                .map(|c| ast_to_node(source, c, cx))
-                .collect();
+            let children = nodes_to_blocks(source, val.children, cx, false);
             BlockNode::ListItem {
                 children,
                 spread: val.spread,
@@ -1759,6 +1988,75 @@ mod tests {
             | BlockNode::ListItem { children, .. } => children.iter().find_map(first_paragraph),
             _ => None,
         }
+    }
+
+    fn details_of(source: &str) -> Vec<BlockNode> {
+        let mut cx = NodeContext::default();
+        let document = parse(source, &mut cx).unwrap();
+        Arc::unwrap_or_clone(document.blocks)
+    }
+
+    fn summary_of(block: &BlockNode) -> String {
+        let BlockNode::Details { summary, .. } = block else {
+            panic!("expected details, got {block:?}");
+        };
+        summary.text()
+    }
+
+    #[test]
+    fn details_group_their_siblings_into_one_block() {
+        let blocks = details_of(
+            "<details>\n<summary>Release notes</summary>\n\nbody *one*\n\n- item\n\n</details>\n\nafter",
+        );
+        let [details, BlockNode::Paragraph(_)] = blocks.as_slice() else {
+            panic!("got {blocks:?}");
+        };
+        let BlockNode::Details { open, children, .. } = details else {
+            panic!("got {details:?}");
+        };
+        assert_eq!(summary_of(details), "Release notes");
+        assert!(!open);
+        assert!(matches!(
+            children.as_slice(),
+            [BlockNode::Paragraph(_), BlockNode::List { .. }]
+        ));
+    }
+
+    #[test]
+    fn details_read_the_open_attribute_and_a_one_line_form() {
+        let blocks = details_of("<details open><summary>S</summary>text</details>");
+        let [BlockNode::Details { open, children, .. }] = blocks.as_slice() else {
+            panic!("got {blocks:?}");
+        };
+        assert!(open);
+        assert_eq!(children.len(), 1);
+    }
+
+    #[test]
+    fn details_without_a_summary_are_titled_details() {
+        let blocks = details_of("<details>\n\nbody\n\n</details>");
+        assert_eq!(summary_of(&blocks[0]), "Details");
+    }
+
+    #[test]
+    fn details_nest_and_an_unclosed_one_runs_to_the_end() {
+        let blocks = details_of(
+            "<details>\n<summary>outer</summary>\n\n<details>\n<summary>inner</summary>\n\nx\n\n</details>\n\ny",
+        );
+        let [BlockNode::Details { children, .. }] = blocks.as_slice() else {
+            panic!("got {blocks:?}");
+        };
+        assert!(matches!(
+            children.as_slice(),
+            [BlockNode::Details { .. }, BlockNode::Paragraph(_)]
+        ));
+        assert_eq!(summary_of(&children[0]), "inner");
+    }
+
+    #[test]
+    fn details_split_across_summary_html_blocks_still_group() {
+        let blocks = details_of("<details>\n\n<summary>S</summary>\n\nbody\n\n</details>");
+        assert_eq!(summary_of(&blocks[0]), "S");
     }
 
     fn first_code_block(block: &BlockNode) -> Option<&CodeBlock> {

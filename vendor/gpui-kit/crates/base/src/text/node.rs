@@ -79,6 +79,17 @@ pub enum BlockNode {
         /// The source of the whole blockquote, marker included.
         span: Option<Span>,
     },
+    /// HERDR (B39): a collapsible `<details>` block. The text, selection and
+    /// find cover the summary and the children whether it is open or not; only
+    /// the drawing follows the open state.
+    Details {
+        /// The `<summary>` text, or "Details" when the source has none.
+        summary: Paragraph,
+        /// The `open` attribute of the source: the state before a click.
+        open: bool,
+        children: Vec<BlockNode>,
+        span: Option<Span>,
+    },
     List {
         /// Only contains ListItem, others will be ignored
         children: Vec<BlockNode>,
@@ -470,6 +481,7 @@ impl BlockNode {
             BlockNode::Heading { span, .. } => *span,
             BlockNode::Blockquote { span, .. } => *span,
             BlockNode::Surface { span, .. } => *span,
+            BlockNode::Details { span, .. } => *span,
             BlockNode::List { span, .. } => *span,
             BlockNode::ListItem { span, .. } => *span,
             BlockNode::CodeBlock(code_block) => code_block.span,
@@ -506,6 +518,7 @@ impl BlockNode {
             BlockNode::Root { children, .. }
             | BlockNode::Blockquote { children, .. }
             | BlockNode::Surface { children, .. }
+            | BlockNode::Details { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 for child in children {
@@ -546,6 +559,7 @@ impl BlockNode {
             BlockNode::Root { children, .. }
             | BlockNode::Blockquote { children, .. }
             | BlockNode::Surface { children, .. }
+            | BlockNode::Details { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 for child in children {
@@ -645,6 +659,20 @@ impl BlockNode {
                     }
                     text.push('\n');
                 }
+            }
+            BlockNode::Details {
+                summary, children, ..
+            } => {
+                let summary_text = match kind {
+                    BlockTextKind::All => summary.text(),
+                    BlockTextKind::Selected => summary.selected_text(),
+                    BlockTextKind::SelectedSource => summary.selected_source(),
+                };
+                if !summary_text.is_empty() {
+                    text.push_str(&summary_text);
+                    text.push('\n');
+                }
+                text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Surface { name, children, .. } => {
                 let block_text = Self::children_text(children, kind);
@@ -752,6 +780,7 @@ impl BlockNode {
             BlockNode::Root { children, .. }
             | BlockNode::Blockquote { children, .. }
             | BlockNode::Surface { children, .. }
+            | BlockNode::Details { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 children.iter().any(|child| child.has_selection())
@@ -780,6 +809,7 @@ impl BlockNode {
             BlockNode::Root { children, .. }
             | BlockNode::Blockquote { children, .. }
             | BlockNode::Surface { children, .. }
+            | BlockNode::Details { children, .. }
             | BlockNode::List { children, .. }
             | BlockNode::ListItem { children, .. } => {
                 for child in children.iter() {
@@ -3876,6 +3906,24 @@ impl BlockNode {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
+            BlockNode::Details {
+                summary,
+                open,
+                children,
+                ..
+            } => {
+                let body = children
+                    .iter()
+                    .map(|child| child.to_markdown())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                format!(
+                    "<details{}>\n<summary>{}</summary>\n\n{}\n\n</details>",
+                    if *open { " open" } else { "" },
+                    summary.text(),
+                    body
+                )
+            }
             BlockNode::Surface { name, children, .. } => {
                 let content = children
                     .iter()
@@ -4189,6 +4237,7 @@ impl BlockNode {
                                 | BlockNode::Heading { .. }
                                 | BlockNode::Blockquote { .. }
                                 | BlockNode::Surface { .. }
+                                | BlockNode::Details { .. }
                                 | BlockNode::CodeBlock(_)
                                 | BlockNode::Custom { .. }
                                 | BlockNode::Table(_)
@@ -4748,6 +4797,80 @@ impl BlockNode {
                         .collect::<Vec<_>>()
                 });
                 gapped(container.children(blocks).into_any_element(), mb)
+            }
+            BlockNode::Details {
+                summary,
+                open: open_attr,
+                children,
+                span,
+            } => {
+                let open_state = window.use_keyed_state(
+                    block_element_id("details", *span, options.ix),
+                    cx,
+                    |_, _| *open_attr,
+                );
+                let open = *open_state.read(cx);
+                let body_size = body_font_size(node_cx, window);
+                let header = div()
+                    .id(block_element_id("details-summary", *span, options.ix))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(body_size * 0.4)
+                    .cursor_pointer()
+                    .debug_selector(|| "markdown-details-summary".into())
+                    .on_click(move |_, _, cx| {
+                        open_state.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(body_size)
+                            .text_color(node_cx.style.muted_foreground())
+                            .child(if open { "\u{25be}" } else { "\u{25b8}" }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(summary.render(None, node_cx, window, cx)),
+                    );
+                let mut details = div().w_full().min_w_0().flex().flex_col().child(header);
+                if open {
+                    let blocks = children
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, child)| {
+                            let (is_first, prev) = flow_position(children, ix);
+                            child.render_block(
+                                NodeRenderOptions {
+                                    is_first,
+                                    prev,
+                                    ..options
+                                        .is_last(children[ix + 1..].iter().all(Self::draws_nothing))
+                                },
+                                node_cx,
+                                window,
+                                cx,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    details = details.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .pl(body_size * 0.9)
+                            .pt(body_size * 0.3)
+                            .debug_selector(|| "markdown-details-body".into())
+                            .children(blocks),
+                    );
+                }
+                gapped(details.into_any_element(), mb)
             }
             BlockNode::List {
                 children,
