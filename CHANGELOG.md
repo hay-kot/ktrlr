@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.124] - 2026-12-07
+
 ### Features
 
 - Runs take tags (`ktrl tag edit run <id>`, or Edit tags... on a run in Code's new Runs section). A run also counts its session's tags, so a project page on `tag:project/<name>` lists the runs of that project's sessions. The Runs section comes with the Runs feature, hidden until you show it from the Sections menu, and follows the filter (`kind:run`, `status:failed`, `tag:`).
@@ -15,9 +17,6 @@
 
 - The Tasks and Diff search fields keep a short placeholder that a narrow pane no longer cuts off; the Tasks filter syntax shows when you hover the field.
 - Inbox items show a pull request's state in the same words as everywhere else ("Open", "Merged"), not the raw lowercase word.
-
-### Removed
-
 - The Hive import is gone: `ktrl hive inventory`, `ktrl hive import` and the welcome's "Bring your Hive setup" step. A setup brought in earlier stays as it is.
 
 ## [0.1.123] - 2026-12-07
