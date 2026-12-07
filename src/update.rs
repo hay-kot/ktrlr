@@ -137,7 +137,7 @@ fn checks_app() -> Option<PathBuf> {
 /// For the settings screen: both programs, what's waiting, when we last looked.
 pub fn status() -> serde_json::Value {
     serde_json::json!({
-        "app": { "version": env!("CARGO_PKG_VERSION"), "ready": ready(), "updates": checks_app().is_some() },
+        "app": { "version": env!("CARGO_PKG_VERSION"), "ready": ready(), "updates": checks_app().is_some(), "path": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default() },
         "notes": crate::update_notes::notes(ready().as_deref()),
         "core": core(),
         "daemon": crate::daemon::status(),

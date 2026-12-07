@@ -103,7 +103,7 @@ const values: Record<string, any> = {
   SwitchFace: { new: makeElement },
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
-  updates: () => ({ core: { version: "0.1.22" } }),
+  updates: () => ({ core: { version: "0.1.22" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } }),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   daemonMachines: () => daemonList,
   daemonCall: async (method: string, input: any) => {
@@ -172,7 +172,7 @@ test("the nav groups its pages under headings, and a group with no shown page go
     const groups = [...renderedItems(tree)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-g-"));
     const pagesOf = (g: Rendered) => [...renderedItems(g)].filter((item): item is Rendered => typeof item !== "string" && typeof item.id === "string" && item.id.startsWith("st-s-")).map((r) => r.id);
     expect(groups.map((g) => g.id)).toEqual(["st-g-general", "st-g-features", "st-g-machines", "st-g-notifications", "st-g-system"]);
-    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look"], ["st-s-features"], ["st-s-machines"], ["st-s-alerts"], ["st-s-updates", "st-s-privacy"]]);
+    expect(groups.map(pagesOf)).toEqual([["st-s-setup", "st-s-look"], ["st-s-features"], ["st-s-machines"], ["st-s-alerts"], ["st-s-updates", "st-s-privacy", "st-s-config"]]);
     expect([...renderedItems(control(tree, "st-gh-system")!)]).toContain("System");
     featureList = [];
     const all = view.navList({}, false);
@@ -187,14 +187,81 @@ test("Up and Down walk every page across the groups and stop at the ends", () =>
   const view = new Settings();
   view.handle = { is_focused: () => true, focus: () => {} };
   view.setup = {};
+  view.config = {};
+  view.configMachine = "local";
   const cx = { notify: () => {}, stop_propagation: () => {}, spawn: () => {} };
   const walk = (by: number, times: number) => { for (let i = 0; i < times; i++) view.step(by, cx); return view.section; };
   view.section = "look";
   expect(walk(1, 1)).toBe("features");
   expect(walk(1, 1)).toBe("drive");
-  expect(walk(1, 10)).toBe("privacy");
-  expect(walk(-1, 3)).toBe("machines");
+  expect(walk(1, 10)).toBe("config");
+  expect(walk(-1, 4)).toBe("machines");
   expect(walk(-1, 10)).toBe("setup");
+});
+
+test("Settings opened on Config reads the paths at once", async () => {
+  daemonCalls.length = 0;
+  daemonAnswers["daemon.paths"] = { ok: true, result: { machine: "local", version: "0.2.0", groups: [] } };
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "config", config: {}, configMachine: "local" });
+    await settled((sx: any) => view.readShownSection({ notify: () => {}, spawn: sx.spawn }));
+    expect(daemonCalls).toContainEqual(["daemon.paths", { machine: "local" }]);
+    expect(view.config.local?.loading).toBe(false);
+  } finally {
+    delete daemonAnswers["daemon.paths"];
+  }
+});
+
+test("Config lists the daemon's paths for the picked machine, marks a missing one and reveals only this computer's", async () => {
+  record = true;
+  platform = "macos";
+  daemonList = [{ name: "box", link: "connected" }];
+  daemonCalls.length = 0;
+  const answer = (machine: string) => ({ ok: true, result: { machine, version: "0.2.0", groups: [
+    { id: "binaries", title: "Binaries", rows: [{ label: "ktrl", path: `/${machine}/bin/ktrl`, kind: "binary", exists: true, version: "0.2.0" }] },
+    { id: "config", title: "Config", rows: [
+      { label: "settings.json", path: `/${machine}/cfg/settings.json`, kind: "file", exists: true, size: 2048 },
+      { label: "daemon.json", path: `/${machine}/cfg/daemon.json`, kind: "file", exists: false },
+    ] },
+  ] } });
+  const runs: [string, any][] = [];
+  const realRun = values.run;
+  try {
+    const view = new Settings();
+    view.setup = {};
+    view.config = {};
+    view.configMachine = "local";
+    const cx = { notify: () => {}, stop_propagation: () => {}, write_to_clipboard: (text: string) => runs.push(["clipboard", text]) };
+    daemonAnswers["daemon.paths"] = answer("local");
+    await settled((sx: any) => view.loadConfig("local", { ...cx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["daemon.paths", { machine: "local" }]);
+    let tree = view.configSection({ danger: "red", dim: "dim" }, cx);
+    const text = [...renderedItems(tree)].filter((i) => typeof i === "string");
+    expect(text).toContain("Ktrlr app");
+    expect(text).toContain("/local/cfg/settings.json");
+    expect(text).toContain("2.0 KB");
+    expect(text).toContain("Missing");
+    expect(control(tree, "st-cfg-config-1-reveal")?.click).toBeUndefined();
+    control(tree, "st-cfg-config-0-copy")!.click!({}, cx);
+    expect(runs).toEqual([["clipboard", "/local/cfg/settings.json"]]);
+
+    daemonAnswers["daemon.paths"] = answer("box");
+    view.configMachine = "box";
+    await settled((sx: any) => view.loadConfig("box", { ...cx, spawn: sx.spawn }));
+    expect(daemonCalls.at(-1)).toEqual(["daemon.paths", { machine: "box" }]);
+    tree = view.configSection({ danger: "red", dim: "dim" }, cx);
+    const boxText = [...renderedItems(tree)].filter((i) => typeof i === "string");
+    expect(boxText).toContain("/box/cfg/settings.json");
+    expect(boxText).not.toContain("Ktrlr app");
+    expect(control(tree, "st-cfg-config-0-reveal")?.click).toBeUndefined();
+  } finally {
+    record = false;
+    platform = "linux";
+    daemonList = [];
+    delete daemonAnswers["daemon.paths"];
+    values.run = realRun;
+  }
 });
 
 test("an experimental feature wears its badge in Settings > Features, and the others do not", () => {

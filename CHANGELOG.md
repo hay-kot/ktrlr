@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Settings > Config lists every file, folder, binary and database ktrlr uses, for this computer or any connected machine: the app, ktrl and herdr-core binaries with versions, the config files and folders, each database with its size, the socket and logs, and the Drive root. A missing file shows Missing. Each row copies its path, and on this computer reveals it in Finder. `ktrl daemon paths` answers the same.
+
 ## [0.1.144] - 2026-12-07
 
 ### Features

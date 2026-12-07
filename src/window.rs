@@ -8496,6 +8496,13 @@ impl AppWindow {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 return;
             }
+            "app.reveal" => {
+                let Some(path) = Self::owned(a, "path") else { return self.fail("app.reveal needs path") };
+                if let Err(e) = crate::links::reveal_path(std::path::Path::new(&path)) {
+                    return self.fail(e);
+                }
+                return;
+            }
             "app.quit" => cx.quit(),
             "app.update" | "app.restart" => {
                 let updating = name == "app.update";

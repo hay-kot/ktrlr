@@ -9,6 +9,10 @@ import { SideWidth } from "ktrlr-ui";
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 const SETTING = shell().setting;
+const FADE = shell().fade;
+// Paths read in the terminal's face, as ids and code do.
+const mono = () => settings()?.font_family ?? "JetBrains Mono";
+const bytes = (n) => n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
 
 // The column the Look and Drive steppers share, so a page's steppers start at one x.
 const CONTROL_COLUMN = 260;
@@ -16,7 +20,7 @@ const PAGE_WIDTH = 820;
 const COLUMN = { column: true };
 const BELOW = { below: true };
 
-const I = (name) => `frame/settings/${name}.svg`;
+const I = (name) => name.includes("/") ? name : `frame/settings/${name}.svg`;
 
 // The nav's headings, in order. Pages keep adding up (t-hm4bt0my), so each page names its group.
 const GROUPS = [
@@ -37,6 +41,7 @@ const SECTIONS = [
   { id: "alerts", title: "Alerts", icon: "bell", group: "notifications" },
   { id: "updates", title: "Updates", icon: "refresh", group: "system" },
   { id: "privacy", title: "Privacy", icon: "shield", group: "system" },
+  { id: "config", title: "Config", icon: "icons/ui/files.svg", group: "system" },
 ];
 
 // A section a feature adds shows only while that feature is on. In nav order, group by group, so Up and Down
@@ -173,6 +178,8 @@ export default class Settings extends View {
       field.on("blur", (_e, cx) => { if (this.quietFocused === field) this.quietFocused = null; cx.notify(); });
     }
     this.person = {};
+    this.config = {}; // machine -> { paths, error, loading, token } for the Config section
+    this.configMachine = "local";
     this.loaded = false;
     this.raw = null;
     this.showData = false;
@@ -190,7 +197,7 @@ export default class Settings extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
-      if (this.section === "setup") this.runSetupChecks(cx);
+      this.readShownSection(cx);
       await this.load();
       if (this.section === "machines") await this.loadHostFacts();
       cx.notify();
@@ -832,6 +839,12 @@ export default class Settings extends View {
     return ["local", ...daemonMachines().filter((m) => m.link === "connected").map((m) => m.name)];
   }
 
+  // The first read of the section Settings opened on (app.settings {section}); open() reads a picked one.
+  readShownSection(cx) {
+    if (this.section === "setup") this.runSetupChecks(cx);
+    if (this.section === "config") this.loadConfig(this.configMachine, cx);
+  }
+
   runSetupChecks(cx) {
     for (const machine of this.setupMachines()) this.runSetupCheck(machine, cx);
   }
@@ -897,6 +910,98 @@ export default class Settings extends View {
     return v_flex().w_full().child(heading)
       .child(this.card(t, rows))
       .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)));
+  }
+
+  // Config ---------------------------------------------------------------
+
+  // Each machine's daemon answers for its own files (daemon.paths), so a remote machine's rows are its own paths.
+  loadConfig(machine, cx) {
+    const token = (this.config[machine]?.token ?? 0) + 1;
+    this.config[machine] = { ...this.config[machine], loading: true, token };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        const answer = await daemonCall("daemon.paths", { machine });
+        if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
+        next = { paths: answer.result, error: null };
+      } catch (e) {
+        next = { paths: this.config[machine]?.paths, error: String(e?.message ?? e) };
+      }
+      if (this.config[machine]?.token !== token) return;
+      this.config[machine] = { ...next, loading: false, token };
+      cx.notify();
+    });
+  }
+
+  configPicker(t, machines) {
+    return h_flex().p(2).gap(2).rounded(RADIUS.lg).border_1().border_color(t.border).bg(t.background).flex_wrap()
+      .children(machines.map((name) => {
+        const on = name === this.configMachine;
+        return div().id(`st-cfg-m-${name}`).px(12).py(4).rounded(RADIUS.md).text_size(TEXT.field).cursor_pointer()
+          .when(on, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+          .when(!on, (el) => el.text_color(t.muted).hover((st) => st.text_color(t.foreground)))
+          .on_click((_e, cx) => {
+            this.configMachine = name;
+            this.loadConfig(name, cx);
+          })
+          .child(name === "local" ? "This computer" : name);
+      }));
+  }
+
+  // A 24 px icon button that keeps its place: off, it fades and says why.
+  configIcon(t, id, icon, tip, onClick) {
+    return div().id(id).flex_none().w(24).h(24).flex().items_center().justify_center().rounded(RADIUS.control).tooltip(tip)
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(onClick))
+      .when(!onClick, (el) => el.opacity(FADE.disabled))
+      .child(svg(icon).size(14).text_color(t.dim));
+  }
+
+  configRow(t, machine, group, row, i) {
+    const id = `st-cfg-${group}-${i}`;
+    const local = machine === "local";
+    const status = !row.exists
+      ? div().text_size(TEXT.detail).text_color(t.danger).child("Missing")
+      : div().text_size(TEXT.detail).text_color(t.dim).child(row.version ?? (row.size != null ? bytes(row.size) : ""));
+    const copy = this.configIcon(t, `${id}-copy`, "icons/ui/files.svg", "Copy path", (_e, cx) => {
+      cx.write_to_clipboard(row.path);
+      cx.stop_propagation();
+    });
+    const reveal = this.configIcon(t, `${id}-reveal`, "icons/ui/folder.svg",
+      !local ? "Only for this computer's files" : !row.exists ? "It isn't there" : window()?.platform === "macos" ? "Reveal in Finder" : "Show in its folder",
+      local && row.exists ? (_e, cx) => { run("app.reveal", { path: row.path }); cx.stop_propagation(); } : null);
+    return h_flex().id(id).w_full().min_h(SETTING.rowMin).px(SETTING.padX).py(8).gap(SETTING.gap).items_center()
+      .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(SETTING.textGap)
+        .child(div().text_size(TEXT.field).text_color(t.foreground).child(row.label))
+        .child(div().font_family(mono()).text_size(TEXT.detail).text_color(t.muted).truncate().child(row.path)))
+      .child(h_flex().flex_none().gap(4).items_center().child(status).child(copy).child(reveal));
+  }
+
+  configSection(t, cx) {
+    const machines = this.setupMachines();
+    if (!machines.includes(this.configMachine)) this.configMachine = "local";
+    const machine = this.configMachine;
+    const state = this.config[machine];
+    const loading = !state || state.loading;
+    const groups = state?.paths?.groups ?? [];
+    // This app's own binary is not the daemon's to report: the app adds it for this computer.
+    const app = updates().app;
+    const appRow = machine === "local" && app?.path ? { label: "Ktrlr app", path: app.path, kind: "binary", exists: true, version: app.version } : null;
+    const intro = h_flex().w_full().gap(10).items_center().flex_wrap()
+      .child(this.configPicker(t, machines))
+      .child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("icons/ui/spinner.svg").size(12).text_color(t.working).spin(900))))
+      .child(div().flex_1())
+      .child(this.button(t, "st-cfg-again", "Read again", (_e, cx) => this.loadConfig(machine, cx), loading));
+    return v_flex().w_full().gap(20)
+      .child(v_flex().w_full().gap(10)
+        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Every file, folder, binary and database ktrlr uses on a machine, as its daemon reports them. Read only."))
+        .child(intro))
+      .when(Boolean(state?.error), (el) => el.child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
+      .when(!groups.length && loading, (el) => el.child(this.card(t, [this.setupRow(t, "st-cfg-first", "Reading...", null, t.dim).opacity(0.5)])))
+      .children(groups.map((g) => {
+        const rows = (g.id === "binaries" && appRow ? [appRow, ...g.rows] : g.rows).map((row, i) => this.configRow(t, machine, g.id, row, i));
+        return v_flex().w_full().id(`st-cfg-g-${g.id}`).opacity(loading ? 0.5 : 1).child(this.heading(t, g.title)).child(this.card(t, rows));
+      }));
   }
 
   setupSection(t, cx) {
@@ -1521,6 +1626,7 @@ export default class Settings extends View {
     this.machineEdit = null;
     this.handle.focus();
     if (id === "setup") this.runSetupChecks(cx);
+    if (id === "config") this.loadConfig(this.configMachine, cx);
     if (id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
     cx.notify();
   }
@@ -1665,6 +1771,8 @@ export default class Settings extends View {
                         ? this.alerts(t, cx)
                         : this.section === "privacy"
                           ? this.privacy(t)
+                        : this.section === "config"
+                          ? this.configSection(t, cx)
                           : this.updates(t),
                   ),
               ),
