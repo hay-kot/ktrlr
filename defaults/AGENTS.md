@@ -2486,7 +2486,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   filtering, not a security boundary: `--include-private` shows every
   user's, and anyone can read a memory by id. The user is the daemon's:
   `ktrl user show [--machine box]`, `ktrl user set <name>` (default the OS
-  login name; set it when two people share one). Before work, `ktrl memory recall` from a
+  login name; set it when two people share one; the welcome's first step
+  asks for it). Before work, `ktrl memory recall` from a
   session's terminal ranks the repo's memories against the files its branch
   changed (`--repo o/r --path src/x.rs` without a session, `--query` and
   `--tag` for more, `--machine all` for every machine); `stale: true` means a

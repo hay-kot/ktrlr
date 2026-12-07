@@ -106,6 +106,26 @@ export default class Welcome extends View {
       this.repoInputFocused = false;
       cx.notify();
     });
+    this.userState = {};
+    this.userInputFocused = false;
+    this.userInput = InputState.new({ placeholder: "Your name" });
+    this.userInput.on("change", (_e, cx) => {
+      const state = this.userState[this.agentMachineShown()];
+      if (state) {
+        state.typed = this.userInput.value();
+        state.error = null;
+      }
+      cx.notify();
+    });
+    this.userInput.on("submit", (_e, cx) => this.next(cx));
+    this.userInput.on("focus", (_e, cx) => {
+      this.userInputFocused = true;
+      cx.notify();
+    });
+    this.userInput.on("blur", (_e, cx) => {
+      this.userInputFocused = false;
+      cx.notify();
+    });
     this.started = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -124,6 +144,7 @@ export default class Welcome extends View {
       if (this.started) return;
       if (!this.daemonConnected()) return cx.notify();
       this.started = true;
+      this.loadUser("local", cx);
       this.loadAgents("local", cx);
       this.loadRepos("local", cx);
       this.loadHive("local", cx);
@@ -154,7 +175,7 @@ export default class Welcome extends View {
     const daemon = updates().daemon;
     if (daemon?.state === "failed") return `The ktrl daemon did not start${daemon.error ? `: ${daemon.error}` : "."}`;
     if (daemon?.state !== "connected") return `Waiting for the ktrl daemon (${daemon?.state || "not started"})...`;
-    if (this.agentState[this.agentMachine]?.applying || this.repoState[this.repoMachine]?.applying) return "Saving...";
+    if (this.agentState[this.agentMachine]?.applying || this.userState[this.agentMachine]?.applying || this.repoState[this.repoMachine]?.applying) return "Saving...";
     return null;
   }
 
@@ -214,7 +235,56 @@ export default class Welcome extends View {
   pickAgentMachine(machine, cx) {
     this.agentMachine = machine;
     if (!this.agentState[machine]) this.loadAgents(machine, cx);
+    if (!this.userState[machine]) this.loadUser(machine, cx);
+    this.userInput.set_value(this.userState[machine]?.typed ?? "");
     cx.notify();
+  }
+
+  agentMachineShown() {
+    return this.connectedMachines().includes(this.agentMachine) ? this.agentMachine : "local";
+  }
+
+  // The daemon's user names the person behind every memory and keeps private ones apart. Until
+  // someone confirms it, daemon.json has no `user` and the daemon falls back to the login name.
+  loadUser(machine, cx) {
+    const state = (this.userState[machine] ??= { user: null, configured: false, typed: undefined, loading: true, error: null });
+    cx.spawn(async (cx) => {
+      try {
+        const answer = await daemonCall("user.show", { machine });
+        if (!answer.ok) throw new Error(answer.error?.message || "The daemon didn't answer.");
+        Object.assign(state, { user: answer.result.user, configured: answer.result.configured });
+        if (state.typed === undefined) {
+          state.typed = answer.result.user;
+          if (this.agentMachineShown() === machine) this.userInput.set_value(state.typed);
+        }
+      } catch (e) {
+        state.error = String(e?.message ?? e);
+      }
+      state.loading = false;
+      cx.notify();
+    });
+  }
+
+  // Writes the name when it changed or daemon.json has none yet, so Next confirms the login name.
+  async applyUser(cx) {
+    const state = this.userState[this.agentMachineShown()];
+    if (!state || state.user === null || state.applying) return !state?.applying;
+    const name = (state.typed ?? "").trim();
+    if (state.configured && name === state.user) return true;
+    if (!name) {
+      state.error = "Give a name, so your private memories stay yours.";
+      cx.notify();
+      return false;
+    }
+    state.applying = true;
+    state.error = null;
+    cx.notify();
+    const answer = await daemonCall("user.set", { machine: this.agentMachineShown(), user: name });
+    state.applying = false;
+    if (answer.ok) Object.assign(state, { user: answer.result.user, configured: true, typed: answer.result.user });
+    else state.error = answer.error?.message || "It didn't work.";
+    cx.notify();
+    return answer.ok;
   }
 
   // Writes one profile per checked agent, stopping at the first the daemon refuses.
@@ -244,7 +314,7 @@ export default class Welcome extends View {
   }
 
   next(cx) {
-    const apply = { 1: () => this.applyAgents(cx), 2: () => this.applyWiring(cx), 3: () => this.applyRepos(cx) }[this.page];
+    const apply = { 1: async () => (await this.applyUser(cx)) && (await this.applyAgents(cx)), 2: () => this.applyWiring(cx), 3: () => this.applyRepos(cx) }[this.page];
     if (!apply) return this.go(this.page + 1, cx);
     if (this.nextBlocked()) return;
     const from = this.page;
@@ -1005,6 +1075,7 @@ export default class Welcome extends View {
             el.child(this.segment(t, [["local", "This computer"], ...machines.map((m) => [m, m])], machine, (v, cx) => this.pickAgentMachine(v, cx)).flex_none()),
           ),
       )
+      .child(this.userRow(t, machine, waiting))
       .child(
         h_flex()
           .gap(12)
@@ -1035,6 +1106,36 @@ export default class Welcome extends View {
       )
       .when(!waiting && Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
       .child(div().text_size(TEXT.body).text_color(t.dim).child("The filled circle is the default for new sessions. Only agents found on the machine show."));
+  }
+
+  userRow(t, machine, waiting) {
+    const state = this.userState[machine];
+    const loading = waiting || !state || state.loading || state.applying;
+    const hint = `${state?.configured ? "" : "Your login name for now. "}Memories you write carry it; private ones show only to you.`;
+    return h_flex()
+      .gap(10)
+      .items_center()
+      .child(div().w(84).flex_none().text_size(TEXT.field).text_color(t.muted).child("Your name"))
+      .child(
+        Input.new(this.userInput)
+          .w(200)
+          .flex_none()
+          .h(34)
+          .px(10)
+          .items_center()
+          .rounded(RADIUS.lg)
+          .border_1()
+          .border_color(this.userInputFocused ? t.accent : t.input)
+          .bg(t.background)
+          .text_size(TEXT.field)
+          .text_color(t.foreground)
+          .opacity(loading ? 0.5 : 1),
+      )
+      // Two lines high whatever it says, so an error never moves the rows below.
+      .child(
+        div().id("w-user-hint").flex_1().min_w(0).h(34).overflow_hidden().flex().items_center().when(Boolean(state?.error), (el) => el.tooltip(state.error))
+          .child(div().w_full().text_size(TEXT.body).line_height("17px").text_color(state?.error ? t.danger : t.dim).child(state?.error ?? hint)),
+      );
   }
 
   checkRow(t, machine, c, loading) {
@@ -1138,6 +1239,7 @@ export default class Welcome extends View {
         const m = e.modifiers;
         if (k === "escape") return this.done("skipped");
         if (this.repoInputFocused && this.page === 3) return;
+        if (this.userInputFocused && this.page === 1) return;
         if (m.control || m.alt || m.platform) return;
         if (k === "enter" || k === "right") {
           if (this.page === PAGES) return k === "enter" ? this.start() : undefined;
