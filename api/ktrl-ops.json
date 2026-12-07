@@ -2111,6 +2111,11 @@
                 "description": "Author name.",
                 "type": "string"
               },
+              "body": {
+                "default": "",
+                "description": "The message after the subject, trimmed; empty when the commit has none.",
+                "type": "string"
+              },
               "id": {
                 "description": "Full commit id.",
                 "type": "string"
