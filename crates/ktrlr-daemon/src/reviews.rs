@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gitdiff::{Base, FileState, GitError, Repo, Row, Side, Target, span_quote};
+use gitdiff::{Base, FileState, Repo, Row, Side, Target, span_quote};
 use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sessions::{Kind, Session};
 
 use crate::agent_sessions::{agent_name, resolve, target};
+use crate::diff::git_error;
 use crate::terminals::{send_text, shown};
 use crate::{Caller, Ctx, Inner, Router, State};
 
@@ -252,15 +253,6 @@ fn checkout(session: &Session) -> Result<&Path, RpcError> {
         return Err(invalid(format!("session {} has no checkout to review", session.name)));
     }
     Ok(path)
-}
-
-fn git_error(e: GitError) -> RpcError {
-    match e {
-        GitError::NotARepository => RpcError::new(ErrorKind::Conflict, "the session's checkout is no git repository"),
-        GitError::Timeout => RpcError::new(ErrorKind::Unavailable, "git did not finish in time"),
-        GitError::Git(message) => RpcError::new(ErrorKind::Internal, message),
-        GitError::Io(message) => RpcError::new(ErrorKind::Unavailable, format!("cannot run git: {message}")),
-    }
 }
 
 /// The session a put reviews: the one named, else the caller's own. A caller's own session is taken only when its

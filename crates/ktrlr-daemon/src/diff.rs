@@ -99,7 +99,7 @@ fn not_a_repository(dir: &Path) -> String {
     format!("{} is no git repository", dir.display())
 }
 
-fn git_error(e: GitError) -> RpcError {
+pub(crate) fn git_error(e: GitError) -> RpcError {
     match e {
         GitError::NotARepository => RpcError::new(ErrorKind::Conflict, "the session's checkout is no git repository"),
         GitError::Timeout => RpcError::new(ErrorKind::Unavailable, "git did not finish in time"),
