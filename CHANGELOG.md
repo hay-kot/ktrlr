@@ -2,14 +2,18 @@
 
 ## [Unreleased]
 
+## [0.1.111] - 2026-12-07
+
 ### Features
 
 - `cmd-shift-i` (`ctrl-shift-i` off macOS) goes to the inbox from any page: the Code page, its Inbox panel and the selected inbox's tab.
+- A workflow's notify node shows its notification only in the app you used last, on whichever machine that is, instead of on every machine.
+- Review summaries, agent comments, replies and draft comments in the diff render Hive's `hive-tree`, `hive-forge` and `hive-calls` fences, `mermaid` diagrams and highlighted code, as task comments do.
+- A mod's `TextView.markdown`, What's New included, renders like task comments: highlighted code with a copy button, `mermaid` diagrams and Hive's `hive-tree`, `hive-forge` and `hive-calls` fences.
 
 ### Improvements
 
-- A mod's `TextView.markdown`, What's New included, renders like task comments: highlighted code with a copy button, `mermaid` diagrams and Hive's `hive-tree`, `hive-forge` and `hive-calls` fences.
-- Review summaries, agent comments, replies and draft comments in the diff render Hive's `hive-tree`, `hive-forge` and `hive-calls` fences, `mermaid` diagrams and highlighted code, as task comments do.
+- An inbox item's description reads like a Drive document, with the Drive reader's text size, spacing and code look from Settings > Drive.
 - An inbox item's detail opens with a header after Hive's: source, kind and repo on one line with Open in browser, Copy link and Archive, then the title, the author and age, and one line with the state, CI, review, size and branch. List rows put the age beside the title and the state under it, and show the same three buttons under the pointer or on the row the keys selected.
 
 ### Fixes
