@@ -582,6 +582,27 @@ fn two_machines_review_comment() {
 }
 
 #[test]
+fn two_machines_review_file_comment() {
+    let f = ReviewFixture::new();
+    let state = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--kind", "file", "--path", "keep.txt", "--text", "rename this file"]);
+    let mine = &state["draft"]["comments"][0];
+    assert!(mine["id"].as_str().unwrap().starts_with("box/rc-"), "{state}");
+    assert_eq!((mine["kind"].as_str(), mine["path"].as_str(), mine["start_line"].as_u64()), (Some("file"), Some("keep.txt"), Some(0)), "{state}");
+    let edited = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--id", mine["id"].as_str().unwrap(), "--text", "rename it to kept.txt"]);
+    assert_eq!(edited["draft"]["comments"][0]["text"], "rename it to kept.txt");
+
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+    // The box's session has no terminal in this fixture, so the box builds the text and cannot type it.
+    let failed = hub.call("review.send", json!({"session": Fixture::qualified()}));
+    let text = failed["error"]["data"]["detail"]["text"].as_str().unwrap();
+    assert!(text.contains("## 1. keep.txt (whole file)\n> rename it to kept.txt"), "{text}");
+
+    assert_eq!(f.box_state()["draft"]["comments"].as_array().unwrap().len(), 1, "the file comment is in the box's store");
+    assert_eq!(f.here_state()["draft"], Value::Null, "the same session id here has none");
+}
+
+#[test]
 fn two_machines_review_uncomment() {
     let f = ReviewFixture::new();
     let state = f.machines.local.json(&["review", "comment", &Fixture::qualified(), "--kind", "review", "--text", "split this up"]);

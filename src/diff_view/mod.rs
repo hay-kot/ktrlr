@@ -72,6 +72,7 @@ struct CardInfo {
 enum Purpose {
     /// New comment on rows of one side of a file; `version` is the file diff the person read.
     Lines { path: String, side: Side, start: u32, end: u32, version: String },
+    /// New comment on a whole file. `version` is empty when no text diff was read (a binary file, or one not read yet).
     File { path: String, version: String },
     /// A reply to an open agent comment.
     Reply { parent: String },
@@ -120,6 +121,13 @@ impl Selection {
         let (from, to) = self.span();
         self.path == path && coord.0 == self.side && (from..=to).contains(&coord.1)
     }
+}
+
+/// A file header's menu: from its ⋮ button, or a right-click at the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FileMenu {
+    file: usize,
+    at: ui::MenuAt,
 }
 
 /// The note box of Send with a note.
@@ -200,6 +208,8 @@ pub struct DiffView {
     /// How many comments the last send typed into the agent.
     last_sent: Option<u32>,
     send_menu: bool,
+    /// The open menu of one file's header.
+    file_menu: Option<FileMenu>,
     note: Option<NoteBox>,
     anchors: ui::Anchors,
     /// The card the walk is on, by its place in `cards`.
@@ -386,6 +396,7 @@ impl DiffView {
             sending: false,
             last_sent: None,
             send_menu: false,
+            file_menu: None,
             note: None,
             anchors: ui::Anchors::default(),
             walk: None,
@@ -1287,8 +1298,8 @@ impl DiffView {
             self.close_note(window, cx);
             return true;
         }
-        if self.send_menu {
-            self.send_menu = false;
+        if self.send_menu || self.file_menu.is_some() {
+            (self.send_menu, self.file_menu) = (false, None);
             cx.notify();
             return true;
         }
@@ -1317,7 +1328,7 @@ impl DiffView {
         let new = |kind, path, span: Option<((Side, u32), (Side, u32))>, version| CommentWrite::New { kind, path, start: span.map(|s| s.0), end: span.map(|s| s.1), version, text: text.clone() };
         let write = match composer.purpose.clone() {
             Purpose::Lines { path, side, start, end, version } => new(CommentKind::Lines, Some(path), Some(((side, start), (side, end))), Some(version)),
-            Purpose::File { path, version } => new(CommentKind::File, Some(path), None, Some(version)),
+            Purpose::File { path, version } => new(CommentKind::File, Some(path), None, Some(version).filter(|v| !v.is_empty())),
             Purpose::Reply { parent } => CommentWrite::Reply { parent, text },
             Purpose::Edit { id } => CommentWrite::Edit { id, text },
         };
@@ -1415,8 +1426,15 @@ impl DiffView {
         Ok(())
     }
 
+    /// Opens a box for a comment on a whole file. A file comment has no rows, so a binary file or one not read yet takes one
+    /// too; a folded file opens so the box shows under its header.
     fn open_file_note(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let version = self.loaded.get(path).filter(|d| !d.version.is_empty()).map(|d| d.version.clone()).ok_or_else(|| format!("{path} is not read yet"))?;
+        if !self.files().iter().any(|f| f.path == path) {
+            return Err(format!("{path} is not in this diff"));
+        }
+        let version = self.loaded.get(path).map(|d| d.version.clone()).unwrap_or_default();
+        self.folded.remove(path);
+        self.file_menu = None;
         self.open_composer(Purpose::File { path: path.to_owned(), version }, "", window, cx);
         Ok(())
     }
@@ -2279,6 +2297,7 @@ impl DiffView {
         div()
             .id((key, f))
             .debug_selector(move || format!("{key}-{f}"))
+            .group(FILE_HEADER)
             .flex()
             .items_center()
             .gap(z(8.0))
@@ -2289,6 +2308,13 @@ impl DiffView {
             .border_color(c("border"))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(f, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_file_menu(f, ui::MenuAt::Pointer(event.position), cx);
+                }),
+            )
             .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")))
             .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(tokens::text::BODY)).text_color(status_color(file)).child(file.letter()))
             .child(
@@ -2302,8 +2328,98 @@ impl DiffView {
                     .child(file.path.clone()),
             )
             .child(counts(file, 12.0))
+            .child(self.file_comment_button(key, f, file, cx))
             .child(self.edit_button(f, file, cx))
+            .child(self.file_menu_button(key, f, cx))
             .child(self.viewed_box(f, &file.path, cx))
+    }
+
+    /// Shows a header's hover buttons also on the file the keys went to, so the keyboard's place shows what the pointer finds.
+    /// It reads `cursor`, not `key_file`: a header draws inside the list, which must not read its own scroll while it draws.
+    fn header_action(&self, f: usize, element: Stateful<Div>) -> Stateful<Div> {
+        if self.cursor == Some(f) || self.file_menu.is_some_and(|m| m.file == f) { element } else { ui::hover_only(element, FILE_HEADER) }
+    }
+
+    /// Comment on the whole file: the same box as a line comment, drawn under the header.
+    fn file_comment_button(&self, key: &'static str, f: usize, file: &ChangedFile, cx: &mut Context<Self>) -> Stateful<Div> {
+        let path = file.path.clone();
+        let button = div()
+            .id((SharedString::from(format!("{key}-comment")), f))
+            .debug_selector(move || format!("{key}-comment-{f}"))
+            .flex_none()
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("Comment on this file (Shift+C)".into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.comment_on_file(&path, window, cx);
+            }))
+            .child(ui::icon_button((SharedString::from(format!("{key}-comment-icon")), f), Icon::Chat, false));
+        self.header_action(f, button)
+    }
+
+    /// ⋮: the file's menu, hung from the button. Right-click on the header opens the same menu at the pointer.
+    fn file_menu_button(&self, key: &'static str, f: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let anchor = format!("{key}-menu-{f}");
+        let button = div()
+            .id((SharedString::from(format!("{key}-menu")), f))
+            .debug_selector({
+                let anchor = anchor.clone();
+                move || anchor.clone()
+            })
+            .relative()
+            .flex_none()
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("More actions".into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener({
+                let anchor = anchor.clone();
+                move |this, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    let at = this.anchors.below(&anchor, event.position());
+                    this.open_file_menu(f, at, cx);
+                }
+            }))
+            .child(ui::icon_button((SharedString::from(format!("{key}-menu-icon")), f), Icon::MoreVertical, self.file_menu.is_some_and(|m| m.file == f)))
+            .child(self.anchors.track(anchor));
+        self.header_action(f, button)
+    }
+
+    fn open_file_menu(&mut self, f: usize, at: ui::MenuAt, cx: &mut Context<Self>) {
+        self.send_menu = false;
+        self.file_menu = Some(FileMenu { file: f, at });
+        cx.notify();
+    }
+
+    fn comment_on_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.open_file_note(path, window, cx) {
+            cx.emit(DiffEvent::Toast(json!({ "title": "Couldn't comment on the file", "body": error, "level": "error" })));
+        }
+    }
+
+    fn file_menu_entries(&self, f: usize) -> Vec<ui::MenuEntry> {
+        let Some(file) = self.files().get(f) else { return Vec::new() };
+        let edit = if file.status == "deleted" {
+            ui::MenuEntry::disabled("Open in editor", Some(Icon::Pencil), "This change deletes the file: there is nothing to open")
+        } else {
+            ui::MenuEntry::item("edit", "Open in editor", Some(Icon::Pencil), false)
+        };
+        let viewed = if self.loaded.get(&file.path).is_some_and(|d| !d.version.is_empty()) {
+            ui::MenuEntry::item("viewed", "Viewed", Some(Icon::Check), self.is_viewed(&file.path))
+        } else {
+            ui::MenuEntry::disabled("Viewed", Some(Icon::Check), "The file's diff is not read yet")
+        };
+        vec![ui::MenuEntry::item("comment", "Comment on file", Some(Icon::Chat), false).hint("Shift+C"), edit, viewed]
+    }
+
+    fn pick_file_menu(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.file_menu.take() else { return };
+        let Some(path) = self.path_of(menu.file).map(str::to_owned) else { return };
+        match id {
+            "comment" => self.comment_on_file(&path, window, cx),
+            "edit" => self.open_in_editor(&path, None, cx),
+            "viewed" => _ = self.toggle_viewed(menu.file, cx),
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Opens the file in the person's editor (`file.edit`). A deleted file has nothing to open, so the button fades.
@@ -2751,6 +2867,9 @@ fn row_coord(row: &Row) -> (Side, u32) {
 /// A row's pointer handlers and whether a selection covers it.
 const ROW_GROUP: &str = "diff-row";
 
+/// A file header's hover group: its buttons show while the pointer is on it.
+const FILE_HEADER: &str = "diff-file-header";
+
 /// The Markdown key of a person's comment. A draft's text changes when the person edits it, so the key carries the text too and
 /// an edit draws a new view.
 fn draft_key(comment: &Comment) -> String {
@@ -2874,6 +2993,22 @@ impl Render for DiffView {
                 },
             )
         });
+        let file_menu = self.file_menu.map(|m| {
+            let view = cx.entity().downgrade();
+            ui::menu(
+                "diff-file-menu",
+                m.at,
+                self.file_menu_entries(m.file),
+                cx.listener(|this, id: &SharedString, window, cx| this.pick_file_menu(id, window, cx)),
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.file_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        });
         let note = self.note_dialog(cx);
         let shows_rail = !self.rail.hidden() && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
@@ -2891,6 +3026,7 @@ impl Render for DiffView {
             .font_family(settings::get().ui_font_family.clone())
             .child(self.toolbar(cx))
             .children(menu)
+            .children(file_menu)
             .children(note)
             .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
             .child(
@@ -2916,12 +3052,13 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use std::sync::{Arc, Mutex};
 
-    use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::json;
 
     use super::data::{Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, Side, Target};
     use super::stream::{self, Item};
     use super::{DiffView, target_label};
+    use crate::ui;
 
     #[derive(Default)]
     struct Fake {
@@ -3709,6 +3846,69 @@ mod tests {
         let calls = spare.comments.lock().unwrap().clone();
         assert_eq!(calls.len(), 1, "opening the file box closed the lines box unsaved");
         assert_eq!(calls[0].1, CommentWrite::New { kind: CommentKind::File, path: Some("src/f0000.rs".into()), start: None, end: None, version: Some("v1".into()), text: "rename this file".into() });
+    }
+
+    #[gpui::test]
+    fn the_header_comment_button_opens_a_file_box_above_the_first_hunk(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        let button = cx.debug_bounds("diff-file-comment-0").expect("the header has a comment button");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(&v.composer.as_ref().expect("a box is open").purpose, super::Purpose::File { path, .. } if path == "src/f0000.rs"));
+            let at = |item: Item| v.items.iter().position(|i| *i == item).unwrap();
+            assert!(at(Item::Header(0)) < at(Item::Composer(0)) && at(Item::Composer(0)) < at(Item::Hunk(0, 0)), "the box sits between the header and the first hunk: {:?}", v.items);
+            assert!(!v.folded.contains("src/f0000.rs"), "the click does not fold the file");
+        });
+        type_into_composer(&view, cx, "split this file");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap()[0].1, CommentWrite::New { kind: CommentKind::File, path: Some("src/f0000.rs".into()), start: None, end: None, version: Some("v1".into()), text: "split this file".into() });
+    }
+
+    /// A binary file has no text diff and so no version; a folded one is not read. Both still take a file comment.
+    #[gpui::test]
+    fn right_click_on_a_header_opens_its_menu_and_a_file_without_a_text_diff_takes_a_comment(cx: &mut TestAppContext) {
+        let mut changes = changed(2);
+        changes.files[1].status = "deleted".into();
+        let fake = Fake { changes, reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| {
+            v.loaded.get_mut("src/f0001.rs").expect("the second file is read").version.clear();
+            v.toggle_fold(1, cx);
+            v.reveal(1, cx);
+        });
+        cx.run_until_parked();
+        let header = cx.debug_bounds("diff-file-1").expect("the second file's header shows");
+        cx.simulate_mouse_down(header.center(), MouseButton::Right, Modifiers::none());
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(matches!(v.file_menu, Some(super::FileMenu { file: 1, at: ui::MenuAt::Pointer(_) })), "a right-click opens the menu at the pointer");
+            assert!(v.folded.contains("src/f0001.rs"), "a right-click does not unfold");
+            let entries = v.file_menu_entries(1);
+            assert!(matches!(&entries[0], ui::MenuEntry::Item { id, .. } if id == "comment"), "{entries:?}");
+            assert!(matches!(&entries[1], ui::MenuEntry::Disabled { label, .. } if label == "Open in editor"), "a deleted file has nothing to open: {entries:?}");
+            assert!(matches!(&entries[2], ui::MenuEntry::Disabled { label, .. } if label == "Viewed"), "no version, nothing to mark: {entries:?}");
+        });
+        view.update_in(cx, |v, window, cx| v.pick_file_menu("comment", window, cx));
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.file_menu.is_none() && !v.folded.contains("src/f0001.rs"), "the pick closes the menu and opens the file");
+            assert_eq!(v.composer.as_ref().map(|c| c.purpose.clone()), Some(super::Purpose::File { path: "src/f0001.rs".into(), version: String::new() }));
+        });
+        type_into_composer(&view, cx, "this file is still imported");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap()[0].1, CommentWrite::New { kind: CommentKind::File, path: Some("src/f0001.rs".into()), start: None, end: None, version: None, text: "this file is still imported".into() });
+    }
+
+    #[gpui::test]
+    fn the_file_menu_hangs_from_its_button_and_esc_closes_it(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        let button = cx.debug_bounds("diff-file-menu-0").expect("the header has a menu button");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.read(|cx| assert!(matches!(view.read(cx).file_menu, Some(super::FileMenu { file: 0, at: ui::MenuAt::Below(_) })), "the menu hangs from ⋮"));
+        assert!(view.update_in(cx, |v, window, cx| v.escape_typing(window, cx)));
+        cx.read(|cx| assert!(view.read(cx).file_menu.is_none()));
     }
 
     #[gpui::test]

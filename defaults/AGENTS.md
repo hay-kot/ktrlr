@@ -962,8 +962,10 @@ The main ones:
   rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
   reviews seen, which clears the dot on the session's row. Your own comments are the session's draft
   (`ktrl review comment`): drag over the line numbers of rows on one side (or click one) and a box opens
-  under the last row, or press `c` (`diff.comment`) for the row at the top of the view; `shift-c`
-  (`diff.note`) comments on the file at the top; for the changes as a whole, use Send with a note. Cmd+Enter (Ctrl+Enter)
+  under the last row, or press `c` (`diff.comment`) for the row at the top of the view. To comment on a whole
+  file (binary, deleted and renamed files too), use the comment button on its header, its ⋮ menu (also on a
+  right-click on the header) or `shift-c` (`diff.note {path?, text?}`) for the file at the top; the thread shows
+  above the file's first hunk. For the changes as a whole, use Send with a note. Cmd+Enter (Ctrl+Enter)
   saves a box and Escape cancels it; `diff.comment {path, line, end_line?, side?, text?}` does it from a script.
   An agent card has Reply (`diff.reply {comment?, text?}`), and your replies sit under it. Each draft comment has Edit and Delete
   (`ktrl review uncomment`). Comments of the comparison on screen sit under their rows; others are listed

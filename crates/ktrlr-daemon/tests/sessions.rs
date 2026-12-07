@@ -4519,6 +4519,11 @@ fn a_raised_notification_is_listed_announced_and_cleared_by_a_read() {
 
 /// A clone of a bare origin on a branch of its own: `keep.txt` is changed, `new.txt` is added and `blob.bin` is binary.
 fn review_checkout(h: &Harness) -> String {
+    review_checkout_with(h, &[], |_| {})
+}
+
+/// The review checkout with `base` files also on main, and `change` run in the work tree before the branch's commit.
+fn review_checkout_with(h: &Harness, base: &[(&str, &str)], change: impl FnOnce(&Path)) -> String {
     let run = |dir: &Path, args: &[&str]| {
         let status = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
         assert!(status.success(), "git {args:?}");
@@ -4528,6 +4533,9 @@ fn review_checkout(h: &Harness) -> String {
     std::fs::create_dir_all(&seed).unwrap();
     run(&seed, &["init", "-q", "-b", "main"]);
     std::fs::write(seed.join("keep.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    for (path, text) in base {
+        std::fs::write(seed.join(path), text).unwrap();
+    }
     run(&seed, &["add", "."]);
     run(&seed, &["commit", "-qm", "base"]);
     let origin = root.join("origin.git");
@@ -4539,7 +4547,8 @@ fn review_checkout(h: &Harness) -> String {
     std::fs::write(work.join("keep.txt"), "one\nTWO\nthree\nfour\nfive\n").unwrap();
     std::fs::write(work.join("new.txt"), "a\nb\n").unwrap();
     std::fs::write(work.join("blob.bin"), [0u8, 159, 146, 150, 0]).unwrap();
-    run(&work, &["add", "."]);
+    change(&work);
+    run(&work, &["add", "-A"]);
     run(&work, &["commit", "-qm", "change"]);
     work.to_string_lossy().into_owned()
 }
@@ -4816,6 +4825,44 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
     assert!(rows.contains(&("human", 4)) && rows.contains(&("agent", 1)), "{history}");
     let nothing = conn.call("review.send", json!({"session": id})).unwrap_err();
     assert_eq!(kind(&nothing), "invalid", "{nothing}");
+}
+
+#[test]
+fn a_file_comment_fits_binary_deleted_and_renamed_files_and_goes_out_by_path() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let moved = "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
+    let folder = review_checkout_with(&h, &[("dropped.txt", "x\ny\n"), ("moved.txt", moved)], |work| {
+        std::fs::remove_file(work.join("dropped.txt")).unwrap();
+        std::fs::remove_file(work.join("moved.txt")).unwrap();
+        std::fs::write(work.join("renamed.txt"), moved.replace("zeta", "ZETA")).unwrap();
+    });
+    let id = create(&mut conn, json!({"name": "Reviewed", "path": folder, "agent": "claude"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let changes = conn.call("diff.changes", json!({"session": id})).unwrap();
+    let renamed = changes["files"].as_array().unwrap().iter().find(|f| f["path"] == "renamed.txt").cloned().unwrap_or_default();
+    assert_eq!((renamed["status"].as_str(), renamed["old_path"].as_str()), (Some("renamed"), Some("moved.txt")), "{changes}");
+
+    let files = conn.call("diff.files", json!({"session": id, "paths": ["blob.bin", "dropped.txt", "renamed.txt"]})).unwrap();
+    let version = |path: &str| files["files"].as_array().unwrap().iter().find(|f| f["path"] == path).unwrap()["version"].as_str().unwrap().to_owned();
+    assert_eq!(version("blob.bin"), "", "a binary file has no text diff, so no version: {files}");
+    for (path, text) in [("blob.bin", "binary: check it in with LFS"), ("dropped.txt", "still read by the build"), ("renamed.txt", "keep the old name")] {
+        let state = conn.call("review.comment", json!({"session": id, "kind": "file", "path": path, "version": version(path), "text": text})).unwrap();
+        let mine = state["draft"]["comments"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!((mine["kind"].as_str(), mine["path"].as_str(), mine["start_line"].as_u64(), mine["quote"].as_str()), (Some("file"), Some(path), Some(0), Some("")), "{state}");
+    }
+    let old_name = conn.call("review.comment", json!({"session": id, "kind": "file", "path": "moved.txt", "text": "x"})).unwrap_err();
+    assert_eq!(kind(&old_name), "invalid", "a rename is anchored to its new path: {old_name}");
+
+    let state = conn.call("review.state", json!({"session": id})).unwrap();
+    let blob = state["draft"]["comments"][0]["id"].clone();
+    let edited = conn.call("review.comment", json!({"session": id, "id": blob, "text": "binary: use LFS"})).unwrap();
+    assert_eq!(edited["draft"]["comments"][0]["text"], "binary: use LFS");
+
+    let sent = conn.call("review.send", json!({"session": id})).unwrap();
+    let text = sent["text"].as_str().unwrap();
+    for line in ["blob.bin (whole file)\n> binary: use LFS\n", "dropped.txt (whole file)\n> still read by the build\n", "renamed.txt (whole file)\n> keep the old name\n"] {
+        assert!(text.contains(line), "{line:?} in {text}");
+    }
 }
 
 #[test]
