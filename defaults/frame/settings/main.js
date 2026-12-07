@@ -43,6 +43,20 @@ const DRIVE_READER = [
   { key: "width", title: "Line length", about: "The widest a line of text gets, in points.", def: 680, min: 400, max: 1600, step: 20, show: (v) => `${Math.round(v)}` },
 ];
 
+// settings.json markdown.<view>: the defaults match `MarkdownSizes` in src/settings.rs. Drive's row is
+// drive.reader.text_size, the same number as Settings > Drive's Text size. A view shows while its feature is on.
+const MARKDOWN_SIZES = [
+  { key: "drive", title: "Drive documents", feature: "drive", def: 15 },
+  { key: "inbox", title: "Inbox items", feature: "inbox", def: 13 },
+  { key: "memories", title: "Memories", feature: "drive", def: 13 },
+  { key: "conversation", title: "Conversations", feature: "conversation", def: 14 },
+  { key: "tasks", title: "Task descriptions and comments", feature: "tasks", def: 13 },
+];
+const MARKDOWN_SIZE_MIN = 10;
+const MARKDOWN_SIZE_MAX = 24;
+// Room for one preview line at the largest size, so stepping never moves the rows below.
+const MARKDOWN_PREVIEW_HEIGHT = 40;
+
 const LINK_LABELS = {
   connecting: "connecting",
   connected: "connected",
@@ -677,6 +691,7 @@ export default class Settings extends View {
       }),
       fontRow("ui_font", null, "Interface font", s.ui_font_family, DEFAULT_UI_FONT),
     ];
+    const markdownRows = this.markdownSizeRows(t);
     return v_flex()
       .w_full()
       .gap(26)
@@ -686,7 +701,38 @@ export default class Settings extends View {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      .child(this.group(t, "Size and fonts", typography))
+      .when(markdownRows.length > 0, (el) =>
+        el.child(this.group(t, "Markdown text size", markdownRows, "The body text of each view; headings and code follow it. The reader's spacing and line length are in Settings > Drive.")));
+  }
+
+  // One row per view that renders Markdown, its sample line drawn at the size it will read at.
+  markdownSizeRows(t) {
+    const on = new Set(features().filter((f) => f.enabled).map((f) => f.id));
+    const sizeOf = (key, def) => (key === "drive" ? this.person.drive?.reader?.text_size : this.person.markdown?.[key]) ?? def;
+    return MARKDOWN_SIZES.filter((v) => on.has(v.feature)).map(({ key, title, def }) => {
+      const now = sizeOf(key, def);
+      const by = (d) => (_e, cx) =>
+        this.change((q) => {
+          const [parent, path] = key === "drive" ? [((q.drive ??= {}).reader ??= {}), "text_size"] : [(q.markdown ??= {}), key];
+          const next = Math.max(MARKDOWN_SIZE_MIN, Math.min(MARKDOWN_SIZE_MAX, Math.round((parent[path] ?? def) + d)));
+          if (next === def) delete parent[path];
+          else parent[path] = next;
+          if (q.drive?.reader && Object.keys(q.drive.reader).length === 0) delete q.drive.reader;
+          if (q.drive && Object.keys(q.drive).length === 0) delete q.drive;
+          if (q.markdown && Object.keys(q.markdown).length === 0) delete q.markdown;
+        }, cx);
+      const preview = div()
+        .h(MARKDOWN_PREVIEW_HEIGHT)
+        .flex()
+        .items_center()
+        .min_w(0)
+        .truncate()
+        .text_size(now)
+        .text_color(t.foreground)
+        .child("The quick brown fox reads this line.");
+      return this.row(t, title, preview, this.stepper(t, `st-md-${key}`, `${Math.round(now)}`, by(-1), by(1)), COLUMN);
+    });
   }
 
   // drive.reader in settings.json. Open readers redraw when the file changes, so the document is the preview.

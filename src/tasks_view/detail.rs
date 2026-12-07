@@ -17,6 +17,14 @@ fn section(label: &'static str) -> Div {
     div().text_size(z(tokens::text::BODY)).text_color(c("muted")).font_weight(FontWeight::MEDIUM).child(label)
 }
 
+// 21 and 20 px at the 13 pt the Tasks Markdown had before it had its own size.
+const DESC_LINE_HEIGHT: f32 = 21.0 / 13.0;
+const COMMENT_LINE_HEIGHT: f32 = 20.0 / 13.0;
+
+fn markdown_size() -> f32 {
+    crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Tasks).text_size
+}
+
 fn markdown(id: String, source: &str) -> crate::markdown::Body {
     crate::markdown::Body::new(id, source)
 }
@@ -140,7 +148,7 @@ impl TasksView {
         let description = div().flex().flex_col().gap(z(8.0)).child(section("Description")).child(if desc.trim().is_empty() {
             div().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child("No description.").into_any_element()
         } else {
-            div().text_size(z(tokens::text::FIELD)).line_height(z(21.0)).text_color(c("foreground")).child(markdown(format!("tasks-desc-{id}"), desc)).into_any_element()
+            div().text_size(z(markdown_size())).line_height(relative(DESC_LINE_HEIGHT)).text_color(c("foreground")).child(markdown(format!("tasks-desc-{id}"), desc)).into_any_element()
         });
 
         let subtasks = (!children.is_empty()).then(|| {
@@ -205,8 +213,8 @@ impl TasksView {
                                     .border_1()
                                     .border_color(c("border"))
                                     .bg(c("surface"))
-                                    .text_size(z(tokens::text::FIELD))
-                                    .line_height(z(20.0))
+                                    .text_size(z(markdown_size()))
+                                    .line_height(relative(COMMENT_LINE_HEIGHT))
                                     .child(markdown(format!("tasks-comment-{}", text(comment, "id")), text(comment, "message")).hard_breaks(true)),
                             ),
                     )

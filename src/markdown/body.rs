@@ -10,6 +10,7 @@ use gpui_base::TextView;
 
 use super::fences::{self, Density};
 use super::mermaid::card::ColumnWidth;
+use crate::settings::Reader;
 use crate::ui;
 
 /// A diagram's width before the body has been measured once.
@@ -20,13 +21,13 @@ pub struct Body {
     id: SharedString,
     source: String,
     hard_breaks: bool,
-    long_form: bool,
+    long_form: Option<Reader>,
 }
 
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: false }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None }
     }
 
     /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
@@ -37,10 +38,11 @@ impl Body {
 }
 
 impl Body {
-    /// The Drive reader's look (settings.json `drive.reader`: text size, line and paragraph
-    /// spacing, ink, code chips, tables), its full fences, at most the reader's column wide.
-    pub fn long_form(mut self) -> Self {
-        self.long_form = true;
+    /// The Drive reader's look (line and paragraph spacing, ink, code chips, tables) at the text
+    /// size `reader` gives (`reader::settings_for` the view), its full fences, at most the
+    /// reader's column wide.
+    pub fn long_form(mut self, reader: Reader) -> Self {
+        self.long_form = Some(reader);
         self
     }
 }
@@ -69,14 +71,14 @@ impl RenderOnce for Body {
         .absolute()
         .size_full();
         let source = if self.hard_breaks { hard_breaks(&self.source) } else { self.source };
-        let reader = self.long_form.then(super::reader::settings);
-        let density = if self.long_form { Density::Full } else { Density::Compact };
+        let reader = self.long_form;
+        let density = if reader.is_some() { Density::Full } else { Density::Compact };
         let view = TextView::markdown(self.id, source)
             .selectable(true)
             .markdown_extensions(fences::extensions(column, None, density))
             .shared_code_block_highlighter(super::highlight::fences())
             .code_block_actions(ui::copy_button::for_code_block)
-            .when_some(reader.clone(), |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
+            .when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
         div()
             .relative()
             .w_full()

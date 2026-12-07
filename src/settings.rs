@@ -688,6 +688,9 @@ pub struct Person {
     /// The Drive reader's text size, line spacing and width.
     #[serde(skip_serializing_if = "Drive::is_default")]
     pub drive: Drive,
+    /// The Markdown text size of each view other than the Drive reader.
+    #[serde(skip_serializing_if = "MarkdownSizes::is_default")]
+    pub markdown: MarkdownSizes,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -727,6 +730,36 @@ impl Reader {
     fn problem(&self) -> Option<String> {
         let checks = [("text_size", self.text_size, 10.0, 24.0), ("line_spacing", self.line_spacing, 1.0, 2.4), ("paragraph_spacing", self.paragraph_spacing, 0.0, 2.0), ("width", self.width, 400.0, 1600.0)];
         checks.into_iter().find(|(_, v, lo, hi)| !(lo..=hi).contains(&v)).map(|(k, v, lo, hi)| format!("drive.reader.{k} {v} is outside {lo}..{hi}"))
+    }
+}
+
+/// Body text in points for the Markdown each view renders, 10..24. The Drive reader's is
+/// `drive.reader.text_size`; the other reader settings (spacing, width) are shared.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MarkdownSizes {
+    pub inbox: f32,
+    pub memories: f32,
+    pub conversation: f32,
+    pub tasks: f32,
+}
+
+// Hayden (t-hr7r9s4i): feeds and memories read smaller than a Drive document. Tasks keeps the
+// field size its description and comments always had.
+impl Default for MarkdownSizes {
+    fn default() -> Self {
+        MarkdownSizes { inbox: 13.0, memories: 13.0, conversation: 14.0, tasks: 13.0 }
+    }
+}
+
+impl MarkdownSizes {
+    fn is_default(&self) -> bool {
+        *self == MarkdownSizes::default()
+    }
+
+    fn problem(&self) -> Option<String> {
+        let sizes = [("inbox", self.inbox), ("memories", self.memories), ("conversation", self.conversation), ("tasks", self.tasks)];
+        sizes.into_iter().find(|(_, v)| !(10.0..=24.0).contains(v)).map(|(k, v)| format!("markdown.{k} {v} is outside 10..24"))
     }
 }
 
@@ -801,6 +834,7 @@ impl Default for Person {
             launchers: BTreeMap::new(),
             views: crate::views::Views::default(),
             drive: Drive::default(),
+            markdown: MarkdownSizes::default(),
         }
     }
 }
@@ -1189,6 +1223,9 @@ fn parse_person(text: &str) -> Result<Person, String> {
         return Err(problem);
     }
     if let Some(problem) = person.drive.reader.problem() {
+        return Err(problem);
+    }
+    if let Some(problem) = person.markdown.problem() {
         return Err(problem);
     }
     Ok(person)
@@ -1840,6 +1877,14 @@ mod tests {
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn markdown_sizes_default_and_refuse_values_out_of_range() {
+        let person = super::parse_person(r#"{"markdown":{"memories":12}}"#).unwrap();
+        assert_eq!(person.markdown, MarkdownSizes { memories: 12.0, ..MarkdownSizes::default() }, "unset views keep their defaults");
+        assert!(super::parse_person(r#"{"markdown":{"conversation":9}}"#).unwrap_err().contains("markdown.conversation"));
+        assert!(super::parse_person(r#"{"markdown":{"drive":15}}"#).is_err(), "Drive's size is drive.reader.text_size");
     }
 
     #[test]

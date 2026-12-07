@@ -1465,6 +1465,14 @@ What's about the user, never a look:
   above its body (its `title` is the header instead). Fenced code gets syntax
   colors, and any other text file opens read-only in a code view with line
   numbers, one size smaller than `text_size`.
+- `markdown`: the Markdown text size of the other views that render it,
+  `{ "inbox": 13, "memories": 13, "conversation": 14, "tasks": 13 }`: inbox
+  items, memories in Drive, the Conversation view's answers, and a task's
+  description and comments. Each is the body text in points (10 to 24) and
+  optional; headings and code follow it, and the rest of the look (spacing,
+  line length) is `drive.reader`'s. Settings > Look > Markdown text size steps
+  every view's size, Drive's `drive.reader.text_size` included, with a sample
+  line at each size. An edit shows at once.
 - `views`: saved views, named queries for Code and Tasks tabs. The page
   bar's + menu lists them under their page and opens one as its own tab
   (`view.open`), titled after the view:

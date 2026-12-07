@@ -5,6 +5,7 @@
 ### Features
 
 - Drive has a Personal project on each machine. Its Memories row lists your own memories, shared and private, from every scope and machine (`ktrl memory list --mine`). Memories about you that belong to no repository go in your `user/<name>` scope: `ktrl memory add --scope user` files one there. Until daemon.json names you, a line under the Memories row asks for your name.
+- Each view sets its own Markdown text size: inbox items, memories, conversations and task descriptions read at their own size, apart from Drive documents. Inbox items and memories now read at 13 and conversations at 14, smaller than Drive's 15. Settings > Look > Markdown text size steps each one with a sample line, or set `markdown` in settings.json.
 
 ### Fixes
 

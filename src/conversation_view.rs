@@ -205,7 +205,7 @@ impl ConversationView {
                 .justify_end()
                 .child(div().max_w(relative(0.85)).px(z(12.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).bg(c("row_step")).text_size(z(tokens::text::FIELD)).child(text(item, "text")))
                 .into_any_element(),
-            "assistant" => div().w_full().child(crate::markdown::Body::new(format!("conversation-answer-{id}"), text(item, "text")).long_form()).into_any_element(),
+            "assistant" => div().w_full().child(crate::markdown::Body::new(format!("conversation-answer-{id}"), text(item, "text")).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))).into_any_element(),
             "thinking" => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).italic().child(text(item, "text")).into_any_element(),
             "tool" => self.render_tool(&id, &item["tool"], cx),
             _ => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text(item, "text")).into_any_element(),

@@ -1622,7 +1622,7 @@ impl AppWindow {
                     self.option_projection_dirty = true;
                     crate::launchers::publish(&p.launchers);
                     crate::views::publish(&p.views);
-                    crate::markdown::reader::publish(p.drive.reader);
+                    crate::markdown::reader::publish(p.drive.reader, p.markdown);
                     self.person = p;
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
@@ -14962,6 +14962,33 @@ mod tests {
         let style = crate::markdown::typography::style(gpui_base::TextViewStyle::default(), &edited);
         assert_eq!(style.paragraph_gap(), crate::markdown::typography::paragraph_gap(&edited));
         assert_eq!(apply(r#"{"drive":{"reader":{"text_size":99}}}"#, &view, cx), edited, "an out-of-range value keeps the last good settings");
+    }
+
+    #[test]
+    fn markdown_text_sizes_apply_live() {
+        in_own_process("markdown_sizes_live");
+    }
+
+    /// settings.json `markdown` gives each view its own text size as soon as the file changes, on
+    /// the Drive reader's spacing, and a bad edit keeps the last good sizes.
+    #[gpui::test]
+    fn markdown_sizes_live(cx: &mut gpui::TestAppContext) {
+        use crate::markdown::reader::{Surface, settings_for};
+        if !running_alone("markdown_sizes_live") { return; }
+        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        let apply = |text: &str, view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            std::fs::write(crate::settings::path(), text).unwrap();
+            view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+            [Surface::Inbox, Surface::Memories, Surface::Conversation, Surface::Tasks].map(|s| settings_for(s).text_size)
+        };
+        assert_eq!(apply("{}", &view, cx), [13.0, 13.0, 14.0, 13.0]);
+        assert!(crate::markdown::reader::settings().text_size > 13.0, "inbox and memories read smaller than Drive by default");
+        let edited = apply(r#"{"markdown":{"inbox":11,"tasks":16},"drive":{"reader":{"line_spacing":2}}}"#, &view, cx);
+        assert_eq!(edited, [11.0, 13.0, 14.0, 16.0]);
+        assert_eq!(settings_for(Surface::Inbox).line_spacing, 2.0, "a view keeps the reader's spacing");
+        assert_eq!(apply(r#"{"markdown":{"inbox":40}}"#, &view, cx), edited, "an out-of-range size keeps the last good sizes");
     }
 
     #[test]

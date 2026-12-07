@@ -376,7 +376,7 @@ fn memory_detail(memory: &MemoryDetail) -> AnyElement {
                 .child(quiet(facts))
                 .children(tags)
                 .children(paths)
-                .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form())),
+                .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)))),
         )
         .into_any_element()
 }

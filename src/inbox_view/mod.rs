@@ -953,7 +953,7 @@ impl InboxView {
                         .flex_col()
                         .gap(z(6.0))
                         .child(ui::section_label("Description"))
-                        .child(crate::markdown::Body::new(id, body.clone()).long_form()),
+                        .child(crate::markdown::Body::new(id, body.clone()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Inbox))),
                 )
             })
             .children(pull.map(|load| pull::sections(load, |url, cx: &mut App| cx.open_url(&url))))

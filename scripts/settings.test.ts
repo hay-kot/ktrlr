@@ -532,3 +532,32 @@ test("Rename calls machine.rename", async () => {
   expect(daemonCalls).toEqual([["machine.rename", { machine: "box", name: "home" }]]);
   expect(view.machineNotice).toBe("Renamed box to home.");
 });
+
+test("Markdown text size lists the views whose feature is on and steps each one's own key", async () => {
+  featureList = [
+    { id: "drive", enabled: true, adds: { settings: [] } },
+    { id: "inbox", enabled: true, adds: { settings: [] } },
+    { id: "conversation", enabled: false, adds: { settings: [] } },
+    { id: "tasks", enabled: false, adds: { settings: [] } },
+  ];
+  record = true;
+  try {
+    const raw = '{"drive":{"reader":{"width":900}},"markdown":{"inbox":11}}';
+    resetDisk(raw);
+    const view = new Settings();
+    view.person = JSON.parse(raw);
+    const rows = view.markdownSizeRows({});
+    const ids = rows.flatMap((row: Rendered) => Array.from(renderedItems(row))).filter((i: any) => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-md-") && i.id.endsWith("-plus")).map((i: any) => i.id);
+    expect(ids).toEqual(["st-md-drive-plus", "st-md-inbox-plus", "st-md-memories-plus"]);
+    const click = (row: number, id: string) => settled((cx) => control(rows[row], id)!.click!(null, cx));
+
+    await click(0, "st-md-drive-plus");
+    expect(JSON.parse(disk.raw!)).toEqual({ drive: { reader: { width: 900, text_size: 16 } }, markdown: { inbox: 11 } });
+    await click(1, "st-md-inbox-plus");
+    await click(1, "st-md-inbox-plus");
+    expect(JSON.parse(disk.raw!).markdown, "back at its default, the key goes").toBeUndefined();
+  } finally {
+    record = false;
+    featureList = [];
+  }
+});
