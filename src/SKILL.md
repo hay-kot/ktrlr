@@ -478,16 +478,10 @@ shows beside the selection's end, below it or above it after an upward drag (or 
 drags it) and saves with Cmd+Enter (Ctrl+Enter off macOS) or Add comment. The comments column at the reader's right
 edge lists them in document order, each with its lines and one line of its quote; a click on a card scrolls the reader
 to its text, and Edit on a card edits its text in place. Feedback on the whole document goes in the Send dialog's note. `ktrlr do drive.comment '{"text":"Say why","quote":"the old way"}'` comments on
-that quote (without `quote`: on the reader's selection, else on the whole document) and answers the draft's comments;
-a person's call with no `text` opens the composer. Read them with `ktrl drive comments <project> <path>`.
-An image (png, jpg, gif, webp) opens fitted to the reader's width and takes comments on regions: a person drags a box on
-it and the composer floats under the box; each region shows as a numbered box with its card's number. Comment on a
-region yourself with `ktrl drive comment <project> <path> "<text>" --region x,y,w,h` in the image's own pixels (`ktrl drive
-read` gives its width and height); `ktrl drive comments` gives each region comment a `crop` PNG and the review a
-`marked` PNG with every region drawn, on the document's machine. Paste with an image on the clipboard adds it to the open
-folder as `screenshot-<UTC time>.png`; `ktrl drive upload <project> <path> --data <base64>` writes any new file.
-The Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS) opens a dialog of the running agents on every machine and types
-the draft into the one picked as a Document Feedback message that carries each quote:
+that quote (without `quote`: on the reader's selection, else on the whole document) and answers the draft's comments; a person's call with no `text` opens the composer. Read them with `ktrl drive comments <project> <path>`.
+An image (png, jpg, gif, webp) opens fitted to the reader's width and takes comments on regions: a person drags a box on it, the composer floats under the box, and each region shows as a numbered box with its card's number. Comment on a region yourself with `ktrl drive comment <project> <path> "<text>" --region x,y,w,h` in the image's own pixels (`ktrl drive read` gives its width and height).
+`ktrl drive comments` gives each region comment a `crop` PNG and the review a `marked` PNG with every region drawn, on the document's machine. Paste with an image on the clipboard adds it to the open folder as `screenshot-<UTC time>.png`; `ktrl drive upload <project> <path> --data <base64>` writes any new file.
+The Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS) opens a dialog of the running agents on every machine and types the draft into the one picked as a Document Feedback message that carries each quote:
 `ktrlr do drive.send_comments '{"session":"box/s-1a2b","note":"Start with the intro"}'` sends at once (`note` is optional: a comment on the whole document, typed first, not kept in the draft; the dialog has a Note field too, sent with Cmd+Enter) and answers `{project, path, session, sent}`; a person's call
 with no `session` opens the dialog. A send that could not type the text raises a toast that copies it.
 
