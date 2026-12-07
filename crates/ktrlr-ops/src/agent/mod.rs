@@ -3,6 +3,7 @@
 //! core never uses agent code.
 
 pub mod agents;
+pub mod conversation;
 pub mod diff;
 pub mod drive;
 pub mod notifications;

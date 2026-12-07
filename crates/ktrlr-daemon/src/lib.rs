@@ -9,6 +9,7 @@ mod agent_wiring;
 mod agents;
 mod agent_workspaces;
 mod chats;
+mod conversation;
 mod diff;
 mod claude_trust;
 pub mod config;
@@ -87,6 +88,7 @@ pub fn all_handlers(router: &mut Router) {
     terminal_handlers(router);
     kv::kv_handlers(router);
     session_handlers(router);
+    conversation::conversation_handlers(router);
     diff::diff_handlers(router);
     reviews::review_handlers(router);
     memories::memory_handlers(router);
@@ -193,6 +195,8 @@ pub struct State {
     /// `Config::user`, kept here for handlers that hold the state lock and not the config: the config watcher updates it.
     pub(crate) user: String,
     pub(crate) live: agent_sessions::LiveSessions,
+    /// The conversation view's agent processes and items, by session.
+    pub(crate) conversations: conversation::Conversations,
     /// The links to other machines, as the link threads report them.
     pub(crate) links: machines::LinkTable,
     /// Why the newest edit of `daemon.json` was refused; None when it applied.
@@ -211,7 +215,7 @@ pub struct State {
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"), user: config::login_name(), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
+        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"), user: config::login_name(), live: Default::default(), conversations: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
     }
 }
 

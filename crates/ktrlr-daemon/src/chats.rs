@@ -46,6 +46,21 @@ fn render(template: &Template, dir: &Path, agent_session_id: &str, resume: bool,
     template.render(&Vars { dir: &dir_text, mcp_config: &mcp_config.to_string_lossy(), session_id: agent_session_id, resume, prompt })
 }
 
+/// The workspace command a chat runs, unrendered.
+pub(crate) fn command(inner: &Arc<Inner>, session: &Session) -> Result<String, RpcError> {
+    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
+    Ok(agent_workspaces::chat_workspace(inner, &key, false)?.command)
+}
+
+/// A chat's command rendered for conversation `id`, with no prompt. The bool says whether the line names the conversation already;
+/// a workspace command without `{{ .SessionID }}` leaves that to the caller.
+pub(crate) fn agent_line(inner: &Arc<Inner>, session: &Session, id: &str, resume: bool) -> Result<(String, bool), RpcError> {
+    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
+    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, false)?;
+    let template = parse_command(&command, &key)?;
+    Ok((render(&template, &dir, id, resume, ""), template.supports_resume()))
+}
+
 /// Checks what a create can check without writing anything: the workspace exists and has a usable command, and the name is free.
 pub(crate) fn check(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<(), RpcError> {
     let key = local_key(spec.workspace.as_deref().unwrap_or_default())?;
@@ -211,7 +226,7 @@ fn claude_conversation_exists(config_dir: Option<&Path>, id: &str) -> bool {
     false
 }
 
-fn claude_config_dir_from_env() -> Option<PathBuf> {
+pub(crate) fn claude_config_dir_from_env() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
 }
 

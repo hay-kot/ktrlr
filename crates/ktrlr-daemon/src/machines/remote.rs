@@ -296,7 +296,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     if event.machine != LOCAL_MACHINE {
         return;
     }
-    let topic = if event.kind.starts_with("session.") || event.kind.starts_with("diff.") {
+    let topic = if event.kind.starts_with("session.") || event.kind.starts_with("diff.") || event.kind.starts_with("conversation.") {
         Topic::Sessions
     } else if event.kind.starts_with("run.") {
         Topic::Runs

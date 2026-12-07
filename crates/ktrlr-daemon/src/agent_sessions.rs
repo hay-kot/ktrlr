@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
+use ktrlr_ops::agent::conversation::{AgentView, VIEW_PROP};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -119,6 +120,9 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
     view.git = state.live.git.get(&session.id).cloned();
     view.pr = state.live.pr.get(&session.id).cloned();
+    if AgentView::of(&session.props) == AgentView::Conversation {
+        view.status = state.conversations.session_status(&session.id).map(str::to_owned);
+    }
     view.run_id = state.runs.latest_for_session(&session.id, &SESSION_RUN_KINDS).unwrap_or_else(|e| {
         tracing::error!(session = %session.id, error = %e, "cannot look up a session's run");
         None
@@ -184,7 +188,8 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
         let mut state = inner.state();
         // A delete or recycle may have taken the record while core answered.
         let Ok(mut current) = state.sessions.get(&id) else { continue };
-        if current.state != SessionState::Active || has_live(state.live.terminals.get(&id)) {
+        // A session in the conversation view closed its agent terminal on purpose.
+        if current.state != SessionState::Active || has_live(state.live.terminals.get(&id)) || AgentView::of(&current.props) == AgentView::Conversation {
             continue;
         }
         current.state = SessionState::Stopped;
@@ -687,6 +692,11 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     failed
 }
 
+/// The agent's command with this machine's `agent_wiring` added, for a process that has no run log.
+pub(crate) fn wired(inner: &Arc<Inner>, agent: &str) -> String {
+    wired_agent(inner, agent, &mut |_| {})
+}
+
 /// The agent's command with this machine's `agent_wiring` added. Wiring that cannot be written starts the agent
 /// without it: a session that runs beats one that fails over its extras.
 fn wired_agent(inner: &Arc<Inner>, agent: &str, log: &mut dyn FnMut(String)) -> String {
@@ -871,6 +881,10 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return Err(wrong_state(&session));
     }
     kill_terminals(inner, &session)?;
+    crate::conversation::forget(inner, &session.id);
+    // A stopped session starts again in its terminal: the conversation view's process ended with the stop.
+    let mut session = session;
+    session.props.remove(VIEW_PROP);
     Ok(mark(inner, &session, SessionState::Stopped))
 }
 
@@ -1020,6 +1034,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
         let hint = run.map_or_else(|| "wait for it to end".to_owned(), |run| format!("cancel its run first: `ktrl run cancel {run}`"));
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still being created", session.id)).hint(hint));
     }
+    crate::conversation::forget(inner, &session.id);
     if session.kind == Kind::Chat {
         chats::delete(inner, &session)?;
         return Ok(SessionDeleteOut { id: session.id, removed: false });

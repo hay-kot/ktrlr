@@ -1,0 +1,297 @@
+//! Conversation ops: a session's agent driven through its CLI's structured mode
+//! (claude's stream-json) instead of its terminal, so a client can draw the
+//! conversation as messages, tool calls and approvals. Experimental: the app
+//! offers it behind the `conversation` feature, which is off by default.
+
+use clap::{Args, ValueEnum};
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::core::tasks::is_false;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "sessions";
+
+/// The session prop that holds a session's agent view. Absent means `terminal`.
+pub const VIEW_PROP: &str = "ktrlr.view";
+
+/// Where a session's agent runs: its terminal (the default) or the conversation runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentView {
+    #[default]
+    Terminal,
+    Conversation,
+}
+
+impl AgentView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentView::Terminal => "terminal",
+            AgentView::Conversation => "conversation",
+        }
+    }
+
+    /// The view a session's props name; anything else is the terminal.
+    pub fn of(props: &serde_json::Map<String, Value>) -> Self {
+        match props.get(VIEW_PROP).and_then(Value::as_str) {
+            Some("conversation") => AgentView::Conversation,
+            _ => AgentView::Terminal,
+        }
+    }
+}
+
+/// What the conversation runtime is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationStatus {
+    /// No agent process: the next send starts one.
+    #[default]
+    Stopped,
+    /// The process starts and loads the conversation.
+    Starting,
+    Idle,
+    Working,
+    /// A tool waits for an answer (`conversation.answer`).
+    Blocked,
+}
+
+impl ConversationStatus {
+    /// The word a session's status shows for it, as agent terminals report theirs.
+    pub fn session_status(self) -> Option<&'static str> {
+        match self {
+            ConversationStatus::Stopped => None,
+            ConversationStatus::Starting | ConversationStatus::Working => Some("working"),
+            ConversationStatus::Idle => Some("idle"),
+            ConversationStatus::Blocked => Some("blocked"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// What the person sent.
+    User,
+    /// The agent's answer text (markdown).
+    Assistant,
+    /// The agent's visible reasoning.
+    Thinking,
+    /// One tool call with its input, output and approval.
+    Tool,
+    /// Something the runtime says about the conversation: a start, a failure, an interrupt.
+    Notice,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    #[default]
+    Running,
+    /// Waits for `conversation.answer`.
+    Asking,
+    Done,
+    Failed,
+    /// The person declined it.
+    Denied,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolCall {
+    /// The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).
+    pub name: String,
+    /// The tool's input as the agent sent it.
+    pub input: Value,
+    /// The tool's result text, once it ran.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    pub status: ToolStatus,
+    /// The id to answer an approval with, while `status` is `asking`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+/// One entry of a conversation. Its id is stable: an update replaces the entry with the same id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Item {
+    pub id: String,
+    pub kind: ItemKind,
+    /// The text of a user, assistant, thinking or notice entry; empty for a tool.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolCall>,
+    /// The text still grows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub streaming: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationView {
+    pub session: String,
+    pub machine: String,
+    pub view: AgentView,
+    pub status: ConversationStatus,
+    /// The agent program (`claude`), or empty when the session's agent has no structured mode.
+    pub agent: String,
+    /// The id the agent keeps the conversation under, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    /// The entries, oldest first. Empty in events, which carry one item each.
+    #[serde(default)]
+    pub items: Vec<Item>,
+    /// Why the last start or turn failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationRef {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for ConversationRef {}
+
+pub struct ConversationShow;
+
+impl Op for ConversationShow {
+    const SPEC: Spec = Spec {
+        name: "conversation.show",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Show a session's agent conversation as items (experimental)",
+        guidance: "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: \
+                   user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. \
+                   A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (only claude has one so far). \
+                   Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
+    };
+    type In = ConversationRef;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationViewIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// terminal or conversation.
+    #[arg(index = 2)]
+    pub view: AgentView,
+    /// Switch although the agent is working: its turn is cut off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub force: bool,
+}
+
+impl Validate for ConversationViewIn {}
+
+pub struct ConversationSwitch;
+
+impl Op for ConversationSwitch {
+    const SPEC: Spec = Spec {
+        name: "conversation.switch",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Move a session's agent between its terminal and the conversation view (experimental)",
+        guidance: "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. \
+                   To conversation: the agent terminal closes and the runtime resumes the same conversation (claude --resume) when the next message is sent; the items load from the agent's transcript. \
+                   To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. \
+                   A working agent fails with kind conflict unless force. A session whose agent is not claude fails with kind invalid. \
+                   Answers the conversation view.",
+    };
+    type In = ConversationViewIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationSendIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The message to the agent.
+    #[arg(index = 2)]
+    pub text: String,
+}
+
+impl Validate for ConversationSendIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.text.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "text is empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationSend;
+
+impl Op for ConversationSend {
+    const SPEC: Spec = Spec {
+        name: "conversation.send",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Send a message to a session's agent in the conversation view (experimental)",
+        guidance: "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. \
+                   A message sent while the agent works is queued by the agent and runs after the turn. \
+                   Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
+    };
+    type In = ConversationSendIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationAnswerIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The tool call's `request`, from its item.
+    #[arg(index = 2)]
+    pub request: String,
+    /// Let the tool run. Without it the tool is declined.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub allow: bool,
+    /// Why it is declined, for the agent to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub message: Option<String>,
+}
+
+impl Validate for ConversationAnswerIn {}
+
+pub struct ConversationAnswer;
+
+impl Op for ConversationAnswer {
+    const SPEC: Spec = Spec {
+        name: "conversation.answer",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Allow or decline a tool call the agent asks about (experimental)",
+        guidance: "Answer the approval a tool call item waits on (status asking, with request). allow lets it run; without allow it is declined with message. \
+                   Fails with kind not_found when no tool waits on that request. Answers the conversation view without items.",
+    };
+    type In = ConversationAnswerIn;
+    type Out = ConversationView;
+}
+
+pub struct ConversationInterrupt;
+
+impl Op for ConversationInterrupt {
+    const SPEC: Spec = Spec {
+        name: "conversation.interrupt",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop the agent's current turn in the conversation view (experimental)",
+        guidance: "Ask the agent to stop its turn; the process keeps the conversation. Does nothing when no turn runs. Answers the conversation view without items.",
+    };
+    type In = ConversationRef;
+    type Out = ConversationView;
+}

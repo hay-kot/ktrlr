@@ -7659,3 +7659,81 @@ fn a_launch_session_action_starts_a_session_from_the_rendered_templates_and_keep
     assert_eq!(ended["run"]["status"], "failed", "{ended}");
     assert!(ended["run"]["error"].as_str().unwrap().contains("empty"), "{ended}");
 }
+
+/// A `claude` that speaks the stream-json protocol for one turn: it asks to run a Write, and answers done when allowed.
+/// It records its arguments, so the test sees whether it was told to resume.
+const STUB_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":{"file_path":"a.txt"}}]}}'
+      printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt"},"tool_use_id":"toolu_1"}}' ;;
+    *'"behavior":"allow"'*)
+      printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"written","is_error":false}]}}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"done"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let view = conn.call("conversation.show", json!({"session": session})).unwrap();
+        if pick(&view) {
+            return view;
+        }
+        assert!(Instant::now() < deadline, "the conversation stays {view}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_back_to_its_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("conv");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let view = create(&mut conn, json!({"name": "conv", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+
+    let error = conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap_err();
+    assert_eq!(kind(&error), "conflict", "a session in its terminal takes no conversation message");
+
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["status"].as_str()), (Some("conversation"), Some("claude"), Some("stopped")));
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!((shown["state"].as_str(), shown["props"]["ktrlr.view"].as_str()), (Some("active"), Some("conversation")));
+
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let tool = asking["items"].as_array().unwrap().iter().find(|i| i["kind"] == "tool").unwrap().clone();
+    assert_eq!((tool["tool"]["name"].as_str(), tool["tool"]["status"].as_str(), tool["tool"]["request"].as_str()), (Some("Write"), Some("asking"), Some("r1")));
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["status"], "blocked", "the session shows the conversation's status");
+
+    conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let items: Vec<(String, String)> = done["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap().to_owned(), i["text"].as_str().unwrap_or_default().to_owned())).collect();
+    assert_eq!(items, [("user".into(), "make a file".into()), ("tool".into(), String::new()), ("assistant".into(), "done".into())]);
+    let agent_session_id = done["agent_session_id"].as_str().unwrap().to_owned();
+    let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+    assert!(args.contains(&format!("--session-id {agent_session_id} -p --input-format stream-json")), "{args}");
+
+    // claude wrote its transcript under the folder's project name; the terminal resumes that conversation.
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{agent_session_id}.jsonl")), "").unwrap();
+    let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
+    assert!(agent.argv.iter().any(|a| a.contains(&format!("claude --resume {agent_session_id}"))), "{:?}", agent.argv);
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
+}

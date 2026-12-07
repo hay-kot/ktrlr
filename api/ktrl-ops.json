@@ -703,6 +703,1181 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Answer the approval a tool call item waits on (status asking, with request). allow lets it run; without allow it is declined with message. Fails with kind not_found when no tool waits on that request. Answers the conversation view without items.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "allow": {
+            "description": "Let the tool run. Without it the tool is declined.",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "Why it is declined, for the agent to read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request": {
+            "description": "The tool call's `request`, from its item.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "request"
+        ],
+        "title": "ConversationAnswerIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.answer",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "streaming": {
+                "description": "The text still grows.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Allow or decline a tool call the agent asks about (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Ask the agent to stop its turn; the process keeps the conversation. Does nothing when no turn runs. Answers the conversation view without items.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ConversationRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.interrupt",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "streaming": {
+                "description": "The text still grows.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Stop the agent's current turn in the conversation view (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. A message sent while the agent works is queued by the agent and runs after the turn. Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The message to the agent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "text"
+        ],
+        "title": "ConversationSendIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.send",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "streaming": {
+                "description": "The text still grows.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Send a message to a session's agent in the conversation view (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the session's agent view (terminal or conversation), the conversation runtime's status and the conversation's items, oldest first: user and assistant messages, thinking, tool calls with their input, output and approval state, and notices. A session in the terminal view answers no items. agent is empty when the session's agent has no structured mode (only claude has one so far). Events: conversation.item carries one changed item with the session; conversation.changed carries the view without items.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ConversationRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.show",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "streaming": {
+                "description": "The text still grows.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Show a session's agent conversation as items (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Hand the agent's conversation from one process to the other: the conversation id stays, the process changes. To conversation: the agent terminal closes and the runtime resumes the same conversation (claude --resume) when the next message is sent; the items load from the agent's transcript. To terminal: the runtime's process ends and the agent terminal starts again with the agent's resume line. A working agent fails with kind conflict unless force. A session whose agent is not claude fails with kind invalid. Answers the conversation view.",
+      "input_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "description": "Switch although the agent is working: its turn is cut off.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView",
+            "description": "terminal or conversation."
+          }
+        },
+        "required": [
+          "session",
+          "view"
+        ],
+        "title": "ConversationViewIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.switch",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "streaming": {
+                "description": "The text still grows.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              }
+            ]
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent program (`claude`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. Empty in events, which carry one item each.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Move a session's agent between its terminal and the conversation view (experimental)",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Lists the refs of the session's checkout, on its machine, for diff.changes' against.",
       "input_schema": {

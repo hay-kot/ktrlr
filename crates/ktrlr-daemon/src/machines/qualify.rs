@@ -284,6 +284,12 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
         k if k.starts_with("memory.") => memory_row(machine, data),
         "session.deleted" => qualify_field(machine, data, "id"),
+        "conversation.changed" | "conversation.item" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "session");
+        }
         "diff.changed" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -449,6 +455,11 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    "conversation.show",
+    "conversation.switch",
+    "conversation.send",
+    "conversation.answer",
+    "conversation.interrupt",
     "action.list",
     "action.run",
     "memory.add",
@@ -597,6 +608,11 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     } else if method == "action.run" {
         run_detail(machine, reply);
     } else if method.starts_with("diff.") {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        qualify_field(machine, reply, "session");
+    } else if method.starts_with("conversation.") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

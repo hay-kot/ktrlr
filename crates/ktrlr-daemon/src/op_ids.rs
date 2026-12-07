@@ -37,7 +37,7 @@ const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 /// workspace delete says `not_found`, a workspace create says its folder exists, a schedule's Run now says `conflict`.
 pub fn takes_key(method: &str) -> bool {
     static WRITES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete"].contains(name)).collect());
+    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete"].contains(name)).collect());
     writes.contains(method)
 }
 
