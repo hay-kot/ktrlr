@@ -189,7 +189,9 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
         let mut folders: Vec<&FolderEntry> = listing.folders.iter().filter(|f| f.machine == name).collect();
         folders.sort_by_key(|f| f.position);
-        Tree { folders, inboxes: mine, filtering }.push_level(None, 0, &mut out);
+        // A filter that hides none of this machine's inboxes (the Inbox view's own `kind:inbox`) leaves folds and empty folders as they are.
+        let narrowing = filtering && listing.inboxes.iter().any(|i| i.machine == name && !i.passes(filter));
+        Tree { folders, inboxes: mine, filtering: narrowing }.push_level(None, 0, &mut out);
     }
     out
 }
@@ -1220,6 +1222,16 @@ mod tests {
 
     fn shown(listing: &Listing, filter: &Filter) -> Vec<String> {
         rows(listing, filter).iter().map(at).collect()
+    }
+
+    #[test]
+    fn a_filter_that_hides_no_inbox_keeps_folds_and_empty_folders() {
+        let mut l = nested();
+        folded(&mut l, "local/fo-work");
+        l.folders.push(folder("local", "fo-empty", "Empty", 9));
+        let kind = Filter::parse("kind:inbox");
+        assert_eq!(shown(&l, &kind), shown(&l, &Filter::default()), "the Inbox view's own kind:inbox narrows nothing");
+        assert!(shown(&l, &kind).contains(&"0 folder Empty".to_owned()));
     }
 
     #[test]
