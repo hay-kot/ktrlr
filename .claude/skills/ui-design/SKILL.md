@@ -76,7 +76,7 @@ Keys (APG tree; `ui::list_nav::step` with `NavKey` from `nav_key`, `Edge::Clamp`
 
 States: rest; hover (`row_step`); selected (quiet selection); keyboard cursor (`ui::keyboard_focus`, only while `list_nav::ByKeyboard` says the keyboard put it there; a click clears it); dimmed (stopped, offline). The cursor row scrolls into view (`scroll_to_item`).
 
-Where: `src/window/session_tree.rs` (`tree_shape`, `terminal_row_body`, `session_tree_by_keyboard`), `src/tasks_view/tree.rs` and `list.rs`, `src/drive_view/`, `src/ui/file_tree.rs`.
+Where: `src/window/session_tree.rs` (`tree_shape`, `terminal_row_body`, `session_tree_by_keyboard`), `src/tasks_view/tree.rs` and `list.rs`, `src/drive_view/`, `src/ui/file_tree.rs`, the Inbox section (`src/inbox_view/panel.rs`; it takes the keyboard on a page whose sidebar has no Sessions or Chats tree, `page_focus` in `src/window.rs`, t-4j1svdup).
 
 Tests: `a_sessions_tree_draws_connectors_and_no_guides`, `a_row_draws_one_guide_per_level_above_it`, `a_files_guide_hangs_from_its_folders_chevron` (`src/ui/tree.rs`); `right_opens_a_folded_row_then_enters_it`, `left_folds_an_open_row_else_goes_to_the_parent` (`src/ui/list_nav.rs`); `the_session_tree_shows_its_cursor_only_for_the_keyboard`, `arrows_move_expand_and_collapse` (`src/sessions/tree.rs`); `the_tree_takes_arrows_enter_and_folds_and_a_click_clears_the_keyboard_mark` (Drive); `the_cursor_walks_the_visible_rows_and_folds_parents` (Tasks); `sidebar_rows_window`.
 

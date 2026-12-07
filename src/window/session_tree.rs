@@ -271,7 +271,7 @@ impl AppWindow {
         (chats, rows)
     }
 
-    fn shows_view(&self, name: &str) -> bool {
+    pub(super) fn shows_view(&self, name: &str) -> bool {
         self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view, .. }) if view == name))
     }
 

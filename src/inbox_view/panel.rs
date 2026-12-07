@@ -214,7 +214,31 @@ pub struct InboxPanel {
     selected: Option<String>,
     events_seen: u64,
     anchors: ui::Anchors,
+    focus: FocusHandle,
+    /// The keyboard's row, an index into `rows`. It moves beside the selection: Enter opens it.
+    cursor: Option<usize>,
+    by_keyboard: ui::list_nav::ByKeyboard,
+    scroll: ScrollHandle,
     _watch: Task<()>,
+}
+
+impl ui::list_nav::NavItem for PanelRow {
+    fn depth(&self) -> usize {
+        match self {
+            PanelRow::Machine { .. } | PanelRow::Folder { .. } => 0,
+            PanelRow::Inbox { depth, .. } => *depth,
+        }
+    }
+
+    fn skip(&self) -> bool {
+        matches!(self, PanelRow::Machine { .. })
+    }
+}
+
+impl Focusable for InboxPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl InboxPanel {
@@ -224,7 +248,19 @@ impl InboxPanel {
                 this.load(cx);
             }
         });
-        let panel = InboxPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
+        let panel = InboxPanel {
+            listing: None,
+            filter: Filter::default(),
+            error: None,
+            selected: None,
+            events_seen: daemon::inbox_changes(),
+            anchors: ui::Anchors::default(),
+            focus: cx.focus_handle(),
+            cursor: None,
+            by_keyboard: ui::list_nav::ByKeyboard::default(),
+            scroll: ScrollHandle::new(),
+            _watch: watch,
+        };
         panel.load(cx);
         panel
     }
@@ -342,7 +378,40 @@ impl InboxPanel {
         self.listing.as_ref().map(Listing::strip_lines).unwrap_or_default()
     }
 
-    fn row(&self, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
+    fn rows(&self) -> Vec<PanelRow> {
+        self.listing.as_ref().map(|l| rows(l, &self.filter)).unwrap_or_default()
+    }
+
+    /// The tree keys (ui-design "Tree"). With no cursor yet, the first key starts at the selected inbox.
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let m = &event.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.function || m.shift {
+            return;
+        }
+        let Some(key) = ui::list_nav::nav_key(event.keystroke.key.as_str()) else { return };
+        cx.stop_propagation();
+        let rows = self.rows();
+        let selected = self.selected.as_deref().and_then(|s| rows.iter().position(|r| matches!(r, PanelRow::Inbox { id, .. } if id == s)));
+        let cursor = self.cursor.filter(|&c| c < rows.len()).or(selected);
+        self.by_keyboard.key();
+        match ui::list_nav::step(cursor, key, &rows, ui::list_nav::PAGE, ui::list_nav::Edge::Clamp) {
+            ui::list_nav::Nav::Move(at) => {
+                self.cursor = Some(at);
+                self.scroll.scroll_to_item(at);
+            }
+            ui::list_nav::Nav::Activate(at) => {
+                self.cursor = Some(at);
+                if let Some(PanelRow::Inbox { id, .. }) = rows.get(at) {
+                    self.selected = Some(id.clone());
+                    cx.emit(PanelEvent::Open { inbox: id.clone() });
+                }
+            }
+            ui::list_nav::Nav::Fold(..) | ui::list_nav::Nav::Stay => self.cursor = cursor,
+        }
+        cx.notify();
+    }
+
+    fn row(&self, row: PanelRow, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         match row {
             // The machine is a label over its tree, not a level of it (t-dalo9ohv).
             PanelRow::Machine { name, unreachable } => div()
@@ -360,6 +429,7 @@ impl InboxPanel {
                     .row(0, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
+                    .when(cursor, ui::keyboard_focus)
                     .group(ROW)
                     .text_color(c("muted"))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
@@ -378,7 +448,7 @@ impl InboxPanel {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .cursor_pointer();
-                let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
+                let el = if selected { ui::quiet_selection(el) } else if cursor { ui::keyboard_focus(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let open = id.clone();
                 let menu = id.clone();
                 el.group(ROW)
@@ -468,8 +538,8 @@ pub(crate) fn tag_slot(tags: &[String]) -> impl IntoElement {
 }
 
 impl Render for InboxPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.listing.as_ref().map(|l| rows(l, &self.filter)).unwrap_or_default();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.rows();
         let filtered_out = self.listing.is_some() && !self.filter.is_empty() && !rows.iter().any(|r| matches!(r, PanelRow::Inbox { .. }));
         let empty = if filtered_out {
             Some("No inbox matches the filter.")
@@ -478,13 +548,22 @@ impl Render for InboxPanel {
         };
         let stale = self.error.is_some();
         let lines = self.strip_lines();
-        let rows: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, cx)).collect();
+        let cursor = self.cursor.filter(|_| self.by_keyboard.shows() && self.focus.contains_focused(window, cx));
+        let rows: Vec<AnyElement> = rows.into_iter().enumerate().map(|(i, r)| self.row(r, cursor == Some(i), cx)).collect();
         div()
             .id("inbox-panel")
+            .track_focus(&self.focus)
+            .key_context("InboxPanel")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.by_keyboard.pointer();
+                this.focus.focus(window, cx);
+                cx.notify();
+            }))
             .size_full()
             .flex()
             .flex_col()
-            .child(div().id("inbox-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END })).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
+            .child(div().id("inbox-panel-rows").track_scroll(&self.scroll).flex_1().min_h_0().overflow_y_scroll().pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END })).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
             .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
             .children(ui::connection_strip::strip("inbox-panel-error", lines))
     }
@@ -684,5 +763,42 @@ mod tests {
             assert_eq!(p.strip_lines(), ["Couldn't connect to Inbox: connection refused"]);
             assert_eq!(p.default_inbox().as_deref(), Some("local/in-mine"), "the first inbox in the panel's order");
         });
+    }
+
+    /// t-4j1svdup: the list takes the keyboard on an inbox-only page, so it moves by the tree keys and Enter opens.
+    #[gpui::test]
+    fn the_list_moves_by_the_tree_keys_and_enter_opens_the_inbox(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+        cx.update(ktrlr_shell::init);
+        let (panel, visual) = cx.add_window_view(|_, cx| InboxPanel::new(cx));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = opened.clone();
+        let _sub = visual.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &super::PanelEvent, _| {
+                if let super::PanelEvent::Open { inbox } = event {
+                    seen.borrow_mut().push(inbox.clone());
+                }
+            })
+        });
+        panel.update(visual, |p, cx| p.apply(Ok(listing()), cx));
+        visual.update(|window, cx| {
+            panel.read(cx).focus_handle(cx).focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        // Rows: machine local, Mine, folder Pull requests, Team, Review me, folder Later, machine box, box Mine, machine gone.
+        let cursor = |visual: &mut gpui::VisualTestContext| panel.read_with(visual, |p, _| p.cursor);
+        visual.simulate_keystrokes("down");
+        assert_eq!(cursor(visual), Some(1), "the first key lands on the first row the cursor may take, past the machine label");
+        visual.simulate_keystrokes("down down");
+        assert_eq!(cursor(visual), Some(3));
+        visual.simulate_keystrokes("enter");
+        assert_eq!(*opened.borrow(), ["local/in-team"]);
+        assert_eq!(panel.read_with(visual, |p, _| p.selected.clone()).as_deref(), Some("local/in-team"));
+        visual.simulate_keystrokes("left");
+        assert_eq!(cursor(visual), Some(2), "Left goes to the folder");
+        visual.simulate_keystrokes("end");
+        assert_eq!(cursor(visual), Some(7), "End skips the last machine label");
+        visual.simulate_keystrokes("down");
+        assert_eq!(cursor(visual), Some(7), "the cursor stops at the end");
     }
 }

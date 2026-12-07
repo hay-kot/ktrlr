@@ -630,6 +630,8 @@ pub struct AppWindow {
     layout_name: String,
     /// Where the shown layout's clicks live (`state_key`).
     state_key: String,
+    /// The `state_key` the last sync saw: a change means another page tab shows, which may hand the keyboard to its sidebar.
+    synced_page: String,
     /// The agent an `{ "agent": "focused" }` block shows (by address); any core
     /// terminal, so sub-agents outside workspaces work too.
     agent: Option<String>,
@@ -934,6 +936,7 @@ impl AppWindow {
             chrome: default_layout("main"),
             layout_name: "main".into(),
             state_key: "main".into(),
+            synced_page: String::new(),
             agent: None,
             agent_focused: None,
             swapped: HashMap::new(),
@@ -4011,8 +4014,12 @@ impl AppWindow {
         let tab_shown = self.shows_tab();
         let revealed = tab_shown && !self.tab_shown;
         self.tab_shown = tab_shown;
+        let page_shown = self.synced_page != self.state_key;
+        self.synced_page = self.state_key.clone();
         if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
-            if pane_changed && no_dialog && let Some(f) = focused.as_deref().and_then(|p| self.pane_focus(p, cx)) {
+            // Only a page switch hands the keyboard to the sidebar: a click on the terminal keeps it there.
+            let target = if page_shown { self.page_focus(focused.as_deref(), cx) } else { focused.as_deref().and_then(|p| self.pane_focus(p, cx)) };
+            if (pane_changed || page_shown) && no_dialog && let Some(f) = target {
                 f.focus(window, cx);
             }
         } else if let Some(block) = self.agent_block() {
@@ -4029,7 +4036,7 @@ impl AppWindow {
             // A mod pane takes the keyboard on a click; until then the window holds
             // it, so another tab's terminal can't keep it (and pull its tab back).
             if no_dialog {
-                focused.and_then(|p| self.pane_focus(&p, cx)).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
+                self.page_focus(focused.as_deref(), cx).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
             }
         } else if revealed {
             self.refocus_pane(window, cx);
@@ -4197,9 +4204,33 @@ impl AppWindow {
         if dialog || self.focused_block.is_some() || !window_holds_keys {
             return;
         }
-        if let Some(f) = self.focused_pane.as_ref().and_then(|p| self.pane_focus(p, cx)) {
+        if let Some(f) = self.page_focus(self.focused_pane.as_deref(), cx) {
             f.focus(window, cx);
         }
+    }
+
+    /// Hands the keyboard to what the shown page gives it to (`page_focus`), for a page whose sections changed after
+    /// the switch that showed it: a view's sections apply once its tab shows.
+    fn focus_shown_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.iter().any(|o| o.kind.modal_keys()) {
+            return;
+        }
+        if let Some(f) = self.page_focus(self.focused_pane.as_deref(), cx) {
+            f.focus(window, cx);
+        }
+    }
+
+    /// What takes the keyboard when a page shows: the pane's view, except on a page whose sidebar lists
+    /// inboxes and no sessions or chats tree, where the inbox list does unless the pane shows a view that
+    /// takes keys. Hayden's Inbox tab is such a Code view over a terminal pane, and the terminal kept
+    /// the keyboard (t-4j1svdup).
+    fn page_focus(&self, pane: Option<&str>, cx: &App) -> Option<FocusHandle> {
+        let shows_a_view = pane.is_some_and(|p| self.pane_term(p).is_none() && self.pane_focus(p, cx).is_some());
+        let inbox_only = self.shows_view("inbox-panel") && !self.shows_view("sessions") && !self.shows_view("chats");
+        if inbox_only && !shows_a_view && let Some((panel, _)) = &self.inbox_panel {
+            return Some(panel.focus_handle(cx));
+        }
+        pane.and_then(|p| self.pane_focus(p, cx))
     }
 
     /// The keyboard target of a pane: its terminal, or the view it shows when that view takes keys.
@@ -8107,6 +8138,7 @@ impl AppWindow {
                 if let Some((page, sections)) = opened {
                     if let Some(sections) = sections {
                         self.show_sections(&sections, window, cx);
+                        self.focus_shown_page(window, cx);
                     }
                     self.answer(Ok(json!({ "id": page })));
                 }
@@ -8150,6 +8182,7 @@ impl AppWindow {
                 self.put_views(self.person.views.clone(), tabs, window, cx);
                 if shown && let Some(sections) = view.and_then(|v| v.sections) {
                     self.show_sections(&sections, window, cx);
+                    self.focus_shown_page(window, cx);
                 }
                 return;
             }
@@ -15998,6 +16031,8 @@ mod tests {
         if !running_alone("view_switch_focus") { return; }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        // Hayden's Inbox tab: a Code view that shows only the Inbox section, over the page's terminal.
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "inbox", "name": "Inbox", "query": "kind:inbox", "sections": ["inbox"] }] } }"#).unwrap();
         let block = |id: &str, view: &str| json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "view": view } });
         let layout = json!({ "id":"root", "type":"row", "children":[
             { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "sessions"), block("inbox", "inbox-panel"), block("workflows", "workflows-panel")] },
@@ -16007,12 +16042,23 @@ mod tests {
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
         let (inbox_tab, flow_tab) = view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
-            let a = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            let first = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            let c = this.run_as("view.open", json!({ "kind": "code", "id": "inbox" }), false, window, cx)["id"].as_str().expect("the Inbox view's tab").to_owned();
+            let shown: Vec<String> = this.sidebar_sections().into_iter().filter(|(_, on)| *on).map(|(id, _)| id).collect();
+            assert_eq!(shown, ["inbox"], "Hayden's Inbox view shows only the Inbox section");
+            let list = this.inbox_panel.as_ref().expect("the feature is on").0.focus_handle(cx);
+            assert!(list.is_focused(window), "opening the view hands the keyboard to the inbox list, though its sections apply after the switch");
+            this.sync(window, cx);
+            assert!(list.is_focused(window), "a sync with no switch leaves it there");
+            this.run_as("page.select", json!({ "id": first }), false, window, cx);
+            let a = first;
             this.run_as("inbox.open", json!({ "inbox": "box/in-mine" }), false, window, cx);
             let b = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a second Code tab").to_owned();
             this.run_as("page.select", json!({ "id": b }), false, window, cx);
             this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
+            let _ = c;
             (a, b)
         });
         let draw = |cx: &mut gpui::VisualTestContext| {
@@ -16028,6 +16074,7 @@ mod tests {
                 let drawn = this.focus.contains_focused(window, cx);
                 let owner = if this.inbox_views.values().any(|(v, _)| focused.as_ref() == Some(&v.focus_handle(cx))) {
                     "inbox"
+
                 } else if this.flow_views.values().any(|v| focused.as_ref() == Some(&v.focus_handle(cx))) {
                     "workflow"
                 } else if focused.as_ref() == Some(&this.focus) {
