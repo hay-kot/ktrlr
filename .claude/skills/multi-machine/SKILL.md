@@ -86,7 +86,7 @@ From `.hive/research/hive-remote-machine-mistakes.md`. The numbers in brackets a
 | 1. Implicit local | a bare id, path or link means "here" when the machine is missing | [1] review; `tests/multi_machine.rs` ops and tables |
 | 2. Read here, about there | a view or op reads the local store, path or terminal for a target elsewhere | [3], [6]; the git and disk lists in `tests/multi_machine.rs` |
 | 3. Hidden instead of routed | a control hidden or refused for a remote target, with no item | [7] review; grep below |
-| 4. Surface without routing | a new surface calls a local service, not the op catalog | [10]; `the_app_links_no_domain_store` |
+| 4. Surface without routing | a new surface calls a local service, not the op catalog | [10]; `every_crate_links_only_the_workspace_crates_its_role_allows` and `the_app_and_mods_call_only_catalog_ops` (`tests/architecture.rs`) |
 | 5. Path or env as identity | caller found by cwd, pid or env var | [6] review |
 | 6. Client decides for the server | client options, config, paths or temp files decide on another machine | [2], [3], [4] review |
 | 7. Agent data on the wrong machine | archives, reviews, notes written where the agent is not | [8] review |
