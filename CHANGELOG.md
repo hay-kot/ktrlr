@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- [CLI only] A memory has one `--scope` instead of `--project` and `--repo`: `repo/owner/name`, `workspace/<key>`, `project/<name>` or `global`. `ktrl memory list --scope 'repo/*'` takes a whole kind, and `--path` globs go with a `repo/` scope only. A `memories.db` written by an earlier build is refused: delete it.
+
 ### Improvements
 
 - The old `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`, `workspace-status` and `confirm` mods no longer ship. Their replacements have shipped for a while. An unedited copy is removed on start, and an edited copy stays in `mods/` as a personal mod.

@@ -21,7 +21,6 @@ use crate::{Caller, Ctx, EventHub, Inner, Router, State};
 const STATUS_ALL: &str = "all";
 const DEFAULT_STATUS: &str = "active";
 const DEFAULT_KIND: &str = "lesson";
-const SHARED_PROJECTS: [&str; 2] = ["shared", "workspaces/"];
 
 pub(crate) fn memory_error(error: MemoryError) -> RpcError {
     match error {
@@ -87,18 +86,14 @@ pub(crate) fn label(author: &Author) -> String {
     [&author.session, &author.user, &author.agent].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
 }
 
-/// The repository a call means: the one given (empty for none), else the calling session's.
-fn caller_repo(state: &State, caller: Option<&Caller>, given: Option<String>) -> String {
-    if let Some(repo) = given {
-        return repo.trim().to_owned();
+/// The scope a call means: the one given, else the calling session's repo, or a chat's workspace. Only the machine that
+/// owns the session knows either, so the hub fills it in before it forwards an add.
+pub(crate) fn caller_scope(state: &State, caller: Option<&Caller>) -> Option<String> {
+    let session = caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| state.sessions.get(&c.id).ok())?;
+    if let Some(workspace) = session.workspace.as_deref().filter(|w| session.kind == Kind::Chat && !w.is_empty()) {
+        return Some(format!("workspace/{workspace}"));
     }
-    caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| state.sessions.get(&c.id).ok()).map(|session| session.repo).unwrap_or_default()
-}
-
-/// A project of owner/repo form is a repository's Drive project; shared and workspaces/<name> have none.
-fn repo_of_project(project: &str) -> Option<&str> {
-    let is_repo = project.matches('/').count() == 1 && !SHARED_PROJECTS.iter().any(|p| project == *p || project.starts_with(p));
-    is_repo.then_some(project)
+    (!session.repo.trim().is_empty()).then(|| ::memories::repo_scope(session.repo.trim()))
 }
 
 fn new_link(link: LinkIn) -> NewLink {
@@ -113,8 +108,7 @@ pub(crate) fn list_filter(state: &State, input: &MemoryFilterIn) -> ListFilter {
     };
     ListFilter {
         ids: input.ids.clone(),
-        project: input.project.clone(),
-        repo: input.repo.clone(),
+        scope: input.scope.clone(),
         tag: input.tag.clone(),
         tag_repos: input.tag.as_deref().map(|tag| crate::item_tags::repos_tagged(state, tag)).unwrap_or_default(),
         kind: input.kind.clone(),
@@ -142,12 +136,12 @@ fn add(ctx: &mut Ctx, input: MemoryAddIn) -> Result<Memory, RpcError> {
     if let Some(owner) = input.owner.filter(|o| !o.trim().is_empty()) {
         author.user = owner;
     }
-    let repo = caller_repo(ctx.state, ctx.caller, input.repo);
-    let project = input.project.map(|p| p.trim().to_owned()).unwrap_or_else(|| repo.clone());
-    let repo = if repo.is_empty() { repo_of_project(&project).unwrap_or_default().to_owned() } else { repo };
+    let scope = match input.scope.filter(|s| !s.trim().is_empty()).or_else(|| caller_scope(ctx.state, ctx.caller)) {
+        Some(scope) => scope,
+        None => return Err(RpcError::new(ErrorKind::Invalid, "a memory needs a scope: the caller has no repo or workspace to default to").hint("ktrl memory add --scope repo/owner/name ...")),
+    };
     let new = NewMemory {
-        project,
-        repo,
+        scope,
         title: input.title,
         body: input.body.unwrap_or_default(),
         kind: input.kind.unwrap_or_else(|| DEFAULT_KIND.to_owned()),
@@ -171,8 +165,7 @@ fn edit(ctx: &mut Ctx, input: MemoryEditIn) -> Result<Memory, RpcError> {
         Some(rev) => ctx.state.memories.revert(&input.id, &by, rev),
         None => {
             let update = MemoryUpdate {
-                project: input.project,
-                repo: input.repo,
+                scope: input.scope,
                 title: input.title,
                 body: input.body,
                 kind: input.kind,
@@ -353,7 +346,7 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
         if repo.is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "recall needs a repository: give repo, or a session that has one").hint("ktrl memory recall --repo owner/repo --path src/main.rs"));
         }
-        let filter = ListFilter { repo: Some(repo.clone()), status: Some(DEFAULT_STATUS.to_owned()), viewer: viewer(&state, input.user.as_ref(), input.include_private), limit: 0, ..ListFilter::default() };
+        let filter = ListFilter { scope: Some(::memories::repo_scope(&repo)), status: Some(DEFAULT_STATUS.to_owned()), viewer: viewer(&state, input.user.as_ref(), input.include_private), limit: 0, ..ListFilter::default() };
         let candidates = state.memories.list(&filter).map_err(memory_error)?;
         let text_hits = match input.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
             Some(query) => state.memories.search(query, &filter).map_err(memory_error)?.into_iter().map(|(memory, _)| memory.id).collect(),
@@ -509,7 +502,7 @@ pub(crate) fn copy_of(original: &Value, links: &[Value], source: &str) -> Value 
     let mut links: Vec<Value> = links.iter().map(|link| json!({ "rel": link["rel"], "kind": link["kind"], "target": link["target"], "path": link["path"].as_str().unwrap_or_default() })).collect();
     links.push(json!({ "rel": "source", "kind": "memory", "target": source }));
     let mut copy = json!({ "links": links, "owner": original["author"]["user"] });
-    for key in ["title", "body", "kind", "status", "visibility", "project", "repo", "paths", "tags", "cites", "props"] {
+    for key in ["title", "body", "kind", "status", "visibility", "scope", "paths", "tags", "cites", "props"] {
         copy[key] = original[key].clone();
     }
     copy
@@ -527,7 +520,7 @@ fn copy_here(ctx: &mut Ctx, input: MemoryCopyIn) -> Result<Memory, RpcError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{repo_of_project, walk};
+    use super::walk;
     use serde_json::{Value, json};
 
     #[test]
@@ -558,13 +551,5 @@ mod tests {
         assert_eq!(ids(&one), [("local/a".to_owned(), false), ("local/b".to_owned(), false)]);
         let down = walk(vec!["local/a".into()], 2, &[], |_, _| Err("box is offline".into()), place);
         assert_eq!((ids(&down), down.errors.len()), (vec![("local/a".to_owned(), true)], 1));
-    }
-
-    #[test]
-    fn only_an_owner_repo_project_is_a_repository() {
-        assert_eq!(repo_of_project("hay-kot/ktrlr"), Some("hay-kot/ktrlr"));
-        assert_eq!(repo_of_project("shared"), None);
-        assert_eq!(repo_of_project("workspaces/homelab"), None);
-        assert_eq!(repo_of_project("a/b/c"), None);
     }
 }

@@ -6,7 +6,7 @@ use ktrlr_tasks::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
-use crate::model::{Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits};
+use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits};
 use crate::secrets;
 
 const ID_LENGTH: usize = 8;
@@ -20,27 +20,21 @@ const ACTIVE: &str = "active";
 const RETIRED: &str = "retired";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1, SCHEMA_V2];
+const MIGRATIONS: &[&str] = &[SCHEMA];
 
-/// Private memories: a preference per memory, owned by `author_user`.
-const SCHEMA_V2: &str = "ALTER TABLE memories ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared','private'));";
-
-#[cfg(test)]
-pub(crate) const SCHEMA_V1_FOR_TEST: &str = SCHEMA_V1;
-
-const SCHEMA_V1: &str = "
+const SCHEMA: &str = "
 CREATE TABLE memories (
   id TEXT PRIMARY KEY, machine TEXT NOT NULL DEFAULT 'local',
-  project TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL,
   title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   author_kind TEXT NOT NULL CHECK (author_kind IN ('human','agent')),
   author_agent TEXT NOT NULL DEFAULT '', author_session TEXT NOT NULL DEFAULT '', author_user TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared','private')),
   props TEXT NOT NULL DEFAULT '{}',
   retired_at INTEGER NOT NULL DEFAULT 0, retired_by TEXT NOT NULL DEFAULT '', retired_reason TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-CREATE INDEX memories_repo ON memories(repo, status) WHERE repo != '';
-CREATE INDEX memories_project ON memories(project, status) WHERE project != '';
+CREATE INDEX memories_scope ON memories(scope, status);
 CREATE TABLE memory_paths (
   memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, glob TEXT NOT NULL, position INTEGER NOT NULL,
   PRIMARY KEY (memory_id, glob));
@@ -68,7 +62,7 @@ CREATE TABLE memory_revisions (
 CREATE VIRTUAL TABLE memory_fts USING fts5(id UNINDEXED, title, body);
 ";
 
-const COLUMNS: &str = "m.id, m.machine, m.project, m.repo, m.title, m.body, m.kind, m.status, m.author_kind, m.author_agent, m.author_session, m.author_user, m.props, m.retired_at, m.retired_by, m.retired_reason, m.created_at, m.updated_at, m.visibility";
+const COLUMNS: &str = "m.id, m.machine, m.scope, m.title, m.body, m.kind, m.status, m.author_kind, m.author_agent, m.author_session, m.author_user, m.props, m.retired_at, m.retired_by, m.retired_reason, m.created_at, m.updated_at, m.visibility";
 
 /// accurate +1, wrong -2, outdated -1, anything else 0.
 const SCORE: &str = "(SELECT COALESCE(SUM(CASE f.verdict WHEN 'accurate' THEN 1 WHEN 'wrong' THEN -2 WHEN 'outdated' THEN -1 ELSE 0 END), 0) FROM memory_feedback f WHERE f.memory_id = m.id)";
@@ -132,9 +126,9 @@ impl MemoryStore {
             return Err(MemoryError::Invalid(format!("memory {id} already exists on this machine")));
         }
         tx.execute(
-            "INSERT INTO memories (id, project, repo, title, body, kind, status, author_kind, author_agent, author_session, author_user, props, created_at, updated_at, visibility)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
-            params![id, new.project.trim(), new.repo.trim(), new.title.trim(), new.body, new.kind.trim(), status_or_active(&new.status), new.author.kind.as_str(), new.author.agent, new.author.session, new.author.user, Value::Object(new.props).to_string(), now.0, new.visibility.as_str()],
+            "INSERT INTO memories (id, scope, title, body, kind, status, author_kind, author_agent, author_session, author_user, props, created_at, updated_at, visibility)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+            params![id, new.scope.trim(), new.title.trim(), new.body, new.kind.trim(), status_or_active(&new.status), new.author.kind.as_str(), new.author.agent, new.author.session, new.author.user, Value::Object(new.props).to_string(), now.0, new.visibility.as_str()],
         )?;
         write_paths(&tx, &id, &new.paths)?;
         write_tags(&tx, &id, &ktrlr_tasks::tags::normalize(&new.tags))?;
@@ -208,7 +202,19 @@ impl MemoryStore {
             let marks: Vec<String> = filter.ids.iter().map(|id| bind(&mut values, id.clone().into())).collect();
             clauses.push(format!("m.id IN ({})", marks.join(", ")));
         }
-        for (column, value) in [("m.project", &filter.project), ("m.repo", &filter.repo), ("m.kind", &filter.kind), ("m.status", &filter.status)] {
+        if let Some(scope) = filter.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            match scope.strip_suffix('*').filter(|prefix| prefix.ends_with('/')) {
+                Some(prefix) => {
+                    let at = bind(&mut values, prefix.to_owned().into());
+                    clauses.push(format!("substr(m.scope, 1, length({at})) = {at} COLLATE NOCASE"));
+                }
+                None => {
+                    let at = bind(&mut values, scope.to_owned().into());
+                    clauses.push(format!("m.scope = {at} COLLATE NOCASE"));
+                }
+            }
+        }
+        for (column, value) in [("m.kind", &filter.kind), ("m.status", &filter.status)] {
             if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
                 let at = bind(&mut values, value.to_owned().into());
                 clauses.push(format!("{column} = {at} COLLATE NOCASE"));
@@ -220,11 +226,12 @@ impl MemoryStore {
         }
         if let Some(tag) = filter.tag.as_deref().filter(|t| !t.trim().is_empty()) {
             let at = bind(&mut values, tag.trim().to_owned().into());
-            let mut either = format!("EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND t.tag = {at} COLLATE NOCASE)");
+            let mut either = format!("(EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND t.tag = {at} COLLATE NOCASE) OR m.scope = {at} COLLATE NOCASE");
             if !filter.tag_repos.is_empty() {
-                let marks: Vec<String> = filter.tag_repos.iter().map(|repo| bind(&mut values, repo.clone().into())).collect();
-                either = format!("({either} OR m.repo COLLATE NOCASE IN ({}))", marks.join(", "));
+                let marks: Vec<String> = filter.tag_repos.iter().map(|repo| bind(&mut values, repo_scope(repo).into())).collect();
+                either.push_str(&format!(" OR m.scope COLLATE NOCASE IN ({})", marks.join(", ")));
             }
+            either.push(')');
             clauses.push(either);
         }
         if let Some(viewer) = &filter.viewer {
@@ -247,7 +254,7 @@ impl MemoryStore {
             sql.push_str(&format!(" LIMIT {}", filter.limit));
         }
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| Ok((row_memory(row)?, row.get::<_, String>(20)?)))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| Ok((row_memory(row)?, row.get::<_, String>(19)?)))?;
         let mut out = Vec::new();
         for row in rows {
             let (mut memory, snippet) = row?;
@@ -453,6 +460,14 @@ fn check_paths(paths: &[String]) -> Result<(), MemoryError> {
     Ok(())
 }
 
+/// Globs are relative to a repository root, so only a `repo/` scope has them.
+fn check_paths_fit_scope(scope: &str, paths: &[String]) -> Result<(), MemoryError> {
+    if !paths.is_empty() && scope_kind(scope) != "repo" {
+        return Err(MemoryError::Invalid(format!("paths are globs relative to a repository root, so scope {scope:?} cannot have them: use a repo/<owner>/<name> scope or drop the paths")));
+    }
+    Ok(())
+}
+
 fn check_cites(cites: &[Cite]) -> Result<(), MemoryError> {
     if cites.len() > limits::CITES {
         return Err(MemoryError::Invalid(format!("a memory has at most {} cites", limits::CITES)));
@@ -507,9 +522,9 @@ fn check_new(new: &NewMemory) -> Result<(), MemoryError> {
     check_text("body", &new.body, limits::BODY)?;
     check_word("kind", &new.kind)?;
     check_word("status", status_or_active(&new.status))?;
-    check_text("project", &new.project, 200)?;
-    check_text("repo", &new.repo, 200)?;
+    let scope = parse_scope(&new.scope)?;
     check_paths(&new.paths)?;
+    check_paths_fit_scope(&scope, &new.paths)?;
     check_tags(&new.tags)?;
     check_cites(&new.cites)?;
     new.links.iter().try_for_each(check_link)?;
@@ -532,33 +547,32 @@ fn exists(conn: &Connection, id: &str) -> Result<bool, MemoryError> {
 }
 
 fn row_memory(row: &Row) -> rusqlite::Result<Memory> {
-    let author_kind: String = row.get(8)?;
-    let raw_props: String = row.get(12)?;
+    let author_kind: String = row.get(7)?;
+    let raw_props: String = row.get(11)?;
     let props = match serde_json::from_str::<Value>(&raw_props) {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
     };
-    let retired_at: i64 = row.get(13)?;
-    let retired = (retired_at != 0).then(|| -> rusqlite::Result<Retired> { Ok(Retired { at: Timestamp(retired_at), by: row.get(14)?, reason: row.get(15)? }) }).transpose()?;
+    let retired_at: i64 = row.get(12)?;
+    let retired = (retired_at != 0).then(|| -> rusqlite::Result<Retired> { Ok(Retired { at: Timestamp(retired_at), by: row.get(13)?, reason: row.get(14)? }) }).transpose()?;
     Ok(Memory {
         id: row.get(0)?,
         machine: row.get(1)?,
-        project: row.get(2)?,
-        repo: row.get(3)?,
-        title: row.get(4)?,
-        body: row.get(5)?,
-        kind: row.get(6)?,
-        status: row.get(7)?,
+        scope: row.get(2)?,
+        title: row.get(3)?,
+        body: row.get(4)?,
+        kind: row.get(5)?,
+        status: row.get(6)?,
         paths: Vec::new(),
         tags: Vec::new(),
         cites: Vec::new(),
-        author: Author { kind: AuthorKind::parse(&author_kind).unwrap_or(AuthorKind::Human), agent: row.get(9)?, session: row.get(10)?, user: row.get(11)? },
-        visibility: Visibility::parse(&row.get::<_, String>(18)?).unwrap_or_default(),
+        author: Author { kind: AuthorKind::parse(&author_kind).unwrap_or(AuthorKind::Human), agent: row.get(8)?, session: row.get(9)?, user: row.get(10)? },
+        visibility: Visibility::parse(&row.get::<_, String>(17)?).unwrap_or_default(),
         props,
         retired,
-        score: row.get(19)?,
-        created_at: Timestamp(row.get(16)?),
-        updated_at: Timestamp(row.get(17)?),
+        score: row.get(18)?,
+        created_at: Timestamp(row.get(15)?),
+        updated_at: Timestamp(row.get(16)?),
     })
 }
 
@@ -651,7 +665,7 @@ fn insert_link(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>
 /// Writes the fields `update` sets and puts each one's old value into `old`.
 fn apply(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, before: &Memory, by: &str, update: &MemoryUpdate, now: Timestamp, old: &mut Map<String, Value>) -> Result<(), MemoryError> {
     let id = before.id.as_str();
-    let text_fields: [(&str, &Option<String>, &str); 6] = [("project", &update.project, &before.project), ("repo", &update.repo, &before.repo), ("title", &update.title, &before.title), ("body", &update.body, &before.body), ("kind", &update.kind, &before.kind), ("status", &update.status, &before.status)];
+    let text_fields: [(&str, &Option<String>, &str); 5] = [("scope", &update.scope, &before.scope), ("title", &update.title, &before.title), ("body", &update.body, &before.body), ("kind", &update.kind, &before.kind), ("status", &update.status, &before.status)];
     for (field, value, was) in text_fields {
         let Some(value) = value else { continue };
         let value = if field == "body" { value.clone() } else { value.trim().to_owned() };
@@ -659,7 +673,11 @@ fn apply(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, befo
             "title" => check_title(&value).and_then(|()| secret_free("the title", &value))?,
             "body" => check_text("body", &value, limits::BODY).and_then(|()| secret_free("the body", &value))?,
             "kind" | "status" => check_word(field, &value)?,
-            _ => check_text(field, &value, 200)?,
+            _ => {
+                parse_scope(&value)?;
+                let paths = update.paths.as_deref().unwrap_or(&before.paths);
+                check_paths_fit_scope(&value, paths)?;
+            }
         }
         if value != was {
             old.insert(field.into(), json!(was));
@@ -673,6 +691,7 @@ fn apply(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, befo
     }
     if let Some(paths) = &update.paths {
         check_paths(paths)?;
+        check_paths_fit_scope(update.scope.as_deref().map_or(&before.scope, |s| s.trim()), paths)?;
         old.insert("paths".into(), json!(before.paths));
         write_paths(tx, id, paths)?;
     }
@@ -738,8 +757,7 @@ fn undo(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, id: &
     let current = get(tx, id)?;
     let mut update = MemoryUpdate::default();
     let text = |key: &str| revision.before.get(key).and_then(Value::as_str).map(str::to_owned);
-    update.project = text("project");
-    update.repo = text("repo");
+    update.scope = text("scope");
     update.title = text("title");
     update.body = text("body");
     update.kind = text("kind");

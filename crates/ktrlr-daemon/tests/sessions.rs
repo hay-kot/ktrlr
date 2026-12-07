@@ -7340,14 +7340,22 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     let mut conn = h.conn();
     let session = reviewed_session(&h, &mut conn);
     let add = |conn: &mut Conn, mut memory: Value| {
-        memory["repo"] = json!("hay-kot/ktrlr");
+        memory["scope"] = json!("repo/hay-kot/ktrlr");
         conn.call("memory.add", memory).unwrap()["id"].as_str().unwrap().to_owned()
     };
     let kept = add(&mut conn, json!({"title": "keep.txt shouts TWO", "paths": ["keep.txt"], "cites": [{"path": "keep.txt", "quote": "TWO"}]}));
     let tagged = add(&mut conn, json!({"title": "new.txt is generated", "paths": ["*.txt"], "tags": ["generated"]}));
     let elsewhere = add(&mut conn, json!({"title": "docs build alone", "paths": ["docs/**"]}));
     let gone = add(&mut conn, json!({"title": "keep.txt says two", "cites": [{"path": "keep.txt", "quote": "\ntwo\n"}]}));
-    conn.call("memory.add", json!({"title": "another repo", "repo": "acme/app"})).unwrap();
+    conn.call("memory.add", json!({"title": "another repo", "scope": "repo/acme/app"})).unwrap();
+
+    let no_scope = conn.call("memory.add", json!({"title": "no scope"})).unwrap_err();
+    assert_eq!(kind(&no_scope), "invalid", "a caller with no session has no default scope");
+    assert!(no_scope.to_string().contains("--scope repo/owner/name"), "{no_scope}");
+    assert_eq!(kind(&conn.call("memory.add", json!({"title": "bad", "scope": "repo/acme"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("memory.add", json!({"title": "globs", "scope": "global", "paths": ["src/**"]})).unwrap_err()), "invalid");
+    let count = |conn: &mut Conn, scope: &str| conn.call("memory.list", json!({"scope": scope})).unwrap()["memories"].as_array().unwrap().len();
+    assert_eq!((count(&mut conn, "repo/*"), count(&mut conn, "repo/acme/app"), count(&mut conn, "global")), (5, 1, 0));
 
     let recalled = conn.call("memory.recall", json!({"session": session, "tags": ["generated"]})).unwrap();
     let order: Vec<&str> = recalled["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
@@ -7384,9 +7392,9 @@ fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
     assert_eq!(written["user"], "hayden-work");
     assert_eq!(kind(&conn.call("user.set", json!({"user": " "})).unwrap_err()), "invalid");
 
-    let mine = conn.call("memory.add", json!({"title": "I like short commits", "repo": "acme/app", "visibility": "private"})).unwrap();
+    let mine = conn.call("memory.add", json!({"title": "I like short commits", "scope": "repo/acme/app", "visibility": "private"})).unwrap();
     assert_eq!((mine["author"]["user"].as_str(), mine["visibility"].as_str()), (Some("hayden-work"), Some("private")), "{mine}");
-    let shared = conn.call("memory.add", json!({"title": "The build needs zig", "repo": "acme/app"})).unwrap();
+    let shared = conn.call("memory.add", json!({"title": "The build needs zig", "scope": "repo/acme/app"})).unwrap();
     let ids = |conn: &mut Conn, params: Value| conn.call("memory.list", params).unwrap()["memories"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(ids(&mut conn, json!({})).len(), 2, "the owner sees both");
 

@@ -153,13 +153,14 @@ fn with_author(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
     params["author"] = json!(author);
 }
 
-/// A create without `repo` takes the calling session's repo; only this machine knows its own sessions.
-fn with_caller_repo(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
-    if params.get("repo").is_some_and(|repo| !repo.is_null()) {
+/// A create without `scope` takes the calling session's; only this machine knows its own sessions.
+fn with_caller_scope(inner: &Inner, caller: Option<&Caller>, params: &mut Value) {
+    if params.get("scope").is_some_and(|scope| !scope.is_null()) {
         return;
     }
-    let repo = caller.filter(|c| c.foreign_machine.is_none()).and_then(|c| inner.state().sessions.get(&c.id).ok()).map(|session| session.repo).unwrap_or_default();
-    params["repo"] = json!(repo);
+    if let Some(scope) = crate::memories::caller_scope(&inner.state(), caller) {
+        params["scope"] = json!(scope);
+    }
 }
 
 fn add(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
@@ -173,7 +174,7 @@ fn add(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed
         Err(e) => return Routed::Done(Err(e)),
     };
     with_author(inner, caller, &mut params);
-    with_caller_repo(inner, caller, &mut params);
+    with_caller_scope(inner, caller, &mut params);
     if let Err(e) = targets_in(inner, &to, &mut params) {
         return Routed::Done(Err(e));
     }
@@ -301,7 +302,7 @@ fn cached_list(inner: &Inner, name: &str, params: Value) -> Option<(Timestamp, V
         .into_iter()
         .filter_map(|row| serde_json::from_value::<MemoryRow>(row).ok())
         .filter(|m| {
-            filter.admits(&::memories::Listed { id: &m.id, project: &m.project, repo: &m.repo, kind: &m.kind, status: &m.status, author_kind: m.author_kind, author_user: &m.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
+            filter.admits(&::memories::Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author_kind, author_user: &m.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
         })
         .collect();
     found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));

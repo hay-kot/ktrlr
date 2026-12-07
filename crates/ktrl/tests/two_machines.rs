@@ -4347,8 +4347,8 @@ const MEMORY_TITLE: &str = "PATH differs over ssh";
 /// Two linked machines with one memory each, of the same repo and title. Answers the hub's names of the local and remote memory.
 fn memory_machines() -> (Machines, String, String) {
     let machines = Machines::new();
-    let here = machines.local.json(&["memory", "add", MEMORY_TITLE, "--repo", "acme/app", "--body", "on the hub", "--path", "src/**"]);
-    let there = machines.remote.json(&["memory", "add", MEMORY_TITLE, "--repo", "acme/app", "--body", "on box", "--path", "src/**"]);
+    let here = machines.local.json(&["memory", "add", MEMORY_TITLE, "--scope", "repo/acme/app", "--body", "on the hub", "--path", "src/**"]);
+    let there = machines.remote.json(&["memory", "add", MEMORY_TITLE, "--scope", "repo/acme/app", "--body", "on box", "--path", "src/**"]);
     machines.link(json!({}));
     let remote_id = format!("box/{}", there["id"].as_str().unwrap().strip_prefix("local/").unwrap());
     (machines, here["id"].as_str().unwrap().to_owned(), remote_id)
@@ -4361,7 +4361,7 @@ fn memory_ids(listed: &Value) -> Vec<(&str, &str)> {
 #[test]
 fn two_machines_memory_add() {
     let (machines, _, _) = memory_machines();
-    let made = machines.local.json(&["memory", "add", "Made on box", "--machine", REMOTE, "--repo", "acme/app"]);
+    let made = machines.local.json(&["memory", "add", "Made on box", "--machine", REMOTE, "--scope", "repo/acme/app"]);
     assert_eq!(made["machine"], REMOTE, "{made}");
     let id = made["id"].as_str().unwrap();
     assert!(id.starts_with("box/mem-"), "{made}");
@@ -4385,7 +4385,7 @@ fn two_machines_memory_show() {
 #[test]
 fn two_machines_memory_list() {
     let (machines, local_id, remote_id) = memory_machines();
-    let all = machines.local.json(&["memory", "list", "--repo", "acme/app"]);
+    let all = machines.local.json(&["memory", "list", "--scope", "repo/acme/app"]);
     assert_eq!(memory_ids(&all), [(local_id.as_str(), "local"), (remote_id.as_str(), REMOTE)], "the local rows come first: {all}");
     let states: Vec<(&str, &str)> = all["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
     assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{all}");
@@ -4435,7 +4435,7 @@ fn two_machines_memory_edit() {
 #[test]
 fn two_machines_memory_retire() {
     let (machines, local_id, remote_id) = memory_machines();
-    let replacement = machines.local.json(&["memory", "add", "Name the absolute path", "--machine", REMOTE])["id"].as_str().unwrap().to_owned();
+    let replacement = machines.local.json(&["memory", "add", "Name the absolute path", "--machine", REMOTE, "--scope", "repo/acme/app"])["id"].as_str().unwrap().to_owned();
     let retired = machines.local.json(&["memory", "retire", &remote_id, "--reason", "superseded", "--replaced-by", &replacement]);
     assert_eq!((retired["status"].as_str(), retired["retired"]["reason"].as_str()), (Some("retired"), Some("superseded")), "{retired}");
     let shown = machines.local.json(&["memory", "show", &replacement]);
@@ -4502,7 +4502,7 @@ fn a_memory_links_a_record_of_another_machine_by_the_hubs_name() {
 #[test]
 fn a_forwarded_memory_write_records_the_hubs_caller() {
     let (machines, _, _) = memory_machines();
-    let made = machines.local.json(&["memory", "add", "From the hub", "--machine", REMOTE]);
+    let made = machines.local.json(&["memory", "add", "From the hub", "--machine", REMOTE, "--scope", "repo/acme/app"]);
     let author = &made["author"];
     assert_eq!(author["kind"], "human", "{made}");
     let own = machines.remote.json(&["memory", "show", made["id"].as_str().unwrap().strip_prefix("box/").unwrap()]);
@@ -4562,7 +4562,7 @@ fn two_machines_memory_graph() {
     assert_eq!(shallow["edges"].as_array().unwrap().len(), 1, "{shallow}");
     assert_eq!(shallow["nodes"].as_array().unwrap().len(), 2, "{shallow}");
 
-    let by_filter = machines.local.json(&["memory", "graph", "--repo", "acme/app", "--depth", "1"]);
+    let by_filter = machines.local.json(&["memory", "graph", "--scope", "repo/acme/app", "--depth", "1"]);
     assert_eq!(by_filter["nodes"].as_array().unwrap().iter().filter(|n| n["kind"] == "memory" && n["missing"].is_null()).count(), 2, "{by_filter}");
 }
 
@@ -4653,23 +4653,23 @@ fn two_users() -> (Machines, String, String) {
 #[test]
 fn a_private_memory_stays_out_of_other_users_lists_across_machines() {
     let (machines, local_id, remote_id) = two_users();
-    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--repo", "acme/app", "--visibility", "private"]);
+    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--scope", "repo/acme/app", "--visibility", "private"]);
     let theirs_id = format!("box/{}", theirs["id"].as_str().unwrap().strip_prefix("local/").unwrap());
-    let mine = machines.local.json(&["memory", "add", "hayden-a likes spaces", "--repo", "acme/app", "--visibility", "private", "--machine", REMOTE]);
+    let mine = machines.local.json(&["memory", "add", "hayden-a likes spaces", "--scope", "repo/acme/app", "--visibility", "private", "--machine", REMOTE]);
     let mine_id = mine["id"].as_str().unwrap().to_owned();
     assert_eq!((mine["author"]["user"].as_str(), mine["visibility"].as_str()), (Some("hayden-a"), Some("private")), "the hub's user owns what it writes on box: {mine}");
 
     let ids = |listed: &Value| listed["memories"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let hub = machines.local.json(&["memory", "list", "--repo", "acme/app"]);
+    let hub = machines.local.json(&["memory", "list", "--scope", "repo/acme/app"]);
     let mut want = vec![local_id.clone(), remote_id.clone(), mine_id.clone()];
     let mut got = ids(&hub);
     want.sort();
     got.sort();
     assert_eq!(got, want, "the hub lists box's rows for its own user: {hub}");
-    let every = machines.local.json(&["memory", "list", "--repo", "acme/app", "--include-private"]);
+    let every = machines.local.json(&["memory", "list", "--scope", "repo/acme/app", "--include-private"]);
     assert!(ids(&every).contains(&theirs_id), "{every}");
 
-    let on_box = machines.remote.json(&["memory", "list", "--repo", "acme/app"]);
+    let on_box = machines.remote.json(&["memory", "list", "--scope", "repo/acme/app"]);
     let on_box = ids(&on_box);
     assert!(on_box.iter().any(|id| id.ends_with(theirs_id.strip_prefix("box/").unwrap())) && !on_box.iter().any(|id| id.ends_with(mine_id.strip_prefix("box/").unwrap())), "box's own user sees its own, not the hub user's: {on_box:?}");
 
@@ -4689,9 +4689,9 @@ fn an_offline_machine_lists_its_memories_from_the_cache_marked_stale() {
     let (machines, local_id, remote_id) = two_users();
     let (mut events, _) = subscribe_to(&machines.local, &["memories"]);
     let on_box = |added: &Value| format!("box/{}", added["id"].as_str().unwrap().strip_prefix("local/").unwrap());
-    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--repo", "acme/app", "--visibility", "private"]);
+    let theirs = machines.remote.json(&["memory", "add", "hayden-b likes tabs", "--scope", "repo/acme/app", "--visibility", "private"]);
     events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the private memory's event");
-    let hazard = machines.remote.json(&["memory", "add", "Migrations lock a table", "--repo", "acme/app", "--kind", "hazard", "--path", "db/**"]);
+    let hazard = machines.remote.json(&["memory", "add", "Migrations lock a table", "--scope", "repo/acme/app", "--kind", "hazard", "--path", "db/**"]);
     events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the hazard's event");
     machines.remote.json(&["memory", "edit", hazard["id"].as_str().unwrap(), "--title", "Migrations lock the users table"]);
     events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the edit's event");
@@ -4700,7 +4700,7 @@ fn an_offline_machine_lists_its_memories_from_the_cache_marked_stale() {
     machines.local.wait_for_link(REMOTE, "offline");
 
     let started = Instant::now();
-    let listed = machines.local.json(&["memory", "list", "--repo", "acme/app"]);
+    let listed = machines.local.json(&["memory", "list", "--scope", "repo/acme/app"]);
     assert!(started.elapsed() < Duration::from_secs(3), "an offline machine must not hold the list: {:?}", started.elapsed());
     let mut there: Vec<&str> = memory_ids(&listed).into_iter().filter(|(_, machine)| *machine == REMOTE).map(|(id, _)| id).collect();
     there.sort();
@@ -4715,7 +4715,7 @@ fn an_offline_machine_lists_its_memories_from_the_cache_marked_stale() {
     assert!(status["as_of"].is_string() && status["error"].is_string(), "{status}");
     assert!(memory_ids(&listed).contains(&(local_id.as_str(), "local")), "the local rows are live: {listed}");
 
-    let every = machines.local.json(&["memory", "list", "--repo", "acme/app", "--include-private"]);
+    let every = machines.local.json(&["memory", "list", "--scope", "repo/acme/app", "--include-private"]);
     assert!(memory_ids(&every).iter().any(|(id, _)| *id == on_box(&theirs)), "{every}");
     let by_path = machines.local.json(&["memory", "list", "--path", "db/schema.sql", "--machine", REMOTE]);
     assert_eq!(memory_ids(&by_path), [(hazard_id.as_str(), REMOTE)], "the filters apply to cached rows: {by_path}");

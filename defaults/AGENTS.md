@@ -2492,10 +2492,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `{"title": "Ship", "type": "epic", "children": [{"ref": "a", "title":
   "Design"}, {"title": "Build", "blockers": ["a"]}]}`. The answer is the top
   item with `refs`, each ref with its task's id.
-- Memories are short lessons about a repository that people and agents keep:
-  `ktrl memory add "PATH differs over ssh" --body "..." --path "src/**"
-  --link source:task:<id>` (the repo defaults to the session's),
-  `ktrl memory list [--repo o/r] [--path src/x.rs] [--status all]` (a
+- Memories are short lessons that people and agents keep, each with one scope:
+  `repo/owner/name`, `workspace/<key>`, `project/<name>` or `global` (another
+  `kind/value` is stored as given). `ktrl memory add "PATH differs over ssh"
+  --body "..." --scope repo/o/r --path "src/**" --link source:task:<id>` (the
+  scope defaults to a session's repo or a chat's workspace; with neither it is
+  required, and `--path` globs go with a `repo/` scope only),
+  `ktrl memory list [--scope repo/o/r | 'repo/*'] [--path src/x.rs] [--status all]` (a
   machine that is offline lists from the daemon's last copy, marked `stale`
   with `as_of`; search, recall and graph give it no rows),
   `ktrl memory search "ssh path"`, `ktrl memory show <id>`,

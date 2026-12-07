@@ -158,15 +158,13 @@ pub struct Memory {
     pub id: String,
     /// The machine that holds the memory: `local` for the daemon's own.
     pub machine: String,
-    /// The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.
-    pub project: String,
-    /// The repository, as owner/repo, or empty.
-    pub repo: String,
+    /// Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.
+    pub scope: String,
     pub title: String,
     pub body: String,
     pub kind: String,
     pub status: String,
-    /// Globs relative to the repository root. Empty means the whole repository.
+    /// Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.
     pub paths: Vec<String>,
     pub tags: Vec<String>,
     pub cites: Vec<Cite>,
@@ -240,8 +238,7 @@ pub struct Revision {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewMemory {
-    pub project: String,
-    pub repo: String,
+    pub scope: String,
     pub title: String,
     pub body: String,
     pub kind: String,
@@ -258,8 +255,7 @@ pub struct NewMemory {
 /// A change to a memory. Every field left `None` or empty stays as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MemoryUpdate {
-    pub project: Option<String>,
-    pub repo: Option<String>,
+    pub scope: Option<String>,
     pub title: Option<String>,
     pub body: Option<String>,
     pub kind: Option<String>,
@@ -286,9 +282,9 @@ impl MemoryUpdate {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListFilter {
     pub ids: Vec<String>,
-    pub project: Option<String>,
-    pub repo: Option<String>,
-    /// A tag the memory carries, or that `tag_repos` lists the memory's repo under.
+    /// One scope, or `kind/*` for every scope of a kind (`repo/*`).
+    pub scope: Option<String>,
+    /// A tag the memory carries, that `tag_repos` lists the memory's `repo/` scope under, or that is the memory's scope.
     pub tag: Option<String>,
     /// The repositories tagged with `tag` on this machine.
     pub tag_repos: Vec<String>,
@@ -309,8 +305,7 @@ pub struct ListFilter {
 #[derive(Clone, Copy, Debug)]
 pub struct Listed<'a> {
     pub id: &'a str,
-    pub project: &'a str,
-    pub repo: &'a str,
+    pub scope: &'a str,
     pub kind: &'a str,
     pub status: &'a str,
     pub author_kind: AuthorKind,
@@ -328,15 +323,67 @@ impl ListFilter {
         let same = |want: &Option<String>, have: &str| want.as_deref().is_none_or(|want| want.is_empty() || want.eq_ignore_ascii_case(have));
         let tag = self.tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
         (self.ids.is_empty() || self.ids.iter().any(|id| id == memory.id))
-            && same(&self.project, memory.project)
-            && same(&self.repo, memory.repo)
+            && self.scope.as_deref().is_none_or(|want| want.is_empty() || scope_matches(want, memory.scope))
             && same(&self.kind, memory.kind)
             && same(&self.status, memory.status)
             && self.author_kind.is_none_or(|kind| kind == memory.author_kind)
-            && tag.is_none_or(|tag| memory.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) || self.tag_repos.iter().any(|r| r.eq_ignore_ascii_case(memory.repo)))
+            && tag.is_none_or(|tag| memory.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) || memory.scope.eq_ignore_ascii_case(tag) || self.tag_repos.iter().any(|r| repo_scope(r).eq_ignore_ascii_case(memory.scope)))
             && self.viewer.as_deref().is_none_or(|viewer| memory.visibility == Visibility::Shared || memory.author_user == viewer)
             && self.score_below.is_none_or(|below| memory.score < below)
             && self.path.as_deref().is_none_or(|path| crate::covers(memory.paths, path))
+    }
+}
+
+/// The scope of a repository's memories.
+pub fn repo_scope(repo: &str) -> String {
+    format!("{REPO_KIND}/{repo}")
+}
+
+const REPO_KIND: &str = "repo";
+const WORKSPACE_KIND: &str = "workspace";
+const PROJECT_KIND: &str = "project";
+const GLOBAL: &str = "global";
+
+/// The text of a scope before its first `/`, or all of it for `global`.
+pub fn scope_kind(scope: &str) -> &str {
+    scope.split_once('/').map_or(scope, |(kind, _)| kind)
+}
+
+/// Checks a scope and returns it trimmed. Known kinds are validated; any other `kind/value` is kept as given.
+pub fn parse_scope(text: &str) -> Result<String, MemoryError> {
+    let scope = text.trim();
+    let invalid = |why: &str| MemoryError::Invalid(format!("scope {scope:?} {why}: use repo/<owner>/<name>, workspace/<key>, project/<name> or global"));
+    if scope.chars().any(char::is_control) || scope.len() > 200 {
+        return Err(invalid("has a control character or is longer than 200 characters"));
+    }
+    if scope == GLOBAL {
+        return Ok(scope.to_owned());
+    }
+    let Some((kind, value)) = scope.split_once('/') else { return Err(invalid("is not kind/value")) };
+    if kind.is_empty() || kind.chars().any(char::is_whitespace) {
+        return Err(invalid("has no kind before the first /"));
+    }
+    match kind {
+        REPO_KIND => {
+            let mut parts = value.split('/');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(owner), Some(name), None) if !owner.is_empty() && !name.is_empty() && !value.chars().any(char::is_whitespace) => {}
+                _ => return Err(invalid("needs a repository as owner/name")),
+            }
+        }
+        WORKSPACE_KIND if value.is_empty() => return Err(invalid("needs a workspace key")),
+        PROJECT_KIND if value.is_empty() || value.contains('/') => return Err(invalid("needs a project name without a /")),
+        _ if value.is_empty() => return Err(invalid("has no value after the /")),
+        _ => {}
+    }
+    Ok(scope.to_owned())
+}
+
+/// A scope filter: one scope, or `kind/*` for every scope of that kind. ASCII case is ignored, as the store's `COLLATE NOCASE` does.
+fn scope_matches(want: &str, have: &str) -> bool {
+    match want.strip_suffix('*').filter(|prefix| prefix.ends_with('/')) {
+        Some(prefix) => have.len() >= prefix.len() && have.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()),
+        None => want.eq_ignore_ascii_case(have),
     }
 }
 

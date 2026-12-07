@@ -1,4 +1,4 @@
-//! Repository memories: lessons learned that people and agents add, scoped to a repo and path globs, with links to
+//! Repository memories: lessons learned that people and agents add, scoped to a repo, workspace or project (or to everything) and, for a repo, to path globs, with links to
 //! other records, feedback and history. ktrlr ships the primitive and no policy: every caller may use every op, and a
 //! workflow builds review rules on top of `status`, links, authorship, revisions and the `memories` events.
 
@@ -73,8 +73,8 @@ pub fn parse_cite(text: &str) -> Result<Cite, String> {
 pub struct MemoryRow {
     pub id: String,
     pub machine: String,
-    pub project: String,
-    pub repo: String,
+    /// Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.
+    pub scope: String,
     pub title: String,
     pub kind: String,
     pub status: String,
@@ -100,8 +100,7 @@ impl MemoryRow {
         MemoryRow {
             id: memory.id,
             machine: memory.machine,
-            project: memory.project,
-            repo: memory.repo,
+            scope: memory.scope,
             title: memory.title,
             kind: memory.kind,
             status: memory.status,
@@ -150,15 +149,11 @@ pub struct MemoryAddIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
-    /// The repository, as owner/repo. Default: the calling session's repo. An empty value means none.
+    /// Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>` or `global`. Any other `kind/value` is kept as given. Default: the calling session's `repo/<its repo>`, or a chat's `workspace/<key>`; with neither, the add is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub repo: Option<String>,
-    /// The Drive project it belongs to: owner/repo, shared or workspaces/<name>. Default: the repo.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub project: Option<String>,
-    /// A glob of the files it is about, relative to the repository root (`crates/ktrlr-daemon/src/machines/**`). Repeat for more. None means the whole repository.
+    pub scope: Option<String>,
+    /// A glob of the files it is about, relative to the repository root (`crates/ktrlr-daemon/src/machines/**`). Repeat for more. Only a `repo/` scope takes globs; none means the whole repository.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "path", value_name = "GLOB")]
     pub paths: Vec<String>,
@@ -206,7 +201,8 @@ impl Op for MemoryAdd {
         toolset: TOOLSET,
         summary: "Add a memory: a lesson learned about a repository",
         guidance: "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. \
-                   paths scope it to files (globs relative to the repository root), so a recall for a change under them finds it first. \
+                   scope says where it applies: repo/<owner>/<name>, workspace/<key>, project/<name> or global (any other kind/value is kept as given). Without it, the calling session's repo is the scope, or a chat's workspace; with neither, the add is refused. \
+                   paths scope a repo memory to files (globs relative to the repository root), so a recall for a change under them finds it first; other scopes take none. \
                    cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. \
                    visibility private keeps it out of other users' lists, for a preference of your own; it is no lock, and anyone can read it by id. \
                    links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. \
@@ -275,15 +271,11 @@ pub struct MemoryFilterIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "id")]
     pub ids: Vec<String>,
-    /// Only memories of this Drive project: owner/repo, shared or workspaces/<name>.
+    /// Only memories of this scope (`repo/owner/name`), or of every scope of a kind (`repo/*`). Case is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub project: Option<String>,
-    /// Only memories of this repository, as owner/repo.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub repo: Option<String>,
-    /// Only memories that carry this tag, or whose repository carries it on their machine.
+    pub scope: Option<String>,
+    /// Only memories that carry this tag, whose `repo/` scope is a repository that carries it on their machine, or whose scope is this tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub tag: Option<String>,
@@ -366,7 +358,7 @@ impl Op for MemoryList {
         toolset: TOOLSET,
         summary: "List memories",
         guidance: "List active memories, newest change first, without their bodies: memory.show reads one whole. \
-                   The filters narrow together. status all lists every status. links answers each memory's links. \
+                   The filters narrow together. scope names one scope (repo/owner/name) or a whole kind (repo/*). status all lists every status. links answers each memory's links. \
                    The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. \
                    machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
     };
@@ -434,12 +426,10 @@ pub struct MemoryEditIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub visibility: Option<Visibility>,
+    /// A new scope, as memory.add takes it. A memory with globs keeps a `repo/` scope unless the same change drops the globs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub project: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub repo: Option<String>,
+    pub scope: Option<String>,
     /// The globs after the change: they replace the memory's. Repeat for more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long = "path", value_name = "GLOB", num_args = 1)]
@@ -488,8 +478,8 @@ pub struct MemoryEditIn {
 
 impl MemoryEditIn {
     fn changes_something(&self) -> bool {
-        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, visibility, project, repo, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } = self;
-        [title, body, kind, status, project, repo].iter().any(|v| v.is_some()) || visibility.is_some() || paths.is_some() || *clear_paths || !add_tag.is_empty() || !remove_tag.is_empty() || cites.is_some() || *clear_cites || !add_link.is_empty() || !remove_link.is_empty() || props.is_some()
+        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, visibility, scope, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } = self;
+        [title, body, kind, status, scope].iter().any(|v| v.is_some()) || visibility.is_some() || paths.is_some() || *clear_paths || !add_tag.is_empty() || !remove_tag.is_empty() || cites.is_some() || *clear_cites || !add_link.is_empty() || !remove_link.is_empty() || props.is_some()
     }
 }
 
@@ -969,7 +959,7 @@ impl Op for MemoryCopy {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Copy a memory to another machine",
-        guidance: "Make a new memory on machine to with the memory's text, paths, tags, cites, links and props, and a source link back to the original. \
+        guidance: "Make a new memory on machine to with the memory's text, scope, paths, tags, cites, links and props, and a source link back to the original. \
                    Feedback and revisions stay with the original. Answer the copy.",
     };
     type In = MemoryCopyIn;

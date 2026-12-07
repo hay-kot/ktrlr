@@ -7807,7 +7807,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. paths scope it to files (globs relative to the repository root), so a recall for a change under them finds it first. cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. visibility private keeps it out of other users' lists, for a preference of your own; it is no lock, and anyone can read it by id. links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. The author comes from the caller: an agent session's token makes it an agent's memory. A memory never holds a secret: one that looks like it holds a key, a token or a password is refused. machine keeps it on that machine (default local); a memory stays on its machine and every list reads every machine.",
+      "guidance": "Add one memory and answer with it. Keep the title to one line an agent can act on, and the body to a few sentences; link a Drive document for more. scope says where it applies: repo/<owner>/<name>, workspace/<key>, project/<name> or global (any other kind/value is kept as given). Without it, the calling session's repo is the scope, or a chat's workspace; with neither, the add is refused. paths scope a repo memory to files (globs relative to the repository root), so a recall for a change under them finds it first; other scopes take none. cites name lines it rests on (PATH:QUOTE); a recall marks it stale when a quote is gone. visibility private keeps it out of other users' lists, for a preference of your own; it is no lock, and anyone can read it by id. links point at what it came from or relates to: a pull request, a review, a task, a session, a Drive document or another memory, on any machine. The author comes from the caller: an agent session's token makes it an agent's memory. A memory never holds a secret: one that looks like it holds a key, a token or a password is refused. machine keeps it on that machine (default local); a memory stays on its machine and every list reads every machine.",
       "input_schema": {
         "$defs": {
           "AuthorIn": {
@@ -7995,18 +7995,11 @@
             ]
           },
           "paths": {
-            "description": "A glob of the files it is about, relative to the repository root (`crates/ktrlr-daemon/src/machines/**`). Repeat for more. None means the whole repository.",
+            "description": "A glob of the files it is about, relative to the repository root (`crates/ktrlr-daemon/src/machines/**`). Repeat for more. Only a `repo/` scope takes globs; none means the whole repository.",
             "items": {
               "type": "string"
             },
             "type": "array"
-          },
-          "project": {
-            "description": "The Drive project it belongs to: owner/repo, shared or workspaces/<name>. Default: the repo.",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "props": {
             "additionalProperties": true,
@@ -8016,8 +8009,8 @@
               "null"
             ]
           },
-          "repo": {
-            "description": "The repository, as owner/repo. Default: the calling session's repo. An empty value means none.",
+          "scope": {
+            "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>` or `global`. Any other `kind/value` is kept as given. Default: the calling session's `repo/<its repo>`, or a chat's `workspace/<key>`; with neither, the add is refused.",
             "type": [
               "string",
               "null"
@@ -8177,24 +8170,16 @@
             "type": "string"
           },
           "paths": {
-            "description": "Globs relative to the repository root. Empty means the whole repository.",
+            "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "project": {
-            "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-            "type": "string"
-          },
           "props": {
             "additionalProperties": true,
             "description": "Client-defined data, stored and returned as-is.",
             "type": "object"
-          },
-          "repo": {
-            "description": "The repository, as owner/repo, or empty.",
-            "type": "string"
           },
           "retired": {
             "anyOf": [
@@ -8205,6 +8190,10 @@
                 "type": "null"
               }
             ]
+          },
+          "scope": {
+            "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+            "type": "string"
           },
           "score": {
             "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -8234,8 +8223,7 @@
         "required": [
           "id",
           "machine",
-          "project",
-          "repo",
+          "scope",
           "title",
           "body",
           "kind",
@@ -8258,7 +8246,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Make a new memory on machine to with the memory's text, paths, tags, cites, links and props, and a source link back to the original. Feedback and revisions stay with the original. Answer the copy.",
+      "guidance": "Make a new memory on machine to with the memory's text, scope, paths, tags, cites, links and props, and a source link back to the original. Feedback and revisions stay with the original. Answer the copy.",
       "input_schema": {
         "$defs": {
           "AuthorIn": {
@@ -8437,24 +8425,16 @@
             "type": "string"
           },
           "paths": {
-            "description": "Globs relative to the repository root. Empty means the whole repository.",
+            "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "project": {
-            "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-            "type": "string"
-          },
           "props": {
             "additionalProperties": true,
             "description": "Client-defined data, stored and returned as-is.",
             "type": "object"
-          },
-          "repo": {
-            "description": "The repository, as owner/repo, or empty.",
-            "type": "string"
           },
           "retired": {
             "anyOf": [
@@ -8465,6 +8445,10 @@
                 "type": "null"
               }
             ]
+          },
+          "scope": {
+            "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+            "type": "string"
           },
           "score": {
             "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -8494,8 +8478,7 @@
         "required": [
           "id",
           "machine",
-          "project",
-          "repo",
+          "scope",
           "title",
           "body",
           "kind",
@@ -8756,12 +8739,6 @@
               "null"
             ]
           },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "props": {
             "additionalProperties": true,
             "description": "Client-defined data. Keys merge and a null value removes a key.",
@@ -8784,18 +8761,19 @@
             },
             "type": "array"
           },
-          "repo": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "revert_to": {
             "description": "Undo every revision from this one on, as one new revision. Give it alone.",
             "format": "uint32",
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "scope": {
+            "description": "A new scope, as memory.add takes it. A memory with globs keeps a `repo/` scope unless the same change drops the globs.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -8948,24 +8926,16 @@
             "type": "string"
           },
           "paths": {
-            "description": "Globs relative to the repository root. Empty means the whole repository.",
+            "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "project": {
-            "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-            "type": "string"
-          },
           "props": {
             "additionalProperties": true,
             "description": "Client-defined data, stored and returned as-is.",
             "type": "object"
-          },
-          "repo": {
-            "description": "The repository, as owner/repo, or empty.",
-            "type": "string"
           },
           "retired": {
             "anyOf": [
@@ -8976,6 +8946,10 @@
                 "type": "null"
               }
             ]
+          },
+          "scope": {
+            "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+            "type": "string"
           },
           "score": {
             "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -9005,8 +8979,7 @@
         "required": [
           "id",
           "machine",
-          "project",
-          "repo",
+          "scope",
           "title",
           "body",
           "kind",
@@ -9282,24 +9255,16 @@
                 "type": "string"
               },
               "paths": {
-                "description": "Globs relative to the repository root. Empty means the whole repository.",
+                "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
-              "project": {
-                "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-                "type": "string"
-              },
               "props": {
                 "additionalProperties": true,
                 "description": "Client-defined data, stored and returned as-is.",
                 "type": "object"
-              },
-              "repo": {
-                "description": "The repository, as owner/repo, or empty.",
-                "type": "string"
               },
               "retired": {
                 "anyOf": [
@@ -9310,6 +9275,10 @@
                     "type": "null"
                   }
                 ]
+              },
+              "scope": {
+                "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+                "type": "string"
               },
               "score": {
                 "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -9339,8 +9308,7 @@
             "required": [
               "id",
               "machine",
-              "project",
-              "repo",
+              "scope",
               "title",
               "body",
               "kind",
@@ -9520,13 +9488,6 @@
               "null"
             ]
           },
-          "project": {
-            "description": "Only memories of this Drive project: owner/repo, shared or workspaces/<name>.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "rels": {
             "description": "Follow only links with these meanings (replaces, see_also, ...). Repeat for more. Default: every link.",
             "items": {
@@ -9534,8 +9495,8 @@
             },
             "type": "array"
           },
-          "repo": {
-            "description": "Only memories of this repository, as owner/repo.",
+          "scope": {
+            "description": "Only memories of this scope (`repo/owner/name`), or of every scope of a kind (`repo/*`). Case is ignored.",
             "type": [
               "string",
               "null"
@@ -9557,7 +9518,7 @@
             ]
           },
           "tag": {
-            "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "description": "Only memories that carry this tag, whose `repo/` scope is a repository that carries it on their machine, or whose scope is this tag.",
             "type": [
               "string",
               "null"
@@ -9805,7 +9766,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
+      "guidance": "List active memories, newest change first, without their bodies: memory.show reads one whole. The filters narrow together. scope names one scope (repo/owner/name) or a whole kind (repo/*). status all lists every status. links answers each memory's links. The list merges every machine: each row names its machine and its id starts with the machine's name. machine narrows it to one. machines says how each machine answered. A machine that cannot answer has an error, and its rows as the hub last saw them, marked stale with as_of: they carry no links. Private memories of users other than the daemon's (user.show) are left out; include_private shows them. That is a preference, not a lock: anyone can read a memory by id.",
       "input_schema": {
         "$defs": {
           "AuthorKind": {
@@ -9874,15 +9835,8 @@
               "null"
             ]
           },
-          "project": {
-            "description": "Only memories of this Drive project: owner/repo, shared or workspaces/<name>.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "repo": {
-            "description": "Only memories of this repository, as owner/repo.",
+          "scope": {
+            "description": "Only memories of this scope (`repo/owner/name`), or of every scope of a kind (`repo/*`). Case is ignored.",
             "type": [
               "string",
               "null"
@@ -9904,7 +9858,7 @@
             ]
           },
           "tag": {
-            "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "description": "Only memories that carry this tag, whose `repo/` scope is a repository that carries it on their machine, or whose scope is this tag.",
             "type": [
               "string",
               "null"
@@ -10122,10 +10076,8 @@
                 },
                 "type": "array"
               },
-              "project": {
-                "type": "string"
-              },
-              "repo": {
+              "scope": {
+                "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
                 "type": "string"
               },
               "score": {
@@ -10163,8 +10115,7 @@
             "required": [
               "id",
               "machine",
-              "project",
-              "repo",
+              "scope",
               "title",
               "kind",
               "status",
@@ -10513,15 +10464,13 @@
                 },
                 "type": "array"
               },
-              "project": {
-                "type": "string"
-              },
               "rank": {
                 "description": "Higher is more relevant: a path glob that covers a changed file 100, a memory with no globs 1, a matching tag 20,\nmatching words 10, plus the feedback score, minus 50 when stale.",
                 "format": "int64",
                 "type": "integer"
               },
-              "repo": {
+              "scope": {
+                "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
                 "type": "string"
               },
               "score": {
@@ -10567,8 +10516,7 @@
             "required": [
               "id",
               "machine",
-              "project",
-              "repo",
+              "scope",
               "title",
               "kind",
               "status",
@@ -10822,24 +10770,16 @@
             "type": "string"
           },
           "paths": {
-            "description": "Globs relative to the repository root. Empty means the whole repository.",
+            "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "project": {
-            "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-            "type": "string"
-          },
           "props": {
             "additionalProperties": true,
             "description": "Client-defined data, stored and returned as-is.",
             "type": "object"
-          },
-          "repo": {
-            "description": "The repository, as owner/repo, or empty.",
-            "type": "string"
           },
           "retired": {
             "anyOf": [
@@ -10850,6 +10790,10 @@
                 "type": "null"
               }
             ]
+          },
+          "scope": {
+            "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+            "type": "string"
           },
           "score": {
             "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -10879,8 +10823,7 @@
         "required": [
           "id",
           "machine",
-          "project",
-          "repo",
+          "scope",
           "title",
           "body",
           "kind",
@@ -11090,24 +11033,16 @@
             "type": "string"
           },
           "paths": {
-            "description": "Globs relative to the repository root. Empty means the whole repository.",
+            "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "project": {
-            "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-            "type": "string"
-          },
           "props": {
             "additionalProperties": true,
             "description": "Client-defined data, stored and returned as-is.",
             "type": "object"
-          },
-          "repo": {
-            "description": "The repository, as owner/repo, or empty.",
-            "type": "string"
           },
           "retired": {
             "anyOf": [
@@ -11118,6 +11053,10 @@
                 "type": "null"
               }
             ]
+          },
+          "scope": {
+            "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+            "type": "string"
           },
           "score": {
             "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -11147,8 +11086,7 @@
         "required": [
           "id",
           "machine",
-          "project",
-          "repo",
+          "scope",
           "title",
           "body",
           "kind",
@@ -11312,19 +11250,12 @@
               "null"
             ]
           },
-          "project": {
-            "description": "Only memories of this Drive project: owner/repo, shared or workspaces/<name>.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "query": {
             "description": "The words to find in titles and bodies. Every word must match.",
             "type": "string"
           },
-          "repo": {
-            "description": "Only memories of this repository, as owner/repo.",
+          "scope": {
+            "description": "Only memories of this scope (`repo/owner/name`), or of every scope of a kind (`repo/*`). Case is ignored.",
             "type": [
               "string",
               "null"
@@ -11346,7 +11277,7 @@
             ]
           },
           "tag": {
-            "description": "Only memories that carry this tag, or whose repository carries it on their machine.",
+            "description": "Only memories that carry this tag, whose `repo/` scope is a repository that carries it on their machine, or whose scope is this tag.",
             "type": [
               "string",
               "null"
@@ -11567,10 +11498,8 @@
                 },
                 "type": "array"
               },
-              "project": {
-                "type": "string"
-              },
-              "repo": {
+              "scope": {
+                "description": "Where it applies: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
                 "type": "string"
               },
               "score": {
@@ -11608,8 +11537,7 @@
             "required": [
               "id",
               "machine",
-              "project",
-              "repo",
+              "scope",
               "title",
               "kind",
               "status",
@@ -11870,24 +11798,16 @@
                 "type": "string"
               },
               "paths": {
-                "description": "Globs relative to the repository root. Empty means the whole repository.",
+                "description": "Globs relative to the repository root. Only a `repo/` scope has them; empty means the whole repository.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
-              "project": {
-                "description": "The Drive project it belongs to (owner/repo, shared, workspaces/<name>), or empty.",
-                "type": "string"
-              },
               "props": {
                 "additionalProperties": true,
                 "description": "Client-defined data, stored and returned as-is.",
                 "type": "object"
-              },
-              "repo": {
-                "description": "The repository, as owner/repo, or empty.",
-                "type": "string"
               },
               "retired": {
                 "anyOf": [
@@ -11898,6 +11818,10 @@
                     "type": "null"
                   }
                 ]
+              },
+              "scope": {
+                "description": "Where it applies, in tag form: `repo/<owner>/<name>`, `workspace/<key>`, `project/<name>`, `global`, or another `kind/value`.",
+                "type": "string"
               },
               "score": {
                 "description": "From the feedback: accurate +1, wrong -2, outdated -1, any other verdict 0.",
@@ -11927,8 +11851,7 @@
             "required": [
               "id",
               "machine",
-              "project",
-              "repo",
+              "scope",
               "title",
               "body",
               "kind",

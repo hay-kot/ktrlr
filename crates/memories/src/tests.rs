@@ -20,8 +20,7 @@ fn human() -> Author {
 
 fn new(title: &str) -> NewMemory {
     NewMemory {
-        project: "hay-kot/ktrlr".into(),
-        repo: "hay-kot/ktrlr".into(),
+        scope: "repo/hay-kot/ktrlr".into(),
         title: title.into(),
         body: "The relay needs an absolute path.".into(),
         kind: "hazard".into(),
@@ -106,8 +105,7 @@ fn lists_filter_together_newest_first() {
     let mut store = store();
     let (a, _) = store.add(new("a"), None).unwrap();
     let mut other = new("b");
-    other.repo = "hay-kot/hive".into();
-    other.project = "hay-kot/hive".into();
+    other.scope = "repo/hay-kot/hive".into();
     other.paths = Vec::new();
     other.tags = Vec::new();
     other.author.kind = AuthorKind::Agent;
@@ -115,9 +113,10 @@ fn lists_filter_together_newest_first() {
 
     let ids = |filter: ListFilter| store.list(&filter).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
     assert_eq!(ids(ListFilter::default()), [b.id.clone(), a.id.clone()]);
-    assert_eq!(ids(ListFilter { repo: Some("hay-kot/ktrlr".into()), ..Default::default() }), [a.id.clone()]);
+    assert_eq!(ids(ListFilter { scope: Some("repo/hay-kot/ktrlr".into()), ..Default::default() }), [a.id.clone()]);
     assert_eq!(ids(ListFilter { tag: Some("PROJECT/remote".into()), ..Default::default() }), [a.id.clone()]);
     assert_eq!(ids(ListFilter { tag: Some("group/home".into()), tag_repos: vec!["hay-kot/hive".into()], ..Default::default() }), [b.id.clone()], "a repo tag reaches its memories");
+    assert_eq!(ids(ListFilter { tag: Some("repo/HAY-KOT/hive".into()), ..Default::default() }), [b.id.clone()], "a tag equal to the scope finds it");
     assert_eq!(ids(ListFilter { author_kind: Some(AuthorKind::Agent), ..Default::default() }), [b.id.clone()]);
     assert_eq!(ids(ListFilter { path: Some("crates/ktrlr-daemon/src/machines/relay.rs".into()), ..Default::default() }), [b.id.clone(), a.id.clone()], "no globs covers every path");
     assert_eq!(ids(ListFilter { path: Some("src/main.rs".into()), ..Default::default() }), [b.id.clone()]);
@@ -272,34 +271,17 @@ fn a_private_memory_shows_only_in_its_owners_lists() {
 }
 
 #[test]
-fn a_version_1_database_gains_visibility_and_keeps_its_memories_shared() {
-    let dir = std::env::temp_dir().join(format!("ktrlr-memories-v1-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("memories.db");
-    let _ = std::fs::remove_file(&path);
-    {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(crate::store::SCHEMA_V1_FOR_TEST).unwrap();
-        conn.pragma_update(None, "user_version", 1).unwrap();
-        conn.execute("INSERT INTO memories (id, title, kind, author_kind, created_at, updated_at) VALUES ('mem-old', 'Old', 'lesson', 'human', 1, 1)", []).unwrap();
-    }
-    let store = MemoryStore::open(&path).unwrap();
-    assert_eq!(store.get("mem-old").unwrap().visibility, Visibility::Shared);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn admits_agrees_with_the_stores_list() {
     let mut store = store();
     store.add(new("a"), None).unwrap();
     let mut other = new("b");
-    other.repo = "hay-kot/hive".into();
-    other.project = "hay-kot/hive".into();
+    other.scope = "repo/hay-kot/hive".into();
     other.paths = Vec::new();
     other.tags = Vec::new();
     other.author.kind = AuthorKind::Agent;
     let (b, _) = store.add(other, None).unwrap();
     store.add(NewMemory { visibility: Visibility::Private, kind: "convention".into(), ..new("c") }, None).unwrap();
+    store.add(NewMemory { scope: "project/ktrlr".into(), paths: Vec::new(), ..new("p") }, None).unwrap();
     let (d, _) = store.add(new("d"), None).unwrap();
     store.retire(&d.id, "hayden", "replaced").unwrap();
     store.add_feedback(&b.id, feedback("wrong")).unwrap();
@@ -307,8 +289,14 @@ fn admits_agrees_with_the_stores_list() {
     let every = store.list(&ListFilter::default()).unwrap();
     let filters = [
         ListFilter::default(),
-        ListFilter { repo: Some("HAY-KOT/ktrlr".into()), ..Default::default() },
-        ListFilter { project: Some("hay-kot/hive".into()), ..Default::default() },
+        ListFilter { scope: Some("REPO/HAY-KOT/ktrlr".into()), ..Default::default() },
+        ListFilter { scope: Some("repo/hay-kot/hive".into()), ..Default::default() },
+        ListFilter { scope: Some("repo/*".into()), ..Default::default() },
+        ListFilter { scope: Some("REPO/*".into()), ..Default::default() },
+        ListFilter { scope: Some("project/*".into()), ..Default::default() },
+        ListFilter { scope: Some("project/ktrlr".into()), ..Default::default() },
+        ListFilter { tag: Some("PROJECT/ktrlr".into()), ..Default::default() },
+        ListFilter { tag: Some("repo/hay-kot/hive".into()), ..Default::default() },
         ListFilter { tag: Some("PROJECT/remote".into()), ..Default::default() },
         ListFilter { tag: Some("group/home".into()), tag_repos: vec!["hay-kot/hive".into()], ..Default::default() },
         ListFilter { kind: Some("Convention".into()), ..Default::default() },
@@ -327,10 +315,36 @@ fn admits_agrees_with_the_stores_list() {
         let got: Vec<String> = every
             .iter()
             .filter(|m| {
-                filter.admits(&Listed { id: &m.id, project: &m.project, repo: &m.repo, kind: &m.kind, status: &m.status, author_kind: m.author.kind, author_user: &m.author.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
+                filter.admits(&Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author.kind, author_user: &m.author.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score })
             })
             .map(|m| m.id.clone())
             .collect();
         assert_eq!(got, want, "{filter:?}");
     }
+}
+
+#[test]
+fn scopes_are_checked_by_kind_and_paths_need_a_repo() {
+    let mut store = store();
+    for good in ["global", "repo/grafana/loki", "workspace/homelab", "workspace//home/me/notes", "project/ktrlr", "service/billing", " project/ktrlr "] {
+        let paths = if good.trim().starts_with("repo/") { new("x").paths } else { Vec::new() };
+        let (memory, _) = store.add(NewMemory { scope: good.into(), paths, ..new("x") }, None).unwrap();
+        assert_eq!(memory.scope, good.trim());
+    }
+    for bad in ["", "  ", "loki", "/x", "repo/loki", "repo/a/b/c", "repo/a/", "workspace/", "project/", "project/a/b", "service/", "a b/c", "repo/a b/c"] {
+        let refused = store.add(NewMemory { scope: bad.into(), paths: Vec::new(), ..new("x") }, None).unwrap_err();
+        assert!(matches!(refused, MemoryError::Invalid(_)), "{bad:?}: {refused}");
+    }
+    let refused = store.add(NewMemory { scope: "global".into(), ..new("x") }, None).unwrap_err();
+    assert!(refused.to_string().contains("paths"), "{refused}");
+
+    let (memory, _) = store.add(new("y"), None).unwrap();
+    let to_global = MemoryUpdate { scope: Some("global".into()), ..Default::default() };
+    assert!(matches!(store.update(&memory.id, "hayden", to_global), Err(MemoryError::Invalid(_))), "paths stay and global has none");
+    let (moved, _) = store.update(&memory.id, "hayden", MemoryUpdate { scope: Some("project/ktrlr".into()), paths: Some(Vec::new()), ..Default::default() }).unwrap();
+    assert_eq!((moved.scope.as_str(), moved.paths.len()), ("project/ktrlr", 0));
+    let with_paths = MemoryUpdate { paths: Some(vec!["src/**".into()]), ..Default::default() };
+    assert!(matches!(store.update(&memory.id, "hayden", with_paths), Err(MemoryError::Invalid(_))));
+    let (back, _) = store.revert(&memory.id, "hayden", 1).unwrap();
+    assert_eq!(back.scope, "repo/hay-kot/ktrlr", "a revert restores the scope");
 }
