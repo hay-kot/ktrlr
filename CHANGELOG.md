@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Menus in Tasks, Drive, Runs and Diff work from the keyboard: arrow keys move, Enter picks, Esc closes, and a letter jumps to the next item that starts with it.
+
 ### Fixes
 
 - The diff's Send with a note dialog shows Cancel at the left and Send across the rest of the footer, like every other form dialog, instead of two small buttons packed at the left.
