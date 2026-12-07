@@ -6,6 +6,8 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
+use super::memory_data::{MemoryDetail, MemoryList, MemoryQuery};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     /// `<machine>/drive/<project>`.
@@ -438,6 +440,16 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, from, names, paths);
         Err(ReadError::Other(no_daemon().message))
     }
+    /// The memories of a project's scope (`memory.list`), from the machine the query names or every machine.
+    fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
+        let _ = query;
+        Err(no_daemon().message)
+    }
+    /// One memory whole (`memory.show`), by its machine-qualified id.
+    fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
+        let _ = id;
+        Err(no_daemon().message)
+    }
     /// The comments on a Markdown document (`drive.comments`).
     fn comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
         let _ = (project, path);
@@ -514,6 +526,19 @@ impl Backend for DaemonBackend {
             .filter_map(|m| Some((m["name"].as_str()?.to_owned(), m["error"].as_str().filter(|e| !e.is_empty())?.to_owned())))
             .collect();
         Ok(Projects { projects, unreachable })
+    }
+
+    fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
+        let mut params = json!({ "scope": query.scope });
+        if let Some(machine) = &query.machine {
+            params["machine"] = json!(machine);
+        }
+        call("memory.list", params).map(|reply| MemoryList::from_json(&reply))
+    }
+
+    fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
+        let reply = call("memory.show", json!({ "id": id }))?;
+        MemoryDetail::from_json(&reply).ok_or_else(|| format!("the daemon answered no memory {id}"))
     }
 
     fn list(&self, project: &str) -> Result<Vec<Entry>, String> {

@@ -160,7 +160,7 @@ Start one terminal in a daemon session (default: the shown one), in its checkout
 
 ## `session.tasks`
 
-Show a daemon session's (default: the shown one) tasks inside it: the session's tab with a Tasks pane, else a new one, filtered to its repository.
+Show a daemon session's (default: the shown one) tasks inside it: the session's tab with a Tasks pane, else a new one, filtered to its repository, or for a chat to the tasks assigned to it.
 
 | Argument | Required |
 |---|---|
@@ -203,12 +203,13 @@ Open a coding session's diff as a tab (default: the shown space's session): ever
 
 ## `file.edit`
 
-Open a file of a session's checkout (path relative to it, as diff.changes names it) at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.
+Open a file of a session's checkout (session and path, relative to it, as diff.changes names it), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.
 
 | Argument | Required |
 |---|---|
-| `session` | yes |
-| `path` | yes |
+| `session` | no |
+| `path` | no |
+| `workflow` | no |
 | `line` | no |
 | `pane` | no |
 
@@ -448,6 +449,22 @@ Open a tab that makes an agent workspace on a machine (default: local; the form'
 | `machine` | no |
 | `existing` | no |
 
+## `workspace.edit`
+
+Open Edit for a chat workspace (`local/workspace/homelab`): its name and its tags in one dialog. Its tags count for its chats and schedules on a Code page. The Edit... entry of a workspace row's menu in the Chats section does the same.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `schedule.edit`
+
+Open Edit for a workspace's schedule (`local/workspace/homelab#daily`): its name and its own tags in one dialog. The Edit... entry of a row's menu in the Schedules section does the same.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
 ## `workspace.delete`
 
 Delete an agent workspace and its chats: the folder moves to the Trash of its machine. An external workspace is only unregistered. A person confirms first unless confirmed is true; without it an agent's call fails and says what it would delete. Its editor tabs close.
@@ -467,13 +484,15 @@ Start an ended run again (a failed session create repeats itself on the same ses
 
 ## `drive.open`
 
-Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
+Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, read-only), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
 
 | Argument | Required |
 |---|---|
 | `project` | no |
 | `path` | no |
 | `pick` | no |
+| `memories` | no |
+| `memory` | no |
 
 ## `drive.snapshot`
 
@@ -760,6 +779,15 @@ In an inbox tab, order the open list: order is newest (default), oldest or unrea
 | `order` | no |
 | `pane` | no |
 
+## `inbox.details`
+
+In an inbox tab, show or hide the detail pane: show true or false, without it the pane flips. Hidden, the list takes the whole tab. The tab keeps it. The `p` key does it.
+
+| Argument | Required |
+|---|---|
+| `show` | no |
+| `pane` | no |
+
 ## `inbox.escape`
 
 In an inbox tab, clear the search; with no search, clear the selection. The Esc key does it.
@@ -784,6 +812,12 @@ Open Edit for a workflow: its title in one dialog (workflows have no tags yet), 
 | Argument | Required |
 |---|---|
 | `workflow` | yes |
+
+## `inbox.go`
+
+Go to the inbox from any page: show the Code page, swap its sidebar to the Inbox and Workflows sections, and show the inbox tab of the inbox selected in the panel (else the first), opening one when none is open. The `cmd-shift-i` key (`ctrl-shift-i` off macOS) does it. Needs the inbox feature.
+
+No arguments.
 
 ## `inbox.panel`
 
@@ -1511,6 +1545,14 @@ Open a copy of a page tab (default: the shown one), with its name, view and quer
 ## `link.open`
 
 Open a ktrlr://file/<machine>/<path> link: the file at that absolute path of the machine (local: this computer), read through its daemon, in a Drive reader tab of the active session. Markdown and HTML show as in Drive, other text read-only. A tab that shows the file already comes forward instead. The system opens ktrlr: links a browser or another app hands it the same way.
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
+
+## `url.open`
+
+Open an http or https address in the system browser. Anything else is refused. A toast for a workflow notification runs it on a click.
 
 | Argument | Required |
 |---|---|

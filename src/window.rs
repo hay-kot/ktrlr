@@ -6670,14 +6670,22 @@ impl AppWindow {
                 if path.is_some() && project.is_none() {
                     return self.fail("drive.open needs project with path (see drive.projects)");
                 }
+                if path.is_some() && (a.get("memories").and_then(Value::as_bool) == Some(true) || a.get("memory").is_some()) {
+                    return self.fail("drive.open takes path or memories, not both");
+                }
                 let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW));
                 if !shown {
                     self.run("layout.switch", json!({ "name": "drive" }), window, cx);
                 }
                 let page = self.ensure_drive_page(window, cx);
                 let pick = a.get("pick").and_then(Value::as_bool) == Some(true);
+                let memory = Self::owned(a, "memory");
+                let memories = memory.is_some() || a.get("memories").and_then(Value::as_bool) == Some(true);
                 page.update(cx, |view, cx| {
                     view.open(project, path, window, cx);
+                    if memories {
+                        view.open_memories(memory, window, cx);
+                    }
                     if pick {
                         view.open_picker(window, cx);
                     }

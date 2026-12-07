@@ -12,6 +12,8 @@ pub mod data;
 mod dialogs;
 mod export;
 pub mod images;
+mod memories;
+pub mod memory_data;
 mod code;
 mod picture;
 mod search;
@@ -139,6 +141,8 @@ pub struct DriveView {
     /// The reader's text column, which sizes the diagram cards.
     column_width: mermaid::card::ColumnWidth,
     tree: SideWidth,
+    /// The project's Memories page, shown in the reader's place while it is open.
+    memories: memories::Memories,
     /// The tree's Recent and Files sections, folded to their headers.
     recent_folded: bool,
     files_folded: bool,
@@ -317,6 +321,7 @@ impl DriveView {
             marking: picture::Marking::default(),
             column_width: mermaid::card::ColumnWidth::default(),
             tree: SideWidth::load(TREE),
+            memories: memories::Memories::new(),
             recent_folded: false,
             files_folded: false,
             scroll: ScrollHandle::new(),
@@ -368,6 +373,10 @@ impl DriveView {
             {
                 this.open(Some(first), None, window, cx);
             }
+            // A pane restored with its project opens it before the project list says what scope it has.
+            if this.memories.list_unread() {
+                this.load_memories(window, cx);
+            }
             cx.notify();
         });
     }
@@ -412,10 +421,11 @@ impl DriveView {
             self.web = None;
             self.fill_picker(cx);
             self.load_entries(window, cx);
+            self.load_memories(window, cx);
             self.search_project_changed(window, cx);
         }
         match path {
-            Some(path) => self.read(path, window, cx),
+            Some(path) => self.open_path(path, window, cx),
             None => {
                 cx.emit(DriveEvent::Opened { project, path: self.path.clone(), title: self.title() });
                 cx.notify();
@@ -440,6 +450,12 @@ impl DriveView {
             };
             cx.notify();
         });
+    }
+
+    /// Opens a document the person or a command picked: it takes the reader back from the Memories page.
+    fn open_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.memories.open = false;
+        self.read(path, window, cx);
     }
 
     fn read(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1300,6 +1316,7 @@ impl DriveView {
         self.load_projects(window, cx);
         if self.project.is_some() {
             self.load_entries(window, cx);
+            self.load_memories(window, cx);
         }
         if let Some(path) = self.path.clone() {
             self.read(path, window, cx);
@@ -1334,6 +1351,7 @@ impl DriveView {
             self.load_projects(window, cx);
         }
         self.comments_event(window, cx);
+        self.memories_changed(window, cx);
         let Some(project) = self.project.clone() else { return };
         // A read that failed (the daemon was still starting, a machine was offline) is tried again on the next change.
         let failed = matches!(self.entries, Load::Failed(_)) || matches!(self.document, Some(Load::Failed(_)));
@@ -1387,7 +1405,7 @@ impl DriveView {
                 if dir {
                     self.toggle(&path, cx);
                 } else {
-                    self.read(path, window, cx);
+                    self.open_path(path, window, cx);
                 }
             }
             Nav::Stay => {}
@@ -1546,7 +1564,7 @@ impl DriveView {
             .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
             .child(slot)
             .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.read(path.clone(), window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.open_path(path.clone(), window, cx)));
         if selected {
             ui::quiet_selection(row)
         } else if menu_open {
@@ -1586,7 +1604,7 @@ impl DriveView {
                 if dir {
                     this.toggle(&path, cx);
                 } else {
-                    this.read(path.clone(), window, cx);
+                    this.open_path(path.clone(), window, cx);
                 }
             }));
         if selected {
@@ -1631,6 +1649,9 @@ impl DriveView {
                 this.tree.toggle();
                 cx.notify();
             }));
+        if self.memories.open && self.file.is_none() {
+            return (self.memories_top_bar(self.tree_toggle(toggle)), self.render_memories(cx));
+        }
         let doc = match &self.document {
             Some(Load::Ready(doc)) => doc,
             other => {
@@ -1878,7 +1899,7 @@ impl Render for DriveView {
             .flex_col()
             .child(self.picker_row())
             .child(self.render_search_field(cx))
-            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).child(self.render_tree(cx)))
+            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).when(self.project.is_some() && !self.searching(), |d| d.child(self.memories_row(cx))).child(self.render_tree(cx)))
             .children(ui::connection_strip::strip("drive-machine-errors", banners(&self.projects, crate::daemon::machine_connected)));
         let (top, reader) = self.render_reader(cx);
         let menu = self.render_menu(cx);
@@ -1898,7 +1919,7 @@ impl Render for DriveView {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.menu_key(&event.keystroke, window, cx) || this.tree_key(&event.keystroke, window, cx) {
+                if this.menu_key(&event.keystroke, window, cx) || this.tree_key(&event.keystroke, window, cx) || (this.menu.is_none() && this.memories_key(&event.keystroke, window, cx)) {
                     cx.stop_propagation();
                 }
             }))
@@ -1928,6 +1949,7 @@ impl Render for DriveView {
             )
             .when(self.tree.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.tree, cx)))
             .when(self.comments.width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.comments.width, cx)))
+            .when(self.memories.width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.memories.width, cx)))
             .children(menu)
     }
 }
@@ -1999,6 +2021,86 @@ mod tests {
         fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
             unreachable!("no test writes through Fake")
         }
+
+        fn memories(&self, query: &super::memory_data::MemoryQuery) -> Result<super::memory_data::MemoryList, String> {
+            MEMORY_LISTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let row = |id: &str, machine: &str, title: &str| json!({ "id": id, "machine": machine, "scope": query.scope, "title": title, "kind": "lesson", "author_kind": "agent", "user": "sam", "score": 1, "updated_at": "2026-12-05T12:00:00Z" });
+            let reply = json!({
+                "memories": [row("local/mem-build", "local", "Build through just"), row("box/mem-ports", "box", "Port 8080 is taken on box")],
+                "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "offline", "stale": true, "as_of": "2026-12-05T12:00:00Z", "error": "ssh: timed out" }],
+            });
+            Ok(super::memory_data::MemoryList::from_json(&reply))
+        }
+
+        fn memory(&self, id: &str) -> Result<super::memory_data::MemoryDetail, String> {
+            let reply = json!({ "memory": { "id": id, "machine": "local", "scope": "repo/hay-kot/ktrlr", "title": "Build through just", "body": "Run cargo through `just`.", "kind": "lesson", "status": "active", "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-05T12:00:00Z" } });
+            Ok(super::memory_data::MemoryDetail::from_json(&reply).unwrap())
+        }
+    }
+
+    /// Every `Fake::memories` call, from every test.
+    static MEMORY_LISTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[gpui::test]
+    fn the_memories_row_opens_the_projects_memories_and_a_document_takes_the_reader_back(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("plans/runs.md", Kind::Markdown)]), body: Mutex::new("# Runs\n".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("drive-memories").expect("the Memories row tops the tree");
+        let recent = cx.debug_bounds("drive-recent").expect("the tree shows");
+        assert!(row.bottom() <= recent.top());
+
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert!(v.memories_open());
+            assert_eq!(v.listed_memories(), ["local/mem-build", "box/mem-ports"], "a repository's memories from every machine");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-memories-page").is_some(), "the page takes the reader's place");
+        let strip = cx.debug_bounds("drive-memories-machine-errors").expect("the machine that did not answer is in the strip");
+        let list = cx.debug_bounds("drive-memories-list").expect("the list shows");
+        assert!(strip.top() >= list.bottom(), "the strip is under the list");
+
+        let first = cx.debug_bounds("drive-memory-local/mem-build").expect("a row per memory");
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.selected_memory(), Some("local/mem-build")));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-memory-detail").is_some());
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.selected_memory(), Some("box/mem-ports"), "Down moves the selection"));
+
+        view.update_in(cx, |v, window, cx| v.open_path("plans/runs.md".into(), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert!(!v.memories_open(), "a document takes the reader back");
+            assert_eq!(v.body(), Some("# Runs\n"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_memory_event_reads_the_list_again(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new(String::new()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.open_memories(None, window, cx));
+        cx.run_until_parked();
+        let before = MEMORY_LISTS.load(std::sync::atomic::Ordering::Relaxed);
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        crate::daemon::count_memory_change_for_test();
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        assert!(MEMORY_LISTS.load(std::sync::atomic::Ordering::Relaxed) > before, "the list is read again after a memory event");
+        view.update(cx, |v, _| assert_eq!(v.listed_memories().len(), 2));
     }
 
     fn made() -> Vec<(String, String)> {

@@ -653,6 +653,8 @@ struct Shared {
     drive_changes: HashMap<Option<String>, u64>,
     /// How many `inbox.*` events came, from any machine: the inbox panel and the inbox views read again when it moves.
     inbox_changes: u64,
+    /// How many `memory.*` events came, from any machine: the Drive view's Memories page reads again when it moves.
+    memory_changes: u64,
     /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
     drive_comment_changes: HashMap<(String, String), u64>,
     /// How many `diff.changed` events named each session, by the app's session id.
@@ -680,7 +682,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -768,6 +770,8 @@ impl Shared {
             }
         } else if kind.starts_with("inbox.") || kind == "workflow.changed" || kind == "action.changed" {
             self.inbox_changes += 1;
+        } else if kind.starts_with("memory.") {
+            self.memory_changes += 1;
         } else if kind == "diff.changed" {
             if let Some(session) = data["session"].as_str() {
                 *self.diff_changes.entry(session.to_owned()).or_default() += 1;
@@ -1069,6 +1073,12 @@ pub fn drive_moves_since(cursor: u64) -> (u64, Vec<(String, Move)>) {
 pub fn count_drive_moves_for_test(project: &str, moves: &[(&str, &str)]) {
     let moves: Vec<Value> = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
     shared().note_drive_moves(&json!({ "project": project, "moves": moves }));
+}
+
+/// Counts a `memory.*` event without waking the watchers.
+#[cfg(test)]
+pub fn count_memory_change_for_test() {
+    shared().memory_changes += 1;
 }
 
 /// Counts a `drive.changed` without waking the watchers, which belong to views in other tests on other threads.
@@ -1384,7 +1394,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
@@ -1533,6 +1543,11 @@ const DAEMON_CONFIG_FILE: &str = "daemon.json";
 /// How many `inbox.*` events the app has seen. It moves when an inbox, an item, a workflow or `actions.yml` changed.
 pub fn inbox_changes() -> u64 {
     shared().inbox_changes
+}
+
+/// How many `memory.*` events came, from any machine.
+pub fn memory_changes() -> u64 {
+    shared().memory_changes
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.
@@ -1867,6 +1882,17 @@ mod tests {
         assert_eq!(s.inbox_changes, 4, "an inbox's or a folder's tags change what the panel shows");
         s.apply_event(event(9, "tag.changed", json!({"kind": "workflow", "id": "local/wf-a", "tags": ["x"]})));
         assert_eq!(s.inbox_changes, 5, "a workflow's tags change what the Workflows panel shows");
+    }
+
+    #[test]
+    fn memory_events_of_every_machine_are_counted() {
+        let mut s = Shared::new();
+        let event = |seq: u64, machine: &str, kind: &str| Event { seq, machine: machine.into(), kind: kind.into(), data: json!({"id": format!("{machine}/mem-1a2b3c4d")}) };
+        s.apply_event(event(1, LOCAL_MACHINE, "memory.created"));
+        s.apply_event(event(1, "box", "memory.updated"));
+        s.apply_event(event(2, "box", "memory.deleted"));
+        assert_eq!(s.memory_changes, 3);
+        assert_eq!(s.inbox_changes, 0);
     }
 
     #[test]

@@ -1013,7 +1013,7 @@ The main ones:
   (`ktrl run show box/r-k3j9x0ab`, `ktrl run exec --machine box <argv>`).
   `ktrl repo list` also lists every machine's repositories. A daemon session's row menu has Runs, which
   does the same. A layout shows the page anywhere with `{ "view": "runs" }`.
-  `drive.open {project?, path?, pick?}` shows the Drive page (the drive feature, off
+  `drive.open {project?, path?, pick?, memories?, memory?}` shows the Drive page (the drive feature, off
   by default; the `drive` page kind, one tab): a project picker over every
   machine's Drive projects (the machine shows beside each when more than one
   has them; grouped as Repos, Workspaces and Shared, this machine first in each;
@@ -1033,7 +1033,16 @@ The main ones:
   projects when `--project` is left out. `ktrl drive resolve --project P [--from path]
   [--name N]... [--path L]...` says where wikilinks (`[[name]]`, `[[folder/name]]`) and
   relative links point, or null when nothing matches. The reader draws those links and opens
-  the document on a click; one that points nowhere shows muted with a wavy underline. Drive also opens
+  the document on a click; one that points nowhere shows muted with a wavy underline.
+  A Memories row at the top of the tree (with the count) opens the project's memories
+  in the reader's place (`memories: true`; `memory: <id>` selects one): the list on
+  the left (title, scope, author, score, age; Up and Down move the selection), the
+  selected memory on the right with its body as Markdown. A repository project lists
+  its `repo/<owner>/<name>` memories from every machine; a workspace project its
+  `workspace/<key>` ones and the shared project the `global` ones, from its own machine.
+  Rows of a machine that did not answer show faded, as last seen, and the machine
+  shows in the strip under the list. The page only reads: memories are written with
+  `ktrl memory`. Opening a document leaves it. Drive also opens
   in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
   which keeps its document across restarts and titles its tab after it. On
   macOS an HTML document renders as a page in a sandboxed web view: its scripts

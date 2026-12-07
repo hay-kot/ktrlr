@@ -163,7 +163,7 @@ impl DriveView {
             #[cfg(test)]
             painted: Vec::new(),
         });
-        self.read(path, window, cx);
+        self.open_path(path, window, cx);
     }
 
     pub(super) fn drop_find(&mut self, cx: &mut Context<Self>) {
