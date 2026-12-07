@@ -212,9 +212,10 @@ the highlighted line shows where it will land.
 
 ## Layouts: `layouts/<name>.json`
 
-Each file is one whole window. `layout.switch` (`ctrl-shift-l`, `cmd-shift-l` on macOS) cycles
-through them, `layout.switch {name}` picks one; `shared("layout")` is the
-shown one's name. The default is `main` ("Ktrlr"). Its active tab joins
+Each file is one whole window. `layout.switch` (`ctrl-shift-l`, `cmd-shift-l` on macOS) moves to
+the next open page tab (every layout when no page tab is open), `layout.switch {name}` picks one;
+`shared("layout")` is the shown one's name. The window opens on the Code page. `main` is the older
+window with the spaces sidebar, still shipped. Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
@@ -243,8 +244,9 @@ helper that needs you always shows. These choices are saved under
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
-Ktrlr also ships `terminals` ("Terminals", with tabs in the title bar and
-a chip that opens Go to) and `win98` ("Ktrlr 98", a desktop in the `win98` mod).
+Ktrlr also ships the page layouts `code`, `tasks`, `runs` and `drive` (see Pages),
+`terminals` (tabs in the title bar and a chip that opens Go to) and `win98` (a
+desktop in the `win98` mod).
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
@@ -398,11 +400,10 @@ Properties any node can have:
   then show the desktop through frosted glass: make `background` and
   `canvas` transparent and give the sidebar a translucent `chrome`
   (`"#0b102466"`). Nodes with solid colors stay solid.
-- Root only: `"title"` is the name Settings shows for this layout (else its file name).
-- Root only: `"preview": "layouts/<name>.svg"` (or png): the picture the
-  settings screen shows for this layout. Draw one when you make a layout;
-  without it the person sees a plain frame. New layouts and `themes/*.json`
-  show up in settings by themselves.
+- Root only: `"title"` heads the layout's options group in Settings (else its file name).
+- Root only: `"preview": "layouts/<name>.svg"` (or png) names a picture of the
+  layout. Settings does not show layout pictures, so it is optional. New
+  `themes/*.json` show up in Settings by themselves.
 - Root only: `"terminal_menu": "my-menu"` chooses the mod for terminal
   right-clicks (including Shift+right-click). Omit it for the shipped `menu`;
   an unknown mod logs a warning and falls back to `menu`. Clone a shipped
@@ -536,8 +537,8 @@ with absent mods as missing and may fall back to the default layout.
 
 A layout's own look wins; settings.json fills what it leaves unset.
 The theme picker overrides both. These go
-on any node, and the nearest node up the tree wins, so the root sets the
-layout's look and a block can differ:
+on the root node (the schema takes them on any node, but only the root's
+applies today), so the root sets the layout's look:
 
 ```json
 { "id": "root", "type": "row", "theme": "hive", "colors": { "accent": "#a7b4c6" },
@@ -1552,8 +1553,9 @@ What's about the user, never a look:
   version and presented spotlights; `update-notes-cache.md` caches remote
   notes; `update-notes-media/` caches HTTPS images (including animated WebP clips),
   referenced below its item in the changelog as `![label](https://...)`.
-  Each version uses `### New` with `- **Headline.** detail` highlights and
-  `### Fixed` with short bullet items. Unsectioned bullets are plain items.
+  Each version groups its bullets under `###` headings (`### Features`,
+  `### Fixes`, `### Improvements`; `### Fixed` counts as Fixes). A
+  `- **Headline.** detail` bullet is a highlight; other bullets are plain items.
   Notes expose `items` with `headline`, `detail`, `fixed`, and cached `media`
   objects (`path`, pixel `width`, pixel `height`). Highlights use matching cards:
   edge-to-edge media at its original aspect ratio, then headline and detail.
@@ -2053,7 +2055,8 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
 - `"views": [{ "kind": "notes", "title": "Notes", "icon": "code", "where": ["sessions"] }]`
   in `mod.json` makes the mod a view kind (`where`: `code` for code sessions
   only, `chats` for chats only, `sessions` for both, `terminals` for other
-  spaces; leave it out for every space): it shows in `viewKinds()`, so the
+  spaces, `commands` for none so only its own commands open it; leave it out
+  for every space): it shows in `viewKinds()`, so the
   + menu, the split chooser and the pane menu offer it, and
   `tab.new {"view": "notes"}` or `pane.split {"view": "notes"}` open the mod
   as a pane. Its props get `machine` and `space`, and in a coding session also
@@ -2065,7 +2068,7 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
 
 - `"slot": "status"` in `mod.json` (with `"slot_size": <px>`, default 40) shows
   the mod in every layout's status slot, the right end of the page bar: a pill
-  with a count, like Approvals. Its props are `{ "slot": "status" }`. A copy
+  with a count. Its props are `{ "slot": "status" }`. A copy
   runs while its page shows and starts again on another page, so keep what
   must survive (ids already announced) in `localStorage`, and paint the last
   known value at once. Keep its width fixed and never return nothing: with
@@ -2416,7 +2419,7 @@ All of it is in `ktrlr.d.ts`. In short:
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does, without commands of features
   that are off), `layouts()` (the layout names), `features()` (each feature:
-  `{ id, title, about, enabled, adds }`), `featureEnabled(id)` and
+  `{ id, title, about, experimental, enabled, adds }`), `featureEnabled(id)` and
   `modEnabled(name)` (false when a feature that is off owns the mod: hide
   your buttons and menu entries for it), `nodeEnabled(id)` (the same for a
   layout node, also false when a feature that is on replaces it).
@@ -2540,6 +2543,7 @@ import { Rename, formatShortcut } from "ktrlr-ui";
 - `Rename`: inline rename of a label where it stands (`init()`, `start(id, value, save, cx)`, `field(theme)`).
 - `Reorder`: drag-to-reorder for a row of tabs (`new Reorder(command, out?)`, `tab`, `down`, `move`, `up`).
 - `SideWidth`: a side panel that resizes from its inner edge, as the app's own panels do (`new SideWidth({ key, side, width, min, maxShare })` in `init`; `.w(nav.width())` on the panel, `nav.edge(id)` as the last child of the view's `relative()` box, and `move`/`up` on the view's `on_window_mouse_move`/`on_window_mouse_up`). The width is kept in shared.json under `key`; a double-click on the edge resets it. Settings' section list uses it.
+- `clampWidth(width, min, most)`: `width` held between `min` and `most` (a minimum wins over a smaller most).
 - `formatShortcut(keys, mac)`: a key binding as people read it ("ctrl-shift-p" becomes "Ctrl ⇧ P").
 - `findNode(node, id)`: a node in a layout tree, by id.
 - `SIDEBAR`, `DEFAULT_SIDEBAR_WIDTH`, `expanded`, `railWidth`, `sidebarMode`, `sidebarWidthKey`, `resizeSidebar`, `hideSidebar`, `showSidebar`, `rememberWidth`, `toggleSidebar`: the shell sidebar's width and its show and hide.
@@ -2858,7 +2862,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   for the pull request of its branch, read every 60 s on the session's own machine (GitHub with `gh`, Gitea and Forgejo through the `tea` login there), null
   without one; `state` is open, merged or closed, `checks` is passing, failing, pending or null), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if idle]`, `--key
-  escape` to press keys. The send is herdr-core's own: it pastes and presses
+  esc` to press keys. The send is herdr-core's own: it pastes and presses
   Enter, waits while a person has an unsent draft in the box, refuses a
   blocked program without `--force`, and `--if idle|working` types only on
   that exact status. `ktrl terminal list|read|send|keys` do the same for any core terminal.
@@ -2928,7 +2932,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - `ktrl repo list` lists the repositories a session can start in, newest
   used first: the `repos` entries and the folders under `workspaces` in
   `daemon.json`, plus past session checkouts. Each names its `machine`
-  (`local` today), `remote` (empty when it has no origin), `path`,
+  (`local` for this daemon's own, else the linked machine's name; `--machine`
+  lists one machine, and the answer's `machines` says which ones answered),
+  `remote` (empty when it has no origin), `path`,
   `source` (`workspace`, `config` or `session`) and `last_used`. Pass
   `remote`, or `path` when the remote is empty, to `ktrl session create`.
 - `ktrl repo info <path> [--machine box]` says which repo and branch a folder on that
@@ -3074,7 +3080,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   chat there is for setting up ktrlr itself. It runs claude in ask mode with the
   `ktrl` MCP server and the `ktrlr` skill package. The daemon also adds two
   packages to the root's `skills.yml`: `ktrlr` (every `ktrlr-*` skill: setup,
-  layouts, keys, mods, daemon, mcp; the first five are this guide's sections)
+  layouts, keys, mods, daemon, remote-access, mcp; the first six are this guide's sections)
   and `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). The
   packages go in as text, so the file keeps its comments, and a package you
   already have under either name is never changed. Each is seeded once per
@@ -3560,8 +3566,8 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   while a deliver node names the inbox (the error lists the workflows), and with
   `--force` deletes it with its memberships, seen mark and tags; those deliver
   nodes then show "no inbox ... on this machine". The items stay in the store.
-- `ktrl inbox folder create <name>`, `update <folder> [--name ..] [--position n]
-  [--before <folder> | --before ""] [--collapsed true|false]` and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
+- `ktrl inbox folder create <name> [--parent <folder>]`, `update <folder> [--name ..]
+  [--parent <folder> | --parent ""] [--position n] [--before <folder> | --before ""] [--collapsed true|false]` and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
   one moves its inboxes out of it.
 - `ktrl inbox item list <machine>/<inbox> [--limit 100] [--before <cursor>]`
   lists open items newest first, each with `unread` and the source's `payload`;

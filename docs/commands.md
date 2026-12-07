@@ -1740,7 +1740,7 @@ Delete a task, its comments and its blocker links. A person confirms first unles
 
 ## `tasks.filter`
 
-Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, repo, tag) when given; open false closes it. F does the same in the view.
+Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, archived, repo, machine, tag) when given; open false closes it. F does the same in the view.
 
 | Argument | Required |
 |---|---|
