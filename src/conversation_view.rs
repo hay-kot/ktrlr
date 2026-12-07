@@ -42,6 +42,10 @@ pub struct ConversationView {
     seen_items: Vec<u64>,
     /// The session's name the header drew: a rename is news for this view, other sessions' changes are not.
     seen_name: Option<String>,
+    /// Items that arrived while the person read further up; the jump button shows a dot for them.
+    unseen: usize,
+    /// Whether the last draw showed the jump button, so a scroll redraws the cached pane only when it should change.
+    jump_shown: std::rc::Rc<std::cell::Cell<bool>>,
     /// The first `conversation.show`: the pane shows its note until the daemon answers.
     load: ui::Load<()>,
     /// The last failed call, shown above the composer until the next one.
@@ -102,7 +106,19 @@ impl ConversationView {
         });
         let list = ListState::new(0, ListAlignment::Top, px(1000.0));
         list.set_follow_mode(FollowMode::Tail);
-        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, load: ui::Load::Loading, error: None, _watch: watch, _composer: subscription, _keys: keys };
+        let jump_shown = std::rc::Rc::new(std::cell::Cell::new(false));
+        // The pane is drawn cached, so a scroll redraws it only when the jump button may come or go. The handler runs
+        // while the list holds its state: it reads the event, never the list.
+        list.set_scroll_handler({
+            let (this, shown) = (cx.entity().downgrade(), std::rc::Rc::clone(&jump_shown));
+            move |event, _, cx| {
+                let at_end = event.visible_range.end >= event.count;
+                if shown.get() == event.is_following_tail || (shown.get() && at_end) {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            }
+        });
+        let mut view = ConversationView { session, composer, pending_send: false, open: HashSet::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, _watch: watch, _composer: subscription, _keys: keys };
         view.load(cx);
         view
     }
@@ -124,6 +140,9 @@ impl ConversationView {
             }
             if items.len() > old {
                 self.list.splice(old..old, items.len() - old);
+                if !self.list.is_following_tail() && old > 0 {
+                    self.unseen += items.len() - old;
+                }
             }
         }
         self.seen_revision = revision;
@@ -206,7 +225,11 @@ impl ConversationView {
                 .child(div().max_w(relative(0.85)).px(z(12.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).bg(c("row_step")).text_size(z(tokens::text::FIELD)).child(text(item, "text")))
                 .into_any_element(),
             "assistant" => div().w_full().child(crate::markdown::Body::new(format!("conversation-answer-{id}"), text(item, "text")).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation))).into_any_element(),
-            "thinking" => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).italic().child(text(item, "text")).into_any_element(),
+            "thinking" => {
+                let thought = text(item, "text");
+                let thought = if thought.trim().is_empty() && item["streaming"] == true { "Thinking\u{2026}".to_owned() } else { thought };
+                div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).italic().child(thought).into_any_element()
+            }
             "tool" => self.render_tool(&id, &item["tool"], cx),
             _ => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text(item, "text")).into_any_element(),
         }
@@ -309,7 +332,17 @@ impl ConversationView {
         ui::shell::bar()
             .child(ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")))
             .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::MEDIUM).child(name))
-            .child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON))).child(words))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(6.0))
+                    .text_size(z(tokens::text::DETAIL))
+                    .text_color(c("dim"))
+                    .when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON)))
+                    .child(words)
+                    .when_some(view["turn_started_at"].as_u64(), |d, start| d.child(turn_clock("conversation-header-clock", start))),
+            )
             .child(div().flex_1())
             .child(
                 div().flex().flex_none().items_center().gap(z(2.0))
@@ -331,6 +364,80 @@ impl ConversationView {
     fn interrupt(&mut self, cx: &mut Context<Self>) {
         self.call("conversation.interrupt", json!({}), cx);
     }
+
+    /// The live line under the transcript: what the agent does now, how long the turn has run, and Stop. It keeps its
+    /// height when no turn runs, so the transcript never jumps when one starts or ends.
+    fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
+        let line = div().id("conversation-live").flex_none().h(z(tokens::size::LIST_ROW)).px(z(20.0)).flex().items_center().gap(z(8.0)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        let Some(words) = view["activity"].as_str().map(str::to_owned) else { return line };
+        let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
+        line.child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
+            .child(div().min_w_0().truncate().child(words))
+            .when_some(view["turn_started_at"].as_u64(), |d, start| d.child(turn_clock("conversation-live-clock", start)))
+            .child(div().flex_1())
+            .when(interruptible(view), |d| {
+                d.child(
+                    div()
+                        .id("conversation-live-stop")
+                        .flex_none()
+                        .px(z(6.0))
+                        .rounded(z(tokens::radius::CONTROL_SM))
+                        .text_color(c("dim"))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                        .tooltip(ui::tip("Interrupt the turn (Esc)"))
+                        .child("Stop")
+                        .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))),
+                )
+            })
+    }
+
+    /// The round button that scrolls back to the latest message, over the transcript's bottom edge while the person
+    /// reads further up, with a dot for messages that arrived meanwhile.
+    fn jump_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let shown = !self.list.is_following_tail() && self.list.is_scrolled_to_end() == Some(false);
+        self.jump_shown.set(shown);
+        if !shown {
+            return None;
+        }
+        let size = z(ui::shell::BUTTON);
+        Some(
+            div().absolute().bottom(z(12.0)).left_0().right_0().flex().justify_center().child(
+                div()
+                    .id("conversation-jump")
+                    .relative()
+                    .size(size)
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(c("popover"))
+                    .border_1()
+                    .border_color(c("border"))
+                    .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("hover")))
+                    .tooltip(ui::tip("Jump to the latest"))
+                    .child(ui::icon(Icon::ArrowDown, sidebar_icons::HEADER_ICON, c("foreground")))
+                    .when(self.unseen > 0, |d| d.child(div().absolute().top(z(-2.0)).right(z(-2.0)).size(z(8.0)).rounded_full().bg(c("accent"))))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.list.set_follow_mode(FollowMode::Tail);
+                        this.unseen = 0;
+                        cx.notify();
+                    })),
+            ),
+        )
+    }
+}
+
+/// A turn's elapsed time, counted from the daemon's start instant. The animation redraws it once a second; the view
+/// keeps no timer.
+fn turn_clock(id: &'static str, started_at: u64) -> impl IntoElement {
+    let started_at = i64::try_from(started_at).unwrap_or(i64::MAX);
+    div().flex_none().text_color(c("dim")).with_animation(id, Animation::new(std::time::Duration::from_secs(1)).repeat().with_max_fps(1.0), move |d, _| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |n| i64::try_from(n.as_millis()).unwrap_or(i64::MAX));
+        d.child(ui::time::running(now.saturating_sub(started_at)))
+    })
 }
 
 /// Whether the agent in `view` (a `conversation.show` answer) has a turn to interrupt.
@@ -360,11 +467,16 @@ impl Render for ConversationView {
         } else if view["view"] != "conversation" {
             ui::empty_state("The agent is going back to its terminal", Some("This pane shows it as soon as it runs again.".into())).into_any_element()
         } else {
+            if self.list.is_following_tail() {
+                self.unseen = 0;
+            }
             div()
                 .id("conversation-items")
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.render_item_at(ix, cx))).size_full())
+                .children(self.jump_button(cx))
                 .into_any_element()
         };
         let error = self.error.clone().or_else(|| view["error"].as_str().map(str::to_owned));
@@ -377,6 +489,7 @@ impl Render for ConversationView {
             .bg(c("surface"))
             .child(self.header(&view, cx))
             .child(body)
+            .child(self.live_line(&view, cx))
             .when_some(error, |d, error| d.child(div().flex_none().px(z(20.0)).py(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
             .child(
                 div()

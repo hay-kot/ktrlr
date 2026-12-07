@@ -33,11 +33,20 @@ cat >"$demo/.gitconfig" <<'EOF'
 	defaultBranch = main
 EOF
 
+here=$(cd "$(dirname "$0")" && pwd)
 for agent in claude codex pi; do
   printf '#!/bin/sh\necho "%s 1.0.0 (demo stub)"\n' "$agent" >"$demo/.local/bin/$agent"
   chmod +x "$demo/.local/bin/$agent"
 done
-here=$(cd "$(dirname "$0")" && pwd)
+# The conversation view runs claude in its stream-json mode: answer it with a made-up streamed turn.
+cat >"$demo/.local/bin/claude" <<EOF
+#!/bin/sh
+case "\$*" in
+  *stream-json*) exec python3 "$here/demo/conversation/stream-claude.py" "\$@" ;;
+esac
+echo "claude 1.0.0 (demo stub)"
+EOF
+chmod +x "$demo/.local/bin/claude"
 ln -sfn "$here/../target/debug/ktrl" "$demo/.local/bin/ktrl"
 
 # The app unpacks the pinned herdr-core under HOME; share the real one rather

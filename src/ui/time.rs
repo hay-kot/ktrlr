@@ -97,6 +97,15 @@ pub fn duration(millis: i64) -> String {
     }
 }
 
+/// `0:07`, `4:32`, `1:02:03`: a running clock, as a live status line counts a turn.
+pub fn running(millis: i64) -> String {
+    let s = millis.max(0) / 1000;
+    match s {
+        0..3600 => format!("{}:{:02}", s / 60, s % 60),
+        _ => format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60),
+    }
+}
+
 /// How long something ran: start to end, or to `now` while it runs.
 pub fn elapsed(started: &str, ended: Option<&str>) -> Option<String> {
     let start = unix_millis(started)?;
@@ -173,6 +182,14 @@ fn long(stamp: &str, at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_clock_counts_minutes_and_seconds_then_hours() {
+        assert_eq!(running(-5), "0:00");
+        assert_eq!(running(7_900), "0:07");
+        assert_eq!(running(272_000), "4:32");
+        assert_eq!(running(3_723_000), "1:02:03");
+    }
 
     #[test]
     fn stamps_read_as_unix_seconds() {

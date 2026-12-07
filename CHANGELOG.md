@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- The Conversation view shows the agent at work: a line under the transcript names what it does now ("Thinking", "Running bun test", "Writing login.ts") with the turn's elapsed time and a Stop action, and the header counts the turn too. The view follows new output while you are at the end; scroll up and it stays put, with a round button that jumps back to the latest and a dot for messages that arrived meanwhile.
+
 ### Fixes
 
 - The Conversation view streams more of claude's turn: a thought shows while claude thinks, and a tool row opens as soon as claude starts writing the call, naming its file or command before the input is complete. The last words of a burst of text no longer wait for the next record, and an answer settles for every client when the turn ends.

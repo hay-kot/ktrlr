@@ -1665,6 +1665,12 @@ a time.
   which stops its turn.
 - The composer sends with Cmd+Enter (Ctrl+Enter off macOS). The header's stop
   button, or Esc in the composer, interrupts a working turn.
+- While a turn runs, a line under the transcript says what the agent does now
+  ("Thinking", "Running cargo test", "Writing lib.rs") with the turn's elapsed
+  time and Stop; `conversation.show` answers the same words as `activity` and
+  the start as `turn_started_at`. Text, thoughts and tool rows stream in as the
+  agent writes them. Scrolled up, the view stays put and a round button jumps
+  back to the latest.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt` (see
   "The ktrl daemon").
 
