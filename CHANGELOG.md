@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.136] - 2026-12-07
+
 ### Fixes
 
 - Switching to a Code tab whose sidebar shows only the Inbox section puts the keyboard in the inbox list instead of the terminal beside it. The list moves with the arrow keys and opens an inbox with Enter.
