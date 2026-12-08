@@ -576,6 +576,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = id;
         Err(no_daemon().message)
     }
+    /// The newest calls that returned a memory (`memory.uses`), on its machine.
+    fn memory_uses(&self, id: &str) -> Result<Vec<super::memory_data::UseRow>, String> {
+        let _ = id;
+        Err(no_daemon().message)
+    }
     /// The user this app's daemon works for (`user.show`): the owner of the Personal project's memories.
     fn user(&self) -> Result<User, String> {
         Err(no_daemon().message)
@@ -690,7 +695,8 @@ impl Backend for DaemonBackend {
     }
 
     fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
-        let reply = call("memory.show", json!({ "id": id }))?;
+        // A person reading it here is not a use: only calls that bring a memory into work count.
+        let reply = call("memory.show", json!({ "id": id, "quiet": true }))?;
         MemoryDetail::from_json(&reply).ok_or_else(|| format!("the daemon answered no memory {id}"))
     }
 
@@ -700,6 +706,10 @@ impl Backend for DaemonBackend {
 
     fn memory_revisions(&self, id: &str) -> Result<Vec<super::memory_data::RevisionRow>, String> {
         call("memory.revisions", json!({ "id": id })).map(|reply| super::memory_data::RevisionRow::list_from_json(&reply))
+    }
+
+    fn memory_uses(&self, id: &str) -> Result<Vec<super::memory_data::UseRow>, String> {
+        call("memory.uses", json!({ "id": id, "limit": super::memory_data::USES_SHOWN })).map(|reply| super::memory_data::UseRow::list_from_json(&reply))
     }
 
     fn list(&self, project: &str) -> Result<Vec<Entry>, String> {

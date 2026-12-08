@@ -382,8 +382,12 @@ pub fn memory_handlers(router: &mut Router) {
         let shown = {
             let mut state = inner.state();
             state.memories.get(&input.id).map_err(memory_error)?;
-            let uses = UseCaller::calling(&state, caller, input.used_by.as_ref()).uses(UseOp::Show, [(input.id.clone(), json!({}))]);
-            let use_id = record(&mut state, &uses).into_iter().next().flatten();
+            let use_id = if input.quiet {
+                None
+            } else {
+                let uses = UseCaller::calling(&state, caller, input.used_by.as_ref()).uses(UseOp::Show, [(input.id.clone(), json!({}))]);
+                record(&mut state, &uses).into_iter().next().flatten()
+            };
             MemoryShowOut { use_id, ..show(&state.memories, &input.id)? }
         };
         let stale = Folders::default().stale(inner, &shown.memory);

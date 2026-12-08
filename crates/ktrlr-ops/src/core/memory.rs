@@ -258,6 +258,10 @@ pub struct MemoryShowIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
     pub used_by: Option<UsedBy>,
+    /// Read it without recording a use: a person looking it over, as the Memories page does, is not a memory that helped work.
+    #[serde(default, skip_serializing_if = "crate::core::tasks::is_false")]
+    #[arg(long)]
+    pub quiet: bool,
 }
 
 impl Validate for MemoryShowIn {

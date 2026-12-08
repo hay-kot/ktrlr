@@ -1,5 +1,5 @@
 //! The Memories page's filter, in the grammar of the inbox search and the Code filter (`ui::QueryField`):
-//! `scope:repo/acme/app kind:hazard status:retired author:person tag:build machine:box is:approved is:private is:stale
+//! `scope:repo/acme/app kind:hazard status:retired author:person tag:build machine:box is:approved is:private is:stale is:unused
 //! parser`. A qualifier takes a comma list (any of them) and a leading `-` negates it. `scope:` matches a whole
 //! scope or its kind (`scope:repo` is every repository's, `scope:user` every person's). The other words match the
 //! title. Everything must match. It narrows the rows the page has read.
@@ -14,12 +14,12 @@ use crate::ui::{FilterField, FilterValue, Icon};
 const KEYS: [&str; 7] = ["scope:", "kind:", "status:", "author:", "tag:", "machine:", "is:"];
 
 /// What `is:` reads.
-pub const IS: [&str; 3] = ["approved", "private", "stale"];
+pub const IS: [&str; 4] = ["approved", "private", "stale", "unused"];
 
 pub static GRAMMAR: Grammar = Grammar { keys: &KEYS, lists: &["scope", "kind", "status", "author", "tag", "machine", "is"], toggle, count: |text| Query::parse(text).rules.len() };
 
 /// The filter's grammar, on hover: the placeholder stays a few words.
-pub const HINT: &str = "Search titles, or filter: scope:repo kind:hazard status:retired author:person tag: machine: is:approved is:private is:stale";
+pub const HINT: &str = "Search titles, or filter: scope:repo kind:hazard status:retired author:person tag: machine: is:approved is:private is:stale is:unused";
 
 fn toggle(text: &str, key: &str, value: &str) -> String {
     toggle_among(&KEYS, text, key, value)
@@ -69,6 +69,11 @@ impl Query {
         q
     }
 
+    /// The filter asks for active memories no call returned lately (`is:unused`): the page offers Retire on each.
+    pub fn wants_unused(&self) -> bool {
+        self.rules.iter().any(|(negated, key, values)| !negated && *key == Key::Is && values.iter().any(|v| v == "unused"))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty() && self.words.is_empty()
     }
@@ -101,6 +106,7 @@ fn is(word: &str, row: &MemoryRow) -> bool {
         "approved" => row.approved,
         "private" => row.private,
         "stale" => row.cites_stale,
+        "unused" => row.unused(crate::ui::time::now()),
         _ => false,
     }
 }
@@ -144,7 +150,7 @@ mod tests {
     use crate::drive_view::memory_data::MemoryRow;
 
     fn row(title: &str, scope: &str, kind: &str, status: &str, author_kind: &str) -> MemoryRow {
-        MemoryRow { id: title.into(), machine: "local".into(), scope: scope.into(), title: title.into(), kind: kind.into(), author: String::new(), author_kind: author_kind.into(), score: 0, updated_at: String::new(), stale: false, status: status.into(), approved: false, private: false, tags: vec![], cites_stale: false }
+        MemoryRow { id: title.into(), machine: "local".into(), scope: scope.into(), title: title.into(), kind: kind.into(), author: String::new(), author_kind: author_kind.into(), score: 0, updated_at: String::new(), stale: false, status: status.into(), approved: false, private: false, tags: vec![], cites_stale: false, last_used: crate::ui::time::stamp(crate::ui::time::now() * 1000) }
     }
 
     fn passes(q: &str, r: &MemoryRow) -> bool {
@@ -166,6 +172,17 @@ mod tests {
         assert!(passes("is:approved", &mine) && passes("is:private", &mine) && passes("-is:approved", &lesson) && !passes("is:private", &lesson));
         let stale = MemoryRow { cites_stale: true, ..lesson.clone() };
         assert!(passes("is:stale", &stale) && !passes("is:stale", &lesson) && passes("-is:stale", &lesson));
+    }
+
+    #[test]
+    fn unused_is_an_active_memory_no_call_returned_in_sixty_days() {
+        let lesson = row("Build through just", "repo/acme/app", "lesson", "active", "agent");
+        let days_ago = |days: i64| crate::ui::time::stamp((crate::ui::time::now() - days * 86_400) * 1000);
+        let old = MemoryRow { last_used: days_ago(61), ..lesson.clone() };
+        assert!(passes("is:unused", &old) && !passes("is:unused", &lesson), "a use or a change in 60 days keeps it");
+        assert!(!passes("is:unused", &MemoryRow { last_used: days_ago(59), ..lesson.clone() }));
+        assert!(!passes("is:unused", &MemoryRow { status: "retired".into(), ..old.clone() }), "a retired one is not a candidate");
+        assert!(Query::parse("is:unused").wants_unused() && !Query::parse("-is:unused").wants_unused() && !Query::parse("is:stale").wants_unused());
     }
 
     #[test]

@@ -4,6 +4,10 @@
 
 ### Memory
 
+#### Features
+
+- A memory in Drive shows how often recalls, searches and shows returned it, and the newest of those calls with a link to each session. The filter `is:unused` lists active memories that nothing returned in 60 days, each with Retire beside it.
+
 #### Improvements
 
 - [CLI only] `ktrl memory uses` keeps the last 90 days, at most 200 per memory, so the database stays small. The use counts on each memory keep every use.

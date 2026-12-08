@@ -1067,8 +1067,9 @@ The main ones:
   shows in the strip under the list. Retired memories stay listed, faded. The
   filter over the list takes `scope:` (a whole scope, or a kind such as `repo`
   or `user`), `kind:`, `status:`, `author:agent|person`, `tag:`, `machine:` and
-  `is:approved|private|stale`, a comma list each and `-` to negate; other words match
-  the title. New
+  `is:approved|private|stale|unused`, a comma list each and `-` to negate; other words match
+  the title. `is:unused` lists active memories that no recall, search or show
+  returned (and that did not change) in 60 days, each with Retire beside it. New
   memory in the page's top bar adds one: it applies to the shown project's
   scope unless the person picks another Drive project's (a repository, a
   workspace, a machine's `global` or their own `user` scope, which alone can be
@@ -1080,7 +1081,13 @@ The main ones:
   recall ranks it first; Remove approval takes it back), Retire (asks why) or
   Restore, and Delete. Under its body, Feedback shows the score and every
   verdict, newest first, and Accurate (+1) or Wrong (-2) records a person's
-  verdict with an optional note (`memory.feedback`). History counts its changes;
+  verdict with an optional note (`memory.feedback`). Uses says how often a
+  recall, search or show returned it and when last, then the newest 20 of those
+  calls (`memory.uses`, read on the memory's machine): the op, the session as a
+  link that shows it, its repository or workspace, when, and `used` when its
+  feedback said it helped. A machine that cannot be reached shows in the strip
+  there. The page reads a memory with `memory.show {quiet: true}`, so a person
+  looking it over records no use. History counts its changes;
   Show lists them newest first (who, when, which fields, the old title), and
   Restore before this undoes that change and every later one as a new change
   (`memory.edit {revert_to}`). Move or copy picks a place: a move sets another
@@ -2937,7 +2944,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   <next>]` lists those calls newest first, each with its op, its session
   (`local/s-1a2b`, `box/s-1a2b`) and what it asked: the last 90 days, at most
   200 per memory (the counts keep every use). A read from another machine
-  records on the memory's machine under the hub's session. Each recall, search
+  records on the memory's machine under the hub's session. `show --quiet` reads
+  a memory without recording a use. Each recall, search
   and show row answers the use it recorded (`use`: `box/mu-1a2b3c4d`). When a
   memory helped your work, send `ktrl memory feedback <id> used --use <use id>`:
   `used` leaves the score alone, and the use then lists it under `acted`. `ktrl memory graph

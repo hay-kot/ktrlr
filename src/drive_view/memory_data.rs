@@ -65,6 +65,19 @@ pub struct MemoryRow {
     pub tags: Vec<String>,
     /// A quote it cites is gone from its repository's main folder on its machine.
     pub cites_stale: bool,
+    /// RFC 3339, UTC: when a recall, search or show last returned it, else when it last changed.
+    pub last_used: String,
+}
+
+/// How long an active memory may go with no recall, search or show before the page offers it for retiring.
+pub const UNUSED_DAYS: i64 = 60;
+
+impl MemoryRow {
+    /// Active, and no call returned it (nor did it change) in `UNUSED_DAYS` before `now` (Unix seconds).
+    pub fn unused(&self, now: i64) -> bool {
+        let Some(last) = crate::ui::time::unix_seconds(&self.last_used) else { return false };
+        self.status == "active" && now - last > UNUSED_DAYS * 86_400
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,6 +113,7 @@ impl MemoryList {
                     private: m["visibility"] == "private",
                     tags: m["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
                     cites_stale: m["stale"] == true,
+                    last_used: m["last_recalled_at"].as_str().map_or_else(|| text(m, "updated_at"), str::to_owned),
                 })
             })
             .collect();
@@ -138,6 +152,50 @@ pub struct MemoryDetail {
     pub cites: Vec<String>,
     /// A quote it cites is gone from its repository's main folder on its machine.
     pub stale: bool,
+    /// How many recalls, searches and shows returned it on its machine.
+    pub recalled_count: u64,
+    /// RFC 3339, UTC: when one last did.
+    pub last_recalled_at: Option<String>,
+}
+
+/// One call that returned a memory (`memory.uses`), newest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UseRow {
+    /// recall, search or show.
+    pub op: String,
+    /// Machine-qualified (`local/s-1a2b`, `box/s-1a2b`); empty for a caller that was no session.
+    pub session: String,
+    /// The session's repository, or a chat's workspace.
+    pub place: String,
+    /// RFC 3339, UTC.
+    pub at: String,
+    /// The verdicts of the feedback that names this use: `used` when the memory helped.
+    pub acted: Vec<String>,
+}
+
+/// How many uses the page reads: the newest, not the whole history.
+pub const USES_SHOWN: usize = 20;
+
+impl UseRow {
+    pub fn list_from_json(reply: &Value) -> Vec<UseRow> {
+        reply["uses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|u| UseRow {
+                op: text(u, "op"),
+                session: text(u, "session"),
+                place: Some(text(u, "repo")).filter(|r| !r.is_empty()).unwrap_or_else(|| text(u, "workspace")),
+                at: text(u, "created_at"),
+                acted: u["acted"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+            })
+            .collect()
+    }
+
+    /// The space a session link selects: the app names this machine's sessions bare.
+    pub fn space(&self) -> Option<String> {
+        (!self.session.is_empty()).then(|| self.session.strip_prefix("local/").unwrap_or(&self.session).to_owned())
+    }
 }
 
 /// One change to a memory (`memory.revisions`): who made it, when, and the fields it changed. `memory.edit
@@ -257,6 +315,8 @@ impl MemoryDetail {
             revisions: reply["revisions"].as_u64().unwrap_or_default() as usize,
             cites: m["cites"].as_array().into_iter().flatten().map(|c| format!("{}:{}", text(c, "path"), text(c, "quote"))).collect(),
             stale: reply["stale"] == true,
+            recalled_count: reply["recalled_count"].as_u64().unwrap_or_default(),
+            last_recalled_at: reply["last_recalled_at"].as_str().map(str::to_owned),
         })
     }
 }

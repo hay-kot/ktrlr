@@ -8817,6 +8817,9 @@ fn memory_uses_page_newest_first_with_the_op_and_the_calling_session() {
     assert_eq!(ops(&last), ["recall"], "{last}");
     assert_eq!(last["uses"][0]["context"]["rank"].is_number(), true, "a recall keeps how it placed: {last}");
     assert!(last.get("next").is_none(), "{last}");
+    let quiet = conn.call("memory.show", json!({"id": id, "quiet": true})).unwrap();
+    assert!(quiet.get("use").is_none(), "a quiet show records no use: {quiet}");
+    assert_eq!(conn.call("memory.uses", json!({"id": id})).unwrap()["uses"].as_array().unwrap().len(), 3);
     assert_eq!(kind(&conn.call("memory.uses", json!({"id": id, "cursor": "nope"})).unwrap_err()), "invalid");
     assert_eq!(kind(&conn.call("memory.uses", json!({"id": "mem-none"})).unwrap_err()), "not_found");
 }

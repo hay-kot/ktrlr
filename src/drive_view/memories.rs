@@ -10,7 +10,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::data::User;
-use super::memory_data::{FeedbackRow, MemoryDetail, Relocation, RevisionRow, relocations, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
+use super::memory_data::{FeedbackRow, MemoryDetail, Relocation, RevisionRow, UseRow, relocations, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
 use super::memory_query::{self, Query};
 use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RelocateEvent, RelocateForm, RetireEvent, RetireForm};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
@@ -52,11 +52,15 @@ pub(super) struct Memories {
     query: Query,
     /// A write of the selected memory is with the daemon: its actions wait.
     writing: bool,
+    /// The selected memory's newest uses (`memory.uses`), read from its own machine.
+    uses: Option<Load<Vec<UseRow>>>,
+    /// A row's Retire was clicked: the retire form opens once this memory has loaded.
+    retire_after: Option<String>,
 }
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, relocate: None, feedback: None, history: None, search: None, query: Query::default(), writing: false }
+        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, relocate: None, feedback: None, history: None, search: None, query: Query::default(), writing: false, uses: None, retire_after: None }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -233,20 +237,53 @@ impl DriveView {
         self.memories.detail = Some(Load::Loading);
         self.close_memory_forms();
         self.memories.history = None;
+        self.memories.uses = Some(Load::Loading);
         self.open_feedback(id.clone(), window, cx);
         self.read_memory(id, window, cx);
         cx.notify();
     }
 
-    fn read_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// A row's Retire: select the memory, then ask why once it has loaded, as its own Retire does.
+    fn retire_from_row(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.memories.selected.as_deref() == Some(id.as_str()) && self.shown_memory().is_some() {
+            self.ask_retire_memory(window, cx);
+            return;
+        }
+        self.memories.retire_after = Some(id.clone());
+        self.select_memory(id, window, cx);
+    }
+
+    /// Reads the selected memory's newest uses. A read again that fails keeps the uses that were shown.
+    fn load_memory_uses(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let asked = id.clone();
-        self.load(window, cx, move |b| b.memory(&id), move |this, result, _, cx| {
+        self.load(window, cx, move |b| b.memory_uses(&id), move |this, result, _, cx| {
             if this.memories.selected.as_deref() != Some(asked.as_str()) {
                 return;
             }
+            if result.is_ok() || !matches!(this.memories.uses, Some(Load::Ready(_))) {
+                this.memories.uses = Some(Load::from_result(result.map_err(SharedString::from)));
+            }
+            cx.notify();
+        });
+    }
+
+    fn read_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = id.clone();
+        self.load_memory_uses(id.clone(), window, cx);
+        self.load(window, cx, move |b| b.memory(&id), move |this, result, window, cx| {
+            if this.memories.selected.as_deref() != Some(asked.as_str()) {
+                return;
+            }
+            let loaded = result.is_ok();
             // A read again that fails keeps the memory that was shown: the list marks its machine as unreachable.
-            if result.is_ok() || !matches!(this.memories.detail, Some(Load::Ready(_))) {
+            if loaded || !matches!(this.memories.detail, Some(Load::Ready(_))) {
                 this.memories.detail = Some(Load::from_result(result.map_err(SharedString::from)));
+            }
+            if this.memories.retire_after.as_deref() == Some(asked.as_str()) {
+                this.memories.retire_after = None;
+                if loaded {
+                    this.ask_retire_memory(window, cx);
+                }
             }
             cx.notify();
         });
@@ -427,6 +464,17 @@ impl DriveView {
         let offline = row.stale.then(|| format!("{} is offline: this is the memory as it was last seen", row.machine));
         let retired = row.status == "retired";
         let id = row.id.clone();
+        // Candidates for retiring (`is:unused`) each carry Retire, which asks why as the memory's own Retire does.
+        let retire = (self.memories.query.wants_unused() && row.status == "active" && !row.stale).then(|| {
+            let id = row.id.clone();
+            Button::new(SharedString::from(format!("drive-memory-retire-row-{}", row.id)), "Retire", ButtonKind::Secondary)
+                .compact()
+                .disabled(self.memories.writing)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.retire_from_row(id.clone(), window, cx);
+                }))
+        });
         ui::list_row(SharedString::from(selector.clone()), LIST_ROW_GROUP, tokens::size::LIST_ROW_TALL, selected)
             .debug_selector(move || selector.clone())
             .when(retired && offline.is_none(), |d| d.opacity(tokens::fade::INACTIVE))
@@ -451,6 +499,7 @@ impl DriveView {
                     .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
             )
             .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::time::ago(&row.updated_at)))
+            .children(retire)
             .into_any_element()
     }
 }
@@ -859,6 +908,7 @@ impl DriveView {
                     // An empty body draws nothing: its rule would sit right over Feedback's.
                     .when(!memory.body.trim().is_empty(), |d| d.child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)))))
                     .child(self.memory_feedback(memory))
+                    .child(self.memory_uses(memory, cx))
                     .child(self.memory_history(memory, cx)),
             )
             .into_any_element()
@@ -894,6 +944,33 @@ impl DriveView {
 }
 
 impl DriveView {
+    /// Under the feedback: how often a recall, search or show returned the memory, and the newest of those calls, each
+    /// with the session that made it as a link that opens it. They are read from the memory's own machine; when that
+    /// machine cannot be reached, the strip says so and the count stays.
+    fn memory_uses(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> Div {
+        let count = match (memory.recalled_count, &memory.last_recalled_at) {
+            (0, _) | (_, None) => "no recall, search or show returned it yet".to_owned(),
+            (1, Some(at)) => format!("returned once \u{b7} {}", ui::time::ago(at)),
+            (n, Some(at)) => format!("returned {n} times \u{b7} last {}", ui::time::ago(at)),
+        };
+        let body = match &self.memories.uses {
+            None | Some(Load::Loading) => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
+            Some(Load::Ready(rows)) => Some(div().flex().flex_col().gap(z(6.0)).children(rows.iter().enumerate().map(|(i, row)| use_row(i, row, cx))).into_any_element()),
+            Some(Load::Failed(e)) if memory.machine != crate::daemon::LOCAL_MACHINE => ui::connection_strip::strip("drive-memory-uses-strip", vec![ui::connection_strip::line(&memory.machine, e)]),
+            Some(Load::Failed(e)) => Some(ui::failed_note("drive-memory-uses-failed", e.clone(), ui::Place::List, None)),
+        };
+        div()
+            .debug_selector(|| "drive-memory-uses".into())
+            .flex()
+            .flex_col()
+            .gap(z(10.0))
+            .pt(z(12.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .child(div().flex().items_center().gap(z(8.0)).child(ui::section_label("Uses")).child(div().debug_selector(|| "drive-memory-use-count".into()).flex_1().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)))
+            .children(body)
+    }
+
     /// Under the feedback: how many changes the memory has had, and while open each one, newest first, with a
     /// Restore that undoes it and everything after it.
     fn memory_history(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> Div {
@@ -955,6 +1032,33 @@ impl DriveView {
     }
 }
 
+/// One use: the op, the session that made it as a link that opens it, its repository or workspace, when, and what came of it.
+fn use_row(i: usize, row: &UseRow, cx: &mut Context<DriveView>) -> Div {
+    let session = row.space().map(|space| {
+        let label = row.session.clone();
+        div()
+            .id(SharedString::from(format!("drive-memory-use-session-{i}")))
+            .debug_selector(move || format!("drive-memory-use-session-{i}"))
+            .flex_none()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("accent"))
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child(label)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::DriveEvent::Run { name: "space.select", args: json!({ "id": space }) })))
+    });
+    let facts = [row.place.clone(), ui::time::ago(&row.at)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+    div()
+        .debug_selector(move || format!("drive-memory-use-{i}"))
+        .flex()
+        .items_center()
+        .gap(z(8.0))
+        .child(ui::chip(row.op.clone(), None, ui::Tone::Neutral))
+        .children(session)
+        .child(div().min_w_0().flex_1().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(facts))
+        .children(row.acted.iter().map(|verdict| ui::chip(verdict.clone(), None, if verdict == "used" { ui::Tone::Success } else { ui::Tone::Neutral })))
+}
+
 /// One verdict: what it said and did to the score, who gave it and when, then its note.
 fn feedback_row(i: usize, f: &FeedbackRow) -> Div {
     let weight = match verdict_weight(&f.verdict) {
@@ -1011,6 +1115,10 @@ mod tests {
         moved_to: Mutex<Option<String>>,
         /// `mem-a`'s changes, oldest first, as `memory.revisions` answers them: edits of the title only.
         revisions: Mutex<Vec<Value>>,
+        /// `mem-a` lives on box, and box cannot be reached for its uses.
+        uses_unreachable: Mutex<bool>,
+        /// The ids `memory.uses` was asked for.
+        uses_asked: Mutex<Vec<String>>,
     }
 
     impl Backend for Store {
@@ -1038,10 +1146,12 @@ mod tests {
         }
         fn memories(&self, query: &MemoryQuery) -> Result<MemoryList, String> {
             let status = if self.retired.lock().unwrap().is_some() { "retired" } else { "active" };
-            let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z", "stale": *self.stale.lock().unwrap() });
+            // Last returned long ago: `is:unused` finds it.
+            let row = json!({ "id": "mem-a", "machine": "local", "scope": query.scope, "title": *self.title.lock().unwrap(), "kind": "lesson", "status": status, "author_kind": "agent", "user": "sam", "score": 1, "approved": *self.approved.lock().unwrap(), "updated_at": "2026-12-05T12:00:00Z", "stale": *self.stale.lock().unwrap(), "last_recalled_at": "2026-01-01T00:00:00Z" });
             let moved = self.moved_to.lock().unwrap().clone();
             let mut rows = if moved.is_some_and(|scope| scope != query.scope) { vec![] } else { vec![row] };
-            rows.extend(self.added.lock().unwrap().iter().map(|id| json!({ "id": id, "machine": "local", "scope": query.scope, "title": "Added", "kind": "lesson", "status": "active", "author_kind": "human", "user": "sam", "score": 0, "updated_at": "2026-12-07T12:00:00Z" })));
+            let fresh = crate::ui::time::stamp(crate::ui::time::now() * 1000);
+            rows.extend(self.added.lock().unwrap().iter().map(|id| json!({ "id": id, "machine": "local", "scope": query.scope, "title": "Added", "kind": "lesson", "status": "active", "author_kind": "human", "user": "sam", "score": 0, "updated_at": "2026-12-07T12:00:00Z", "last_recalled_at": fresh })));
             Ok(MemoryList::from_json(&json!({ "memories": rows, "machines": [{ "name": "local", "state": "connected" }] })))
         }
         fn memory(&self, id: &str) -> Result<MemoryDetail, String> {
@@ -1061,10 +1171,24 @@ mod tests {
             if stale {
                 memory["cites"] = json!([{ "path": "justfile", "quote": "cargo:" }]);
             }
-            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions, "stale": stale })).unwrap())
+            if *self.uses_unreachable.lock().unwrap() {
+                memory["machine"] = json!("box");
+            }
+            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions, "stale": stale, "recalled_count": 2, "last_recalled_at": "2026-12-07T12:00:00Z" })).unwrap())
         }
         fn memory_revisions(&self, _: &str) -> Result<Vec<super::RevisionRow>, String> {
             Ok(super::RevisionRow::list_from_json(&json!({ "revisions": *self.revisions.lock().unwrap() })))
+        }
+        fn memory_uses(&self, id: &str) -> Result<Vec<super::UseRow>, String> {
+            self.uses_asked.lock().unwrap().push(id.to_owned());
+            if *self.uses_unreachable.lock().unwrap() {
+                return Err("connection refused".into());
+            }
+            Ok(super::UseRow::list_from_json(&json!({ "uses": [
+                { "id": "box/mu-2", "op": "recall", "session": "box/s-1a2b", "repo": "acme/app", "created_at": "2026-12-07T12:00:00Z", "acted": ["used"] },
+                { "id": "local/mu-1", "op": "show", "session": "local/s-9", "workspace": "home", "created_at": "2026-12-06T12:00:00Z" },
+                { "id": "local/mu-0", "op": "search", "created_at": "2026-12-05T12:00:00Z" },
+            ] })))
         }
         fn memory_write(&self, method: &str, params: Value) -> Result<Value, WriteError> {
             self.writes.lock().unwrap().push((method.to_owned(), params.clone()));
@@ -1138,6 +1262,64 @@ mod tests {
 
     fn writes(store: &Store) -> Vec<(String, Value)> {
         store.writes.lock().unwrap().clone()
+    }
+
+    fn runs(events: &Events) -> Vec<(String, Value)> {
+        events.borrow().iter().filter_map(|e| match e {
+            DriveEvent::Run { name, args } => Some((name.to_string(), args.clone())),
+            _ => None,
+        }).collect()
+    }
+
+    #[gpui::test]
+    fn uses_show_the_count_and_each_call_and_a_session_opens_from_its_link(cx: &mut TestAppContext) {
+        let (store, view, events, cx) = page(cx);
+        assert_eq!(*store.uses_asked.lock().unwrap(), ["mem-a"], "the uses are asked by the memory's own id, which names its machine");
+        let rows = view.read_with(cx, |v, _| match &v.memories.uses {
+            Some(super::Load::Ready(rows)) => rows.iter().map(|r| (r.op.clone(), r.session.clone(), r.place.clone(), r.acted.clone())).collect::<Vec<_>>(),
+            other => panic!("the uses read: {other:?}"),
+        });
+        assert_eq!(rows, [
+            ("recall".to_owned(), "box/s-1a2b".to_owned(), "acme/app".to_owned(), vec!["used".to_owned()]),
+            ("show".to_owned(), "local/s-9".to_owned(), "home".to_owned(), vec![]),
+            ("search".to_owned(), String::new(), String::new(), vec![]),
+        ]);
+        for drawn in ["drive-memory-uses", "drive-memory-use-count", "drive-memory-use-0", "drive-memory-use-2"] {
+            assert!(cx.debug_bounds(drawn).is_some(), "{drawn}");
+        }
+        assert!(cx.debug_bounds("drive-memory-use-session-2").is_none(), "a call with no session has no link");
+        click(cx, "drive-memory-use-session-0");
+        click(cx, "drive-memory-use-session-1");
+        assert_eq!(runs(&events), [("space.select".to_owned(), json!({ "id": "box/s-1a2b" })), ("space.select".to_owned(), json!({ "id": "s-9" }))], "this machine's session is named bare, as its space is");
+    }
+
+    #[gpui::test]
+    fn uses_of_a_machine_that_cannot_be_reached_show_in_the_strip(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        *store.uses_unreachable.lock().unwrap() = true;
+        view.update_in(cx, |v, window, cx| v.read_memory("mem-a".into(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-memory-use-0").is_some(), "a read again that fails keeps the uses that were shown");
+        view.update_in(cx, |v, _, _| v.memories.uses = Some(super::Load::Loading));
+        view.update_in(cx, |v, window, cx| v.read_memory("mem-a".into(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-memory-uses-strip").is_some(), "Couldn't connect to box, in the strip");
+        assert!(cx.debug_bounds("drive-memory-use-count").is_some(), "the count from the memory stays");
+    }
+
+    #[gpui::test]
+    fn unused_memories_carry_retire_and_it_asks_why(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        assert!(cx.debug_bounds("drive-memory-retire-row-mem-a").is_none(), "Retire shows on the rows only for is:unused");
+        view.update_in(cx, |v, _, cx| v.set_memory_filter("is:unused", cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.listed_memories()), ["mem-a"], "no recall in 60 days");
+        click(cx, "drive-memory-retire-row-mem-a");
+        assert!(view.read_with(cx, |v, _| v.memories.retire.is_some()), "it asks why, as the memory's own Retire does");
+        assert!(writes(&store).is_empty(), "nothing retires before the reason");
     }
 
     #[gpui::test]

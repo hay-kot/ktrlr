@@ -19452,6 +19452,10 @@
             "description": "The memory's id. A memory of another machine has its machine's name first (`box/mem-1a2b3c4d`).",
             "type": "string"
           },
+          "quiet": {
+            "description": "Read it without recording a use: a person looking it over, as the Memories page does, is not a memory that helped work.",
+            "type": "boolean"
+          },
           "used_by": {
             "anyOf": [
               {
