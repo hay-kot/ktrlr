@@ -885,7 +885,8 @@ pub enum Request {
     OpenOverlay { id: String, spec: Value },
     /// A mod's `notify`: the window sends it to the daemon's history as `notification.raise` params, and the row comes back as a toast.
     RaiseNotification { params: Value },
-    CloseOverlay { id: String },
+    /// `from`: the copy that asked, when the overlay it names is the one it was opened in.
+    CloseOverlay { id: String, from: Option<u64> },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -2241,9 +2242,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::OpenOverlay { id: id.clone(), spec });
             Ok(id.into())
         })
-        .function("closeOverlay", |a| {
-            request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
-            Ok(HostValue::Null)
+        .function("closeOverlay", {
+            let own = props.get("overlay").and_then(Value::as_str).map(str::to_owned);
+            move |a| {
+                let id = a.string(0)?.to_owned();
+                let from = (own.as_deref() == Some(id.as_str())).then_some(copy);
+                request(Request::CloseOverlay { id, from });
+                Ok(HostValue::Null)
+            }
         })
         .function("notify", move |a| {
             let n = from_host(a.value(0)?);

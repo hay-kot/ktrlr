@@ -9321,6 +9321,12 @@ impl AppWindow {
         }
     }
 
+    /// The copy an overlay shows now (its mod's number), if it shows one.
+    fn overlay_copy(&self, id: &str) -> Option<u64> {
+        let overlay = self.overlays.iter().find(|o| o.id == id)?;
+        self.copies.get(&overlay.slot).map(|c| c.id)
+    }
+
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if id == "core-update-error" {
             self.core_update_error_dismissed = crate::update::core().error;
@@ -9409,7 +9415,15 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::RaiseNotification { params } => self.daemon_write("notification.raise", params, window, cx),
-            Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
+            Request::CloseOverlay { id, from } => {
+                // A copy's `close()` is also its teardown call, and it runs after the copy is gone.
+                // When its overlay was replaced under the same id (`app.settings` with a section),
+                // that late call must not close the copy that took its place.
+                if from.is_some_and(|from| self.overlay_copy(&id).is_some_and(|holder| holder != from)) {
+                    return;
+                }
+                self.close_overlay(&id, window, cx);
+            }
             Request::SetWindowTitle(title) => window.set_window_title(&crate::build_info::window_title(title.as_deref())),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SectionEmpty { copy, empty } => self.set_section_empty(copy, empty, window, cx),
@@ -20460,6 +20474,50 @@ export default class SystemToast extends View {
         assert_eq!(again.len(), 1, "repeats keep the one toast");
         assert_eq!(again[0].0, first[0].0);
         assert!(again[0].1 >= first[0].1, "a repeat keeps it up at least as long");
+    }
+
+    #[test]
+    fn a_dialog_replaced_under_its_id_survives_the_old_copy_s_close() {
+        in_own_process("replaced_dialog_survives");
+    }
+
+    /// `app.settings` with a section while Settings is open closes the dialog and opens it again
+    /// under the same id. The old copy's `close()` (its teardown call, which closes its overlay)
+    /// runs after that and must leave the new dialog open; its own close button still works.
+    #[gpui::test]
+    fn replaced_dialog_survives(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("replaced_dialog_survives") {
+            return;
+        }
+        let fixture = r#"import { View, div } from "gpui-kit";
+import { closeOverlay, props } from "ktrlr";
+export default class Fixture extends View {
+  close() {
+    closeOverlay(props().overlay);
+  }
+  render() {
+    return div().id("fixture").size_full();
+  }
+}
+"#;
+        let layout = json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = open_window(cx, "replace-fixture", fixture, layout);
+        let spec = |section: &str| json!({ "kind": "dialog", "mod": "replace-fixture", "width": 200, "height": 120, "props": { "section": section } });
+        view.update_in(cx, |this, window, cx| this.open_overlay("dlg".into(), spec("one"), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            this.close_overlay("dlg", window, cx);
+            this.open_overlay("dlg".into(), spec("two"), window, cx);
+        });
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.overlays.iter().filter(|o| o.id == "dlg").map(|o| this.copies[&o.slot].inst.props["section"].clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(cx), [json!("two")], "the new dialog stays open");
+        view.update_in(cx, |this, window, cx| this.close_overlay("dlg", window, cx));
+        cx.run_until_parked();
+        assert!(shown(cx).is_empty());
     }
 
     #[test]
