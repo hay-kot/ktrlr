@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Features
+
+- [CLI only] `ktrl plugin migration` lists what the coming drop-default migration will move on a machine. Nothing moves yet.
+
 ### Memory
 
 #### Features

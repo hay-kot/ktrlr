@@ -19,6 +19,11 @@ struct Harness {
 impl Harness {
     /// A daemon whose `daemon.json` is `config` (none: no file, so the daemon makes its default collection).
     fn start(config: Option<Value>) -> Self {
+        Self::start_with(config, |_| {})
+    }
+
+    /// Like `start`, with `setup` run on the paths before the daemon opens, so its first read sees the files.
+    fn start_with(config: Option<Value>, setup: impl FnOnce(&Paths)) -> Self {
         // /tmp keeps the socket path under sun_path's limit; Windows' temp folder is short enough.
         let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
         let dir = tempfile::Builder::new().prefix("kp").tempdir_in(tmp).unwrap();
@@ -28,6 +33,7 @@ impl Harness {
         if let Some(config) = config {
             std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
         }
+        setup(&paths);
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = false;
         let daemon = Daemon::open(options).unwrap();
@@ -541,4 +547,84 @@ fn mod_roots_name_the_mods_and_layouts_of_enabled_plugins_and_a_broken_mod_is_a_
     conn.call("plugin.disable", json!({"plugin": "orchestration"})).unwrap();
     let plugins: Vec<Value> = roots(&mut conn)["roots"].as_array().unwrap().iter().map(|r| r["plugin"].clone()).collect();
     assert_eq!(plugins, [json!("scratch")], "disabling a plugin takes its mods away");
+}
+
+fn put(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn workspace_manifest(path: &Path) {
+    put(&path.join("agent-workspace.yaml"), "version: 6\nname: W\ncommand: claude\n");
+}
+
+fn moves(out: &Value, key: &str) -> Vec<(String, String, String)> {
+    out[key].as_array().unwrap().iter().map(|m| (m["kind"].as_str().unwrap().to_owned(), m["from"].as_str().unwrap().to_owned(), m["to"].as_str().unwrap().to_owned())).collect()
+}
+
+fn triple(kind: &str, from: &str, to: &str) -> (String, String, String) {
+    (kind.to_owned(), from.to_owned(), to.to_owned())
+}
+
+#[test]
+fn the_migration_plan_gives_the_old_default_ids_in_place_and_moves_loose_pieces_into_it() {
+    let h = Harness::start_with(Some(json!({"plugins": {"collections": []}})), |paths| {
+        workspace_manifest(&paths.config_home.join("workspaces/ktrlr"));
+        put(&paths.config_home.join("workflows/mealie.yaml"), "name: loose mealie\n");
+        put(&paths.config_home.join("workflows/misc.yaml"), "name: misc\n");
+        put(&paths.config_home.join("workspaces/mcps.yaml"), "version: 1\nservers:\n  tool:\n    command: npx\n");
+    });
+    let collection = h.dir("mine");
+    workspace_manifest(&collection.join("core/workspaces/notes"));
+    put(&collection.join("core/workflows/mealie.yaml"), "name: core mealie\n");
+    write_index(&collection, &format!("schema: 1\nname: mine\ndefault: core\nplugins:\n{}", entry("core", "core")));
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+
+    let mut out = Value::Null;
+    wait_for("the plan to see the root and the plugin", || {
+        out = conn.call("plugin.migration", json!({})).unwrap();
+        !moves(&out, "ids").is_empty() && !moves(&out, "loose").is_empty() && out["loose"].as_array().unwrap().iter().any(|m| m["kind"] == "mcp")
+    });
+    assert_eq!((out["machine"].as_str(), out["done"].as_bool(), out["target"].as_str(), out["backup"].clone()), (Some("local"), Some(false), Some("core"), Value::Null), "{out}");
+    assert_eq!(moves(&out, "ids"), [triple("workspace", "notes", "core:notes")], "{out}");
+    let loose = moves(&out, "loose");
+    for expected in [triple("workspace", "ktrlr", "core:ktrlr"), triple("workflow", "mealie", "core:mealie-root"), triple("workflow", "misc", "core:misc"), triple("mcp", "tool", "core:tool")] {
+        assert!(loose.contains(&expected), "{expected:?} in {out}");
+    }
+    let skipped: Vec<(&str, &str)> = out["skipped"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap(), s["why"].as_str().unwrap())).collect();
+    assert_eq!(skipped, [("core:mealie", "shadowed by a loose piece; starts fresh as core:mealie")], "{out}");
+}
+
+#[test]
+fn the_migration_plan_without_a_default_targets_a_new_personal_plugin() {
+    let h = Harness::start_with(Some(json!({"plugins": {"collections": []}})), |paths| {
+        workspace_manifest(&paths.config_home.join("workspaces/ktrlr"));
+    });
+    let collection = h.dir("mine");
+    write_index(&collection, &format!("schema: 1\nname: mine\nplugins:\n{}", entry("personal", "personal")));
+    std::fs::create_dir_all(collection.join("personal")).unwrap();
+    let mut conn = h.conn();
+    conn.call("plugin_collection.add", json!({"path": collection.to_str().unwrap()})).unwrap();
+
+    let mut out = Value::Null;
+    wait_for("the plan to see the root workspace", || {
+        out = conn.call("plugin.migration", json!({})).unwrap();
+        !moves(&out, "loose").is_empty()
+    });
+    assert_eq!(out["target"], "personal-2", "{out}");
+    assert_eq!(moves(&out, "loose"), [triple("workspace", "ktrlr", "personal-2:ktrlr")], "{out}");
+    assert!(out["ids"].as_array().unwrap().is_empty() && out["skipped"].as_array().unwrap().is_empty(), "{out}");
+}
+
+#[test]
+fn the_migration_plan_is_empty_with_nothing_to_move_and_refuses_an_unknown_machine() {
+    let h = Harness::start(Some(json!({"plugins": {"collections": []}})));
+    let mut conn = h.conn();
+    let out = conn.call("plugin.migration", json!({})).unwrap();
+    assert_eq!((out["done"].clone(), out["target"].clone()), (json!(false), json!("personal")), "{out}");
+    for key in ["ids", "loose", "skipped"] {
+        assert!(out[key].as_array().unwrap().is_empty(), "{key} in {out}");
+    }
+    assert_eq!(conn.call("plugin.migration", json!({"machine": "nowhere"})).unwrap_err()["data"]["kind"], "not_found");
 }

@@ -50,6 +50,7 @@ mod pieces;
 mod plugin_bindings;
 mod plugin_db;
 mod plugin_index;
+mod default_migrate;
 mod plugin_migrate;
 mod plugin_mods;
 mod plugin_pieces;
@@ -138,6 +139,7 @@ pub fn all_handlers(router: &mut Router) {
     plugin_updates::handlers(router);
     plugin_bindings::handlers(router);
     plugin_mods::handlers(router);
+    default_migrate::handlers(router);
     cloud::handlers(router);
     rules_handlers(router);
     schedule_handlers(router);

@@ -63,6 +63,7 @@ const READS: &[&str] = &[
     "plugin.list",
     "plugin.show",
     "plugin.pieces",
+    "plugin.migration",
     "plugin_collection.list",
     "plugin_job.list",
     "plugin_binding.list",

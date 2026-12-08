@@ -615,6 +615,35 @@ pub(crate) fn plugin_packages(inner: &Inner, folder: &Path) -> Vec<(String, Vec<
     library.packages.iter().map(|(name, package)| (name.clone(), package.members(&names).into_iter().map(|skill| skill.slug).collect())).collect()
 }
 
+/// What the workspace root holds, for the drop-default migration: its own workspaces and its library, with the same names the
+/// resolvers see. Empty before the first read.
+#[derive(Default)]
+pub(crate) struct RootInventory {
+    /// Workspaces of the root itself: key and folder. External workspaces and plugin workspaces are not here.
+    pub workspaces: Vec<(String, PathBuf)>,
+    /// Every workspace key of the store with the plugin that holds it (none for the root's own).
+    pub keys: Vec<(String, Option<String>)>,
+    /// MCP servers of the root's `mcps.yaml`, and of each plugin as `<plugin>:<name>`. Shipped ones are left out.
+    pub mcps: Vec<String>,
+    /// Skill packages of the root's `skills.yml`, and of each plugin as `<plugin>:<name>`.
+    pub packages: Vec<String>,
+    /// Skills in the root's `.shared/skills/`.
+    pub shared_skills: Vec<String>,
+}
+
+pub(crate) fn root_inventory(inner: &Inner) -> RootInventory {
+    use ::workspaces::skills::{load_shared_skills, shared_skills_dir};
+    let service = lock(&inner.workspaces.service);
+    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return RootInventory::default() };
+    RootInventory {
+        workspaces: store.statuses().filter(|status| status.plugin.is_none() && !status.external).map(|status| (status.dir.clone(), status.path.clone())).collect(),
+        keys: store.statuses().map(|status| (status.dir.clone(), status.plugin.clone())).collect(),
+        mcps: store.catalogue().into_iter().filter(|entry| !entry.shipped).map(|entry| entry.id).collect(),
+        packages: store.packages(&inner.workspaces.shipped).into_iter().map(|(name, _)| name).collect(),
+        shared_skills: load_shared_skills(&shared_skills_dir(&settings.root)).unwrap_or_default().into_iter().map(|skill| skill.slug).collect(),
+    }
+}
+
 fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, RpcError> {
     if machine != LOCAL {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a library read to its machine"));

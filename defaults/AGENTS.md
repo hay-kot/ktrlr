@@ -2255,6 +2255,9 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   and one with the name of a shipped mod replaces it. Switching the plugin off
   unloads its mods. A `mod.json` that does not read, or a mod folder with no
   `main.js` or `link.js`, is a problem on the plugin in `ktrl plugin list`, and
+  its other mods load. `ktrl plugin migration [--machine box]` lists what the
+  coming drop-default migration will move on a machine (the old default plugin's
+  pieces get a `<plugin>:` id, loose pieces move into one plugin); it only reads.
   its other mods load. `ktrl plugin mod_roots` lists the folders the app loads;
   mods of a headless machine's plugins load nowhere. A symlink in `mods/` or
   `layouts/` that points into an enabled plugin's `mods/` or `layouts/` is

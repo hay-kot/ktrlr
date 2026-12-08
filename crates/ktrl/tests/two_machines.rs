@@ -6077,6 +6077,20 @@ fn two_machines_plugin_input_set() {
 }
 
 #[test]
+fn two_machines_plugin_migration() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let loose = |out: &Value| -> Vec<(String, String)> { out["loose"].as_array().unwrap().iter().map(|m| (m["kind"].as_str().unwrap().to_owned(), m["from"].as_str().unwrap().to_owned())).collect() };
+    let there = local.json(&["plugin", "migration", "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    assert!(loose(&there).contains(&("mcp".to_owned(), "only-box".to_owned())), "the box's own root library: {there}");
+    let here = local.json(&["plugin", "migration"]);
+    assert_eq!(here["machine"], "local", "{here}");
+    assert!(!loose(&here).contains(&("mcp".to_owned(), "only-box".to_owned())), "the hub's root has no such server: {here}");
+    assert_eq!(remote.json(&["plugin", "migration"])["loose"], there["loose"], "the box answers the same for itself");
+}
+
+#[test]
 fn two_machines_plugin_mod_roots() {
     let f = Workspaces::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);

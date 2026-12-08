@@ -23106,6 +23106,121 @@
     },
     {
       "effect": "read",
+      "guidance": "Lists what the coming drop-default migration moves on the machine: the pieces of the old default plugin that get a <plugin>:<name> id,                    and the loose pieces (root workspaces, own workflows, root MCP servers and skills) that move into the target plugin.                    A piece it leaves alone is in skipped, with the reason. Nothing is applied yet: this op only reads.                    done says whether the migration ran on the machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine to ask. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "MigrationIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.migration",
+      "output_schema": {
+        "$defs": {
+          "MigrationMove": {
+            "description": "One piece that the drop-default migration moves or renames.",
+            "properties": {
+              "from": {
+                "description": "The id the piece has now. A loose piece has a bare name.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`workflow`, `workspace`, `mcp`, `skill-package`, `shared-skill`, `mod` or `layout`.",
+                "type": "string"
+              },
+              "to": {
+                "description": "The `<plugin>:<name>` id it gets.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "MigrationSkip": {
+            "description": "One piece that the migration leaves where it is, and why.",
+            "properties": {
+              "id": {
+                "description": "The piece's id, or the name of the group the app migrates.",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "why"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "backup": {
+            "description": "The folder that holds the backup the migration took. Absent until it ran.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "done": {
+            "description": "The migration ran on this machine.",
+            "type": "boolean"
+          },
+          "ids": {
+            "description": "Pieces of the old default plugin that get their `<plugin>:` id in place.",
+            "items": {
+              "$ref": "#/$defs/MigrationMove"
+            },
+            "type": "array"
+          },
+          "loose": {
+            "description": "Loose pieces that move into the target plugin.",
+            "items": {
+              "$ref": "#/$defs/MigrationMove"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/$defs/MigrationSkip"
+            },
+            "type": "array"
+          },
+          "target": {
+            "description": "The plugin that takes the loose pieces: the old default plugin, or a new `personal` plugin.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "done",
+          "target",
+          "ids",
+          "loose",
+          "skipped"
+        ],
+        "title": "MigrationOut",
+        "type": "object"
+      },
+      "summary": "List what the drop-default migration will move on a machine",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "read",
       "guidance": "The app reads the files itself: a plugin's mods load as <plugin>:<name>, the default plugin's (scratch) keep bare names and shadow a shipped mod of the same name. A disabled plugin, or one with a blocking problem, has no row, so its mods unload. Answers for local only: mods of a headless machine do not load anywhere. A broken mod (a mod.json that does not read, a folder with no main.js or link.js) or a layout file that does not read is a problem on its plugin in plugin.list, and the rest load.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

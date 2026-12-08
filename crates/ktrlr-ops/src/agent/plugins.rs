@@ -714,6 +714,71 @@ impl Op for PluginModRoots {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MigrationIn {
+    /// The machine to ask. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for MigrationIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)
+    }
+}
+
+/// One piece that the drop-default migration moves or renames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MigrationMove {
+    /// `workflow`, `workspace`, `mcp`, `skill-package`, `shared-skill`, `mod` or `layout`.
+    pub kind: String,
+    /// The id the piece has now. A loose piece has a bare name.
+    pub from: String,
+    /// The `<plugin>:<name>` id it gets.
+    pub to: String,
+}
+
+/// One piece that the migration leaves where it is, and why.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MigrationSkip {
+    /// The piece's id, or the name of the group the app migrates.
+    pub id: String,
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MigrationOut {
+    pub machine: String,
+    /// The migration ran on this machine.
+    pub done: bool,
+    /// The folder that holds the backup the migration took. Absent until it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    /// The plugin that takes the loose pieces: the old default plugin, or a new `personal` plugin.
+    pub target: String,
+    /// Pieces of the old default plugin that get their `<plugin>:` id in place.
+    pub ids: Vec<MigrationMove>,
+    /// Loose pieces that move into the target plugin.
+    pub loose: Vec<MigrationMove>,
+    pub skipped: Vec<MigrationSkip>,
+}
+
+pub struct PluginMigration;
+
+impl Op for PluginMigration {
+    const SPEC: Spec = Spec {
+        name: "plugin.migration",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List what the drop-default migration will move on a machine",
+        guidance: "Lists what the coming drop-default migration moves on the machine: the pieces of the old default plugin that get a <plugin>:<name> id,                    and the loose pieces (root workspaces, own workflows, root MCP servers and skills) that move into the target plugin.                    A piece it leaves alone is in skipped, with the reason. Nothing is applied yet: this op only reads.                    done says whether the migration ran on the machine.",
+    };
+    type In = MigrationIn;
+    type Out = MigrationOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PieceMoveIn {
     /// The machine that holds the piece. Default: local, the daemon's own machine.
     #[serde(default = "local")]

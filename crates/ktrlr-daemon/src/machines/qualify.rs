@@ -526,6 +526,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "cloud.delete",
     // A piece's `id` is a name its plugin gives it, not a record; `plugin_piece` names the machine in its open target.
     "plugin.pieces",
+    // A skipped piece's `id` is the piece's name on its own machine, and `machine` names that machine.
+    "plugin.migration",
     // Its group `id` names a section (`data`), not a record; `reply` sets the machine.
     "daemon.paths",
     "conversation.show",
