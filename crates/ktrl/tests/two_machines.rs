@@ -5815,7 +5815,7 @@ fn two_machines_plugin_input_set() {
 }
 
 #[test]
-fn two_machines_plugin_mod_roots_answer_only_for_this_computer() {
+fn two_machines_plugin_mod_roots() {
     let f = Workspaces::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);
     for scratch in [local, remote] {
