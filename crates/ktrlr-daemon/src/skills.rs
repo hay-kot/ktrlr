@@ -105,7 +105,7 @@ const CONFIG_SKILLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "ktrlr-plugins",
-        "Draft, test and share ktrlr plugins: collections (ktrlr-plugins.yaml), plugin.yaml inputs, secrets, inboxes and Drive folders, plugin workspaces with schedules, workflows, mods, skills and bin commands, jobs and their per-machine switches, installs and trust, and which plugin commands only the person may run.",
+        "Draft, test and share ktrlr plugins: collections (ktrlr-plugins.yaml), plugin.yaml inputs, secrets, inboxes and Drive folders, plugin workspaces with schedules, workflows, mods, skills and bin commands, jobs and their per-machine switches, installs and trust, the JSON Schemas of every plugin file, and which plugin commands only the person may run.",
         &["Plugins: `ktrlr-plugins.yaml` and `plugin.yaml`"],
     ),
     (

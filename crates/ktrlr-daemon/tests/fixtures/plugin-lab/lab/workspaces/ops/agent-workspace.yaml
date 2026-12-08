@@ -1,0 +1,8 @@
+version: 6
+name: Ops
+command: "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
+mcps: [ktrl, grafana]
+skills: [lab-runbooks, ktrlr:ktrlr-mcp-only]
+context: You look after the homelab. Ask before you restart anything.
+schedules:
+  - { id: morning, name: Morning check, cron: "0 8 * * *", prompt: "Check the alerts inbox and summarize.", on_missed: skip }

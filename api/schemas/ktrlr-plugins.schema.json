@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "entry": {
+      "additionalProperties": false,
+      "description": "One plugin of the collection.",
+      "oneOf": [
+        {
+          "required": [
+            "folder"
+          ]
+        },
+        {
+          "required": [
+            "path"
+          ]
+        }
+      ],
+      "properties": {
+        "description": {
+          "description": "One line that says what the plugin is for. Required, not blank.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "folder": {
+          "description": "The plugin's folder inside the collection, relative, with no '..'. Give folder or path, not both.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "The plugin's name: lowercase letters, digits and single hyphens. Unique in the index. \"ktrlr\" is the built-in plugin's, and \"scratch\" is only for the collection's default plugin.",
+          "not": {
+            "const": "ktrlr"
+          },
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        "path": {
+          "description": "A plugin folder anywhere on the machine: an absolute path, or one that starts with '~'. Give folder or path, not both.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "renamed_from": {
+          "description": "Earlier ids of this plugin. ktrlr checks and keeps them but does not read them yet: renaming an id moves none of the state keyed by the old one.",
+          "items": {
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The name people read for the plugin, such as \"Home Lab\": Settings, toasts and `ktrl plugin list`. Default: the id. Changing it moves nothing, since every op and key still takes the id: rename a plugin here, never in name. Two plugins may share a title.",
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "version": {
+          "description": "MAJOR.MINOR.PATCH, with optional -pre and +build parts. Quote it: an unquoted 1.0 is a number, not a version.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(\\+([0-9a-zA-Z-]+(\\.[0-9a-zA-Z-]+)*))?$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/ktrlr-plugins.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A ktrlr-plugins.yaml: the one list of the plugins in a collection. A bad entry is a problem on that entry and the others still load.",
+  "properties": {
+    "default": {
+      "description": "The plugin that a bare id points at. It must name an entry of plugins.",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "The collection's name: lowercase letters, digits and single hyphens.",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
+    },
+    "plugins": {
+      "description": "The plugins of the collection.",
+      "items": {
+        "$ref": "#/$defs/entry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "description": "The file's schema version. Must be 1."
+    }
+  },
+  "required": [
+    "schema",
+    "name"
+  ],
+  "title": "ktrlr plugin collection",
+  "type": "object"
+}

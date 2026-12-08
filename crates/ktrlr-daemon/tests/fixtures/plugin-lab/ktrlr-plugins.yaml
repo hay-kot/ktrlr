@@ -1,0 +1,13 @@
+schema: 1
+name: personal
+default: scratch
+plugins:
+  - name: scratch
+    folder: scratch
+    description: Loose pieces.
+  - name: lab
+    title: Home Lab
+    folder: lab
+    description: Homelab agents and alerts.
+    version: 0.1.0
+    renamed_from: [homelab]

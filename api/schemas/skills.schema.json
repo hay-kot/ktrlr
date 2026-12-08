@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "SkillPackage": {
+      "additionalProperties": false,
+      "description": "One skill package. Include patterns admit skills, then exclude patterns carve out. A pattern with no wildcard is an exact skill name.",
+      "properties": {
+        "description": {
+          "description": "What the package is for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exclude": {
+          "description": "Glob patterns that remove skills the include patterns admitted.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "include": {
+          "description": "Glob patterns over skill names, such as `lab-*`. At least one is required, and none may be empty.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "title": {
+          "description": "The name to show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "include"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/skills.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A skills.yml: the skill packages a plugin's workspaces can enable.",
+  "properties": {
+    "packages": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SkillPackage"
+      },
+      "description": "The packages by name. A name is one path-safe segment (no `/`), and a workspace lists it under `skills`.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "version": {
+      "const": 1,
+      "description": "The file version. Must be 1.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "ktrlr skill packages",
+  "type": "object"
+}

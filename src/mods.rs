@@ -745,10 +745,13 @@ fn write_if_changed(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<(
 }
 
 /// Where a mod would like to go the first time it appears (mod.json).
-#[derive(Deserialize, Default, Clone)]
+#[derive(Deserialize, Default, Clone, schemars::JsonSchema)]
 pub struct Hint {
+    /// Where the app docks one copy the first time it sees the mod: right (the default), left, top, bottom, or none (only where a layout or another mod puts it).
     #[serde(default)]
+    #[schemars(extend("enum" = ["right", "left", "top", "bottom", "none"]))]
     pub place: Option<String>,
+    /// Its width or height there, in px. Default 320.
     #[serde(default)]
     pub size: Option<f32>,
     /// `pane.go` can give it the keyboard.
@@ -763,10 +766,10 @@ pub struct Hint {
     /// The pages it ships and the group each lists under (`pageKinds()`).
     #[serde(default)]
     pub pages: Vec<crate::features::ModPage>,
-    /// The layout slot it fills (`"status"`), wherever a layout has one.
+    /// The layout slot it fills (`"status"`: the page bar's right end, as a pill), wherever a layout has one.
     #[serde(default)]
     pub slot: Option<String>,
-    /// Its width in that slot, in px.
+    /// Its width in that slot, in px. Default 40.
     #[serde(default)]
     pub slot_size: Option<f32>,
 }

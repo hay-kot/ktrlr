@@ -9,7 +9,7 @@ use serde_yaml::Value as Yaml;
 use crate::problem::{Problem, kind};
 use crate::{MANIFEST_FILE, SCHEMA};
 
-const ALLOWED: [&str; 8] = ["schema", "requires", "inputs", "inboxes", "drive", "bin", "mcps", "workspaces"];
+pub(crate) const ALLOWED: [&str; 8] = ["schema", "requires", "inputs", "inboxes", "drive", "bin", "mcps", "workspaces"];
 /// What the collection's index says about a plugin, so one file says what a plugin is called.
 const INDEX_ONLY: [&str; 4] = ["id", "name", "description", "version"];
 

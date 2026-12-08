@@ -1,0 +1,304 @@
+{
+  "$defs": {
+    "InputType": {
+      "enum": [
+        "text",
+        "select",
+        "multiline"
+      ],
+      "type": "string"
+    },
+    "RawAction": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "shell"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "command"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "launch-session"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "oneOf": [
+              {
+                "required": [
+                  "remote"
+                ]
+              },
+              {
+                "required": [
+                  "workspace"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "description": "One action. A shell action takes command, cwd, timeout and env. A launch-session action takes remote or workspace (exactly one), prompt, agent and tags.",
+      "properties": {
+        "agent": {
+          "description": "Launch-session only. The agent command to run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "applies_to": {
+          "description": "Item kinds the action applies to, such as `pr`, compared without case. Empty or missing: every item.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "Shell only, required. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "Shell only. The directory to run in, on the machine that runs the action: an absolute path, or one that starts with `~/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Shell only. Added to the command's environment. Literal values, at most 32 entries.",
+          "maxProperties": 32,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "icon": {
+          "description": "An icon for the action.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Unique in the file. Lowercase letters, digits and hyphens.",
+          "pattern": "^[a-z0-9-]+$",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Values the person fills in before the action runs. A shell action gets them as `KTRLR_INPUT_<NAME>`, and a launch-session action as `{{inputs.<name>}}` in remote and prompt.",
+          "items": {
+            "$ref": "#/$defs/RawInput"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The name people see. Not blank.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "Launch-session only. The first prompt, a template such as `Look at {{item.url}}. {{inputs.notes}}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remote": {
+          "description": "Launch-session only. A template for the git remote to clone, such as `git@github.com:{{item.repo}}.git`. Give remote or workspace, not both.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Launch-session only. Tags for the session.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "targets": {
+          "description": "Where the action shows: on an inbox `item` (default), on a `session` row, or in the `statusbar`. At least one.",
+          "items": {
+            "$ref": "#/$defs/Target"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "Shell only. An integer and a unit, ms, s or m, more than 0 and at most 30m. Default 60s.",
+          "pattern": "^[0-9]+(ms|s|m)$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/RawType",
+          "description": "`shell` runs a command. `launch-session` starts a code session."
+        },
+        "workspace": {
+          "description": "Launch-session only. The key of an agent workspace to start the session in. Give remote or workspace, not both.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "type"
+      ],
+      "type": "object"
+    },
+    "RawInput": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "select"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "options"
+            ]
+          }
+        }
+      ],
+      "description": "One value the person fills in before the action runs.",
+      "properties": {
+        "default": {
+          "description": "The value when none is given. For a `select`, one of its options.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The name people see. Not blank.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Lowercase letters, digits and `_`. Unique in the action.",
+          "pattern": "^[a-z0-9_]+$",
+          "type": "string"
+        },
+        "options": {
+          "description": "The choices of a `select`: required for it, at least one, none empty or repeated. Not allowed for the other types.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "placeholder": {
+          "description": "Hint text shown in an empty field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "default": false,
+          "description": "Whether the value may be blank. Default false.",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/InputType",
+          "description": "`text` is one line, `multiline` is several, and `select` is a choice from `options`."
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "type"
+      ],
+      "type": "object"
+    },
+    "RawType": {
+      "enum": [
+        "shell",
+        "launch-session"
+      ],
+      "type": "string"
+    },
+    "Target": {
+      "enum": [
+        "item",
+        "session",
+        "statusbar"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/actions.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An actions.yml: the commands and session launches a person runs on an inbox item, on a session or from the status bar.",
+  "properties": {
+    "actions": {
+      "description": "The actions, each with a unique id.",
+      "items": {
+        "$ref": "#/$defs/RawAction"
+      },
+      "type": "array"
+    },
+    "version": {
+      "const": 1,
+      "description": "The file version. Must be 1 when given.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "title": "ktrlr actions",
+  "type": "object"
+}

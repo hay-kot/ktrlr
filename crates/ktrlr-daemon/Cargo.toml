@@ -55,3 +55,5 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ktrlr-core-client = { path = "../core-client", features = ["test-support"] }
 tempfile = "3"
+# No default features: the validator would otherwise fetch remote $ref documents, and ours are all inline.
+jsonschema = { version = "=0.61.2", default-features = false }

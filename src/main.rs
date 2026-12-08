@@ -46,6 +46,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
 mod machine_prompt;
+#[cfg(test)]
+mod mod_schema;
 mod mods;
 mod mod_files;
 mod process_cwd;

@@ -327,7 +327,8 @@ fn can_verify_handler_path(path: &Path) -> bool {
     path.has_root()
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+/// What a link rule matches: `url`, the full URI, or `file`, a decoded `file:` path.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Url,
@@ -341,9 +342,11 @@ pub struct Rule {
     pattern: regex::Regex,
 }
 
-#[derive(Deserialize)]
-struct RuleSpec {
+/// One `link_handlers` rule of a mod.json: the links it offers to the mod's `link.js`.
+#[derive(Deserialize, schemars::JsonSchema)]
+pub(crate) struct RuleSpec {
     kind: Kind,
+    /// A Rust regex, searched (not anchored) in the URL or path. One that does not compile rejects the mod's rules.
     pattern: String,
 }
 

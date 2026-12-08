@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Every file a plugin author writes has a JSON Schema with a description on each key: `ktrlr-plugins.yaml`, `plugin.yaml`, `agent-workspace.yaml`, workflows, `skills.yml`, `actions.yml` and `mod.json`. They are generated from the types ktrlr reads the files with, kept in `api/schemas/`, and written into the built-in plugin's `schemas/` folder, so an editor with the YAML language server completes and checks a file as you type. The `ktrlr-plugins` skill says how to point a file at its schema and validate a draft.
+
 ### Improvements
 
 - In Ktrlr Cloud the documents list and the comments column resize from their edge: drag it, use Left and Right on the focused edge, or double-click it (or press Home) to go back to the default width. Each keeps its width in the browser.

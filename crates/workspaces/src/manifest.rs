@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::Error;
@@ -17,7 +18,7 @@ pub const WORKSPACE_VERSION: u32 = 6;
 /// What a schedule does with a fire that came due while nothing was running.
 /// The YAML key is Hive's `on_missed`; `run` is the default and is not
 /// written.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OnMissed {
     #[default]
@@ -26,20 +27,33 @@ pub enum OnMissed {
 }
 
 /// One `schedules:` entry. The key names are Hive's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(description = "One scheduled prompt: ktrlr starts a chat in this workspace and sends the prompt each time the cron expression fires.")]
 pub struct Schedule {
+    /// Unique in the workspace. Lowercase letters, digits and hyphens, starting with a letter or digit.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(extend("pattern" = "^[a-z0-9][a-z0-9-]*$"))]
     pub id: String,
+    /// The title to show. The id when empty.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub name: String,
+    /// Five fields (minute hour day-of-month month day-of-week), or @hourly, @daily, @weekly, @monthly, @yearly, @annually or @midnight.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(extend("minLength" = 1))]
     pub cron: String,
+    /// What the agent receives when the schedule fires. Required, not blank.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(extend("minLength" = 1))]
     pub prompt: String,
+    /// A disabled schedule never fires.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<bool>")]
     pub disabled: bool,
+    /// What to do with a fire that came due while nothing was running: run it once (default) or skip it.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<OnMissed>")]
     pub on_missed: OnMissed,
 }
 
@@ -90,36 +104,49 @@ fn valid_schedule_id(id: &str) -> bool {
 /// Writing goes through `write::write_workspace`, which edits the existing
 /// document: serializing this type alone would lose keys this build does not
 /// know.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(description = "One agent workspace: how to start its agent, which MCP servers and skill packages it loads, its standing context and its schedules.")]
 pub struct Workspace {
     #[serde(skip)]
     pub dir: String,
+    /// The manifest version. Must be 6; ktrlr refuses any other.
     #[serde(default)]
+    #[schemars(extend("const" = 6))]
     pub version: u32,
+    /// The title people see. Required, not empty.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(extend("minLength" = 1))]
     pub name: String,
-    /// The whole invocation that starts the agent, a Go-template subset
-    /// (see [`crate::template`]).
+    /// The whole invocation that starts the agent, a Go-template subset. Supported:
+    /// {{ .Dir }}, {{ .MCPConfig }}, {{ .SessionID }}, {{ .Resume }}, {{ .Prompt }}, the `| shq` filter (shell quoting) and
+    /// if/else/end. A workspace with schedules needs a command that passes the prompt: {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}.
+    /// Copy a preset from `ktrl workspace library`.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(extend("minLength" = 1))]
     pub command: String,
     /// The MCP servers it loads: a bare name (its own `mcp_servers`, then its plugin's, then the shipped catalogue) or
-    /// `<plugin>:<server>` for another plugin's.
+    /// `<plugin>:<server>` for another plugin's. No duplicates, no empty entries.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<Vec<String>>")]
     pub mcps: Vec<String>,
-    /// Servers only this workspace defines, in the shape of `mcps.yaml` entries. A bad one is a problem of this workspace
+    /// Servers only this workspace defines, in the shape of `mcps.yaml` entries, by name. A bad one is a problem of this workspace
     /// when it loads that server, not a broken manifest.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, crate::library::McpServer>>")]
     pub mcp_servers: std::collections::BTreeMap<String, crate::library::McpServer>,
-    /// Skill package names defined in `skills.yml`, not individual skills:
-    /// the unit a workspace enables is the package.
+    /// Skill package names defined in `skills.yml`, not individual skills: the unit a workspace enables is the package.
+    /// Use `<plugin>:<package>` for another plugin's. No duplicates, no empty entries.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<Vec<String>>")]
     pub skills: Vec<String>,
-    /// The user's standing prose for the agent, rendered at the end of the
-    /// generated `AGENTS.gen.md`.
+    /// The user's standing prose for the agent, rendered at the end of the generated `AGENTS.gen.md`.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub context: String,
+    /// Prompts ktrlr sends on a cron schedule. Needs a command that passes the prompt.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<Vec<Schedule>>")]
     pub schedules: Vec<Schedule>,
 }
 

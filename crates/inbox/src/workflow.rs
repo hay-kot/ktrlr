@@ -94,6 +94,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ktrlr_kernel::cron::Cron;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 
@@ -370,94 +371,156 @@ impl Workflow {
     }
 }
 
-#[derive(Deserialize)]
+/// A workflow file. The top-level keys are checked here; each node is read by `parse_node`.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawWorkflow {
-    name: Option<String>,
+pub(crate) struct RawWorkflow {
+    /// The title people see. The file name when empty.
+    pub(crate) name: Option<String>,
     /// Read as a raw value: serde would take the number 5 as the text "5".
-    description: Option<Value>,
-    nodes: Vec<Value>,
+    #[schemars(with = "Option<String>")]
+    pub(crate) description: Option<Value>,
+    /// The nodes. Each has an `id` and a `type`, plus the keys of its type.
+    #[schemars(with = "Vec<String>")]
+    pub(crate) nodes: Vec<Value>,
+    /// The connections between nodes. A node can have several.
     #[serde(default)]
-    wires: Vec<RawWire>,
+    pub(crate) wires: Vec<RawWire>,
 }
 
-#[derive(Deserialize)]
+/// One connection from the output of a node to the input of another.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawWire {
-    from: String,
+#[schemars(rename = "Wire")]
+pub(crate) struct RawWire {
+    /// The id of the node the wire leaves. A deliver, notify, chat or session node has no output.
+    pub(crate) from: String,
+    /// The output port of `from` the wire leaves from. Default 0. Only a script node has more than one (`outputs`).
     #[serde(default)]
-    out: Option<u32>,
-    to: String,
+    pub(crate) out: Option<u32>,
+    /// The id of the node the wire enters. A github, exec or cron node takes no input.
+    pub(crate) to: String,
 }
 
-#[derive(Deserialize)]
+/// Polls a GitHub search with `gh` and emits one message per result.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawGithub {
-    query: String,
-    limit: Option<usize>,
-    interval: Option<String>,
-    account: Option<String>,
+pub(crate) struct RawGithub {
+    /// A GitHub search query, as typed in the search box, such as `is:open is:pr author:@me archived:false`. Not empty.
+    pub(crate) query: String,
+    /// The most results to read per poll, 1 to 100. Default 50.
+    #[schemars(extend("minimum" = 1, "maximum" = 100))]
+    pub(crate) limit: Option<usize>,
+    /// How often to poll: an integer and a unit, s, m, h or d. Default 60s, and at least 60s because GitHub rate limits searches.
+    #[schemars(extend("pattern" = "^[0-9]+[smhd]$"))]
+    pub(crate) interval: Option<String>,
+    /// The GitHub host `gh` is logged in to, for a GitHub Enterprise server. Default github.com.
+    pub(crate) account: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Runs a shell command on the machine that owns the workflow and reads a JSON array of objects, or JSON lines, from its stdout. Each object needs a unique `id`.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawExec {
-    command: String,
-    timeout: String,
-    cwd: Option<String>,
-    env: Option<BTreeMap<String, String>>,
-    interval: Option<String>,
+pub(crate) struct RawExec {
+    /// Run as `sh -c <command>`. It is never templated. Not empty.
+    pub(crate) command: String,
+    /// How long one run may take: an integer and a unit, ms, s or m. Required, more than 0 and at most 120s.
+    #[schemars(extend("pattern" = "^[0-9]+(ms|s|m)$"))]
+    pub(crate) timeout: String,
+    /// The directory to run in, on the workflow's machine: an absolute path, or one that starts with `~/`.
+    pub(crate) cwd: Option<String>,
+    /// Added to the daemon's environment. Literal values, at most 32 entries.
+    #[schemars(extend("maxProperties" = 32))]
+    pub(crate) env: Option<BTreeMap<String, String>>,
+    /// How often to run: an integer and a unit, s, m, h or d. Default 300s, and at least 60s.
+    #[schemars(extend("pattern" = "^[0-9]+[smhd]$"))]
+    pub(crate) interval: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Emits one message per due time of a cron expression, for the nodes that act on a schedule.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawCron {
-    schedule: String,
-    missed: Option<String>,
+pub(crate) struct RawCron {
+    /// A five-field cron expression in the daemon's time zone, or `$inputs.<key>`, an input of the plugin's `plugin.yaml` that each machine can set.
+    pub(crate) schedule: String,
+    /// What to do with a due time the daemon slept through: `run` (default) or `skip`.
+    #[schemars(extend("enum" = ["run", "skip", null]))]
+    pub(crate) missed: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Runs JavaScript on each message that reaches it. The code returns null to drop the message, an object to send it out of port 0, or an array whose element i goes out of port i.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawScript {
-    code: String,
-    outputs: Option<usize>,
-    timeout: Option<String>,
+pub(crate) struct RawScript {
+    /// The body of `function (msg, node, state, kv) { ... }`. Not empty.
+    pub(crate) code: String,
+    /// How many output ports the node has, 1 to 16. Default 1. A wire names the port it leaves from with `out`.
+    #[schemars(extend("minimum" = 1, "maximum" = 16))]
+    pub(crate) outputs: Option<usize>,
+    /// How long one run may take: an integer and a unit, ms, s or m, from 100ms to 60s. Default 5s.
+    #[schemars(extend("pattern" = "^[0-9]+(ms|s|m)$"))]
+    pub(crate) timeout: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Puts what reaches it into an inbox that exists on its own. It has no output.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawDeliver {
-    inbox: String,
+pub(crate) struct RawDeliver {
+    /// The inbox: its id, `<machine>/<id>`, or `$inbox.<key>`, an inbox the workflow's plugin declares under `inboxes` in `plugin.yaml` and each machine binds to an inbox of its own.
+    pub(crate) inbox: String,
 }
 
-#[derive(Deserialize)]
+/// Starts an unattended chat in an agent workspace for each new message that reaches it. It has no output.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawChat {
-    workspace: String,
-    machine: Option<String>,
-    prompt: String,
-    max_live: Option<usize>,
+pub(crate) struct RawChat {
+    /// The workspace's key: the last part of its id. In a plugin, `$workspace.<name>` names one of the plugin's own workspaces.
+    pub(crate) workspace: String,
+    /// The machine to start it on. Default the workflow's machine. A name as `machine.list` shows it, with no `/`.
+    pub(crate) machine: Option<String>,
+    /// The first prompt, a template over the message such as `Look at {{title}}: {{url}}`. Not empty.
+    pub(crate) prompt: String,
+    /// The most chats from this node that run at once, 1 to 20. Default 1.
+    #[schemars(extend("minimum" = 1, "maximum" = 20))]
+    pub(crate) max_live: Option<usize>,
 }
 
-#[derive(Deserialize)]
+/// Starts a code session from a git remote for each new message that reaches it. It has no output.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawSession {
-    remote: String,
-    machine: Option<String>,
-    agent: Option<String>,
-    prompt: Option<String>,
-    task: Option<String>,
-    tags: Option<Vec<String>>,
-    max_live: Option<usize>,
+pub(crate) struct RawSession {
+    /// The git remote to clone, a template over the message such as `git@github.com:{{repo}}.git`. Not empty.
+    pub(crate) remote: String,
+    /// The machine to start it on. Default the workflow's machine. A name as `machine.list` shows it, with no `/`.
+    pub(crate) machine: Option<String>,
+    /// The agent command to run.
+    pub(crate) agent: Option<String>,
+    /// The first prompt, a template over the message.
+    pub(crate) prompt: Option<String>,
+    /// A task id to assign to the session, a template over the message.
+    pub(crate) task: Option<String>,
+    /// Tags for the session. Each is at most 40 characters with no comma.
+    #[schemars(extend("items" = {"type": "string", "maxLength": 40, "pattern": "^[^,]*$"}))]
+    pub(crate) tags: Option<Vec<String>>,
+    /// The most sessions from this node that run at once, 1 to 20. Default 3.
+    #[schemars(extend("minimum" = 1, "maximum" = 20))]
+    pub(crate) max_live: Option<usize>,
 }
 
-#[derive(Deserialize)]
+/// Raises a notification for each new message that reaches it. It has no output.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawNotify {
-    title: Option<String>,
-    body: Option<String>,
-    level: Option<String>,
-    cooldown: Option<String>,
+pub(crate) struct RawNotify {
+    /// A template over the message, such as `{{repo}} #{{num}}`. Default `{{title}}`. Not blank.
+    pub(crate) title: Option<String>,
+    /// A template over the message, for the notification's body.
+    pub(crate) body: Option<String>,
+    /// `info` (default) or `needs`, which asks for attention.
+    #[schemars(extend("enum" = ["info", "needs", null]))]
+    pub(crate) level: Option<String>,
+    /// The least time between two notifications for one item: an integer and a unit, s, m, h or d, from 0s to 24h. Default 5m.
+    #[schemars(extend("pattern" = "^[0-9]+[smhd]$"))]
+    pub(crate) cooldown: Option<String>,
 }
 
 /// A workflow's id is its file's stem (letters, digits, `-`, `_` and `.`), and `<plugin>:<stem>` for a workflow of a plugin other than

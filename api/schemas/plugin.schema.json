@@ -1,0 +1,352 @@
+{
+  "$defs": {
+    "McpServer": {
+      "additionalProperties": false,
+      "description": "One MCP server. A stdio server needs command and takes no url or headers. An http or sse server needs url and takes no command, args or env.",
+      "properties": {
+        "args": {
+          "description": "Arguments for command. Stdio only.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "The program a stdio server runs. Required for stdio.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for command. Stdio only. A value may refer to a plugin input as ${KTRLR_INPUT_<KEY>}.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Request headers. http and sse only.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The name to show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "How a client reaches the server. Default stdio.",
+          "enum": [
+            "stdio",
+            "http",
+            "sse",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The address of an http or sse server. Required for those types.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "McpServer",
+      "type": "object"
+    },
+    "input": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "string",
+                  "cron"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bool"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "secret"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ],
+      "description": "One value each machine sets. A secret takes no default and is kept in the machine's secret store: set it with `ktrl plugin secret set`. For the other types the default must match the type.",
+      "properties": {
+        "default": {
+          "description": "The value when a machine sets none. Must match type. A secret has none."
+        },
+        "title": {
+          "description": "The name people see.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "string, number, bool, cron (a cron expression) or secret.",
+          "enum": [
+            "string",
+            "number",
+            "bool",
+            "cron",
+            "secret"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "relative_path": {
+      "description": "A relative path written with '/': no leading '/', no '\\', no empty part, no '.' or '..'.",
+      "minLength": 1,
+      "not": {
+        "pattern": "^/|\\\\|//|/$|(^|/)\\.{1,2}(/|$)"
+      },
+      "type": "string"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/plugin.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A plugin.yaml: what a plugin needs and declares for each machine to bind. The plugin's name, description and version belong in the collection's ktrlr-plugins.yaml, not here.",
+  "properties": {
+    "bin": {
+      "description": "Executables in the plugin's folder that the plugin's processes, and the chats of workspaces that use it, find on PATH. Each must be an executable file, and two may not share a file name.",
+      "items": {
+        "$ref": "#/$defs/relative_path",
+        "description": "An executable file in the plugin's folder, such as bin/tool."
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "drive": {
+      "description": "Drive folders the plugin writes to.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Unique in drive.",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/relative_path"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A folder inside the project, with no '..' and no leading '/'."
+          },
+          "project": {
+            "$ref": "#/$defs/relative_path",
+            "description": "A Drive project of the machine, such as shared or workspaces/<name>."
+          }
+        },
+        "required": [
+          "key",
+          "project"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "inboxes": {
+      "description": "Inboxes the plugin delivers to. Each machine binds a key to an inbox of its own.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "The title of the folder the inbox sits in. Missing: the top level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "Unique in inboxes. A workflow's deliver node names it as $inbox.<key>.",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "title": {
+            "description": "The inbox's name.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "inputs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/input"
+      },
+      "description": "Values each machine sets, by key: a lowercase letter, then lowercase letters, digits and '_'. A workflow reads one as $inputs.<key>, and a process gets it as KTRLR_INPUT_<KEY>.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "mcps": {
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServer"
+      },
+      "description": "MCP servers the plugin defines, by name. A workspace lists one under mcps, as <plugin>:<name> from another plugin.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "requires": {
+      "additionalProperties": false,
+      "description": "What the plugin needs. A ktrlr outside the range keeps the plugin from loading. A missing plugin is a problem row that says how to install it.",
+      "properties": {
+        "ktrlr": {
+          "description": "A version range for ktrlr, such as \">=0.2.0\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plugins": {
+          "description": "Plugins needed beside this one: a name, or name@source such as feed@hay-kot so a machine without it can offer the install.",
+          "items": {
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(@.+)?$",
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "description": "The file's schema version. Must be 1 when given."
+    },
+    "workspaces": {
+      "description": "Reserved for per-workspace extras; ktrlr reads nothing here yet."
+    }
+  },
+  "title": "ktrlr plugin",
+  "type": "object"
+}

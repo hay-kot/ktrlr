@@ -1,0 +1,24 @@
+name: Lab alerts
+description: Lab health, once each weekday morning.
+nodes:
+  - id: tick
+    type: cron
+    schedule: $inputs.when
+  - id: check
+    type: exec
+    command: '"$KTRLR_PLUGIN_PATH/scripts/check.sh"'
+    timeout: 30s
+  - id: pick
+    type: script
+    code: 'return msg.state === "down" ? msg : null;'
+  - id: out
+    type: deliver
+    inbox: $inbox.alerts
+  - id: page
+    type: notify
+    level: needs
+wires:
+  - { from: tick, to: out }
+  - { from: check, to: pick }
+  - { from: pick, to: out }
+  - { from: pick, to: page }

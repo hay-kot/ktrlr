@@ -1,0 +1,562 @@
+{
+  "$defs": {
+    "Wire": {
+      "additionalProperties": false,
+      "description": "One connection from the output of a node to the input of another.",
+      "properties": {
+        "from": {
+          "description": "The id of the node the wire leaves. A deliver, notify, chat or session node has no output.",
+          "type": "string"
+        },
+        "out": {
+          "default": null,
+          "description": "The output port of `from` the wire leaves from. Default 0. Only a script node has more than one (`outputs`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The id of the node the wire enters. A github, exec or cron node takes no input.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/workflow.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A workflow file in a plugin's workflows/ folder: nodes and the wires between them.",
+  "properties": {
+    "description": {
+      "description": "Markdown about the workflow, for people.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The title people see. The file name when empty.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nodes": {
+      "description": "The nodes. A source (github, exec, cron) brings items in, a script filters or routes them, and deliver, notify, chat and session act on them.",
+      "items": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Polls a GitHub search with `gh` and emits one message per result.",
+            "properties": {
+              "account": {
+                "description": "The GitHub host `gh` is logged in to, for a GitHub Enterprise server. Default github.com.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "interval": {
+                "description": "How often to poll: an integer and a unit, s, m, h or d. Default 60s, and at least 60s because GitHub rate limits searches.",
+                "pattern": "^[0-9]+[smhd]$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "description": "The most results to read per poll, 1 to 100. Default 50.",
+                "format": "uint",
+                "maximum": 100,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "query": {
+                "description": "A GitHub search query, as typed in the search box, such as `is:open is:pr author:@me archived:false`. Not empty.",
+                "type": "string"
+              },
+              "type": {
+                "const": "github"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "query"
+            ],
+            "title": "github",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Runs a shell command on the machine that owns the workflow and reads a JSON array of objects, or JSON lines, from its stdout. Each object needs a unique `id`.",
+            "properties": {
+              "command": {
+                "description": "Run as `sh -c <command>`. It is never templated. Not empty.",
+                "type": "string"
+              },
+              "cwd": {
+                "description": "The directory to run in, on the workflow's machine: an absolute path, or one that starts with `~/`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Added to the daemon's environment. Literal values, at most 32 entries.",
+                "maxProperties": 32,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "interval": {
+                "description": "How often to run: an integer and a unit, s, m, h or d. Default 300s, and at least 60s.",
+                "pattern": "^[0-9]+[smhd]$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "timeout": {
+                "description": "How long one run may take: an integer and a unit, ms, s or m. Required, more than 0 and at most 120s.",
+                "pattern": "^[0-9]+(ms|s|m)$",
+                "type": "string"
+              },
+              "type": {
+                "const": "exec"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "command",
+              "timeout"
+            ],
+            "title": "exec",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Emits one message per due time of a cron expression, for the nodes that act on a schedule.",
+            "properties": {
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "missed": {
+                "description": "What to do with a due time the daemon slept through: `run` (default) or `skip`.",
+                "enum": [
+                  "run",
+                  "skip",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "schedule": {
+                "description": "A five-field cron expression in the daemon's time zone, or `$inputs.<key>`, an input of the plugin's `plugin.yaml` that each machine can set.",
+                "type": "string"
+              },
+              "type": {
+                "const": "cron"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "schedule"
+            ],
+            "title": "cron",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Runs JavaScript on each message that reaches it. The code returns null to drop the message, an object to send it out of port 0, or an array whose element i goes out of port i.",
+            "properties": {
+              "code": {
+                "description": "The body of `function (msg, node, state, kv) { ... }`. Not empty.",
+                "type": "string"
+              },
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "outputs": {
+                "description": "How many output ports the node has, 1 to 16. Default 1. A wire names the port it leaves from with `out`.",
+                "format": "uint",
+                "maximum": 16,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "timeout": {
+                "description": "How long one run may take: an integer and a unit, ms, s or m, from 100ms to 60s. Default 5s.",
+                "pattern": "^[0-9]+(ms|s|m)$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "script"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "code"
+            ],
+            "title": "script",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Puts what reaches it into an inbox that exists on its own. It has no output.",
+            "properties": {
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "inbox": {
+                "description": "The inbox: its id, `<machine>/<id>`, or `$inbox.<key>`, an inbox the workflow's plugin declares under `inboxes` in `plugin.yaml` and each machine binds to an inbox of its own.",
+                "type": "string"
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": {
+                "const": "deliver"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "inbox"
+            ],
+            "title": "deliver",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Raises a notification for each new message that reaches it. It has no output.",
+            "properties": {
+              "body": {
+                "description": "A template over the message, for the notification's body.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cooldown": {
+                "description": "The least time between two notifications for one item: an integer and a unit, s, m, h or d, from 0s to 24h. Default 5m.",
+                "pattern": "^[0-9]+[smhd]$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "level": {
+                "description": "`info` (default) or `needs`, which asks for attention.",
+                "enum": [
+                  "info",
+                  "needs",
+                  null
+                ],
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "title": {
+                "description": "A template over the message, such as `{{repo}} #{{num}}`. Default `{{title}}`. Not blank.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "notify"
+              }
+            },
+            "required": [
+              "id",
+              "type"
+            ],
+            "title": "notify",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Starts an unattended chat in an agent workspace for each new message that reaches it. It has no output.",
+            "properties": {
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine to start it on. Default the workflow's machine. A name as `machine.list` shows it, with no `/`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_live": {
+                "description": "The most chats from this node that run at once, 1 to 20. Default 1.",
+                "format": "uint",
+                "maximum": 20,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "prompt": {
+                "description": "The first prompt, a template over the message such as `Look at {{title}}: {{url}}`. Not empty.",
+                "type": "string"
+              },
+              "type": {
+                "const": "chat"
+              },
+              "workspace": {
+                "description": "The workspace's key: the last part of its id. In a plugin, `$workspace.<name>` names one of the plugin's own workspaces.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "workspace",
+              "prompt"
+            ],
+            "title": "chat",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Starts a code session from a git remote for each new message that reaches it. It has no output.",
+            "properties": {
+              "agent": {
+                "description": "The agent command to run.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine to start it on. Default the workflow's machine. A name as `machine.list` shows it, with no `/`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_live": {
+                "description": "The most sessions from this node that run at once, 1 to 20. Default 3.",
+                "format": "uint",
+                "maximum": 20,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "prompt": {
+                "description": "The first prompt, a template over the message.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "remote": {
+                "description": "The git remote to clone, a template over the message such as `git@github.com:{{repo}}.git`. Not empty.",
+                "type": "string"
+              },
+              "tags": {
+                "description": "Tags for the session. Each is at most 40 characters with no comma.",
+                "items": {
+                  "maxLength": 40,
+                  "pattern": "^[^,]*$",
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "task": {
+                "description": "A task id to assign to the session, a template over the message.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "session"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "remote"
+            ],
+            "title": "session",
+            "type": "object"
+          }
+        ]
+      },
+      "type": "array"
+    },
+    "wires": {
+      "description": "The connections between nodes. A node can have several.",
+      "items": {
+        "$ref": "#/$defs/Wire"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "nodes"
+  ],
+  "title": "ktrlr workflow",
+  "type": "object"
+}

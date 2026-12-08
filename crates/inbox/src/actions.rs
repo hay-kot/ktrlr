@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -42,7 +43,7 @@ pub const SESSION_ENV_PREFIX: &str = "KTRLR_SESSION_";
 /// One environment string is limited to 128 KiB on Linux (`MAX_ARG_STRLEN`), and a process that does not start is worse than a missing variable.
 pub const MAX_VALUE_BYTES: usize = 100_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Target {
     Item,
@@ -60,7 +61,7 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum InputType {
     Text,
@@ -175,56 +176,92 @@ impl Actions {
     }
 }
 
-#[derive(Deserialize)]
+/// An actions.yml file.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawFile {
-    version: Option<u32>,
+pub(crate) struct RawFile {
+    /// The file version. Must be 1 when given.
+    #[schemars(extend("const" = 1))]
+    pub(crate) version: Option<u32>,
+    /// The actions, each with a unique id.
     #[serde(default)]
-    actions: Vec<RawAction>,
-    launchers: Option<Value>,
+    pub(crate) actions: Vec<RawAction>,
+    /// Refused with a message: launchers live in settings.json under "launchers".
+    #[schemars(skip)]
+    pub(crate) launchers: Option<Value>,
 }
 
-#[derive(Deserialize)]
+/// One action. A shell action takes command, cwd, timeout and env. A launch-session action takes remote or workspace (exactly one), prompt, agent and tags.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawAction {
-    id: String,
-    label: String,
+pub(crate) struct RawAction {
+    /// Unique in the file. Lowercase letters, digits and hyphens.
+    #[schemars(extend("pattern" = "^[a-z0-9-]+$"))]
+    pub(crate) id: String,
+    /// The name people see. Not blank.
+    pub(crate) label: String,
+    /// `shell` runs a command. `launch-session` starts a code session.
     #[serde(rename = "type")]
-    kind: RawType,
-    targets: Option<Vec<Target>>,
-    applies_to: Option<Vec<String>>,
-    icon: Option<String>,
-    inputs: Option<Vec<RawInput>>,
-    command: Option<String>,
-    cwd: Option<String>,
-    timeout: Option<String>,
-    env: Option<BTreeMap<String, String>>,
-    remote: Option<String>,
-    workspace: Option<String>,
-    prompt: Option<String>,
-    agent: Option<String>,
-    tags: Option<Vec<String>>,
+    pub(crate) kind: RawType,
+    /// Where the action shows: on an inbox `item` (default), on a `session` row, or in the `statusbar`. At least one.
+    #[schemars(extend("minItems" = 1))]
+    pub(crate) targets: Option<Vec<Target>>,
+    /// Item kinds the action applies to, such as `pr`, compared without case. Empty or missing: every item.
+    pub(crate) applies_to: Option<Vec<String>>,
+    /// An icon for the action.
+    pub(crate) icon: Option<String>,
+    /// Values the person fills in before the action runs. A shell action gets them as `KTRLR_INPUT_<NAME>`, and a launch-session action as `{{inputs.<name>}}` in remote and prompt.
+    pub(crate) inputs: Option<Vec<RawInput>>,
+    /// Shell only, required. Run by the shell, never templated: the item and the inputs reach it as environment variables, so a title like `$(rm -rf ~)` stays data.
+    pub(crate) command: Option<String>,
+    /// Shell only. The directory to run in, on the machine that runs the action: an absolute path, or one that starts with `~/`.
+    pub(crate) cwd: Option<String>,
+    /// Shell only. An integer and a unit, ms, s or m, more than 0 and at most 30m. Default 60s.
+    #[schemars(extend("pattern" = "^[0-9]+(ms|s|m)$"))]
+    pub(crate) timeout: Option<String>,
+    /// Shell only. Added to the command's environment. Literal values, at most 32 entries.
+    #[schemars(extend("maxProperties" = 32))]
+    pub(crate) env: Option<BTreeMap<String, String>>,
+    /// Launch-session only. A template for the git remote to clone, such as `git@github.com:{{item.repo}}.git`. Give remote or workspace, not both.
+    pub(crate) remote: Option<String>,
+    /// Launch-session only. The key of an agent workspace to start the session in. Give remote or workspace, not both.
+    pub(crate) workspace: Option<String>,
+    /// Launch-session only. The first prompt, a template such as `Look at {{item.url}}. {{inputs.notes}}`.
+    pub(crate) prompt: Option<String>,
+    /// Launch-session only. The agent command to run.
+    pub(crate) agent: Option<String>,
+    /// Launch-session only. Tags for the session.
+    pub(crate) tags: Option<Vec<String>>,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum RawType {
+pub(crate) enum RawType {
     Shell,
     LaunchSession,
 }
 
-#[derive(Deserialize)]
+/// One value the person fills in before the action runs.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawInput {
-    name: String,
-    label: String,
+pub(crate) struct RawInput {
+    /// Lowercase letters, digits and `_`. Unique in the action.
+    #[schemars(extend("pattern" = "^[a-z0-9_]+$"))]
+    pub(crate) name: String,
+    /// The name people see. Not blank.
+    pub(crate) label: String,
+    /// `text` is one line, `multiline` is several, and `select` is a choice from `options`.
     #[serde(rename = "type")]
-    kind: InputType,
-    options: Option<Vec<String>>,
-    placeholder: Option<String>,
+    pub(crate) kind: InputType,
+    /// The choices of a `select`: required for it, at least one, none empty or repeated. Not allowed for the other types.
+    pub(crate) options: Option<Vec<String>>,
+    /// Hint text shown in an empty field.
+    pub(crate) placeholder: Option<String>,
+    /// Whether the value may be blank. Default false.
     #[serde(default)]
-    required: bool,
-    default: Option<String>,
+    pub(crate) required: bool,
+    /// The value when none is given. For a `select`, one of its options.
+    pub(crate) default: Option<String>,
 }
 
 /// Reads the text of `actions.yml`. An empty file holds no actions. The first problem is the error, with the action it is in.

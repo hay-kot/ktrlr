@@ -13,6 +13,7 @@ pub mod problem;
 pub mod provides;
 pub mod requires;
 pub mod scan;
+pub mod schema;
 pub mod secrets;
 
 pub use index::{Entry, Index, Location, Parsed};

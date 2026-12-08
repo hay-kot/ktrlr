@@ -2353,7 +2353,9 @@ it syncs, installs and switches off with the rest of it:
    sees it. `ktrlr do tab.new '{"mod": "lab:<name>"}'` opens a copy in a tab,
    and a layout of the plugin's `layouts/` names it `{ "mod": "lab:<name>" }`.
 2. Run `ktrlr check <plugin folder>/mods/<name>` after every change. It loads
-   and renders the view and exits nonzero with the error.
+   and renders the view and exits nonzero with the error. Start `mod.json`
+   with `"$schema": "<data home>/built-in/ktrlr/schemas/mod.schema.json"` so
+   an editor checks its keys (see "Writing a plugin" under Plugins).
 3. The API is `ktrlr.d.ts` (the `ktrlr` module) and `gpui-kit.d.ts` in this
    folder: read them before you guess a function. The app writes
    `gpui-kit.d.ts` and a `jsconfig.json` into each mod folder it loads, so an
@@ -4190,7 +4192,7 @@ both).
 
 ### Actions on inbox items and sessions: `actions.yml`
 
-`actions.yml` in this folder lists the actions a person runs on an inbox item: a shell command, or a new session. Each machine reads its own file and runs its own actions, so a script that lives on one machine runs there. The daemon reads edits live: a file it refuses keeps the last good actions, writes the reason to `actions.error` and sends `config.invalid` with `file` set to `actions.yml`; a good file removes the `.error` file and sends `action.changed {machine, error}` on the `inbox` topic. A missing file means no actions and no error. Launchers are not part of this file: they live in `settings.json` under `launchers`. In the window, an item's ⋮ (on its row under the pointer and in its detail header, after Archive) lists the item actions that apply to its kind; it shows only while the file has item actions, and stays faded on an item no action applies to. A pick with inputs, or a launch-session action, opens a dialog for the inputs and the machine that starts the session (default this computer); the others run at once. A run that the daemon refuses raises a toast "Couldn't run <label>". `inbox.action {item, action}` does the same as a pick.
+`actions.yml` in this folder lists the actions a person runs on an inbox item: a shell command, or a new session. Each machine reads its own file and runs its own actions, so a script that lives on one machine runs there. The daemon reads edits live: a file it refuses keeps the last good actions, writes the reason to `actions.error` and sends `config.invalid` with `file` set to `actions.yml`; a good file removes the `.error` file and sends `action.changed {machine, error}` on the `inbox` topic. A missing file means no actions and no error. Launchers are not part of this file: they live in `settings.json` under `launchers`. In the window, an item's ⋮ (on its row under the pointer and in its detail header, after Archive) lists the item actions that apply to its kind; it shows only while the file has item actions, and stays faded on an item no action applies to. A pick with inputs, or a launch-session action, opens a dialog for the inputs and the machine that starts the session (default this computer); the others run at once. A run that the daemon refuses raises a toast "Couldn't run <label>". `inbox.action {item, action}` does the same as a pick. `actions.schema.json` (see "Writing a plugin" under Plugins) describes every key; start the file with `# yaml-language-server: $schema=<data home>/built-in/ktrlr/schemas/actions.schema.json`.
 
 ```yaml
 version: 1               # optional, 1
@@ -4296,6 +4298,36 @@ copies fetched from git.
 The steps below draft a plugin in the person's own collection and test it on
 this machine. Write the files with your file tools: the daemon reads every save
 live, and nothing here needs a restart.
+
+Every file you write here has a JSON Schema with a description on each key,
+so an editor completes and checks it as you type and you can validate a draft
+before the daemon reads it. The daemon writes them for its own version into
+`schemas/` of the built-in plugin (`<data home>/built-in/ktrlr/schemas/`; `ktrl
+daemon paths` gives the data home), and the repo keeps them in `api/schemas/`
+(`https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/<file>`):
+
+| File | Schema |
+| --- | --- |
+| `ktrlr-plugins.yaml` | `ktrlr-plugins.schema.json` |
+| `plugin.yaml` | `plugin.schema.json` |
+| `workspaces/<name>/agent-workspace.yaml` | `agent-workspace.schema.json` |
+| `workflows/<stem>.yaml` | `workflow.schema.json` |
+| `skills.yml` | `skills.schema.json` |
+| `actions.yml` (config home) | `actions.schema.json` |
+| `mods/<name>/mod.json` | `mod.schema.json` |
+
+Put the schema on the first line of each YAML file, so editors with the YAML
+language server (VS Code, Zed, Neovim) pick it up:
+
+```yaml
+# yaml-language-server: $schema=/Users/me/.local/share/ktrlr/built-in/ktrlr/schemas/plugin.schema.json
+```
+
+and `"$schema": "<same folder>/mod.schema.json"` as the first key of a
+`mod.json`. Check a draft with any JSON Schema validator, for example
+`uvx check-jsonschema --schemafile <schema> <file>`. A file that passes can
+still fail a rule the schema can't express (an id used twice, a wire to a node
+that does not exist): the daemon's problems in step 8 have the last word.
 
 1. Find the own collection: `ktrl plugin collection list` (the first row; its
    `path` holds `ktrlr-plugins.yaml`). Making the plugin's entry is the
@@ -4411,6 +4443,9 @@ live, and nothing here needs a restart.
      and `ktrl plugin input list --plugin lab` what this machine filled in.
    - `ktrlr check <collection>/lab/mods/<name>` checks a mod, and
      `ktrl plugin mod_roots` shows that the app loads the plugin's folders.
+   - `uvx check-jsonschema --schemafile <schemas>/plugin.schema.json
+     <collection>/lab/plugin.yaml` (and the same for each file) checks a file
+     against its schema before or after the daemon reads it.
    - `ktrl plugin disable lab` and `ktrl plugin enable lab` switch it off and
      on here.
    Then ask the person to open a chat in the workspace, or to open the
@@ -4751,8 +4786,9 @@ install it with `ktrl plugin install <id>@github.com/<owner>/<repo>:<semver>`.
   `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). Any workspace
   enables them as `ktrlr:ktrlr` or `ktrlr:ktrlr-mcp-only`; a bare `ktrlr` works
   too when its own plugin and the root's `skills.yml` have no package of that
-  name. The daemon writes the plugin into `built-in/ktrlr` in its data folder at
-  each start, so an edit there does not last: `ktrl plugin copy workspace
+  name. The plugin also holds `schemas/`, the JSON Schemas of the files a
+  plugin author writes. The daemon writes the plugin into `built-in/ktrlr` in
+  its data folder at each start, so an edit there does not last: `ktrl plugin copy workspace
   ktrlr:ktrlr --to <plugin>` makes a copy of your own, and `overrides` in
   `plugins.json` changes its command on one machine. `ktrl workspace update`
   refuses it. A confirmed `ktrl workspace delete local/workspace/ktrlr:ktrlr`

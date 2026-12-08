@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::error::Error;
@@ -49,27 +50,41 @@ pub struct SharedSkill {
 /// `skills.yml`: the packages a workspace can enable. A package is a named
 /// set of glob patterns over skill names, never a copy of the skills, which
 /// is what lets one skill belong to several packages.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(description = "Skill packages a workspace can enable. A package is a named set of patterns over skill names.")]
 pub struct SkillLibrary {
+    /// The file version. Must be 1.
     #[serde(default)]
+    #[schemars(extend("const" = 1))]
     pub version: u32,
+    /// The packages by name. A name is one path-safe segment (no `/`), and a workspace lists it under `skills`.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<BTreeMap<String, SkillPackage>>")]
     pub packages: BTreeMap<String, SkillPackage>,
 }
 
 /// Selects skills by name. Include patterns admit, exclude patterns then
 /// carve out, and a pattern with no wildcard is an exact name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(description = "One skill package. Include patterns admit skills, then exclude patterns carve out. A pattern with no wildcard is an exact skill name.")]
 pub struct SkillPackage {
+    /// The name to show.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub title: String,
+    /// What the package is for.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub description: String,
+    /// Glob patterns over skill names, such as `lab-*`. At least one is required, and none may be empty.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Vec<String>", extend("minItems" = 1))]
     pub include: Vec<String>,
+    /// Glob patterns that remove skills the include patterns admitted.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<Vec<String>>")]
     pub exclude: Vec<String>,
 }
 

@@ -1,0 +1,213 @@
+{
+  "$defs": {
+    "McpServer": {
+      "additionalProperties": false,
+      "description": "One MCP server. A stdio server needs command and takes no url or headers. An http or sse server needs url and takes no command, args or env.",
+      "properties": {
+        "args": {
+          "description": "Arguments for command. Stdio only.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "command": {
+          "description": "The program a stdio server runs. Required for stdio.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for command. Stdio only. A value may refer to a plugin input as ${KTRLR_INPUT_<KEY>}.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Request headers. http and sse only.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The name to show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "How a client reaches the server. Default stdio.",
+          "enum": [
+            "stdio",
+            "http",
+            "sse",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The address of an http or sse server. Required for those types.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OnMissed": {
+      "description": "What a schedule does with a fire that came due while nothing was running. The YAML key is Hive's `on_missed`; `run` is the default and is not written.",
+      "enum": [
+        "run",
+        "skip"
+      ],
+      "type": "string"
+    },
+    "Schedule": {
+      "additionalProperties": false,
+      "description": "One scheduled prompt: ktrlr starts a chat in this workspace and sends the prompt each time the cron expression fires.",
+      "properties": {
+        "cron": {
+          "description": "Five fields (minute hour day-of-month month day-of-week), or @hourly, @daily, @weekly, @monthly, @yearly, @annually or @midnight.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "disabled": {
+          "default": false,
+          "description": "A disabled schedule never fires.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Unique in the workspace. Lowercase letters, digits and hyphens, starting with a letter or digit.",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The title to show. The id when empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_missed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnMissed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to do with a fire that came due while nothing was running: run it once (default) or skip it."
+        },
+        "prompt": {
+          "description": "What the agent receives when the schedule fires. Required, not blank.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "cron",
+        "prompt"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/agent-workspace.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An agent-workspace.yaml: one agent workspace in a plugin's workspaces/<name>/ folder.",
+  "properties": {
+    "command": {
+      "description": "The whole invocation that starts the agent, a Go-template subset. Supported: {{ .Dir }}, {{ .MCPConfig }}, {{ .SessionID }}, {{ .Resume }}, {{ .Prompt }}, the `| shq` filter (shell quoting) and if/else/end. A workspace with schedules needs a command that passes the prompt: {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}. Copy a preset from `ktrl workspace library`.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "context": {
+      "description": "The user's standing prose for the agent, rendered at the end of the generated `AGENTS.gen.md`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mcp_servers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/McpServer"
+      },
+      "description": "Servers only this workspace defines, in the shape of `mcps.yaml` entries, by name. A bad one is a problem of this workspace when it loads that server, not a broken manifest.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "mcps": {
+      "description": "The MCP servers it loads: a bare name (its own `mcp_servers`, then its plugin's, then the shipped catalogue) or `<plugin>:<server>` for another plugin's. No duplicates, no empty entries.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "The title people see. Required, not empty.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "schedules": {
+      "description": "Prompts ktrlr sends on a cron schedule. Needs a command that passes the prompt.",
+      "items": {
+        "$ref": "#/$defs/Schedule"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "skills": {
+      "description": "Skill package names defined in `skills.yml`, not individual skills: the unit a workspace enables is the package. Use `<plugin>:<package>` for another plugin's. No duplicates, no empty entries.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "const": 6,
+      "description": "The manifest version. Must be 6; ktrlr refuses any other.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "name",
+    "command"
+  ],
+  "title": "ktrlr agent workspace",
+  "type": "object"
+}

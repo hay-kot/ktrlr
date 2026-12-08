@@ -1,0 +1,15 @@
+schema: 1
+requires: { ktrlr: ">=0.1.0" }
+inputs:
+  repo: { type: string, default: me/infra }
+  when: { type: cron, default: "0 8 * * 1-5" }
+  grafana_token: { type: secret, title: Grafana token }
+inboxes:
+  - { key: alerts, title: Alerts, folder: Lab }
+drive:
+  - { key: notes, project: workspaces/lab--ops, path: notes }
+bin: [bin/lab-status]
+mcps:
+  grafana:
+    command: mcp-grafana
+    env: { GRAFANA_TOKEN: "${KTRLR_INPUT_GRAFANA_TOKEN}" }

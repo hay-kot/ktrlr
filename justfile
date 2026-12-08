@@ -157,6 +157,11 @@ api-update:
 ops-update:
     {{cargo}} test --locked -p ktrlr-ops --test catalog_lock update_catalog_lock -- --ignored
 
+# Accept a change to the plugin file schemas (api/schemas/). They ship in the built-in plugin's schemas/ folder.
+schemas-update:
+    {{cargo}} test --locked -p ktrlr-daemon --lib schemas::tests::update_plugin_schemas -- --ignored
+    {{cargo}} test --locked -p ktrlr --bin ktrlr mod_schema::tests::update_mod_schema -- --ignored
+
 api-bless:
     {{cargo}} test --locked -p ktrlr --test api_lock bless_api_baseline -- --ignored --nocapture
 

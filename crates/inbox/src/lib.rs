@@ -11,6 +11,7 @@ pub mod github_client;
 pub mod graph;
 pub mod notify;
 pub mod route;
+pub mod schema;
 pub mod start;
 mod store;
 pub mod workflow;

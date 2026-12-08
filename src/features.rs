@@ -66,22 +66,28 @@ pub struct Adds {
 
 /// A kind of view a pane can show (the + menu's Views group): from the
 /// registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionView {
+    /// The kind's name, as `tab.new {"view": ...}` and `viewKinds()` name it. A name the app already has stays the app's.
     pub kind: String,
+    /// The title the + menu, the split chooser and the pane header show.
     pub title: String,
     /// An icon name the tab bar knows (`mods/page-bar/<icon>.svg`).
     #[serde(default)]
+    #[schemars(description = "An icon: <icon>.svg in the mod's folder first (icon.svg when left out), then the page bar's icons, then icons/ui/.")]
     pub icon: String,
     /// The svg every place draws the kind with, as `view_icon` resolves it. Never read from mod.json.
     #[serde(default, skip_deserializing, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
     pub svg: String,
     /// The `{ "view": ... }` content id the app renders; empty for a mod's kind.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
     pub view: String,
     /// The mod that draws it, as a mod pane (`Content::Mod`); set from its folder name.
     #[serde(default, rename = "mod", skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     pub mod_name: Option<String>,
     /// The spaces it belongs in: `code` (code sessions), `chats` (chat sessions), `sessions`
     /// (both), `terminals` (every other space: the plain terminals and spaces no session owns).
@@ -89,6 +95,7 @@ pub struct SessionView {
     /// workspace editor needs a workspace or a create flow, so a bare one from the + menu would
     /// be empty). `sessions` predates `code` and `chats` and is part of the mod contract.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(description = "The spaces it opens in: code (code sessions), chats, sessions (both), terminals (every other space), or commands (no menu lists it; only its own commands open it). Empty: every space.")]
     pub places: Vec<String>,
     /// The view draws its own header row, so its pane frame draws none: one row above the content, not two.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -97,6 +104,7 @@ pub struct SessionView {
     /// at once). A space that holds this kind (`model::window_space_kind`) runs it from its tab
     /// bar's +, since a bare `tab.new {view}` of a commands-only kind has nothing to show.
     #[serde(default, rename = "new", skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "The command a space of this kind runs from its tab bar's + to make a new one, such as workflow.new.")]
     pub create: Option<String>,
 }
 
@@ -357,10 +365,12 @@ pub fn set_mod_views(mut views: Vec<SessionView>) -> bool {
 
 /// A page a mod ships (`"pages"` in mod.json): its layout, and the group the
 /// page lists show it in (a built-in one or a new name; none: Mods).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModPage {
+    /// The layout the page opens: a `layouts/<name>.json` with `page`, of the mod's plugin or the config home.
     pub layout: String,
+    /// The group the + menu and the palette list it under: Work, Docs, Activity, or a new name. None: Mods.
     #[serde(default)]
     pub group: Option<String>,
 }

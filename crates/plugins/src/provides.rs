@@ -23,24 +23,26 @@ pub enum InputType {
 }
 
 impl InputType {
-    fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "string" => InputType::String,
-            "number" => InputType::Number,
-            "bool" => InputType::Bool,
-            "cron" => InputType::Cron,
-            "secret" => InputType::Secret,
-            _ => return None,
+    /// The words `type` takes in `plugin.yaml`, in the order of the variants.
+    pub const NAMES: [&'static str; 5] = ["string", "number", "bool", "cron", "secret"];
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        Some(match Self::NAMES.iter().position(|name| *name == text)? {
+            0 => InputType::String,
+            1 => InputType::Number,
+            2 => InputType::Bool,
+            3 => InputType::Cron,
+            _ => InputType::Secret,
         })
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            InputType::String => "string",
-            InputType::Number => "number",
-            InputType::Bool => "bool",
-            InputType::Cron => "cron",
-            InputType::Secret => "secret",
+            InputType::String => Self::NAMES[0],
+            InputType::Number => Self::NAMES[1],
+            InputType::Bool => Self::NAMES[2],
+            InputType::Cron => Self::NAMES[3],
+            InputType::Secret => Self::NAMES[4],
         }
     }
 

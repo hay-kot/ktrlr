@@ -14,7 +14,7 @@ pub const BUILT_IN: &str = "ktrlr";
 /// The default plugin's usual name. An entry may take it only when the collection's `default` names it.
 pub const SCRATCH: &str = "scratch";
 
-const ENTRY_KEYS: [&str; 7] = ["name", "title", "folder", "path", "description", "version", "renamed_from"];
+pub(crate) const ENTRY_KEYS: [&str; 7] = ["name", "title", "folder", "path", "description", "version", "renamed_from"];
 
 /// A plugin or collection name: `[a-z0-9-]`, no `--`, no leading or trailing `-`.
 pub fn valid_name(name: &str) -> bool {

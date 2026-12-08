@@ -1,0 +1,17 @@
+version: 1
+actions:
+  - id: restart
+    label: Restart
+    type: shell
+    applies_to: [pr]
+    command: ./restart.sh "$KTRLR_INPUT_TARGET"
+    timeout: 2m
+    inputs:
+      - { name: target, label: Target, type: select, options: [web, db], default: web }
+  - id: investigate
+    label: Investigate
+    type: launch-session
+    workspace: ops
+    prompt: "Look at {{item.url}}. {{inputs.notes}}"
+    inputs:
+      - { name: notes, label: Notes, type: multiline }

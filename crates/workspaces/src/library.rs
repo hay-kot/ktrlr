@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::catalog::Transport;
@@ -28,22 +29,37 @@ pub struct McpLibrary {
 }
 
 /// One user-declared server. `type` defaults to `stdio` when empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(description = "One MCP server. A stdio server needs command and takes no url or headers. An http or sse server needs url and takes no command, args or env.")]
 pub struct McpServer {
+    /// The name to show.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub title: String,
+    /// How a client reaches the server. Default stdio.
     #[serde(default, rename = "type", deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>", extend("enum" = ["stdio", "http", "sse", null]))]
     pub r#type: String,
+    /// The program a stdio server runs. Required for stdio.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub command: String,
+    /// Arguments for command. Stdio only.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<Vec<String>>")]
     pub args: Vec<String>,
+    /// Environment variables for command. Stdio only. A value may refer to a plugin input as ${KTRLR_INPUT_<KEY>}.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
     pub env: BTreeMap<String, String>,
+    /// The address of an http or sse server. Required for those types.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
     pub url: String,
+    /// Request headers. http and sse only.
     #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
     pub headers: BTreeMap<String, String>,
 }
 

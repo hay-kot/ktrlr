@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 ktrlr-gitdiff = { path = "../gitdiff" }
+schemars = "1"
 semver = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }

@@ -23,6 +23,16 @@ pub(crate) const WORKSPACE: &str = "ktrlr";
 /// The packages of its `skills.yml`.
 pub(crate) const PACKAGES: [&str; 2] = ["ktrlr", "ktrlr-mcp-only"];
 const AGENTS_MD: &str = include_str!("ktrlr_workspace.md");
+/// The JSON Schemas of the files a plugin author writes, copied from `api/schemas` so an editor can find them beside the plugin.
+const SCHEMAS: [(&str, &str); 7] = [
+    ("actions.schema.json", include_str!("../../../api/schemas/actions.schema.json")),
+    ("agent-workspace.schema.json", include_str!("../../../api/schemas/agent-workspace.schema.json")),
+    ("ktrlr-plugins.schema.json", include_str!("../../../api/schemas/ktrlr-plugins.schema.json")),
+    ("mod.schema.json", include_str!("../../../api/schemas/mod.schema.json")),
+    ("plugin.schema.json", include_str!("../../../api/schemas/plugin.schema.json")),
+    ("skills.schema.json", include_str!("../../../api/schemas/skills.schema.json")),
+    ("workflow.schema.json", include_str!("../../../api/schemas/workflow.schema.json")),
+];
 const SKILLS_YML: &str = r#"version: 1
 
 # The built-in plugin's skill packages. ktrlr writes this file at each start: copy a package into a plugin of yours to change it.
@@ -55,7 +65,9 @@ fn manifest() -> String {
 /// Each file of the plugin, by its path in the plugin's folder.
 fn files() -> Vec<(PathBuf, String)> {
     let workspace = Path::new(PLUGIN_WORKSPACES).join(WORKSPACE);
-    vec![(PathBuf::from("skills.yml"), SKILLS_YML.to_owned()), (workspace.join(MANIFEST_FILE), manifest()), (workspace.join("AGENTS.md"), AGENTS_MD.to_owned())]
+    let mut files = vec![(PathBuf::from("skills.yml"), SKILLS_YML.to_owned()), (workspace.join(MANIFEST_FILE), manifest()), (workspace.join("AGENTS.md"), AGENTS_MD.to_owned())];
+    files.extend(SCHEMAS.iter().map(|(name, text)| (Path::new("schemas").join(name), (*text).to_owned())));
+    files
 }
 
 /// Where the plugin's folder is under `data_home`.
@@ -131,5 +143,14 @@ mod tests {
         write(home.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), manifest());
         assert_eq!(std::fs::read_to_string(folder.join("workspaces/ktrlr/CLAUDE.md")).unwrap(), "generated");
+    }
+
+    #[test]
+    fn the_schemas_are_written_into_the_plugin_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = write(home.path()).unwrap();
+        for (name, text) in SCHEMAS {
+            assert_eq!(std::fs::read_to_string(folder.join("schemas").join(name)).unwrap(), text);
+        }
     }
 }
