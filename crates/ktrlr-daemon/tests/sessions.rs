@@ -7517,6 +7517,27 @@ fn an_orphaned_binding_frees_its_inbox_for_another_key_and_unset_releases_it() {
     assert!(!binding_rows(&mut conn).iter().any(|row| row["plugin"] == "a" && row["binding"] == "inbox.u"), "the orphan went when kitchen took its inbox");
 }
 
+#[test]
+fn a_plugin_yaml_edit_right_after_an_index_change_is_seen() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let team = team_collection(&h, &mut conn, &["a"]);
+    let mut entries = "  - {name: a, folder: a, description: \"a plugin\"}\n".to_owned();
+    for round in 0..30 {
+        // A new plugin folder in the index swaps the folder watcher.
+        let extra = format!("extra{round}");
+        std::fs::create_dir_all(team.join(&extra)).unwrap();
+        entries.push_str(&format!("  - {{name: {extra}, folder: {extra}, description: \"{extra} plugin\"}}\n"));
+        std::fs::write(team.join("ktrlr-plugins.yaml"), format!("schema: 1\nname: team\nplugins:\n{entries}")).unwrap();
+        // Just past the reload's debounce: the edit lands as the reload swaps the watcher.
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(team.join("a/plugin.yaml"), format!("schema: 1\ninputs:\n  round{round}: {{ type: string }}\n")).unwrap();
+        wait_until(&format!("round {round}'s plugin.yaml to load"), || {
+            conn.call("plugin_input.list", json!({"plugin": "a"})).unwrap()["inputs"].as_array().unwrap().iter().any(|row| row["key"] == format!("round{round}"))
+        });
+    }
+}
+
 fn plugin_problems(conn: &mut Conn, plugin: &str) -> Vec<(String, String)> {
     let listed = conn.call("plugin.list", json!({})).unwrap();
     let row = listed["plugins"].as_array().unwrap().iter().find(|row| row["name"] == plugin).unwrap_or_else(|| panic!("no plugin {plugin} in {listed}")).clone();
@@ -10157,6 +10178,8 @@ fn feed_and_printing_work_as_plugins_with_their_skills_servers_and_bin_on_path()
     assert!(!links.join("helper").exists(), "only listed files go on PATH");
 
     // A chat in printing's workspace gets its skills, its own server and feed's command.
+    // Its folder was written after the plugin loaded: under load the workspace watcher can take a while to see it.
+    wait_until("printing's workspace to load", || conn.call("workspace.list", json!({})).unwrap().to_string().contains("printing:3d-printing"));
     conn.call("session.create", json!({"name": "Print a bracket", "workspace": "local/workspace/printing:3d-printing"})).unwrap();
     for skill in ["agent-feed", "solidcraft-editing", "solidcraft-modeling"] {
         assert!(workspace.join(".claude/skills").join(skill).join("SKILL.md").is_file(), "{skill}");

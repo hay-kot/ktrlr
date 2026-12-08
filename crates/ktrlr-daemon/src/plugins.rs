@@ -846,13 +846,16 @@ fn watch_targets(sources: &[Source], registry: &Registry) -> Targets {
 
 /// Watches the folders non-recursively: a plugin at an outside path can be a whole repository, and only its top level matters here.
 /// An event counts when it names an index, a `plugin.yaml` or a plugin folder itself, so the churn of a repository's own files does not reload.
+///
+/// A swap can lose an edit: the reload that leads here read the files before the new watcher started. So the new watcher starts while
+/// the old one still runs, and the swap asks for one more reload, which reads every file again and sees what changed in between.
 fn rewatch(inner: &Inner, targets: Targets) {
     let mut watching = lock(&inner.plugins.watching);
     if watching.folders.as_ref().is_some_and(|(dirs, _)| *dirs == targets.dirs) {
         return;
     }
-    watching.folders = None;
     let Some(wake) = watching.wake.clone() else { return };
+    let rescan = wake.clone();
     let interesting = targets.interesting;
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
@@ -871,7 +874,10 @@ fn rewatch(inner: &Inner, targets: Targets) {
         }
     }
     // The wanted set, not the watched one: a folder that cannot be watched (an unreadable one) is not tried again on every reload.
-    watching.folders = Some((targets.dirs, watcher));
+    let old = watching.folders.replace((targets.dirs, watcher));
+    drop(watching);
+    drop(old);
+    let _ = rescan.send(());
 }
 
 /// Reads everything once and starts the watches and the thread that reloads after them.
