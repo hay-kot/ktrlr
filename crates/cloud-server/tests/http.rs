@@ -127,6 +127,7 @@ impl Client {
 
 /// Signs `email` in through the API and returns the session's `name=value` cookie.
 async fn sign_in(server: &Server, client: &Client, email: &str) -> String {
+    let before = mails_to(server, email).len();
     let asked = client
         .post(
             "/api/v1/auth/code",
@@ -135,7 +136,7 @@ async fn sign_in(server: &Server, client: &Client, email: &str) -> String {
         )
         .await;
     assert_eq!(asked.status, 202, "{}", asked.body);
-    let code = mailed_code(server, email);
+    let code = mailed_code(server, email, before).await;
     let verified = client
         .post(
             "/api/v1/auth/verify",
@@ -147,16 +148,27 @@ async fn sign_in(server: &Server, client: &Client, email: &str) -> String {
     verified.cookie()
 }
 
-fn mailed_code(server: &Server, email: &str) -> String {
-    let mail = server
+fn mails_to(server: &Server, email: &str) -> Vec<String> {
+    server
         .auth()
         .pending_mail()
         .unwrap()
         .into_iter()
-        .rev()
-        .find(|m| m.to == email)
-        .expect("a sign-in mail");
-    mail.body
+        .filter(|m| m.to == email)
+        .map(|m| m.body)
+        .collect()
+}
+
+/// The code in the mail to `email` after the first `before`. The server queues a code after it answers, so this
+/// waits for the mail.
+async fn mailed_code(server: &Server, email: &str, before: usize) -> String {
+    eventually("a sign-in mail", async || {
+        mails_to(server, email).len() > before
+    })
+    .await;
+    mails_to(server, email)
+        .last()
+        .unwrap()
         .split_whitespace()
         .find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit()))
         .unwrap()
@@ -200,7 +212,6 @@ async fn a_code_signs_in_and_the_session_cookie_reaches_the_account() {
         )
         .await;
     assert_eq!(outsider.status, 202);
-    assert!(server.auth().pending_mail().unwrap().is_empty());
     let bad = client
         .post("/api/v1/auth/code", &[], r#"{"email": "nobody"}"#)
         .await;
@@ -222,8 +233,21 @@ async fn a_code_signs_in_and_the_session_cookie_reaches_the_account() {
         .await;
     assert_eq!(wrong.status, 401);
     assert!(wrong.header("set-cookie").is_none());
+    let unknown = client
+        .post(
+            "/api/v1/auth/verify",
+            &[],
+            r#"{"email": "eve@elsewhere.org", "code": "00000000"}"#,
+        )
+        .await;
+    assert_eq!(
+        (unknown.status, &unknown.body),
+        (401, &wrong.body),
+        "an unknown email and a wrong code read the same"
+    );
 
-    let code = mailed_code(&server, "ada@example.com");
+    let code = mailed_code(&server, "ada@example.com", 0).await;
+    assert!(mails_to(&server, "eve@elsewhere.org").is_empty());
     let verified = client
         .post(
             "/api/v1/auth/verify",

@@ -164,7 +164,7 @@ function waitWords(secs: number): string {
   return `${Math.ceil(secs / 60)} minutes`;
 }
 
-/** The server writes lowercase fragments ("that code is wrong: 4 tries left"); the page shows sentences. */
+/** The server writes lowercase fragments ("that code is wrong or has expired: ask for a new one"); the page shows sentences. */
 function sentence(text: string): string {
   const first = text.charAt(0).toUpperCase() + text.slice(1);
   return /[.!?]$/.test(first) ? first : `${first}.`;

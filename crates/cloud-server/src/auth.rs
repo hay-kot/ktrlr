@@ -33,6 +33,14 @@ pub fn not_an_email() -> AuthError {
     AuthError::Invalid("enter an email address".into())
 }
 
+/// The answer to every failed code check: a wrong, expired, used or never-sent code, or an email no policy admits.
+/// It carries no tries-left count, so it never tells which emails have a code pending (audit M1).
+pub const WRONG_CODE: &str = "that code is wrong or has expired: ask for a new one";
+
+fn wrong_code() -> AuthError {
+    AuthError::Unauthenticated(WRONG_CODE.into())
+}
+
 pub fn system_clock() -> Clock {
     Arc::new(|| jiff::Timestamp::now().as_millisecond())
 }
@@ -232,7 +240,7 @@ impl Auth {
             .filter(|c| !c.is_whitespace() && *c != '-')
             .collect();
         let now = self.now();
-        let left = self.store.with(|c| {
+        let matched = self.store.with(|c| {
             let tx = c.unchecked_transaction()?;
             let row: Option<(String, i64, i64)> = tx
                 .query_row(
@@ -241,17 +249,17 @@ impl Auth {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let left = match row {
-                None => Some(0),
+            let matched = match row {
+                None => false,
                 Some((_, _, expires_at)) if now >= expires_at => {
                     tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
-                    Some(0)
+                    false
                 }
                 Some((hash, _, _))
                     if constant_time_eq(hash.as_bytes(), code_hash(&email, &code).as_bytes()) =>
                 {
                     tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
-                    None
+                    true
                 }
                 Some((_, attempts, _)) => {
                     let attempts = attempts + 1;
@@ -263,45 +271,27 @@ impl Auth {
                             params![email, attempts],
                         )?;
                     }
-                    Some(CODE_MAX_ATTEMPTS - attempts)
+                    false
                 }
             };
             tx.commit()?;
-            Ok(left)
+            Ok(matched)
         })?;
-        match left {
-            None => {}
-            Some(0) => {
-                return Err(AuthError::Unauthenticated(
-                    "that code is wrong or has expired: ask for a new one".into(),
-                ));
-            }
-            Some(n) => {
-                return Err(AuthError::Unauthenticated(format!(
-                    "that code is wrong: {n} tries left"
-                )));
-            }
+        if !matched {
+            return Err(wrong_code());
         }
 
         // The policy is checked again: it may have changed while the mail was on its way.
         let Some(policy) = self.policy(&email) else {
-            return Err(AuthError::Unauthenticated(
-                "that code is wrong or has expired: ask for a new one".into(),
-            ));
+            return Err(wrong_code());
         };
         let account = match self.store.account_by_email(&email)? {
             Some(account) => account,
             None if policy.sign_up => self.store.create_account(&email)?,
-            None => {
-                return Err(AuthError::Unauthenticated(
-                    "that code is wrong or has expired: ask for a new one".into(),
-                ));
-            }
+            None => return Err(wrong_code()),
         };
         if account.disabled_at.is_some() {
-            return Err(AuthError::Unauthenticated(
-                "that code is wrong or has expired: ask for a new one".into(),
-            ));
+            return Err(wrong_code());
         }
         let at = jiff::Timestamp::from_millisecond(now)
             .map(|t| t.to_string())

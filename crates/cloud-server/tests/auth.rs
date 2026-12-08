@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use ktrlr_cloud_server::auth::Auth;
 use ktrlr_cloud_server::auth::{
-    AuthError, CODE_MAX_ATTEMPTS, CODE_TTL_MS, SESSION_TTL_MS, Scope, Via,
+    AuthError, CODE_MAX_ATTEMPTS, CODE_TTL_MS, SESSION_TTL_MS, Scope, Via, WRONG_CODE,
 };
 use ktrlr_cloud_server::config::{Config, Policy};
 use ktrlr_cloud_server::store::Store;
@@ -139,27 +139,40 @@ fn a_code_signs_in_once_and_makes_the_account() {
 }
 
 #[test]
+fn every_failed_code_check_answers_the_same() {
+    let env = env(vec![policy("team", &["*@example.com"], true)]);
+    env.code("ada@example.com");
+    let pending = unauthenticated(env.auth.verify("ada@example.com", "00000000"));
+    let unknown = unauthenticated(env.auth.verify("eve@elsewhere.org", "00000000"));
+    let code = env.code("bob@example.com");
+    env.advance(CODE_TTL_MS);
+    let expired = unauthenticated(env.auth.verify("bob@example.com", &code));
+    for answer in [&pending, &unknown, &expired] {
+        assert_eq!(answer, WRONG_CODE);
+    }
+}
+
+#[test]
 fn a_code_expires() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     let code = env.code("ada@example.com");
     env.advance(CODE_TTL_MS);
-    assert!(unauthenticated(env.auth.verify("ada@example.com", &code)).contains("expired"));
+    assert_eq!(
+        unauthenticated(env.auth.verify("ada@example.com", &code)),
+        WRONG_CODE
+    );
 }
 
 #[test]
 fn a_code_dies_after_the_attempt_limit_and_a_new_code_replaces_it() {
     let env = env(vec![policy("team", &["*@example.com"], true)]);
     let code = env.code("ada@example.com");
-    for left in (1..CODE_MAX_ATTEMPTS).rev() {
-        assert!(
-            unauthenticated(env.auth.verify("ada@example.com", "00000000"))
-                .contains(&format!("{left} tries left"))
+    for _ in 0..CODE_MAX_ATTEMPTS {
+        assert_eq!(
+            unauthenticated(env.auth.verify("ada@example.com", "00000000")),
+            WRONG_CODE
         );
     }
-    assert!(
-        unauthenticated(env.auth.verify("ada@example.com", "00000000"))
-            .contains("ask for a new one")
-    );
     unauthenticated(env.auth.verify("ada@example.com", &code));
 
     let first = env.code("ada@example.com");

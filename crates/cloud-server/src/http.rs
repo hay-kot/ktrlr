@@ -474,7 +474,9 @@ fn is_loopback_host(host: &str) -> bool {
         || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Always 202 for a well-formed address, so the answer never tells who can sign in.
+/// Always 202 for a well-formed address, so the answer never tells who can sign in. The policy check and the code's
+/// writes run after the answer: an admitted email does more work than an unknown one, and waiting for it would let
+/// the response time tell them apart (audit L12).
 async fn start_code(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -486,7 +488,11 @@ async fn start_code(
     state.limit(&state.limits.code_per_ip, &state.client(peer, &headers))?;
     state.limit(&state.limits.code_per_email, &email)?;
     let auth = state.auth.clone();
-    blocking(move || auth.start_sign_in(&email)).await?;
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = auth.start_sign_in(&email) {
+            tracing::warn!(error = ?e, "sign-in code not queued");
+        }
+    });
     Ok(StatusCode::ACCEPTED)
 }
 
