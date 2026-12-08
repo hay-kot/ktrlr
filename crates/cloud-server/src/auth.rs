@@ -373,6 +373,12 @@ impl Auth {
         Ok(self.policy(&account.email).map(|p| (account, p)))
     }
 
+    /// The account behind a shared link, when it still exists, is not disabled and a policy admits it: a link
+    /// lives no longer than its owner's access.
+    pub fn admits_owner(&self, account_id: &str) -> Result<Option<Account>> {
+        Ok(self.admitted(account_id)?.map(|(account, _)| account))
+    }
+
     /// Makes a token for the account and returns its secret, shown once: only its SHA-256 is kept.
     /// `expires_in` is "", "1d", "7d", "30d", "90d" or "365d"; "" never expires.
     pub fn mint_token(
@@ -500,7 +506,7 @@ impl Auth {
     }
 }
 
-fn rfc3339(ms: i64) -> String {
+pub(crate) fn rfc3339(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms)
         .map(|t| t.to_string())
         .unwrap_or_default()

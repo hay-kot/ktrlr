@@ -12,7 +12,8 @@ use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
     Account, AccountUpdate, ApiError, ApiToken, Document, DocumentPush, DocumentPushed, Health,
-    SignInStart, SignInVerify, TokenCreate, TokenCreated, Version,
+    Share, ShareCreate, SharedDocument, SignInStart, SignInVerify, TokenCreate, TokenCreated,
+    Version,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -22,6 +23,7 @@ use crate::auth::{Auth, AuthError, Clock, Principal, SESSION_TTL_MS, Scope, Via}
 use crate::config::{Config, normalize_email};
 use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
+use crate::shares;
 use crate::store::{self, Store};
 
 /// The session cookie on https. `__Host-` makes the browser refuse it unless it is Secure, for this host only and
@@ -88,6 +90,12 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(4 * documents::MAX_CONTENT_BYTES)),
         )
         .route("/api/v1/documents/{id}", get(get_document))
+        .route(
+            "/api/v1/documents/{id}/share",
+            put(share_document).delete(unshare_document),
+        )
+        .route("/api/v1/shares", get(list_shares))
+        .route("/api/v1/public/{slug}", get(public_document))
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
@@ -123,7 +131,10 @@ fn embedded_web_app() -> Router {
 }
 
 async fn security_headers(request: Request, next: Next) -> Response {
-    let api = request.uri().path().starts_with("/api");
+    let path = request.uri().path();
+    let api = path.starts_with("/api");
+    // A shared link is for the people it was sent to, not for search engines.
+    let shared = path.starts_with("/s/") || path.starts_with("/api/v1/public/");
     let mut response = next.run(request).await;
     let h = response.headers_mut();
     h.insert(
@@ -138,6 +149,12 @@ async fn security_headers(request: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    if shared {
+        h.insert(
+            "x-robots-tag",
+            HeaderValue::from_static("noindex, nofollow"),
+        );
+    }
     if api {
         // Answers carry secrets and account data; no cache along the way may keep them.
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -554,6 +571,81 @@ async fn get_document(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+async fn share_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<ShareCreate>, JsonRejection>,
+) -> ApiResult<Response> {
+    let principal = state.principal(&headers).await?;
+    principal.require(Scope::Push)?;
+    let Json(body) = body?;
+    state.limit(&state.limits.writes_per_account, &principal.account.id)?;
+    let now = state.now();
+    let expires_at = shares::expiry(&body.expires_in, now)?;
+    let store = state.store.clone();
+    let shared =
+        blocking(move || Ok(store.share_document(&principal.account.id, &id, expires_at, now)?))
+            .await?;
+    let Some((share, created)) = shared else {
+        return Err(AuthError::NotFound("no such document".into()).into());
+    };
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(share)).into_response())
+}
+
+async fn unshare_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let principal = state.principal(&headers).await?;
+    principal.require(Scope::Push)?;
+    state.limit(&state.limits.writes_per_account, &principal.account.id)?;
+    let store = state.store.clone();
+    let owned = blocking(move || Ok(store.unshare_document(&principal.account.id, &id)?)).await?;
+    if !owned {
+        return Err(AuthError::NotFound("no such document".into()).into());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_shares(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<Share>>> {
+    let principal = state.principal(&headers).await?;
+    let store = state.store.clone();
+    let now = state.now();
+    Ok(Json(
+        blocking(move || Ok(store.shares(&principal.account.id, now)?)).await?,
+    ))
+}
+
+/// No sign-in. A slug nobody made, an expired or revoked link, and a link whose owner no policy admits any more
+/// all give the same 404, so the answer never tells a guesser which slugs once existed.
+async fn public_document(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<SharedDocument>> {
+    let store = state.store.clone();
+    let auth = state.auth.clone();
+    let now = state.now();
+    let read = blocking(move || {
+        let Some(read) = store.shared_document(&slug, now)? else {
+            return Ok(None);
+        };
+        Ok(auth.admits_owner(&read.account_id)?.map(|_| read.document))
+    })
+    .await?;
+    read.map(Json)
+        .ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND))
 }
 
 async fn healthz(State(state): State<AppState>) -> Response {

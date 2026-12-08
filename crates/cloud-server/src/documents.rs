@@ -71,24 +71,33 @@ const COLUMNS: &str =
     "id, machine, project, path, kind, title, sha256, size, version, created_at, updated_at";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Document> {
-    let kind: String = r.get(4)?;
+    row_at(r, 0)
+}
+
+/// A document from the `COLUMNS` that start at column `at`, for queries that join other tables first.
+pub(crate) fn row_at(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Document> {
+    let kind: String = r.get(at + 4)?;
     Ok(Document {
-        id: r.get(0)?,
-        machine: r.get(1)?,
-        project: r.get(2)?,
-        path: r.get(3)?,
-        kind: if kind == "html" {
-            DocumentKind::Html
-        } else {
-            DocumentKind::Markdown
-        },
-        title: r.get(5)?,
-        sha256: r.get(6)?,
-        size: r.get::<_, i64>(7)? as u64,
-        version: r.get(8)?,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
+        id: r.get(at)?,
+        machine: r.get(at + 1)?,
+        project: r.get(at + 2)?,
+        path: r.get(at + 3)?,
+        kind: kind_from(&kind),
+        title: r.get(at + 5)?,
+        sha256: r.get(at + 6)?,
+        size: r.get::<_, i64>(at + 7)? as u64,
+        version: r.get(at + 8)?,
+        created_at: r.get(at + 9)?,
+        updated_at: r.get(at + 10)?,
     })
+}
+
+pub(crate) fn kind_from(text: &str) -> DocumentKind {
+    if text == "html" {
+        DocumentKind::Html
+    } else {
+        DocumentKind::Markdown
+    }
 }
 
 fn kind_text(kind: DocumentKind) -> &'static str {

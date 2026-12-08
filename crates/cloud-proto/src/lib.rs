@@ -168,3 +168,44 @@ pub struct DocumentPushed {
     /// False when the server already had this content for this source: nothing was written.
     pub changed: bool,
 }
+
+/// `PUT /api/v1/documents/{id}/share`, with a `push` token or a session: makes the document's read link, or changes
+/// the expiry of the one it has. A document has at most one link, so sharing again keeps the URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareCreate {
+    /// `""` (never), `1d`, `7d` or `30d`.
+    #[serde(default)]
+    pub expires_in: String,
+}
+
+/// A document's read link as its owner sees it. Anyone with the slug reads the document until the link expires or
+/// the owner revokes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    pub id: String,
+    /// The secret part of the link: `<server>/s/<slug>`.
+    pub slug: String,
+    pub document: Document,
+    /// RFC 3339, UTC. Absent for a link that never expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// RFC 3339, UTC.
+    pub created_at: String,
+}
+
+/// `GET /api/v1/public/{slug}`, with no sign-in: what an anonymous reader of a link sees. It leaves out the
+/// machine, the project and the owner's email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedDocument {
+    /// The file name, the last part of the document's path.
+    pub name: String,
+    pub kind: DocumentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The owner's display name. Absent when they set none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// RFC 3339, UTC: the last push that changed the content.
+    pub updated_at: String,
+    pub content: String,
+}

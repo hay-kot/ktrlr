@@ -11,6 +11,7 @@ pub mod guard;
 pub mod http;
 pub mod mailer;
 pub mod server;
+pub mod shares;
 pub mod store;
 
 pub use server::Server;

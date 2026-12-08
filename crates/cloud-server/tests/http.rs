@@ -804,3 +804,199 @@ async fn a_push_token_puts_documents_by_source_and_lists_only_its_own() {
     assert_eq!(missing.status, 404);
     server.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_link_reads_anonymously_until_revoked_expired_or_its_owner_is_locked_out() {
+    use ktrlr_cloud_proto::{DocumentKind, DocumentPush, DocumentPushed, Share, SharedDocument};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let client = Client {
+        addr: server.local_addr(),
+    };
+    let token = |email: &str, scope: Scope| {
+        let account = server.store().create_account(email).unwrap();
+        let secret = server
+            .auth()
+            .mint_token(&account.id, "hub", scope, "")
+            .unwrap()
+            .0;
+        format!("Bearer {secret}")
+    };
+    let ada = token("ada@example.com", Scope::Push);
+    let ada_read = {
+        let account = server
+            .store()
+            .account_by_email("ada@example.com")
+            .unwrap()
+            .unwrap();
+        let secret = server
+            .auth()
+            .mint_token(&account.id, "viewer", Scope::Read, "")
+            .unwrap()
+            .0;
+        format!("Bearer {secret}")
+    };
+    let bo = token("bo@example.com", Scope::Push);
+    server
+        .store()
+        .set_display_name(
+            &server
+                .store()
+                .account_by_email("ada@example.com")
+                .unwrap()
+                .unwrap()
+                .id,
+            Some("Ada L."),
+        )
+        .unwrap();
+
+    let content = "# Plan\n\nShip it.";
+    let push = serde_json::to_string(&DocumentPush {
+        machine: "box".into(),
+        project: "shared".into(),
+        path: "notes/plan.md".into(),
+        kind: DocumentKind::Markdown,
+        title: Some("Plan".into()),
+        content: content.into(),
+        sha256: sha256_hex(content.as_bytes()),
+    })
+    .unwrap();
+    let pushed: DocumentPushed = client
+        .call(
+            "PUT",
+            "/api/v1/documents",
+            &[("Authorization", &ada)],
+            &push,
+        )
+        .await
+        .json();
+    let share_path = format!("/api/v1/documents/{}/share", pushed.document.id);
+    let share = |auth: String, body: &'static str| {
+        let (client, path) = (&client, share_path.clone());
+        async move {
+            client
+                .call("PUT", &path, &[("Authorization", &auth)], body)
+                .await
+        }
+    };
+
+    assert_eq!(share(ada_read.clone(), "{}").await.status, 403);
+    assert_eq!(
+        share(bo.clone(), "{}").await.status,
+        404,
+        "another account's document answers like a missing one"
+    );
+    assert_eq!(
+        share(ada.clone(), r#"{"expires_in": "90d"}"#).await.status,
+        400
+    );
+    let made = share(ada.clone(), "{}").await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let made: Share = made.json();
+    assert_eq!(made.expires_at, None);
+    let again = share(ada.clone(), r#"{"expires_in": "7d"}"#).await;
+    assert_eq!(again.status, 200);
+    let again: Share = again.json();
+    assert_eq!(again.slug, made.slug, "sharing again keeps the link");
+    assert!(again.expires_at.is_some());
+
+    let listed: Vec<Share> = client
+        .get("/api/v1/shares", &[("Authorization", &ada_read)])
+        .await
+        .json();
+    assert_eq!(listed, vec![again.clone()]);
+    let theirs: Vec<Share> = client
+        .get("/api/v1/shares", &[("Authorization", &bo)])
+        .await
+        .json();
+    assert!(theirs.is_empty());
+
+    let public = format!("/api/v1/public/{}", made.slug);
+    let read = client.get(&public, &[]).await;
+    assert_eq!(read.status, 200, "{}", read.body);
+    assert_eq!(read.header("cache-control"), Some("no-store"));
+    assert_eq!(read.header("referrer-policy"), Some("no-referrer"));
+    assert!(read.header("x-robots-tag").unwrap().contains("noindex"));
+    assert!(!read.body.contains("example.com"), "{}", read.body);
+    assert!(
+        !read.body.contains("box"),
+        "the machine stays private: {}",
+        read.body
+    );
+    let doc: SharedDocument = read.json();
+    assert_eq!(
+        (
+            doc.name.as_str(),
+            doc.owner.as_deref(),
+            doc.content.as_str()
+        ),
+        ("plan.md", Some("Ada L."), content)
+    );
+    let page = client.get(&format!("/s/{}", made.slug), &[]).await;
+    assert!(page.header("x-robots-tag").unwrap().contains("noindex"));
+
+    let guessed = client
+        .get("/api/v1/public/AAAAAAAAAAAAAAAAAAAAAA", &[])
+        .await;
+    assert_eq!(guessed.status, 404);
+    let same_404 = |r: Resp, why: &str| {
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (404, guessed.body.as_str()),
+            "{why}"
+        );
+    };
+
+    // Expired.
+    server
+        .store()
+        .with(|c| c.execute("UPDATE shares SET expires_at = 1", []))
+        .unwrap();
+    same_404(client.get(&public, &[]).await, "an expired link");
+    let renewed: Share = share(ada.clone(), "{}").await.json();
+    assert_ne!(renewed.slug, made.slug, "an expired link never wakes up");
+    let public = format!("/api/v1/public/{}", renewed.slug);
+    assert_eq!(client.get(&public, &[]).await.status, 200);
+
+    // The owner's policy goes.
+    write_config(
+        dir.path(),
+        r#"{"listen": "127.0.0.1:0", "policies": [{"name": "other", "matches": ["*@other.org"]}]}"#,
+    );
+    eventually("the policy to go", async || {
+        client.get(&public, &[]).await.status == 404
+    })
+    .await;
+    same_404(client.get(&public, &[]).await, "a locked-out owner");
+    write_config(
+        dir.path(),
+        &format!(r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}}}"#),
+    );
+    eventually("the policy to come back", async || {
+        client.get(&public, &[]).await.status == 200
+    })
+    .await;
+
+    // Revoked.
+    let revoke = |auth: String| {
+        let (client, path) = (&client, share_path.clone());
+        async move {
+            client
+                .call("DELETE", &path, &[("Authorization", &auth)], "")
+                .await
+        }
+    };
+    assert_eq!(revoke(bo.clone()).await.status, 404);
+    assert_eq!(revoke(ada_read.clone()).await.status, 403);
+    assert_eq!(revoke(ada.clone()).await.status, 204);
+    same_404(client.get(&public, &[]).await, "a revoked link");
+    assert_eq!(
+        revoke(ada.clone()).await.status,
+        204,
+        "revoking twice is fine"
+    );
+    server.stop().await;
+}

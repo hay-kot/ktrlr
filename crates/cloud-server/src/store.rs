@@ -81,6 +81,15 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (account_id, machine, project, path)
     );
     CREATE INDEX documents_sha256 ON documents(sha256);",
+    // 4: read links. At most one per document; it goes with the document. Times are unix milliseconds.
+    "CREATE TABLE shares (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        document_id TEXT NOT NULL UNIQUE REFERENCES documents(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL UNIQUE,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL
+    );",
 ];
 
 pub fn schema_version() -> u32 {
