@@ -158,9 +158,11 @@ export function showInFrame(
 ) {
   callFrame(frame, "show", {
     comments: shownComments(threads, active),
+    // comments.js draws marks at 0.4 and 0.55 opacity over the page, so it needs opaque colours: --amber-tint is
+    // already 13% alpha and came out near invisible. The page is the author's, usually white, in either scheme.
     colors: {
-      mark: themeColor("--amber-tint", "currentColor"),
-      active: themeColor("--amber", "currentColor"),
+      mark: themeColor("--amber", "currentColor"),
+      active: themeColor("--amber-deep", "currentColor"),
     },
   });
 }

@@ -262,8 +262,10 @@ export function Commented(props: {
   const activate = (id: string) => {
     setActive(id);
     const card = cards.get(id);
-    const beside = openBox.classList.contains("is-aligned");
-    if (card && !beside) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    // Beside a Markdown document a card stands level with its text, so it is in view already. Beside an HTML frame
+    // the cards stack, and the active one can be below the fold.
+    const level = openBox.classList.contains("is-aligned") && !htmlFrame();
+    if (card && !level) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
 
   /** A click on a highlight opens its thread; the highlights let clicks through, so this hit-tests them. */
