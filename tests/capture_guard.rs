@@ -54,6 +54,7 @@ fn scratch(name: &str) -> PathBuf {
 fn capture_refuses_an_app_off_the_demo_home_or_with_session_variables() {
     let demo = scratch("demo");
     std::fs::write(demo.join(".ktrlr-demo-home"), "").unwrap();
+    write_prompts(&demo);
     let real = scratch("real");
     let config = demo.join(".config");
 
@@ -75,4 +76,46 @@ fn capture_refuses_an_app_off_the_demo_home_or_with_session_variables() {
 
     let _ = std::fs::remove_dir_all(&demo);
     let _ = std::fs::remove_dir_all(&real);
+}
+
+/// The made-up prompts scripts/demo-home writes.
+fn write_prompts(home: &Path) {
+    std::fs::write(home.join(".profile"), "PS1='demo@demo-mac:\\W \\$ '\n").unwrap();
+    std::fs::write(home.join(".bashrc"), "PS1='demo@demo-mac:\\W \\$ '\n").unwrap();
+    std::fs::write(home.join(".zshrc"), "PROMPT='demo@demo-mac:%1~ %# '\n").unwrap();
+}
+
+fn command_text(program: &str, args: &[&str]) -> String {
+    String::from_utf8(Command::new(program).args(args).output().unwrap().stdout).unwrap().trim().to_owned()
+}
+
+// t-cyy0uzae: a terminal in the scratch app showed this Mac's real host and user in its prompt.
+#[test]
+fn capture_refuses_a_demo_home_whose_prompt_or_environment_names_the_real_user_or_host() {
+    let demo = scratch("prompt");
+    std::fs::write(demo.join(".ktrlr-demo-home"), "").unwrap();
+    write_prompts(&demo);
+    let ok = check(&stand_in(&[("HOME", &demo)], &[("USER", "demo"), ("LOGNAME", "demo"), ("HOSTNAME", "demo-mac")]));
+    assert!(ok.status.success(), "made-up names pass: {}", String::from_utf8_lossy(&ok.stderr));
+
+    let user = command_text("id", &["-un"]);
+    let host = command_text("hostname", &["-s"]);
+    for (var, value) in [("USER", user.as_str()), ("LOGNAME", user.as_str()), ("HOSTNAME", host.as_str())] {
+        let real = check(&stand_in(&[("HOME", &demo)], &[(var, value)]));
+        assert!(!real.status.success(), "{var} with the real name is refused");
+        assert!(String::from_utf8_lossy(&real.stderr).contains(&format!("{var} is this machine's real user or host name")));
+    }
+
+    std::fs::write(demo.join(".bashrc"), "PS1='\\h:\\W \\u\\$ '\n").unwrap();
+    let leaky = check(&stand_in(&[("HOME", &demo)], &[]));
+    assert!(!leaky.status.success(), "a prompt with \\u or \\h is refused");
+    assert!(String::from_utf8_lossy(&leaky.stderr).contains(".bashrc's prompt shows the real user or host"));
+
+    write_prompts(&demo);
+    std::fs::remove_file(demo.join(".profile")).unwrap();
+    let missing = check(&stand_in(&[("HOME", &demo)], &[]));
+    assert!(!missing.status.success(), "a login shell without a prompt of its own shows the system's");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains(".profile sets no prompt"));
+
+    let _ = std::fs::remove_dir_all(&demo);
 }

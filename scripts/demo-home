@@ -19,12 +19,25 @@ touch "$demo/.ktrlr-demo-home"
 cat >"$demo/.zprofile" <<'EOF'
 export PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 EOF
-cp "$demo/.zprofile" "$demo/.profile"
-# The default prompts show the real login and host name; HOME can't change those.
-cat >"$demo/.zshrc" <<'EOF'
-PROMPT='%~ %# '
+# The default prompts show the real login and host name: \u and \h (bash), %n
+# and %m (zsh) read the passwd entry and gethostname(), which HOME and USER
+# can't change. Every shell gets a fixed made-up prompt instead. A login bash
+# reads .bash_profile (else .profile) and never .bashrc, and macOS's
+# /etc/bashrc sets PS1='\h:\W \u\$ ' before it, so each file sets its own.
+# scripts/capture check refuses a demo home whose prompt could show them.
+cat >"$demo/.profile" <<'EOF'
+export PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+PS1='demo@demo-mac:\W \$ '
 EOF
-echo "PS1='\\w \\$ '" >"$demo/.bashrc"
+cat >"$demo/.bash_profile" <<'EOF'
+. "$HOME/.profile"
+EOF
+cat >"$demo/.bashrc" <<'EOF'
+PS1='demo@demo-mac:\W \$ '
+EOF
+cat >"$demo/.zshrc" <<'EOF'
+PROMPT='demo@demo-mac:%1~ %# '
+EOF
 cat >"$demo/.gitconfig" <<'EOF'
 [user]
 	name = Demo User

@@ -84,6 +84,24 @@ check_demo() {
   for var in $leaky_vars; do
     grep -q "^$var=" <<<"$env" && bad+=("it has $var from a terminal session")
   done
+  local real_user real_host value file
+  real_user=$(id -un | tr '[:upper:]' '[:lower:]')
+  real_host=$(hostname -s | tr '[:upper:]' '[:lower:]')
+  for var in USER LOGNAME HOSTNAME; do
+    value=$(sed -n "s/^$var=//p" <<<"$env" | tail -1 | tr '[:upper:]' '[:lower:]')
+    [[ -n $value && ( $value == "$real_user" || ${value%%.*} == "$real_host" ) ]] && bad+=("$var is this machine's real user or host name")
+  done
+  # A terminal's prompt reads the user and host from the system, not from USER: the demo home's
+  # shell files must set a prompt of their own that names neither (scripts/demo-home).
+  if [[ -n $home && -f $home/.ktrlr-demo-home ]]; then
+    for file in .profile .bashrc .zshrc; do
+      if [[ ! -f $home/$file ]] || ! grep -qE '^(PS1|PROMPT)=' "$home/$file"; then
+        bad+=("$home/$file sets no prompt, so a terminal shows the system's, with the real user and host")
+      elif grep -qE '\\[uhH]|%[nmM]' "$home/$file"; then
+        bad+=("$home/$file's prompt shows the real user or host (\\u, \\h, %n or %m)")
+      fi
+    done
+  fi
   (( ${#bad[@]} == 0 )) && return 0
   {
     echo "capture: refusing: the app (pid $pid) could show real paths, sessions or config, and captures are public:"
@@ -120,7 +138,7 @@ start_scratch() {
     [[ -n ${!var:-} ]] && keep+=("$var=${!var}")
   done
   (cd "$demo" && exec env -i ${keep[@]+"${keep[@]}"} PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
-    HOME="$demo" USER=demo LOGNAME=demo XDG_CONFIG_HOME="$demo/.config" KTRLR_HOST_NAME="${KTRLR_HOST_NAME:-demo-mac}" \
+    HOME="$demo" USER=demo LOGNAME=demo HOSTNAME=demo-mac XDG_CONFIG_HOME="$demo/.config" KTRLR_HOST_NAME="${KTRLR_HOST_NAME:-demo-mac}" \
     KTRLR_APP_HOME="$KTRLR_APP_HOME" KTRLR_HC_SESSION="$session" HC_SESSION="$session" XDG_STATE_HOME="$root/state" KTRLR_APP_NO_SOUND=1 \
     nohup "$bin") >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
