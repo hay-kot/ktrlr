@@ -40,6 +40,7 @@ use runs::Links;
 use serde_json::{Map, Value, json};
 use sessions::{Kind, ScheduleState, State as SessionState};
 
+use crate::contain::contain;
 use crate::agent_workspaces::{ScheduleSource, local_id, not_found, schedule_sources};
 use crate::run_service::{self, RunSpec};
 use crate::{Inner, Router, lock};
@@ -237,10 +238,14 @@ pub(crate) fn start(inner: &Arc<Inner>) {
             if strong.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            let now = (strong.options.clock)();
-            tick(&strong, &now);
-            crate::tasks::archive_finished(&strong);
-            let wait = Duration::from_secs(u64::try_from(60 - now.timestamp().as_second().rem_euclid(60)).unwrap_or(60).max(1));
+            // `tick` contains each schedule; this catches the rest of a turn, so the thread never stops.
+            let wait = contain("a scheduler turn", || {
+                let now = (strong.options.clock)();
+                tick(&strong, &now);
+                crate::tasks::archive_finished(&strong);
+                Duration::from_secs(u64::try_from(60 - now.timestamp().as_second().rem_euclid(60)).unwrap_or(60).max(1))
+            })
+            .unwrap_or(Duration::from_secs(60));
             drop(strong);
             if !wait_for_wake(&rx, wait) {
                 return;
@@ -291,12 +296,33 @@ pub(crate) fn tick(inner: &Arc<Inner>, now: &ZonedDateTime) -> usize {
             tracing::warn!(workspace = %source.key, error = %e, "cannot forget the states of removed schedules");
         }
         for schedule in &source.schedules {
-            if deal_with(inner, &source, schedule, now) {
-                started += 1;
+            let job = format!("{}/{}", source.key, schedule.id);
+            let dealt = contain(&format!("schedule {job}"), || {
+                if let Some(hook) = &inner.options.before_job {
+                    hook(&job);
+                }
+                deal_with(inner, &source, schedule, now)
+            });
+            match dealt {
+                Ok(true) => started += 1,
+                Ok(false) => {}
+                Err(error) => record_failure(inner, &source.key, &schedule.id, now, error),
             }
         }
     }
     started
+}
+
+/// A schedule whose turn panicked: its last fire shows the failure, so `schedule.list` says why it did not run.
+fn record_failure(inner: &Arc<Inner>, key: &str, schedule: &str, now: &ZonedDateTime, error: String) {
+    let now_s = now.timestamp().as_second();
+    update_state(inner, key, schedule, now_s, |s| {
+        s.last_at = Some(Timestamp(now_s.saturating_mul(1_000_000_000)));
+        s.last_status = Some("failed".into());
+        s.last_session = None;
+        s.last_error = Some(error);
+    });
+    publish_changed(inner, key, schedule);
 }
 
 fn load_state(inner: &Arc<Inner>, key: &str, schedule: &str) -> Option<ScheduleState> {

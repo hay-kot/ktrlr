@@ -23,7 +23,7 @@ fn read_tree(path: &Path) -> Tree {
 }
 
 fn open(root: &Path) {
-    let store = Store::load(root, &[]).unwrap();
+    let store = Store::load(root, &Default::default());
     store.open(WORKSPACE_DIR, &[]).unwrap();
 }
 

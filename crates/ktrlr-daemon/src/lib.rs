@@ -14,6 +14,7 @@ mod diff;
 mod claude_trust;
 pub mod config;
 mod config_file;
+mod contain;
 mod daemon_paths;
 mod drive;
 mod errors;
@@ -122,6 +123,9 @@ pub type TrashFn = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
 
+/// See [`DaemonOptions::before_job`].
+pub type JobHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct DaemonOptions {
     pub paths: Paths,
     /// Lines a subscriber may have queued before it counts as behind.
@@ -164,6 +168,10 @@ pub struct DaemonOptions {
     /// Whether the daemon turns old `inbox/*.yaml` sheets into workflows at start. `KTRLR_WORKFLOW_MIGRATE=manual` turns it off, so
     /// `workflow.migrate` (with `--dry-run`) can print the plan first.
     pub migrate_workflows: bool,
+    /// Called at the start of each inbox poll job with its source (`<workflow>/<node>`) and each schedule the scheduler deals with
+    /// (`<workspace>/<schedule>`), on the thread that runs it. Production: unset. Tests panic in it, to check that one job that fails
+    /// leaves the others running and shows as its problem.
+    pub before_job: Option<JobHook>,
 }
 
 impl DaemonOptions {
@@ -191,6 +199,7 @@ impl DaemonOptions {
             pr_poll: Duration::from_secs(60),
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE")
                 .map_or(true, |mode| mode != "manual"),
+            before_job: None,
         }
     }
 }

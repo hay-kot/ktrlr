@@ -159,25 +159,42 @@ const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 
 /// Writes the agent guide and API types, and installs or updates the default
 /// mods. Shipped mods are replaced whole; edits are first moved to a clone.
-pub fn write_workspace() -> std::io::Result<()> {
+/// Each file and each mod is its own step: one that fails is reported and the
+/// rest still go, so one unwritable folder never leaves every mod stale.
+/// Returns what failed, also kept for [`take_sync_problems`].
+pub fn write_workspace() -> Vec<String> {
     let dir = app_dir();
-    std::fs::create_dir_all(mods_dir())?;
-    write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD)?;
+    let mut problems = Vec::new();
+    let mut step = |what: &str, done: std::io::Result<()>| {
+        if let Err(e) = done {
+            problems.push(format!("{what}: {e}"));
+        }
+    };
+    step("the mods folder", std::fs::create_dir_all(mods_dir()));
+    step("AGENTS.md", write_if_changed(&dir.join("AGENTS.md"), AGENTS_MD));
     // Agents read AGENTS.md now; the pointer file we used to write goes (only ours).
     if std::fs::read_to_string(dir.join("CLAUDE.md")).is_ok_and(|s| s == "@AGENTS.md\n") {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
-    write_if_changed(&dir.join("ktrlr.d.ts"), DECLARATIONS)?;
-    write_if_changed(&dir.join("ktrlr-ui.d.ts"), UI_DECLARATIONS)?;
+    step("ktrlr.d.ts", write_if_changed(&dir.join("ktrlr.d.ts"), DECLARATIONS));
+    step("ktrlr-ui.d.ts", write_if_changed(&dir.join("ktrlr-ui.d.ts"), UI_DECLARATIONS));
     let types = ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default());
-    write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
+    step("gpui-kit.d.ts", write_if_changed(&dir.join("gpui-kit.d.ts"), &types));
     let _ = std::fs::remove_dir_all(frame_dir());
     for (path, bytes) in FRAME_MODS {
         let file = frame_dir().join(path);
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, bytes)?;
+        step(&format!("frame/{path}"), file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, bytes)));
     }
-    sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS)
+    problems.extend(sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS));
+    SYNC_PROBLEMS.lock().unwrap().extend(problems.iter().cloned());
+    problems
+}
+
+static SYNC_PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What the last [`write_workspace`] could not write, once, for the window to show.
+pub fn take_sync_problems() -> Vec<String> {
+    std::mem::take(&mut *SYNC_PROBLEMS.lock().unwrap())
 }
 
 static SYNC_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -195,43 +212,64 @@ pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: 
         .find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
 }
 
-fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
+/// Installs or updates each shipped mod on its own. A mod that fails keeps its
+/// old record in `installed.json`, so the next start tries it again. Returns
+/// what failed.
+fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> Vec<String> {
     let text = std::fs::read_to_string(installed_path).unwrap_or_default();
     let mut installed: Installed = serde_json::from_str(&text).unwrap_or_default();
+    let mut problems = Vec::new();
     let names: std::collections::BTreeSet<&str> = shipped_mods.iter().filter_map(|(p, _)| p.split('/').next()).collect();
     let dropped: Vec<String> = installed.keys().filter(|n| !n.starts_with("layout:") && !names.contains(n.as_str())).cloned().collect();
     for name in dropped {
         let target = mods.join(&name);
-        if installed.get(&name).is_some_and(|was| target.exists() && as_shipped(&target, was)) {
-            std::fs::remove_dir_all(&target)?;
+        if installed.get(&name).is_some_and(|was| target.exists() && as_shipped(&target, was))
+            && let Err(e) = std::fs::remove_dir_all(&target)
+        {
+            problems.push(format!("mod {name}: cannot remove it: {e}"));
+            continue;
         }
         installed.remove(&name);
     }
     for name in names {
-        let target = mods.join(name);
         let shipped: Files = shipped_mods.iter()
             .filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes))))
             .collect();
-        if installed.get(name) == Some(&shipped) && target.exists() && as_shipped(&target, &shipped) {
-            continue;
-        }
-        if target.exists() {
-            if !as_shipped(&target, installed.get(name).unwrap_or(&shipped)) {
-                let clone = available_name(mods, &format!("{name}-edited"), "", |_| false);
-                std::fs::rename(&target, mods.join(&clone))?;
-                edited_note(&clone);
-            } else {
-                std::fs::remove_dir_all(&target)?;
+        match install_default(mods, name, shipped_mods, &shipped, installed.get(name)) {
+            Ok(()) => {
+                installed.insert(name.to_owned(), shipped);
             }
+            Err(e) => problems.push(format!("mod {name}: {e}")),
         }
-        for (path, bytes) in shipped_mods.iter().filter(|(p, _)| p.starts_with(&format!("{name}/"))) {
-            let file = mods.join(path);
-            std::fs::create_dir_all(file.parent().unwrap())?;
-            std::fs::write(&file, bytes)?;
-        }
-        installed.insert(name.to_owned(), shipped);
     }
-    write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n")
+    if let Err(e) = write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n") {
+        problems.push(format!("installed.json: {e}"));
+    }
+    problems
+}
+
+/// Puts one shipped mod in place: nothing when it is as shipped, else the
+/// shipped files, after an edited copy moved to a clone.
+fn install_default(mods: &Path, name: &str, shipped_mods: &[(&str, &[u8])], shipped: &Files, was: Option<&Files>) -> std::io::Result<()> {
+    let target = mods.join(name);
+    if was == Some(shipped) && target.exists() && as_shipped(&target, shipped) {
+        return Ok(());
+    }
+    if target.exists() {
+        if !as_shipped(&target, was.unwrap_or(shipped)) {
+            let clone = available_name(mods, &format!("{name}-edited"), "", |_| false);
+            std::fs::rename(&target, mods.join(&clone))?;
+            edited_note(&clone);
+        } else {
+            std::fs::remove_dir_all(&target)?;
+        }
+    }
+    for (path, bytes) in shipped_mods.iter().filter(|(p, _)| p.starts_with(&format!("{name}/"))) {
+        let file = mods.join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, bytes)?;
+    }
+    Ok(())
 }
 
 pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()> {
@@ -3054,16 +3092,16 @@ mod tests {
         let read = |p: &str| std::fs::read_to_string(mods.join(p)).unwrap_or_default();
 
         let v1: &[(&str, &[u8])] = &[("a/main.js", b"a1"), ("a/old.js", b"x"), ("b/main.js", b"b1"), ("c/main.js", b"c1")];
-        sync_defaults(&mods, &record, v1).unwrap();
+        assert_eq!(sync_defaults(&mods, &record, v1), Vec::<String>::new());
         assert_eq!(read("a/main.js"), "a1");
         let before = std::fs::metadata(mods.join("a/main.js")).unwrap().modified().unwrap();
-        sync_defaults(&mods, &record, v1).unwrap();
+        assert_eq!(sync_defaults(&mods, &record, v1), Vec::<String>::new());
         assert_eq!(std::fs::metadata(mods.join("a/main.js")).unwrap().modified().unwrap(), before, "untouched mods are not rewritten");
 
         std::fs::write(mods.join("b/main.js"), "mine").unwrap();
         std::fs::remove_dir_all(mods.join("c")).unwrap();
         let v2: &[(&str, &[u8])] = &[("a/main.js", b"a2"), ("b/main.js", b"b2"), ("c/main.js", b"c2")];
-        sync_defaults(&mods, &record, v2).unwrap();
+        assert_eq!(sync_defaults(&mods, &record, v2), Vec::<String>::new());
         assert_eq!(read("a/main.js"), "a2", "untouched mods update");
         assert!(!mods.join("a/old.js").exists(), "files the update dropped go");
         assert_eq!(read("b/main.js"), "b2", "edited mods are restored");
@@ -3074,15 +3112,48 @@ mod tests {
         // No longer shipped: untouched ones go, edited ones stay, and so do
         // ones someone added a file to.
         let v3: &[(&str, &[u8])] = &[("c/main.js", b"c2"), ("d/main.js", b"d1")];
-        sync_defaults(&mods, &record, v3).unwrap();
+        assert_eq!(sync_defaults(&mods, &record, v3), Vec::<String>::new());
         std::fs::write(mods.join("d/notes.md"), "my notes").unwrap();
         let v4: &[(&str, &[u8])] = &[("c/main.js", b"c2")];
-        sync_defaults(&mods, &record, v4).unwrap();
+        assert_eq!(sync_defaults(&mods, &record, v4), Vec::<String>::new());
         assert!(!mods.join("a").exists(), "untouched dropped defaults go");
         assert_eq!(read("b/main.js"), "changed again", "edited dropped defaults stay");
         assert_eq!(read("b-edited/main.js"), "mine", "clones stay untouched");
         assert_eq!(read("d/notes.md"), "my notes", "a dropped default with an added file stays");
 
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_default_mod_that_cannot_be_written_is_reported_and_the_others_still_sync() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ktrlr-sync-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mods, record) = (root.join("mods"), root.join("installed.json"));
+        let v1: &[(&str, &[u8])] = &[("a/main.js", b"a1"), ("z/lib/main.js", b"z1")];
+        assert_eq!(sync_defaults(&mods, &record, v1), Vec::<String>::new());
+
+        // z is no longer shipped and cannot be removed: its folder holds a file in a folder that is not writable.
+        let locked = mods.join("z/lib");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(locked.join("probe"), "").is_ok() {
+            // Running as root: a mode cannot stop the removal.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        let v2: &[(&str, &[u8])] = &[("a/main.js", b"a2"), ("b/main.js", b"b1")];
+        let problems = sync_defaults(&mods, &record, v2);
+        assert!(problems.len() == 1 && problems[0].starts_with("mod z: cannot remove it"), "{problems:?}");
+        assert_eq!(std::fs::read_to_string(mods.join("a/main.js")).unwrap(), "a2", "the other mods still update");
+        assert_eq!(std::fs::read_to_string(mods.join("b/main.js")).unwrap(), "b1", "and install");
+        let installed: Installed = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        assert!(installed.contains_key("z"), "the failed mod keeps its record, so the next start tries again");
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(sync_defaults(&mods, &record, v2), Vec::<String>::new());
+        assert!(!mods.join("z").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

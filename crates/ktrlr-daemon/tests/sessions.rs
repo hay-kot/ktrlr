@@ -65,6 +65,8 @@ struct Fake {
     setup: Mutex<Setup>,
     /// Where the fake reports a label write back to the watch, as core does.
     echo: Mutex<Sender<Vec<Change>>>,
+    /// The daemon job (`DaemonOptions::before_job`) that panics while set: a poll's `<workflow>/<node>` or a schedule's `<workspace>/<schedule>`.
+    panic_on: Mutex<Option<String>>,
 }
 
 struct Stream(Receiver<Vec<Change>>);
@@ -87,7 +89,7 @@ impl Fake {
                 feed.history.push(changes);
             }
         });
-        (Arc::new(Fake { core: Mutex::default(), feed, hold: AtomicBool::new(false), setup: Mutex::default(), echo: Mutex::new(tx.clone()) }), tx)
+        (Arc::new(Fake { core: Mutex::default(), feed, hold: AtomicBool::new(false), setup: Mutex::default(), echo: Mutex::new(tx.clone()), panic_on: Mutex::default() }), tx)
     }
 
     fn terminals(&self) -> Vec<Terminal> {
@@ -282,6 +284,14 @@ impl Harness {
         let clock = Arc::clone(clock);
         options.clock = Arc::new(move || clock.lock().unwrap().clone());
         options.terminals = Some(fake.clone());
+        let jobs = Arc::clone(fake);
+        options.before_job = Some(Arc::new(move |job| {
+            // The lock is let go first: a panic under it would poison it for the test.
+            let hit = jobs.panic_on.lock().unwrap().as_deref() == Some(job);
+            if hit {
+                panic!("a test made {job} panic");
+            }
+        }));
         options.machines = catalog.clone();
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         options.codex_home = Some(paths.data_home.join("codex"));
@@ -2817,6 +2827,51 @@ fn deleting_an_external_workspace_only_unregisters_it() {
     assert!(!std::fs::read_to_string(root_of(&h).join("external-workspaces.yml")).unwrap().contains("gtm"));
 }
 
+fn workspace_problems(conn: &mut Conn, key: &str) -> Option<Vec<String>> {
+    let listed = conn.call("workspace.list", json!({})).unwrap();
+    let row = listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == key)?.clone();
+    Some(row["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_owned()).collect())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bad_external_entry_or_an_unreadable_root_leaves_the_other_workspaces_listed_with_a_problem() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("root");
+    workspace_folder(&root, "alpha", "Alpha");
+    let outside = h.dir.path().join("outside");
+    workspace_folder(&outside, "gtm", "GTM");
+    let gtm = outside.join("gtm").to_string_lossy().into_owned();
+    std::fs::write(root.join("external-workspaces.yml"), format!("workspaces:\n  - rel/path\n  - {gtm}\n")).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    wait_until("the root and both registered entries to list", || workspace_problems(&mut conn, "rel/path").is_some() && workspace_problems(&mut conn, "alpha").is_some());
+    assert_eq!(workspace_problems(&mut conn, &gtm), Some(Vec::new()), "the good entry loads beside the bad one");
+    let rejected = workspace_problems(&mut conn, "rel/path").unwrap();
+    assert!(rejected.len() == 1 && rejected[0].contains("not an absolute path"), "{rejected:?}");
+    conn.call("workspace.delete", json!({"workspace": "local/workspace/rel/path", "confirmed": true})).unwrap();
+    wait_until("the rejected entry to go", || workspace_problems(&mut conn, "rel/path").is_none());
+    assert!(std::fs::read_to_string(root.join("external-workspaces.yml")).unwrap().contains(&gtm), "the good entry stays registered");
+
+    std::fs::write(root.join("external-workspaces.yml"), "workspaces: [\n").unwrap();
+    wait_until("the registry error to show on the external row", || workspace_problems(&mut conn, &gtm).is_some_and(|p| p.iter().any(|p| p.contains("last good list"))));
+    assert_eq!(workspace_problems(&mut conn, "alpha"), Some(Vec::new()));
+
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&root).is_ok() {
+        // Running as root: a mode cannot make the folder unreadable.
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    // Any daemon.json change reads the root again.
+    std::fs::write(&file, json!({"agent_workspaces": {"root": root.to_str().unwrap(), "external": {"gtm": {"command": "codex"}}}}).to_string()).unwrap();
+    wait_until("the root error to show on its rows", || workspace_problems(&mut conn, "alpha").is_some_and(|p| p.iter().any(|p| p.contains("cannot read the workspace root") && p.contains("last copy read"))));
+    assert!(workspace_problems(&mut conn, &gtm).is_some(), "the external workspace is still listed");
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn workspace_add_registers_a_good_folder_and_refuses_the_rest() {
     let h = Harness::start();
@@ -3359,6 +3414,22 @@ fn a_due_schedule_starts_one_framed_chat_and_a_run_linked_to_it() {
     let next: Vec<&str> = row["next"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
     // The daemon's clock rests at 08:59:30, so the first of the three is today's.
     assert_eq!(next, ["2026-12-05T09:00:00.000000000Z", "2026-12-06T09:00:00.000000000Z", "2026-12-07T09:00:00.000000000Z"], "{row}");
+}
+
+#[test]
+fn a_schedule_that_panics_fails_alone_and_the_others_still_fire() {
+    let h = schedule_harness(&format!("{DAILY}  - id: boom\n    cron: \"0 9 * * *\"\n    prompt: never\n"));
+    let mut conn = h.conn();
+    settle(&h);
+    *h.fake.panic_on.lock().unwrap() = Some("home/boom".into());
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 1, "the other schedule still fires");
+    let row = schedule_row(&mut conn, "boom");
+    assert_eq!(row["last"]["status"], "failed", "{row}");
+    assert!(row["last"]["error"].as_str().is_some_and(|e| e.contains("schedule home/boom failed inside ktrlr")), "{row}");
+
+    *h.fake.panic_on.lock().unwrap() = None;
+    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 1, "the next tick deals with it again");
+    assert_eq!(schedule_row(&mut conn, "boom")["last"]["status"], "running");
 }
 
 #[test]
@@ -5400,7 +5471,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
         invalid["error"].as_str().unwrap().contains("bogus"),
         "{invalid}"
     );
-    let error_file = h.paths.config_home.join("workflows/work.error");
+    let error_file = h.paths.data_home.join("workflows/work.error");
     assert!(
         std::fs::read_to_string(&error_file)
             .unwrap()
@@ -6822,7 +6893,7 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
         "{invalid}"
     );
     assert!(
-        std::fs::read_to_string(h.paths.config_home.join("workflows/work.error"))
+        std::fs::read_to_string(h.paths.data_home.join("workflows/work.error"))
             .unwrap()
             .contains("by-repo")
     );
@@ -6835,7 +6906,7 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
     // The same text through the op is refused before it is written.
     write_workflow(&h, "work", &throwing);
     wait_until("the good file to clear the error", || {
-        !h.paths.config_home.join("workflows/work.error").exists()
+        !h.paths.data_home.join("workflows/work.error").exists()
     });
     let bad = conn
         .call(
@@ -7200,6 +7271,44 @@ fn a_cron_source_delivers_its_newest_due_time_and_the_next_one_replaces_it() {
     wait_until("the next due time to replace it", || item_titles(&mut conn, &inbox) == ["morning 2026-12-08 09:00"]);
 }
 
+fn source_row(conn: &mut Conn, id: &str) -> Value {
+    let all = sources(conn);
+    all.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("no source {id} in {all}")).clone()
+}
+
+#[test]
+fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_its_source() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
+    let ci = new_inbox(&mut conn, "Builds");
+    let mornings = new_inbox(&mut conn, "Mornings");
+    let started = h.paths.data_home.join("slow-started");
+    let done = h.paths.data_home.join("slow-done");
+    write_workflow(&h, "ci", &exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; sleep 4; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci));
+    wait_until("the slow command to start", || started.exists());
+
+    let cron = format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n");
+    write_workflow(&h, "mornings", &cron);
+    wait_until("the due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
+    assert!(!done.exists(), "the cron landed while the exec command still ran");
+    wait_until("the slow command's answer", || source_row(&mut conn, "local/ci/builds")["last_poll_at"].is_number());
+    assert!(source_row(&mut conn, "local/ci/builds")["error"].is_null());
+
+    *h.fake.panic_on.lock().unwrap() = Some("mornings/morning".into());
+    conn.call("workflow.refresh", json!({"inbox": mornings})).unwrap();
+    wait_until("the panic to show as the source's error", || source_row(&mut conn, "local/mornings/morning")["error"].as_str().is_some_and(|e| e.contains("failed inside ktrlr")));
+    std::fs::remove_file(&done).unwrap();
+    conn.call("workflow.refresh", json!({"inbox": ci})).unwrap();
+    wait_until("the other workflow to keep polling", || done.exists());
+
+    *h.fake.panic_on.lock().unwrap() = None;
+    *h.clock.lock().unwrap() = at("2026-12-08T09:00:10");
+    conn.call("workflow.refresh", json!({"inbox": mornings})).unwrap();
+    wait_until("the source to work again", || item_titles(&mut conn, &mornings) == ["morning 2026-12-08 09:00"]);
+    assert!(source_row(&mut conn, "local/mornings/morning")["error"].is_null());
+}
+
 // ---- exec sources ---------------------------------------------------------------
 
 fn exec_workflow(h: &Harness, command: &str, timeout: &str, inbox: &str) -> String {
@@ -7260,6 +7369,8 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
     assert!(chat["name"].as_str().unwrap().starts_with("Build 2"), "{chat}");
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("\"triage\" node of the workflow \"Ci\"") && line.contains("Look at Build 2: https://ci.example/b/2") && line.contains("ktrl session end"), "{line}");
+    // The run is recorded once the chat exists, so the chat can show first.
+    wait_until("the start run to finish", || conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"][0]["status"] == "succeeded");
     let runs = conn.call("run.list", json!({"kind": "workflow.start"})).unwrap();
     assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (1, Some("succeeded"), chat["id"].as_str()), "{runs}");
 

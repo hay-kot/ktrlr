@@ -6,6 +6,7 @@
 
 - Sessions and Chats line up in two columns instead of boxes: each repo or workspace group has its letter tile and each session its colour square in the same slot, so every group and session name starts on one edge. Group names are one colour, and each group gets a little room above it.
 - Group colours are back: right-click a repo or workspace group, or use its ⋮, for a Color row. A picked colour fills the group's letter tile; every other tile stays neutral. `group.color` sets it from a command.
+- One broken piece no longer takes others down with it. A bad entry in `external-workspaces.yml` or a workspace root that can't be read shows as a problem on its rows, and the other workspaces stay listed. A slow `exec` source no longer holds back the other workflows, so a `cron` with `missed: skip` fires on time. A crash in one workflow source or schedule shows as its error, and the rest keep running. A workflow's `.error` file is now kept in the data home instead of next to the workflow. A shipped mod that can't be updated is reported, and the other mods still update.
 
 ### Fixes
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::catalog::{CatalogueEntry, Server, Transport, catalogue};
 use crate::error::Error;
+use crate::external::External;
 use crate::fsx::valid_dir_name;
 use crate::generate::{GenerateInput, Outcome, generate};
 use crate::gocompat::go_quote;
@@ -55,9 +56,13 @@ pub struct WorkspaceStatus {
 
 /// A snapshot of the workspace root. The caller reloads it with
 /// [`Store::load`]; watching the root is the daemon's job, and keeping a
-/// last-good value across a broken edit belongs with the watcher.
+/// last-good value across a broken edit belongs with the watcher
+/// ([`Store::keep_root_entries`]).
 pub struct Store {
     root: PathBuf,
+    /// Why the root's folder list could not be read. Its workspaces are then
+    /// missing from `statuses` unless the caller kept the last good ones.
+    root_error: Option<String>,
     library: Result<McpLibrary, String>,
     skills: Result<SkillLibrary, String>,
     statuses: BTreeMap<String, WorkspaceStatus>,
@@ -66,57 +71,74 @@ pub struct Store {
 
 impl Store {
     /// Reads `mcps.yaml`, `skills.yml`, every workspace directory under
-    /// `root` and each folder in `external`. It fails only when the root
-    /// itself cannot be read, and a missing root is an empty store: nothing
-    /// has been created yet. Per-file failures land in the statuses and in
+    /// `root` and each folder in `external`. Nothing here fails the whole
+    /// store: a root that cannot be listed is [`root_error`](Store::root_error)
+    /// and the external folders still load, and a missing root is an empty
+    /// store, because nothing has been created yet. Per-entry failures land
+    /// in the statuses, and per-file ones in
     /// [`library_error`](Store::library_error) and
     /// [`skills_error`](Store::skills_error). Entries that are symlinks are
     /// skipped, even when they point at a directory.
     ///
-    /// An external folder without a readable manifest is a broken status,
-    /// not an ignored directory: someone registered it, so it should say why
-    /// it is gone.
-    pub fn load(root: &Path, external: &[PathBuf]) -> Result<Store, Error> {
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => entries.collect::<io::Result<Vec<_>>>(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e),
-        }
-        .map_err(|e| Error::io(format!("read workspace root {}", root.display()), e))?;
-
-        let mut statuses = BTreeMap::new();
-        for entry in entries {
-            let is_dir = entry
-                .file_type()
-                .map_err(|e| Error::io(format!("read workspace root {}", root.display()), e))?
-                .is_dir();
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if !is_dir {
-                continue;
-            }
-            let path = root.join(&name);
-            if let Some(status) = load_status(name.clone(), path, false) {
-                statuses.insert(name, status);
-            }
-        }
-        for path in external {
-            let key = path.to_string_lossy().into_owned();
-            if let Some(status) = load_status(key.clone(), path.clone(), true) {
-                statuses.insert(key, status);
-            }
-        }
-
-        Ok(Store {
+    /// An external folder without a readable manifest, and an entry of
+    /// `external-workspaces.yml` that names no usable folder, are broken
+    /// statuses, not ignored: someone registered them, so they should say
+    /// why they are gone.
+    pub fn load(root: &Path, external: &External) -> Store {
+        // A list that broke off lists no root workspace: a partial list would
+        // read as deleted workspaces.
+        let (statuses, root_error) = match list_root(root) {
+            Ok(statuses) => (statuses, None),
+            Err(e) => (BTreeMap::new(), Some(format!("cannot read the workspace root {}: {e}", root.display()))),
+        };
+        let mut store = Store {
             root: root.to_owned(),
+            root_error,
             // A missing file is a valid, empty library: both are normally
             // seeded, but nothing here depends on that.
             library: load_or_default(load_library(&root.join(LIBRARY_FILE))),
             skills: load_or_default(load_skill_library(&skill_library_path(root))),
             statuses,
             ktrl: None,
-        })
+        };
+        store.add_external(external);
+        store
+    }
+
+    fn add_external(&mut self, external: &External) {
+        for path in &external.paths {
+            let key = path.to_string_lossy().into_owned();
+            if let Some(status) = load_status(key.clone(), path.clone(), true) {
+                self.statuses.insert(key, status);
+            }
+        }
+        for rejected in &external.rejected {
+            self.statuses.entry(rejected.entry.clone()).or_insert_with(|| WorkspaceStatus {
+                dir: rejected.entry.clone(),
+                external: true,
+                path: PathBuf::from(&rejected.entry),
+                workspace: None,
+                error: Some(rejected.error.clone()),
+            });
+        }
+    }
+
+    /// Why the root's folder list could not be read, if it could not.
+    pub fn root_error(&self) -> Option<&str> {
+        self.root_error.as_deref()
+    }
+
+    /// When this store could not list its root, takes the root workspaces of
+    /// `previous`, the last good read of the same root, so a passing failure
+    /// (an unmounted volume, a permission change) does not make them vanish.
+    /// [`root_error`](Store::root_error) still says the copy is old.
+    pub fn keep_root_entries(&mut self, previous: &Store) {
+        if self.root_error.is_none() || previous.root != self.root {
+            return;
+        }
+        for status in previous.statuses.values().filter(|status| !status.external) {
+            self.statuses.entry(status.dir.clone()).or_insert_with(|| status.clone());
+        }
     }
 
     /// Sets this machine's `ktrl` binary, which adds the `ktrl` server to
@@ -324,6 +346,42 @@ impl Store {
     }
 }
 
+/// The workspaces of the root's folder list. A missing root has none.
+fn list_root(root: &Path) -> io::Result<BTreeMap<String, WorkspaceStatus>> {
+    let mut statuses = BTreeMap::new();
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(statuses),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        load_entry(root, &entry?, &mut statuses);
+    }
+    Ok(statuses)
+}
+
+/// One entry of the root's folder list. An entry whose type cannot be read is
+/// a broken status: it may be a workspace, and it must not take the others
+/// down with it.
+fn load_entry(root: &Path, entry: &fs::DirEntry, statuses: &mut BTreeMap<String, WorkspaceStatus>) {
+    let Ok(name) = entry.file_name().into_string() else {
+        return;
+    };
+    let path = root.join(&name);
+    match entry.file_type() {
+        Ok(kind) if kind.is_dir() => {
+            if let Some(status) = load_status(name.clone(), path, false) {
+                statuses.insert(name, status);
+            }
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let error = format!("cannot read {}: {e}", path.display());
+            statuses.insert(name.clone(), WorkspaceStatus { dir: name, external: false, path, workspace: None, error: Some(error) });
+        }
+    }
+}
+
 /// One workspace folder's status, or `None` for a root folder with no
 /// manifest, which is not a workspace yet.
 fn load_status(key: String, path: PathBuf, external: bool) -> Option<WorkspaceStatus> {
@@ -378,7 +436,7 @@ mod tests {
             &root.path().join("a").join(MANIFEST_FILE),
             "version: 6\nname: A\ncommand: claude\nmcps: [playwright, nope]\nskills: [gone]\n",
         );
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         assert_eq!(
             store.missing("a").unwrap(),
             Missing {
@@ -395,7 +453,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "a", "Alpha");
         let path_b = write_workspace(root.path(), "b", "Bravo");
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         assert_eq!(
             store.status("a").unwrap().workspace.as_ref().unwrap().name,
             "Alpha"
@@ -407,7 +465,7 @@ mod tests {
 
         fs::write(&path_b, "version: 6\nfoo: bar\n").unwrap();
         write_workspace(root.path(), "a", "Alpha Prime");
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
 
         assert_eq!(
             store.status("a").unwrap().workspace.as_ref().unwrap().name,
@@ -432,10 +490,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "a", "Alpha");
         write(&root.path().join(LIBRARY_FILE), "version: 1\nservers: {}\n");
-        assert!(Store::load(root.path(), &[]).unwrap().library_error().is_none());
+        assert!(Store::load(root.path(), &External::default()).library_error().is_none());
 
         write(&root.path().join(LIBRARY_FILE), "version: 1\nfoo: bar\n");
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         assert!(store.library_error().is_some());
         assert!(store.status("a").is_some());
     }
@@ -445,7 +503,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("empty")).unwrap();
         write_workspace(root.path(), "a", "Alpha");
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         assert!(store.status("empty").is_none());
         assert_eq!(store.statuses().count(), 1);
     }
@@ -455,7 +513,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write(&root.path().join("stray.txt"), "hello");
         fs::create_dir_all(root.path().join("weird").join(MANIFEST_FILE)).unwrap();
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
 
         assert!(
             store.status("stray.txt").is_none(),
@@ -477,16 +535,51 @@ mod tests {
         write_workspace(elsewhere.path(), "real", "Real");
         std::os::unix::fs::symlink(elsewhere.path().join("real"), root.path().join("link"))
             .unwrap();
-        assert_eq!(Store::load(root.path(), &[]).unwrap().statuses().count(), 0);
+        assert_eq!(Store::load(root.path(), &External::default()).statuses().count(), 0);
     }
 
     #[test]
     fn a_missing_root_is_an_empty_store() {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::load(&root.path().join("does-not-exist"), &[]).unwrap();
+        let store = Store::load(&root.path().join("does-not-exist"), &External::default());
         assert_eq!(store.statuses().count(), 0);
         assert!(store.library_error().is_none());
         assert!(store.skills_error().is_none());
+    }
+
+    #[test]
+    fn an_unlistable_root_keeps_its_last_good_workspaces_and_the_externals_still_load() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("root");
+        write_workspace(&root, "a", "Alpha");
+        let elsewhere = tempfile::tempdir().unwrap();
+        write_workspace(elsewhere.path(), "outside", "Outside");
+        let external = External {
+            paths: vec![elsewhere.path().join("outside")],
+            rejected: vec![crate::external::Rejected { entry: "rel/path".into(), error: "not an absolute path".into() }],
+        };
+        let good = Store::load(&root, &external);
+        assert!(good.root_error().is_none());
+
+        // A file where the root folder was cannot be listed, as a volume that went away would.
+        fs::rename(&root, parent.path().join("moved")).unwrap();
+        fs::write(&root, "not a folder").unwrap();
+        let mut broken = Store::load(&root, &external);
+        assert!(broken.root_error().is_some_and(|e| e.contains("cannot read the workspace root")), "{:?}", broken.root_error());
+        assert!(broken.status("a").is_none(), "a broken list lists nothing from the root");
+        let outside = elsewhere.path().join("outside").to_string_lossy().into_owned();
+        assert_eq!(broken.status(&outside).unwrap().workspace.as_ref().unwrap().name, "Outside");
+        let rejected = broken.status("rel/path").unwrap();
+        assert!(rejected.external && rejected.workspace.is_none() && rejected.error.as_deref() == Some("not an absolute path"));
+
+        broken.keep_root_entries(&good);
+        assert_eq!(broken.status("a").unwrap().workspace.as_ref().unwrap().name, "Alpha", "the last good copy stays");
+        assert!(broken.root_error().is_some(), "and still says it is old");
+
+        let other = Store::load(&parent.path().join("other"), &External::default());
+        let mut elsewhere_broken = Store::load(&root, &External::default());
+        elsewhere_broken.keep_root_entries(&other);
+        assert_eq!(elsewhere_broken.statuses().count(), 0, "a copy of another root is not kept");
     }
 
     #[test]
@@ -526,7 +619,7 @@ mod tests {
             &shared_skills_dir(root.path()).join("ship-mcp/SKILL.md"),
             "# shared wins\n",
         );
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         (root, store)
     }
 
@@ -601,7 +694,7 @@ mod tests {
             &root.path().join("bad/agent-workspace.yaml"),
             "version: 1\nfoo: bar\n",
         );
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
 
         assert!(matches!(store.open("../x", &[]), Err(Error::Invalid(_))));
         assert!(matches!(store.open("", &[]), Err(Error::Invalid(_))));
@@ -614,7 +707,7 @@ mod tests {
     fn open_reports_a_broken_library_the_workspace_uses() {
         let (root, _) = open_fixture("mcps: [playwright]\n");
         write(&root.path().join(LIBRARY_FILE), "version: 1\nfoo: bar\n");
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         let outcome = store.open("ws", &[]).unwrap();
         assert_eq!(outcome.problems.len(), 1);
         assert!(outcome.problems[0].contains("mcps.yaml"));
@@ -632,7 +725,7 @@ mod tests {
             &root.path().join("ws").join(MANIFEST_FILE),
             "version: 6\nname: Demo\ncommand: claude\nmcps: [playwright]\n",
         );
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         let mut library = McpLibrary::default();
         library.servers.insert(
             "x".into(),
@@ -660,7 +753,7 @@ mod tests {
         let outside = elsewhere.path().join("gtm");
         write_workspace(elsewhere.path(), "gtm", "Outside gtm");
         let missing = elsewhere.path().join("moved");
-        let store = Store::load(root.path(), &[outside.clone(), missing.clone()]).unwrap();
+        let store = Store::load(root.path(), &External { paths: vec![outside.clone(), missing.clone()], rejected: Vec::new() });
 
         let key = outside.to_string_lossy();
         let external = store.status(&key).unwrap();

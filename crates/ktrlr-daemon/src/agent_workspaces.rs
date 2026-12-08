@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use ::workspaces::external::{self, EXTERNAL_FILE};
+use ::workspaces::external::{self, EXTERNAL_FILE, External};
 use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace, load_workspace};
 use ::workspaces::seed;
 use ::workspaces::skills::{RenderedSkill, SkillPackage};
@@ -69,6 +69,10 @@ impl Settings {
 struct Service {
     settings: Option<Settings>,
     store: Option<Store>,
+    /// The last `external-workspaces.yml` that read, with its root: kept while an edit of it does not read.
+    registered: Option<(PathBuf, External)>,
+    /// Why the newest read of `external-workspaces.yml` failed.
+    registered_error: Option<String>,
     rows: Vec<WorkspaceRow>,
     watched: Vec<PathBuf>,
     watched_root: Option<PathBuf>,
@@ -127,7 +131,7 @@ impl Workspaces {
             write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
             watch_guard: Mutex::new(()),
-            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watched_root: None, watcher: None }),
+            service: Mutex::new(Service { settings: None, store: None, registered: None, registered_error: None, rows: Vec::new(), watched: Vec::new(), watched_root: None, watcher: None }),
             shipped: crate::skills::shipped_skills(&Catalog::all(), config_home),
             ktrl: std::env::current_exe().ok(),
             refresh_shipped: AtomicBool::new(true),
@@ -143,10 +147,18 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
         .collect()
 }
 
-fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> WorkspaceRow {
+/// The registered external folders, and why `external-workspaces.yml` did not read when it did not: then the folders are the last good list.
+struct Registered {
+    external: External,
+    error: Option<String>,
+}
+
+fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, registered_error: Option<&str>) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
     let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
     row.problems.extend(status.error.clone());
+    let list_error = if status.external { registered_error.map(|e| format!("{e}; this is the last good list")) } else { store.root_error().map(|e| format!("{e}; this is the last copy read")) };
+    row.problems.extend(list_error);
     if let Some(workspace) = &status.workspace {
         if !workspace.name.is_empty() {
             row.name.clone_from(&workspace.name);
@@ -165,8 +177,8 @@ fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> Workspac
     row
 }
 
-fn rows(store: &Store, settings: &Settings) -> Vec<WorkspaceRow> {
-    store.statuses().map(|status| row(status, store, settings)).collect()
+fn rows(store: &Store, settings: &Settings, registered_error: Option<&str>) -> Vec<WorkspaceRow> {
+    store.statuses().map(|status| row(status, store, settings, registered_error)).collect()
 }
 
 /// Ids whose row is new, gone or different.
@@ -180,7 +192,8 @@ fn changed_ids(before: &[WorkspaceRow], after: &[WorkspaceRow]) -> Vec<String> {
 }
 
 /// The registered external folders. A root whose parent is missing (an unmounted volume) is reported and read as empty, never replaced.
-fn prepare_root(inner: &Inner, settings: &Settings) -> Vec<PathBuf> {
+/// A registry file that does not read keeps the last good list, so one bad edit does not drop every external workspace.
+fn prepare_root(inner: &Inner, settings: &Settings) -> Registered {
     match seed::ensure_root(&settings.root) {
         Ok(_) if !inner.options.seed_builtins => {}
         Ok(_) => {
@@ -190,10 +203,17 @@ fn prepare_root(inner: &Inner, settings: &Settings) -> Vec<PathBuf> {
         }
         Err(e) => tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable"),
     }
-    external::load_external(&settings.root).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "cannot read {EXTERNAL_FILE}");
-        Vec::new()
-    })
+    match external::load_external(&settings.root) {
+        Ok(external) => {
+            lock(&inner.workspaces.service).registered = Some((settings.root.clone(), external.clone()));
+            Registered { external, error: None }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read {EXTERNAL_FILE}; keeping the last good list");
+            let last_good = lock(&inner.workspaces.service).registered.clone().filter(|(root, _)| *root == settings.root).map(|(_, external)| external);
+            Registered { external: last_good.unwrap_or_default(), error: Some(e.to_string()) }
+        }
+    }
 }
 
 /// FSEvents watches a tree natively, but notify rebuilds the whole stream on every `watch` call (seconds under load). One recursive
@@ -221,9 +241,9 @@ fn watch_set(settings: &Settings, external: &[PathBuf]) -> Vec<PathBuf> {
 /// watch made the daemon miss its callers' deadlines.
 fn reload_with(inner: &Arc<Inner>, publish: bool) {
     let _serial = lock(&inner.workspaces.reload_guard);
-    let (settings, external, wanted) = wanted_watch(inner);
+    let (settings, registered, wanted) = wanted_watch(inner);
     let current = watch_is_current(inner, &settings.root, &wanted);
-    read_root(inner, &settings, &external, publish);
+    read_root(inner, &settings, &registered, publish);
     if !current {
         let inner = Arc::downgrade(inner);
         let spawned = std::thread::Builder::new().name("workspaces-watch-setup".into()).spawn(move || {
@@ -237,11 +257,11 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
     }
 }
 
-fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>, Vec<PathBuf>) {
+fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Registered, Vec<PathBuf>) {
     let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home);
-    let external = prepare_root(inner, &settings);
-    let wanted = watch_set(&settings, &external);
-    (settings, external, wanted)
+    let registered = prepare_root(inner, &settings);
+    let wanted = watch_set(&settings, &registered.external.paths);
+    (settings, registered, wanted)
 }
 
 fn watch_is_current(inner: &Arc<Inner>, root: &Path, wanted: &[PathBuf]) -> bool {
@@ -258,8 +278,8 @@ fn settle_watch(inner: &Arc<Inner>) {
         if watch_is_current(inner, &settings.root, &wanted) {
             // Only the read takes `reload_guard`: it must not wait behind a slow watch, or `workspace.add` and the like would.
             let _serial = lock(&inner.workspaces.reload_guard);
-            let (settings, external, _) = wanted_watch(inner);
-            read_root(inner, &settings, &external, true);
+            let (settings, registered, _) = wanted_watch(inner);
+            read_root(inner, &settings, &registered, true);
             return;
         }
         update_watch(inner, &settings.root, wanted);
@@ -292,26 +312,26 @@ fn update_watch(inner: &Arc<Inner>, root: &Path, wanted: Vec<PathBuf>) {
     service.watched_root = Some(root.to_owned());
 }
 
-fn read_root(inner: &Arc<Inner>, settings: &Settings, external: &[PathBuf], publish: bool) {
+fn read_root(inner: &Arc<Inner>, settings: &Settings, registered: &Registered, publish: bool) {
     let ws = &inner.workspaces;
     let (all, changed) = {
         let mut service = lock(&ws.service);
-        let same_root = service.settings.as_ref().is_some_and(|s| s.root == settings.root);
-        match Store::load(&settings.root, external) {
-            Ok(store) => service.store = Some(store.with_ktrl(ws.ktrl.clone())),
-            // A read that failed halfway keeps the last good snapshot of the same root.
-            Err(e) if same_root => tracing::warn!(root = %settings.root.display(), error = %e, "cannot read the agent workspace root; keeping the last good copy"),
-            Err(e) => {
-                tracing::warn!(root = %settings.root.display(), error = %e, "cannot read the agent workspace root");
-                service.store = None;
+        let mut store = Store::load(&settings.root, &registered.external).with_ktrl(ws.ktrl.clone());
+        if let Some(error) = store.root_error() {
+            tracing::warn!(root = %settings.root.display(), %error, "cannot read the agent workspace root; keeping the last good copy");
+            // `keep_root_entries` takes only a copy of the same root.
+            if let Some(previous) = &service.store {
+                store.keep_root_entries(previous);
             }
         }
+        service.store = Some(store);
+        service.registered_error.clone_from(&registered.error);
         if let Some(store) = &service.store
             && ws.refresh_shipped.swap(false, Ordering::SeqCst)
         {
             refresh_shipped(store, &ws.shipped);
         }
-        let all = service.store.as_ref().map(|store| rows(store, settings)).unwrap_or_default();
+        let all = service.store.as_ref().map(|store| rows(store, settings, registered.error.as_deref())).unwrap_or_default();
         let changed = changed_ids(&service.rows, &all);
         service.settings = Some(settings.clone());
         service.rows.clone_from(&all);
@@ -559,7 +579,7 @@ fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, Rpc
     let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
     let status = store.status(&id.key).ok_or_else(|| not_found(&id))?;
     let missing = if status.workspace.is_some() { store.missing(&id.key).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
-    let mut row = row(status, store, settings);
+    let mut row = row(status, store, settings, service.registered_error.as_deref());
     row.chats = chats;
     let context = status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default();
     drop(service);
@@ -807,11 +827,11 @@ mod tests {
         write_workspace(root.path(), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
         write_workspace(outside.path(), "gtm", "");
         let gtm = outside.path().join("gtm");
-        let store = Store::load(root.path(), std::slice::from_ref(&gtm)).unwrap();
+        let store = Store::load(root.path(), &External { paths: vec![gtm.clone()], rejected: Vec::new() });
         let config = AgentWorkspacesConfig { external: BTreeMap::from([("gtm".to_owned(), ExternalOverride { command: Some("codex".into()), schedules: None })]), ..Default::default() };
         let settings = Settings::from_config(&AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..config }, Path::new("/unused"));
 
-        let all = rows(&store, &settings);
+        let all = rows(&store, &settings, None);
         let home = all.iter().find(|r| r.key == "home").unwrap();
         assert!(home.problems.is_empty(), "{:?}", home.problems);
         assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.command.starts_with("claude")), ("local/workspace/home", "local", "home name", false, true));
@@ -826,9 +846,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("bad")).unwrap();
         std::fs::write(root.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
-        let store = Store::load(root.path(), &[]).unwrap();
+        let store = Store::load(root.path(), &External::default());
         let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path());
-        let all = rows(&store, &settings);
+        let all = rows(&store, &settings, None);
         assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("bad", "", 1));
     }
 
@@ -838,11 +858,11 @@ mod tests {
         write_workspace(root.path(), "a", "");
         write_workspace(root.path(), "b", "");
         let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path());
-        let before = rows(&Store::load(root.path(), &[]).unwrap(), &settings);
+        let before = rows(&Store::load(root.path(), &External::default()), &settings, None);
         std::fs::remove_dir_all(root.path().join("a")).unwrap();
         write_workspace(root.path(), "b", "mcps: [x]\n");
         write_workspace(root.path(), "c", "");
-        let after = rows(&Store::load(root.path(), &[]).unwrap(), &settings);
+        let after = rows(&Store::load(root.path(), &External::default()), &settings, None);
         assert_eq!(changed_ids(&before, &after), ["local/workspace/a", "local/workspace/b", "local/workspace/c"]);
         assert!(changed_ids(&after, &after).is_empty());
     }

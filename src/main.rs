@@ -275,8 +275,8 @@ fn main() {
     update::start();
     telemetry::start(settings::telemetry_setting(&person));
     bench::start();
-    if let Err(e) = mods::write_workspace() {
-        eprintln!("ktrlr: cannot write {}: {e}", mods::app_dir().display());
+    for problem in mods::write_workspace() {
+        eprintln!("ktrlr: cannot set up {}: {problem}", mods::app_dir().display());
     }
 
     let app = gpui_platform::application()

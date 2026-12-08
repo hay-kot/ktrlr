@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -51,6 +51,7 @@ use serde_json::{Value, json};
 
 use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
+use crate::contain::contain;
 use crate::errors::session_error;
 use crate::machines::capture_command_group;
 use crate::{Ctx, Inner, Router, State, lock};
@@ -772,7 +773,7 @@ fn dir(inner: &Inner) -> PathBuf {
 }
 
 /// Reads every workflow file again and applies what changed: a good file replaces its workflow, a bad one keeps the last good version
-/// and gets an `.error` file, and a file that is gone takes its workflow away.
+/// and gets an `.error` file (`error_file`), and a file that is gone takes its workflow away.
 fn reload(inner: &Arc<Inner>) {
     let _one_at_a_time = lock(&inner.inbox.reloading);
     let folder = dir(inner);
@@ -814,7 +815,7 @@ fn reload(inner: &Arc<Inner>) {
             continue;
         }
         match check_workflow(stem, &text) {
-            Ok(workflow) => accept(inner, &folder, workflow, text),
+            Ok(workflow) => accept(inner, workflow, text),
             Err(error) => refuse(
                 inner,
                 stem,
@@ -841,7 +842,7 @@ fn reload(inner: &Arc<Inner>) {
         gone
     };
     for stem in gone {
-        remove(inner, &folder, &stem);
+        remove(inner, &stem);
     }
 }
 
@@ -853,12 +854,13 @@ fn check_workflow(id: &str, text: &str) -> Result<Workflow, String> {
     Ok(workflow)
 }
 
-fn error_file(folder: &Path, stem: &str) -> PathBuf {
-    folder.join(format!("{stem}.error"))
+/// In the data home, not beside the workflow: the workflow folder can be read-only or synced to other machines, whose own reads may differ.
+fn error_file(inner: &Inner, stem: &str) -> PathBuf {
+    inner.options.paths.data_home.join(DIR).join(format!("{stem}.error"))
 }
 
-fn accept(inner: &Arc<Inner>, folder: &Path, workflow: Workflow, text: String) {
-    let _ = std::fs::remove_file(error_file(folder, &workflow.id));
+fn accept(inner: &Arc<Inner>, workflow: Workflow, text: String) {
+    let _ = std::fs::remove_file(error_file(inner, &workflow.id));
     let id = workflow.id.clone();
     let scripts: Vec<String> = workflow
         .scripts()
@@ -896,7 +898,9 @@ fn accept(inner: &Arc<Inner>, folder: &Path, workflow: Workflow, text: String) {
 /// A workflow file that does not read: the last good version stays in force, and the reason goes beside the file and to subscribers.
 fn refuse(inner: &Arc<Inner>, stem: &str, error: &str, text: Option<String>) {
     tracing::warn!(workflow = stem, %error, "workflow not applied");
-    if let Err(e) = std::fs::write(error_file(&dir(inner), stem), format!("{error}\n")) {
+    let file = error_file(inner, stem);
+    let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, format!("{error}\n")));
+    if let Err(e) = written {
         tracing::warn!(error = %e, workflow = stem, "cannot write the workflow's error file");
     }
     let mut state = inner.state();
@@ -917,8 +921,8 @@ fn refuse(inner: &Arc<Inner>, stem: &str, error: &str, text: Option<String>) {
 }
 
 /// A workflow file that is gone: its items stay in their inboxes, which just get no more updates from it.
-fn remove(inner: &Arc<Inner>, folder: &Path, stem: &str) {
-    let _ = std::fs::remove_file(error_file(folder, stem));
+fn remove(inner: &Arc<Inner>, stem: &str) {
+    let _ = std::fs::remove_file(error_file(inner, stem));
     let mut state = inner.state();
     state.inbox.workflows.remove(stem);
     state.inbox.errors.remove(stem);
@@ -1569,18 +1573,17 @@ pub(crate) fn start(inner: &Arc<Inner>) {
             // Script runtimes cannot leave the thread that made them, so the poller keeps them: one per workflow, made again when the workflow
             // loads again, which also resets the `state` of its nodes.
             let mut runtimes: HashMap<String, (u64, ScriptRuntime)> = HashMap::new();
+            let mut exec = ExecRuns::default();
             loop {
                 let Some(inner) = reach.upgrade() else { return };
                 if inner.stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                follow_folder(&inner);
-                expire(&inner, &mut next_retention);
-                let tick = Instant::now();
-                let (jobs, wait) = due(&mut inner.state());
-                prefetch(&inner, &jobs, tick);
-                poll(&inner, &jobs, &mut runtimes, tick);
-                runtimes.retain(|id, _| inner.state().inbox.workflows.contains_key(id));
+                // Each job is contained in `poll`; this catches the rest of a turn, so the poller never stops.
+                let wait = contain("an inbox poll", || turn(&inner, &mut runtimes, &mut exec, &mut next_retention)).unwrap_or_else(|_| {
+                    runtimes.clear();
+                    LONGEST_NAP
+                });
                 drop(inner);
                 if !wait_for_wake(&rx, wait.clamp(SHORTEST_NAP, LONGEST_NAP)) {
                     return;
@@ -1589,6 +1592,95 @@ pub(crate) fn start(inner: &Arc<Inner>) {
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start the inbox poller");
+    }
+}
+
+/// One turn of the poller: the due sources, and the exec runs that ended. Returns how long until the next source is due.
+fn turn(inner: &Arc<Inner>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, exec: &mut ExecRuns, next_retention: &mut i64) -> Duration {
+    follow_folder(inner);
+    expire(inner, next_retention);
+    let tick = Instant::now();
+    let (jobs, wait) = due(&mut inner.state());
+    let here = exec.start(inner, jobs);
+    prefetch(inner, &here, tick);
+    let mut ready: Vec<(Job, Option<Answer>)> = here.into_iter().map(|job| (job, None)).collect();
+    ready.extend(exec.finished(inner).into_iter().map(|(job, answer)| (job, Some(answer))));
+    poll(inner, ready, runtimes, tick);
+    runtimes.retain(|id, _| inner.state().inbox.workflows.contains_key(id));
+    wait
+}
+
+/// A source's answer: its messages, or why it has none.
+type Answer = Result<Vec<Value>, String>;
+
+/// The exec sources that run off the poll thread. A command can run for minutes; on the poll thread it would hold back every other
+/// source, and a cron due time seen more than `cron::MISSED_AFTER` late with `missed: skip` would be dropped.
+#[derive(Default)]
+struct ExecRuns {
+    running: HashMap<String, (Job, Receiver<Answer>)>,
+    /// A job that came due while its source still ran with other settings, or with a refresh asked: it starts when that run ends,
+    /// so a refresh is never lost and one source never runs twice at once.
+    queued: HashMap<String, Job>,
+    /// Runs that could not start, with why.
+    failed: Vec<(Job, Answer)>,
+}
+
+impl ExecRuns {
+    /// Starts each exec job whose source is not running yet, and returns the other jobs, for the poll thread.
+    fn start(&mut self, inner: &Arc<Inner>, jobs: Vec<Job>) -> Vec<Job> {
+        let mut here = Vec::new();
+        for job in jobs {
+            if !matches!(job.source, Source::Exec(_)) {
+                here.push(job);
+            } else if let Some((running, _)) = self.running.get(&job.address) {
+                if running.signature != job.signature || job.refresh {
+                    self.queued.insert(job.address.clone(), job);
+                }
+            } else {
+                self.spawn(inner, job);
+            }
+        }
+        here
+    }
+
+    fn spawn(&mut self, inner: &Arc<Inner>, job: Job) {
+        let Source::Exec(exec) = job.source.clone() else { return };
+        let (tx, rx) = channel();
+        let reach = Arc::downgrade(inner);
+        let spawned = std::thread::Builder::new().name("inbox-exec".into()).spawn(move || {
+            let _ = tx.send(fetch_exec(&exec));
+            if let Some(inner) = reach.upgrade() {
+                wake(&inner);
+            }
+        });
+        match spawned {
+            Ok(_) => {
+                self.running.insert(job.address.clone(), (job, rx));
+            }
+            Err(e) => self.failed.push((job, Err(format!("the command did not run: cannot start its thread: {e}")))),
+        }
+    }
+
+    /// The runs that ended, each with its answer. A queued job of the same source starts in its place.
+    fn finished(&mut self, inner: &Arc<Inner>) -> Vec<(Job, Answer)> {
+        let mut done = std::mem::take(&mut self.failed);
+        let mut ended: Vec<(String, Answer)> = Vec::new();
+        for (address, (_, rx)) in &self.running {
+            match rx.try_recv() {
+                Ok(answer) => ended.push((address.clone(), answer)),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => ended.push((address.clone(), Err("the command's runner stopped without an answer".to_owned()))),
+            }
+        }
+        for (address, answer) in ended {
+            if let Some((job, _)) = self.running.remove(&address) {
+                done.push((job, answer));
+            }
+            if let Some(next) = self.queued.remove(&address) {
+                self.spawn(inner, next);
+            }
+        }
+        done
     }
 }
 
@@ -1779,25 +1871,48 @@ struct Observed {
 }
 
 /// Polls the due sources. Each source's answer is routed first; then the GitHub items any of them no longer returns are looked up
-/// together, once per item and host, before each source's snapshot is written.
-fn poll(inner: &Arc<Inner>, jobs: &[Job], runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) {
+/// together, once per item and host, before each source's snapshot is written. A job that comes with an `Answer` (an exec run that
+/// ended) is not asked again.
+///
+/// Each job runs contained: a panic in one is that source's error, its workflow's scripts are compiled again, and the other jobs run.
+fn poll(inner: &Arc<Inner>, jobs: Vec<(Job, Option<Answer>)>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) {
     let mut observed = Vec::new();
-    for job in jobs {
+    let mut polled = Vec::new();
+    for (job, answer) in jobs {
         if inner.stopping.load(Ordering::SeqCst) {
             return;
         }
-        observed.push(observe(inner, job, runtimes, now));
+        let what = format!("the poll of {}", job.address);
+        let outcome = contain(&what, || {
+            if let Some(hook) = &inner.options.before_job {
+                hook(&job.address);
+            }
+            observe(inner, &job, answer, runtimes, now)
+        });
+        observed.push(outcome.unwrap_or_else(|error| {
+            runtimes.remove(&job.workflow.id);
+            Observed { routed: Err(error), answered: Vec::new(), missing: Vec::new() }
+        }));
+        polled.push(job);
     }
-    let looked_up = look_up_missing(inner, jobs, &observed);
-    for (job, observed) in jobs.iter().zip(observed) {
+    let looked_up = contain("the lookup of items the sources no longer return", || look_up_missing(inner, &polled, &observed)).unwrap_or_default();
+    for (job, observed) in polled.iter().zip(observed) {
         let verdicts = verdicts(job, &observed, &looked_up);
-        let starts = settle(inner, job, observed.routed, &verdicts);
-        crate::workflow_starts::spawn(inner, starts);
+        let what = format!("the poll of {}", job.address);
+        let settled = contain(&what, || {
+            let starts = settle(inner, job, observed.routed, &verdicts);
+            crate::workflow_starts::spawn(inner, starts);
+        });
+        if let Err(error) = settled {
+            if let Some(status) = inner.state().inbox.sources.get_mut(&job.address) {
+                status.error = Some(error);
+            }
+        }
     }
 }
 
-fn observe(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) -> Observed {
-    let answer = fetch(inner, &job.node, &job.source, max_age(job), now);
+fn observe(inner: &Arc<Inner>, job: &Job, answer: Option<Answer>, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) -> Observed {
+    let answer = answer.unwrap_or_else(|| fetch(inner, &job.node, &job.source, max_age(job), now));
     let answered: Vec<String> = answer.iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
     let routed = match answer {
         Ok(messages) => compiled(runtimes, job).map(|runtime| {

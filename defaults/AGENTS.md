@@ -3238,6 +3238,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   an `id` like `box/workspace/homelab` (an external workspace's key is its folder
   path, so its id is `box/workspace//srv/gtm`), `name`, `external`, `path`, `command`,
   `mcps`, `skills`, `schedules`, `problems` (why a manifest is broken) and `chats`.
+  One bad piece never hides the rest: an `external-workspaces.yml` entry that is
+  not an absolute path is a row of its own with that problem (delete it to drop
+  the entry), a registry file that does not read keeps the last good list, and a
+  root that cannot be listed keeps the last copy read; each says so in `problems`.
   `ktrl workspace show <id>` adds `context`, `missing_mcps` and `missing_packages`
   (names the machine cannot resolve; nothing is written). A bare key is refused: the
   id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
@@ -3607,9 +3611,11 @@ the one before it is archived.
 
 An unknown key or node type is an error. The daemon reads edits live. A
 file it refuses leaves the last good workflow running, writes the reason to
-`workflows/<id>.error` and sends `config.invalid` with `file` set to
-`workflows/<id>.yaml`; a good file removes the `.error` file and sends
-`workflow.changed`.
+`workflows/<id>.error` in the data home (`~/.local/share/ktrlr`, never beside
+the workflow, which can be read-only or synced) and sends `config.invalid`
+with `file` set to `workflows/<id>.yaml`; a good file removes the `.error`
+file and sends `workflow.changed`. `workflow.list` shows the same reason as
+the workflow's `error`.
 
 A `script` node sits between a source and a deliver node and decides where each item
 goes. Its `code` is the body of `function (msg, node, state, kv) { ... }`, run

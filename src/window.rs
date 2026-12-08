@@ -3516,10 +3516,16 @@ impl AppWindow {
         }
     }
 
-    /// What installing layouts kept of the person's own, as toasts.
+    /// What installing layouts and mods kept of the person's own, and what it could not write, as toasts.
     fn show_layout_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for clone in mods::take_sync_notes() {
             let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Ktrlr's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
+        }
+        let problems = mods::take_sync_problems();
+        if !problems.is_empty() {
+            let body = format!("The rest is up to date. Ktrlr tries again at the next start.\n\n{}", problems.join("\n"));
+            let n = json!({ "title": "Couldn't update some of Ktrlr's files", "body": body, "level": "warning" });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
         }
     }
@@ -12480,7 +12486,7 @@ mod tests {
     fn open_window_on<'a>(cx: &'a mut gpui::TestAppContext, core: std::sync::Arc<core_client::Core>, mod_name: &str, main_js: &str, layout: serde_json::Value) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
         let home = crate::mods::app_dir();
-        crate::mods::write_workspace().unwrap();
+        assert_eq!(crate::mods::write_workspace(), Vec::<String>::new());
         let folder = home.join("mods").join(mod_name);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("mod.json"), r#"{ "place": "none" }"#).unwrap();
