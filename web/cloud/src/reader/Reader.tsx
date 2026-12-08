@@ -1,5 +1,6 @@
+import type { JSX } from "@solidjs/web";
 import { For, Match, Show, Switch, createMemo } from "solid-js";
-import type { DocumentBody } from "../api";
+import type { DocumentKind } from "../api";
 import { splitFrontMatter } from "../markdown/frontmatter";
 import { highlight } from "../markdown/highlight";
 import type { Siblings } from "../markdown/links";
@@ -8,7 +9,7 @@ import { navigate } from "../router";
 import { Fence, type LinkFor, isFence } from "./Fence";
 import { FrontMatter } from "./FrontMatter";
 
-function when(at: string) {
+export function when(at: string) {
   return new Date(at).toLocaleString(undefined, {
     year: "numeric",
     month: "short",
@@ -47,15 +48,24 @@ function onBodyClick(event: MouseEvent) {
   navigate(href);
 }
 
-export function Reader(props: { body: DocumentBody; siblings: Siblings }) {
-  const doc = () => props.body.document;
-  const split = createMemo(() => splitFrontMatter(props.body.content));
+/**
+ * A document's text, rendered. `head` is the caller's header: the owner sees where the document came from and a
+ * Share control, an anonymous reader sees only its name. `path` resolves the document's relative links.
+ */
+export function Reader(props: {
+  kind: DocumentKind;
+  content: string;
+  path: string;
+  siblings: Siblings;
+  head: JSX.Element;
+}) {
+  const split = createMemo(() => splitFrontMatter(props.content));
   const parts = createMemo(() =>
     renderMarkdown(split().body, {
       highlight,
       lineOffset: split().lineOffset,
       isFence,
-      links: { from: doc().path, siblings: props.siblings },
+      links: { from: props.path, siblings: props.siblings },
     }).map((part, index) =>
       part.kind === "html"
         ? { key: `${index}:html`, html: part.html }
@@ -69,20 +79,9 @@ export function Reader(props: { body: DocumentBody; siblings: Siblings }) {
 
   return (
     <article class="reader" aria-labelledby="reader-path">
-      <header class="reader-head">
-        <p class="label">
-          {doc().machine} · {doc().project}
-        </p>
-        <p class="reader-path" id="reader-path">
-          {doc().path}
-        </p>
-        <p class="reader-meta">
-          <span>v{doc().version}</span>
-          <span>updated {when(doc().updated_at)}</span>
-        </p>
-      </header>
+      {props.head}
       <Switch>
-        <Match when={doc().kind === "html"}>
+        <Match when={props.kind === "html"}>
           <div class="empty">
             <p>This is an HTML document.</p>
             <p class="fine">
@@ -90,7 +89,7 @@ export function Reader(props: { body: DocumentBody; siblings: Siblings }) {
             </p>
           </div>
         </Match>
-        <Match when={doc().kind === "markdown"}>
+        <Match when={props.kind === "markdown"}>
           <Show when={split().error}>
             <p class="fence-error" role="note">
               The front matter did not parse, so it shows as text: {split().error}

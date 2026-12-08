@@ -104,6 +104,62 @@
   margin: 0;
 }
 
+.reader-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.reader-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.share-toggle {
+  flex: none;
+  border-color: var(--line-strong);
+}
+.share-toggle.is-open {
+  color: var(--text);
+  border-color: var(--amber);
+}
+/* Opens below the header row, so the document's text keeps its place until the owner opens it. */
+.share-panel {
+  flex: 1 0 100%;
+  margin-top: 0;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  background: var(--chrome);
+}
+.share-panel .install {
+  background: var(--app);
+}
+.share-lede {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 0 0 12px;
+}
+.share-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.share-panel .error {
+  margin-top: 12px;
+}
+
+/* The anonymous page: one document, no list. */
+.shared-page {
+  flex: 1;
+  width: 100%;
+  padding: 24px var(--pad);
+}
+.shared-missing {
+  padding: 64px 0;
+}
+
 /* Front matter. */
 .properties {
   border: 1px solid var(--line);

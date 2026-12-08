@@ -3,6 +3,7 @@ import { Match, Show, Switch, createEffect } from "solid-js";
 import { api } from "./api";
 import { AccountPage } from "./pages/AccountPage";
 import { DocumentsPage } from "./pages/Documents";
+import { SharedPage, shareSlug } from "./pages/Share";
 import { CodePage, SignInPage } from "./pages/SignIn";
 import { follow, location, navigate } from "./router";
 import { account, loadAccount, setAccount } from "./session";
@@ -22,7 +23,8 @@ export function App() {
   createEffect(
     () => [account(), location().path] as const,
     ([who, path]) => {
-      if (who === undefined) return;
+      // A share link is for anyone, signed in or not.
+      if (who === undefined || shareSlug(path)) return;
       const onSignIn = path === SIGN_IN || path.startsWith(`${SIGN_IN}/`);
       if (who === null && !onSignIn) navigate(SIGN_IN, { replace: true });
       if (who && onSignIn) navigate("/", { replace: true });
@@ -33,6 +35,7 @@ export function App() {
     <div class="shell">
       <Bar />
       <Switch>
+        <Match when={shareSlug(location().path)}>{(slug) => <SharedPage slug={slug()} />}</Match>
         <Match when={location().path === SIGN_IN}>
           <SignInPage />
         </Match>

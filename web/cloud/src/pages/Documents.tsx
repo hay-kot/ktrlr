@@ -1,7 +1,8 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { type Document, type DocumentBody, api } from "../api";
 import type { Siblings } from "../markdown/links";
-import { Reader } from "../reader/Reader";
+import { Reader, when } from "../reader/Reader";
+import { ShareControl } from "./Share";
 import { follow } from "../router";
 
 export const documentHref = (id: string) => `/documents/${encodeURIComponent(id)}`;
@@ -156,7 +157,15 @@ export function DocumentsPage(props: { openId?: string }) {
                     </div>
                   </Match>
                   <Match when={open().body}>
-                    {(body) => <Reader body={body()} siblings={siblings()} />}
+                    {(body) => (
+                      <Reader
+                        kind={body().document.kind}
+                        content={body().content}
+                        path={body().document.path}
+                        siblings={siblings()}
+                        head={<OwnerHead document={body().document} />}
+                      />
+                    )}
                   </Match>
                   <Match when={true}>
                     <p class="fine">Loading…</p>
@@ -168,5 +177,27 @@ export function DocumentsPage(props: { openId?: string }) {
         </section>
       </div>
     </main>
+  );
+}
+
+function OwnerHead(props: { document: Document }) {
+  return (
+    <header class="reader-head">
+      <div class="reader-head-row">
+        <div class="reader-head-text">
+          <p class="label">
+            {props.document.machine} · {props.document.project}
+          </p>
+          <p class="reader-path" id="reader-path">
+            {props.document.path}
+          </p>
+          <p class="reader-meta">
+            <span>v{props.document.version}</span>
+            <span>updated {when(props.document.updated_at)}</span>
+          </p>
+        </div>
+        <ShareControl document={props.document} />
+      </div>
+    </header>
   );
 }

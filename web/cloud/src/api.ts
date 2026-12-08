@@ -19,12 +19,14 @@ export type ApiToken = {
 
 export type TokenCreated = { secret: string; token: ApiToken };
 
+export type DocumentKind = "markdown" | "html";
+
 export type Document = {
   id: string;
   machine: string;
   project: string;
   path: string;
-  kind: "markdown" | "html";
+  kind: DocumentKind;
   title?: string;
   sha256: string;
   size: number;
@@ -34,6 +36,24 @@ export type Document = {
 };
 
 export type DocumentBody = { document: Document; content: string };
+
+export type Share = {
+  id: string;
+  slug: string;
+  document: Document;
+  expires_at?: string;
+  created_at: string;
+};
+
+/** What an anonymous reader of a share link gets: no machine, project or email. */
+export type SharedDocument = {
+  name: string;
+  kind: DocumentKind;
+  title?: string;
+  owner?: string;
+  updated_at: string;
+  content: string;
+};
 
 export class ApiFailure extends Error {
   constructor(
@@ -95,4 +115,9 @@ export const api = {
   revokeToken: (id: string) => call<void>("DELETE", `/tokens/${encodeURIComponent(id)}`),
   documents: () => call<Document[]>("GET", "/documents"),
   document: (id: string) => call<DocumentBody>("GET", `/documents/${encodeURIComponent(id)}`),
+  shares: () => call<Share[]>("GET", "/shares"),
+  share: (id: string, expires_in: string) =>
+    call<Share>("PUT", `/documents/${encodeURIComponent(id)}/share`, { expires_in }),
+  unshare: (id: string) => call<void>("DELETE", `/documents/${encodeURIComponent(id)}/share`),
+  shared: (slug: string) => call<SharedDocument>("GET", `/public/${encodeURIComponent(slug)}`),
 };
