@@ -19,6 +19,7 @@ nav = [
     { "App and mod guide" = "docs/guide.md" },
     { "Shared state in labels" = "docs/labels.md" },
     { "Security and privacy" = "docs/security.md" },
+    { "Deploy Ktrlr Cloud" = "docs/cloud-deploy.md" },
   ] },
   { "Blog" = "blog/index.md" },
   { "Development" = [

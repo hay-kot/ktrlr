@@ -1,0 +1,99 @@
+# Deploy Ktrlr Cloud
+
+Ktrlr Cloud is the web app that shares Drive documents. It is one server, `ktrlr-cloud`, that you run yourself. This page runs it on a VPS with Docker: the server in its container image, and Caddy in front for TLS. The files are in [`deploy/cloud`](../deploy/cloud/).
+
+## What you need
+
+- A Linux VPS with Docker and the compose plugin, and ports 80 and 443 open.
+- Two domains that point at the VPS: one for the app (`cloud.example.com`), and a second, separate registrable domain (`example-usercontent.com`) for shared HTML documents. The server does not serve HTML documents yet, but Caddy claims the name and its certificate now.
+- An SMTP relay for the sign-in codes: the server signs people in with codes it emails them.
+
+## The image
+
+The image holds one static `ktrlr-cloud` with the web app built in, on an empty (`scratch`) base. It runs as uid 65532, keeps everything in `/data` (`cloud.json`, `cloud.db` and the uploaded documents), listens on port 8080, and checks itself with `ktrlr-cloud healthcheck`. Its third-party notices are in `/usr/share/doc/ktrlr-cloud/`.
+
+To build it from a checkout instead of pulling it:
+
+```sh
+just cloud-image                     # tags ktrlr-cloud:dev
+# or, without just:
+docker build -f deploy/cloud/Dockerfile -t ktrlr-cloud:dev .
+```
+
+Then set `KTRLR_CLOUD_IMAGE=ktrlr-cloud:dev` in `.env` below.
+
+## Set it up
+
+Copy `deploy/cloud` to the VPS, then in that folder:
+
+1. Copy `.env.example` to `.env` and set `CLOUD_DOMAIN` and `USERCONTENT_DOMAIN`.
+2. Make the data folder and the starting config. The server runs as uid 65532, so that user owns the folder:
+
+    ```sh
+    mkdir data secrets
+    cp cloud.example.json data/cloud.json
+    sudo chown -R 65532:65532 data
+    ```
+
+3. Edit `data/cloud.json`: `public_url` is `https://` plus your `CLOUD_DOMAIN`, `policies` say whose email may sign in, and `smtp` names your relay. Keep `listen` at `0.0.0.0:8080` and `trusted_proxies` at the compose network (`10.231.0.0/24`), so rate limits count each person's address and not Caddy's.
+4. Put the SMTP password in `secrets/smtp_password`, readable by the server:
+
+    ```sh
+    printf '%s' 'the-password' > secrets/smtp_password
+    sudo chown 65532:65532 secrets/smtp_password && sudo chmod 0400 secrets/smtp_password
+    ```
+
+5. Start it:
+
+    ```sh
+    docker compose up -d
+    docker compose ps          # cloud is "healthy" once /healthz answers
+    ```
+
+Open `https://cloud.example.com` and sign in with an email a policy admits.
+
+## Change settings
+
+The server reloads `data/cloud.json` while it runs: edit the file and the change applies at once. A bad edit keeps the last good settings and writes the reason into `data/cloud.error`. `docker compose logs -f cloud` shows both.
+
+The image has no shell, so run the server's own commands through compose:
+
+```sh
+docker compose exec cloud ktrlr-cloud accounts list
+docker compose exec cloud ktrlr-cloud accounts add someone@example.com
+# A push token without signing in, for when mail does not work. It prints the secret once.
+docker compose exec cloud ktrlr-cloud accounts token create --email you@example.com --name laptop --scope push
+```
+
+## Connect ktrlr
+
+Make a token with scope `push` on the cloud's account page, then on the machine that runs your hub:
+
+```sh
+ktrl cloud login --url https://cloud.example.com   # reads the token from stdin
+```
+
+The [app guide](../defaults/AGENTS.md) covers `ktrl cloud push`, `share` and the rest.
+
+## Back up and update
+
+Everything the server keeps is in `data/`. Stop it for a consistent copy of the database, or copy while it runs and accept the last few writes may be missing:
+
+```sh
+docker compose stop cloud && tar czf cloud-backup.tgz data && docker compose start cloud
+```
+
+To update, pull the new image and start again: `docker compose pull && docker compose up -d`.
+
+## Try it locally
+
+`compose.local.yaml` runs the same setup on your own machine, over plain HTTP and without domains. It uses `ktrlr-cloud:dev` from `just cloud-image`, and `.env.local` names `cloud.localhost` and `content.localhost`:
+
+```sh
+cd deploy/cloud
+mkdir -p data secrets && touch secrets/smtp_password
+printf '{"listen":"0.0.0.0:8080","public_url":"http://cloud.localhost:8088","dev_log_mail":true,"trusted_proxies":["10.231.0.0/24"],"policies":[{"name":"me","matches":["*@example.com"]}]}\n' > data/cloud.json
+docker compose -f compose.yaml -f compose.local.yaml --env-file .env.local up
+```
+
+The app is then at `http://cloud.localhost:8088`. The `http://` in `public_url` is what lets the session cookie work without TLS. `dev_log_mail` writes the sign-in codes to the log instead of mailing them; never set it on a real server. On Linux, `chown -R 65532:65532 data` first.

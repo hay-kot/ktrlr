@@ -1,0 +1,10 @@
+# For trying the example on your own machine without domains or TLS:
+#   docker compose -f compose.yaml -f compose.local.yaml --env-file .env.local up
+# .env.local sets CLOUD_DOMAIN=http://cloud.localhost and USERCONTENT_DOMAIN=http://content.localhost; the app is
+# then at http://cloud.localhost:8088.
+services:
+  cloud:
+    image: ${KTRLR_CLOUD_IMAGE:-ktrlr-cloud:dev}
+  caddy:
+    ports: !override
+      - "127.0.0.1:8088:80"

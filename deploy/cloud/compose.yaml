@@ -1,0 +1,54 @@
+# Ktrlr Cloud on one machine: the server and Caddy in front of it, with TLS for both domains.
+# docs/cloud-deploy.md walks through it. Copy this folder to the server, fill in .env (from .env.example),
+# data/cloud.json (from cloud.example.json) and secrets/smtp_password, then `docker compose up -d`.
+
+name: ktrlr-cloud
+
+services:
+  cloud:
+    image: ${KTRLR_CLOUD_IMAGE:-ghcr.io/hay-kot/ktrlr-cloud:latest}
+    restart: unless-stopped
+    # A folder rather than a named volume, so cloud.json, cloud.error and the database are plain files to edit
+    # and back up. The server runs as uid 65532: `sudo chown -R 65532:65532 data`.
+    volumes:
+      - ./data:/data
+    secrets:
+      - smtp_password
+    networks:
+      - cloud
+    # No published ports: only Caddy reaches the server.
+
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    depends_on:
+      cloud:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CLOUD_DOMAIN: ${CLOUD_DOMAIN:?set CLOUD_DOMAIN in .env}
+      USERCONTENT_DOMAIN: ${USERCONTENT_DOMAIN:?set USERCONTENT_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - cloud
+
+secrets:
+  smtp_password:
+    file: ./secrets/smtp_password
+
+networks:
+  cloud:
+    # A fixed subnet, so cloud.json's trusted_proxies can name Caddy's address range.
+    ipam:
+      config:
+        - subnet: 10.231.0.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,4 @@
+# What a deploy from this folder makes; never commit it.
+/.env
+/data/
+/secrets/

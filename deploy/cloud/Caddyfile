@@ -1,0 +1,11 @@
+# Caddy gets and renews the TLS certificates for both domains. The names come from .env through compose.yaml.
+{$CLOUD_DOMAIN} {
+	# Caddy sets X-Forwarded-For; the server believes it only from trusted_proxies in cloud.json.
+	reverse_proxy cloud:8080
+}
+
+# The second domain serves shared HTML documents in a sandbox, apart from the app's cookies. The server does not
+# use it yet: claim the name and its certificate now, so turning it on later is a change to this block only.
+{$USERCONTENT_DOMAIN} {
+	respond 404
+}
