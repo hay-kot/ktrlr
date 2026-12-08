@@ -14,6 +14,13 @@
 #                                 22.04: it links the system glibc, so the oldest
 #                                 runner sets the floor
 #
+#   ktrlr-cloud image             deploy/cloud/Dockerfile, built and run as a
+#                                 smoke test on every run. It is pushed to
+#                                 ghcr.io only when the repository variable
+#                                 CLOUD_IMAGE_PUBLISH is "true" and the run
+#                                 publishes; no one has set it yet (Hayden,
+#                                 t-66pvdy3d: no registry push for now)
+#
 # for x86_64 and aarch64, then ONE publish job uploads them and merges them
 # into the release's latest.json: the app under "targets", ktrl under "ktrl",
 # keeping everything already there. One job, because two jobs that each
@@ -286,6 +293,73 @@ jobs:
           name: windows-app-smoke
           path: ${{ runner.temp }}/app-smoke
           if-no-files-found: ignore
+
+  cloud-image:
+    name: cloud image (linux-${{ matrix.arch }})
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: x86_64, platform: amd64, runner: ubuntu-24.04 }
+          - { arch: aarch64, platform: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: ${{ vars.CLOUD_IMAGE_PUBLISH == 'true' && (github.event_name == 'release' || inputs.publish) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Build
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          docker build -f deploy/cloud/Dockerfile --build-arg VERSION="$version" -t ktrlr-cloud:ci .
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          docker run -d --name cloud -p 127.0.0.1:8080:8080 ktrlr-cloud:ci
+          trap 'docker logs cloud; docker rm -f cloud >/dev/null' EXIT
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/version | jq -e --arg v "$VERSION" '.version == $v'
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<title>ktrlr cloud</title>'
+          docker exec cloud ktrlr-cloud healthcheck
+          docker cp cloud:/usr/share/doc/ktrlr-cloud/THIRD-PARTY-NOTICES - | tar -xO | cmp - deploy/cloud/THIRD-PARTY-NOTICES
+      - name: Push the arch image
+        if: env.PUSH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ktrlr-cloud:$VERSION-${{ matrix.platform }}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag ktrlr-cloud:ci "$image"
+          docker push "$image"
+
+  cloud-image-manifest:
+    needs: [cloud-image]
+    if: vars.CLOUD_IMAGE_PUBLISH == 'true' && (github.event_name == 'release' || inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Tag the version and latest across both arches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ktrlr-cloud"
+          version="${REF#v}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$image:$version" -t "$image:latest" \
+            "$image:$version-amd64" "$image:$version-arm64"
 
   publish:
     needs: [ktrl, app]
