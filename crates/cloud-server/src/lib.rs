@@ -4,6 +4,8 @@
 
 pub mod auth;
 pub mod config;
+#[cfg(debug_assertions)]
+mod dev_web;
 pub mod guard;
 pub mod http;
 pub mod mailer;

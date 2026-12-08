@@ -1,5 +1,6 @@
-//! Embeds the web app (`web/cloud/dist`, built by `just cloud-web`) into the binary. Debug builds list the
-//! files here and read them from disk per request, so a rebuilt web app shows without rebuilding the server.
+//! Embeds the web app (`web/cloud/dist`, built by `just cloud-web`) into the binary. Release builds serve only
+//! this copy. Debug builds serve the checkout's dist from disk instead when it exists (`src/dev_web.rs`), so a
+//! rebuilt web app shows without rebuilding the server, even though its hashed file names change.
 
 use std::path::PathBuf;
 

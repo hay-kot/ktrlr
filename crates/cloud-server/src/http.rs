@@ -85,8 +85,16 @@ pub fn router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-/// memory-serve leaks its assets into `'static` when it builds a router, so it is built once per process.
 fn web_app() -> Router {
+    #[cfg(debug_assertions)]
+    if let Some(dist) = crate::dev_web::dist() {
+        return crate::dev_web::router(dist);
+    }
+    embedded_web_app()
+}
+
+/// memory-serve leaks its assets into `'static` when it builds a router, so it is built once per process.
+fn embedded_web_app() -> Router {
     static WEB: OnceLock<Router> = OnceLock::new();
     WEB.get_or_init(|| {
         memory_serve::load!()
