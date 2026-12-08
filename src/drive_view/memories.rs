@@ -848,7 +848,8 @@ impl DriveView {
                     .children(tags)
                     .children(paths)
                     .children(cites)
-                    .child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories))))
+                    // An empty body draws nothing: its rule would sit right over Feedback's.
+                    .when(!memory.body.trim().is_empty(), |d| d.child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)))))
                     .child(self.memory_feedback(memory))
                     .child(self.memory_history(memory, cx)),
             )
