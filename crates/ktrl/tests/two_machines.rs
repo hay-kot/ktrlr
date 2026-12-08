@@ -5769,6 +5769,46 @@ fn two_machines_plugin_binding_set() {
     assert_eq!(local.run(&["plugin", "binding", "set", "lab", "inbox.alerts", "--machine", "nowhere"]).status.code(), Some(3));
 }
 
+#[test]
+fn two_machines_plugin_move() {
+    let machines = binding_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    let pager = remote.json(&["inbox", "create", "Pager"])["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    let text = format!("name: Sweep\nnodes:\n  - {{ id: tick, type: cron, schedule: \"0 9 * * *\", missed: skip }}\n  - {{ id: to, type: deliver, inbox: {pager} }}\nwires:\n  - {{ from: tick, to: to }}\n");
+    local.json(&["workflow", "put", "box/sweep", "--text", &text]);
+    local.json(&["plugin", "new", "kitchen", "--machine", REMOTE]);
+
+    let moved = local.json(&["plugin", "move", "workflow", "sweep", "--to", "kitchen", "--machine", REMOTE]);
+    assert_eq!((moved["machine"].as_str(), moved["to"].as_str()), (Some(REMOTE), Some("kitchen:sweep")), "{moved}");
+    assert_eq!(moved["inboxes"][0]["inbox"].as_str(), Some(pager.as_str()), "the key is bound to the remote's inbox: {moved}");
+    assert!(moved["backup"].as_str().unwrap().starts_with(remote.path("").to_str().unwrap()), "the backup is in box's data home: {moved}");
+    let file = remote.path("config/plugins/personal/kitchen/workflows/sweep.yaml");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("inbox: $inbox.pager"), "the file moved on the box");
+    assert!(!local.path("config/plugins/personal/kitchen").exists(), "nothing was written on the local machine");
+
+    assert_eq!(local.run(&["plugin", "move", "workflow", "sweep", "--to", "kitchen", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
+fn two_machines_plugin_copy() {
+    let machines = binding_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    local.json(&["plugin", "new", "kitchen", "--machine", REMOTE]);
+    remote.write_file("config/plugins/personal/kitchen/plugin.yaml", "schema: 1\ninboxes:\n  - { key: pager, title: Pager }\n");
+    let text = "name: Sweep\nnodes:\n  - { id: tick, type: cron, schedule: \"0 9 * * *\", missed: skip }\n  - { id: to, type: deliver, inbox: $inbox.pager }\nwires:\n  - { from: tick, to: to }\n";
+    std::fs::create_dir_all(remote.path("config/plugins/personal/kitchen/workflows")).unwrap();
+    remote.write_file("config/plugins/personal/kitchen/workflows/sweep.yaml", text);
+    let file = remote.path("config/plugins/personal/kitchen/workflows/sweep.yaml");
+    local.json(&["plugin", "new", "pantry", "--machine", REMOTE]);
+    remote.write_file("config/plugins/personal/pantry/plugin.yaml", "schema: 1\ninboxes:\n  - { key: pager, title: Pantry pager }\n");
+    wait_for("the pantry key to load on the box", || local.json(&["plugin", "binding", "list", "--machine", REMOTE, "--plugin", "pantry"])["bindings"][0]["target"].is_string());
+    let copied = local.json(&["plugin", "copy", "workflow", "kitchen:sweep", "--to", "pantry", "--machine", REMOTE]);
+    assert_eq!((copied["to"].as_str(), copied["backup"].clone()), (Some("pantry:sweep"), Value::Null), "{copied}");
+    assert!(file.is_file() && remote.path("config/plugins/personal/pantry/workflows/sweep.yaml").is_file(), "a copy keeps the original");
+    assert!(!local.path("config/plugins/personal/pantry").exists(), "nothing was written on the local machine");
+    assert_eq!(local.run(&["plugin", "copy", "workflow", "kitchen:sweep", "--to", "pantry", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
 fn input_row<'a>(listed: &'a Value, machine: &str, key: &str) -> &'a Value {
     listed["inputs"].as_array().unwrap().iter().find(|row| row["machine"] == machine && row["key"] == key).unwrap_or_else(|| panic!("no {machine} {key} in {listed}"))
 }

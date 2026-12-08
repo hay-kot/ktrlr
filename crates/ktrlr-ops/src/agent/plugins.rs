@@ -596,3 +596,93 @@ impl Op for PluginModRoots {
     type In = ModRootsIn;
     type Out = ModRootsOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PieceMoveIn {
+    /// The machine that holds the piece. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// What the piece is.
+    #[arg(index = 1, value_enum)]
+    pub kind: crate::agent::pieces::PieceKind,
+    /// The piece's id now: a workflow id (`wf-jb04e5vn`, `lab:sweep`) on that machine.
+    #[arg(index = 2)]
+    pub piece: String,
+    /// The plugin it goes into, one of the machine's own collection.
+    #[arg(long)]
+    pub to: String,
+}
+
+impl Validate for PieceMoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.piece.trim().is_empty() || self.to.trim().is_empty() {
+            return Err(invalid("give the piece's id and the plugin it goes into"));
+        }
+        Ok(())
+    }
+}
+
+/// An inbox a moved or copied workflow now names by key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MovedInbox {
+    /// `inbox.<key>` of the target plugin.
+    pub binding: String,
+    /// The inbox the key is bound to on that machine.
+    pub inbox: String,
+    /// Whether the move added the key to the plugin's plugin.yaml; false when the plugin already had it.
+    pub added: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PieceMoveOut {
+    pub machine: String,
+    pub kind: crate::agent::pieces::PieceKind,
+    pub from: String,
+    /// The piece's id in the target plugin.
+    pub to: String,
+    /// For a move, the folder on that machine that holds the copies of its databases taken before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    #[serde(default)]
+    pub inboxes: Vec<MovedInbox>,
+    /// What the move left for the person: absolute paths outside the plugin that the file still names.
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+pub struct PluginMove;
+
+impl Op for PluginMove {
+    const SPEC: Spec = Spec {
+        name: "plugin.move",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Move a workflow into a plugin of your own collection and keep all of its state",
+        guidance: "Writes the file into the plugin's workflows/ as `<plugin>:<stem>` and removes the old one. \
+                   A deliver node that names an inbox by id gets `$inbox.<key>`: the key comes from the inbox's title, is added to the plugin's plugin.yaml `inboxes:`, and is bound to that inbox on the machine, so its items and unread marks stay. \
+                   Absolute paths into the plugin's folder become `$KTRLR_PLUGIN_PATH`; other absolute paths stay and show in `notes`. \
+                   Then inbox items, script kv, node state, tags, runs and job switches move to the new id, as piece.rename moves them, after a backup of the databases. \
+                   Refused while the workflow has active sessions, for an inbox another plugin's key holds, and for a plugin.yaml with comments that has an `inboxes:` list already (the error gives the lines to add).",
+    };
+    type In = PieceMoveIn;
+    type Out = PieceMoveOut;
+}
+
+pub struct PluginCopy;
+
+impl Op for PluginCopy {
+    const SPEC: Spec = Spec {
+        name: "plugin.copy",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Copy a workflow into a plugin of your own collection",
+        guidance: "Writes the file into the plugin's workflows/ with the same rewrites as plugin.move, and leaves the original and its state as they are. \
+                   The copy starts switched off on every machine, so it does not deliver the original's items a second time: switch it on with plugin_job.set when the original is off.",
+    };
+    type In = PieceMoveIn;
+    type Out = PieceMoveOut;
+}

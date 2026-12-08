@@ -51,6 +51,7 @@ mod plugin_index;
 mod plugin_migrate;
 mod plugin_mods;
 mod plugins;
+mod plugin_move;
 mod plugin_secrets;
 mod user;
 mod workflow_starts;
@@ -125,6 +126,7 @@ pub fn all_handlers(router: &mut Router) {
     plugin_index::plugin_index_handlers(router);
     jobs::job_handlers(router);
     plugin_secrets::handlers(router);
+    plugin_move::handlers(router);
     plugin_bindings::handlers(router);
     plugin_mods::handlers(router);
     cloud::handlers(router);

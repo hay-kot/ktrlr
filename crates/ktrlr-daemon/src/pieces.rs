@@ -40,7 +40,7 @@ fn rename(inner: &Arc<Inner>, input: &PieceRenameIn) -> Result<PieceRenameOut, R
     }
     let backup = back_up(inner, input.kind, from)?;
     match input.kind {
-        PieceKind::Workflow => crate::inbox::rename_workflow_id(inner, from, to)?,
+        PieceKind::Workflow => crate::inbox::rename_workflow_id(inner, from, to, None)?,
         PieceKind::Workspace => crate::agent_workspaces::rename_key(inner, from, to)?,
     }
     move_job_switches(inner, input.kind, from, to)?;
@@ -48,7 +48,7 @@ fn rename(inner: &Arc<Inner>, input: &PieceRenameIn) -> Result<PieceRenameOut, R
 }
 
 /// A job's switch is keyed by its piece's id, so it moves with the rename: the job keeps running where it ran.
-fn move_job_switches(inner: &Arc<Inner>, kind: PieceKind, from: &str, to: &str) -> Result<(), RpcError> {
+pub(crate) fn move_job_switches(inner: &Arc<Inner>, kind: PieceKind, from: &str, to: &str) -> Result<(), RpcError> {
     let moved = crate::plugins::rename_jobs(inner, |job| match kind {
         PieceKind::Workflow => (job == Piece::Workflow(from).job()).then(|| Piece::Workflow(to).job()),
         PieceKind::Workspace => job.strip_prefix(&format!("schedule:{from}#")).map(|schedule| Piece::Schedule { workspace: to, id: schedule }.job()),
@@ -58,7 +58,7 @@ fn move_job_switches(inner: &Arc<Inner>, kind: PieceKind, from: &str, to: &str) 
 
 /// The live count of a start node reads its sessions' node prop, and a machine keeps that prop in its own store, which a rename here
 /// cannot reach. So a workflow with a session active or being made on any machine its start nodes use is not renamed.
-fn refuse_live_sessions(inner: &Arc<Inner>, workflow: &str) -> Result<(), RpcError> {
+pub(crate) fn refuse_live_sessions(inner: &Arc<Inner>, workflow: &str) -> Result<(), RpcError> {
     let prefix = format!("{workflow}/");
     let mut live = Vec::new();
     for machine in crate::inbox::start_machines(inner, workflow) {
@@ -86,7 +86,7 @@ fn describe(machine: &str, session: &Value) -> String {
 }
 
 /// Copies each database the rename writes to a new folder under `backups` in the data home, and answers the folder.
-fn back_up(inner: &Inner, kind: PieceKind, from: &str) -> Result<PathBuf, RpcError> {
+pub(crate) fn back_up(inner: &Inner, kind: PieceKind, from: &str) -> Result<PathBuf, RpcError> {
     let data_home = &inner.options.paths.data_home;
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.3fZ");
     let folder = data_home.join("backups").join(format!("{stamp}-rename-{}-{}", kind.as_str(), sanitize(from)));

@@ -7654,6 +7654,60 @@ fn a_plugins_secret_reaches_its_exec_as_env_and_is_refused_in_files_generated_fi
 }
 
 #[test]
+fn moving_a_workflow_into_a_plugin_keys_its_inboxes_and_keeps_its_items_and_a_copy_starts_off() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = conn.call("inbox_folder.create", json!({"name": "Kitchen"})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    let recipes = conn.call("inbox.create", json!({"title": "New recipes", "folder": folder})).unwrap()["id"].as_str().unwrap().trim_start_matches("local/").to_owned();
+    set_listing(&h, r#"[{"id": "r1", "title": "Soup"}, {"id": "r2", "title": "Bread"}]"#);
+    conn.call("workflow.put", json!({"workflow": "mealie", "text": exec_workflow(&h, EXEC_LISTING, "5s", &recipes)})).unwrap();
+    wait_until("the workflow to deliver", || item_titles(&mut conn, &recipes).len() == 2);
+    conn.call("inbox.seen", json!({"inbox": recipes})).unwrap();
+    conn.call("plugin.new", json!({"name": "kitchen"})).unwrap();
+
+    let moved = conn.call("plugin.move", json!({"kind": "workflow", "piece": "mealie", "to": "kitchen"})).unwrap();
+    assert_eq!((moved["from"].as_str(), moved["to"].as_str()), (Some("mealie"), Some("kitchen:mealie")), "{moved}");
+    assert_eq!(moved["inboxes"], json!([{"binding": "inbox.new_recipes", "inbox": recipes, "added": true}]), "{moved}");
+    assert!(moved["backup"].as_str().is_some_and(|folder| Path::new(folder).join("inbox.db").is_file()), "a move backs up first: {moved}");
+
+    let got = conn.call("workflow.get", json!({"workflow": "kitchen:mealie"})).unwrap();
+    let file = got["path"].as_str().unwrap().to_owned();
+    assert!(file.ends_with("kitchen/workflows/mealie.yaml"), "{file}");
+    let text = got["text"].as_str().unwrap();
+    assert!(text.contains("inbox: $inbox.new_recipes") && !text.contains(&recipes), "the file names the inbox by key: {text}");
+    let plugin_yaml = std::fs::read_to_string(Path::new(&file).parent().unwrap().parent().unwrap().join("plugin.yaml")).unwrap();
+    assert!(plugin_yaml.contains(r#"key: new_recipes, title: "New recipes", folder: "Kitchen""#), "{plugin_yaml}");
+    assert!(conn.call("workflow.get", json!({"workflow": "mealie"})).is_err(), "the old file is gone");
+    assert_eq!(job_row(&mut conn, "workflow:kitchen:mealie")["on"], true, "its switch moved with it");
+
+    set_listing(&h, r#"[{"id": "r1", "title": "Soup"}, {"id": "r2", "title": "Bread"}, {"id": "r3", "title": "Stew"}]"#);
+    refresh_exec(&h, &mut conn, &recipes);
+    wait_until("the moved workflow to deliver", || item_titles(&mut conn, &recipes).len() == 3);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut titles = item_titles(&mut conn, &recipes);
+    titles.sort();
+    assert_eq!(titles, ["Bread", "Soup", "Stew"], "no item is delivered twice");
+    let (inboxes, _) = inbox_rows(&mut conn);
+    let row = inboxes.iter().find(|row| row["id"] == format!("local/{recipes}")).unwrap();
+    assert_eq!(row["unread"], 1, "the read marks stay: {row}");
+    assert_eq!(inboxes.iter().filter(|row| row["title"] == "New recipes").count(), 1, "no second inbox: {inboxes:?}");
+
+    conn.call("plugin.new", json!({"name": "pantry"})).unwrap();
+    let refused = conn.call("plugin.copy", json!({"kind": "workflow", "piece": "kitchen:mealie", "to": "pantry"})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("which plugin pantry does not declare"), "a key the target lacks is refused: {refused}");
+    let pantry = Path::new(&file).parent().unwrap().parent().unwrap().with_file_name("pantry");
+    std::fs::write(pantry.join("plugin.yaml"), "schema: 1\ninboxes:\n  - { key: new_recipes, title: Pantry recipes }\n").unwrap();
+    wait_until("the pantry key to bind", || conn.call("plugin_binding.list", json!({"plugin": "pantry"})).unwrap()["bindings"][0]["target"].is_string());
+    let copied = conn.call("plugin.copy", json!({"kind": "workflow", "piece": "kitchen:mealie", "to": "pantry"})).unwrap();
+    assert_eq!((copied["to"].as_str(), copied["backup"].as_str()), (Some("pantry:mealie"), None), "{copied}");
+    wait_until("the copy to load", || job_row_maybe(&mut conn, "workflow:pantry:mealie").is_some());
+    assert_eq!(job_row(&mut conn, "workflow:pantry:mealie")["on"], false, "a copy starts off, so it delivers nothing twice");
+    assert!(conn.call("workflow.get", json!({"workflow": "kitchen:mealie"})).is_ok(), "the original stays");
+    let refused = conn.call("plugin.move", json!({"kind": "workflow", "piece": "pantry:mealie", "to": "kitchen"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "a workflow that is there already is refused: {refused}");
+}
+
+#[test]
 fn a_plugin_cron_takes_its_schedule_from_an_input_and_follows_a_new_value() {
     let h = Harness::start();
     let mut conn = h.conn();

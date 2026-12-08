@@ -19402,6 +19402,146 @@
     },
     {
       "effect": "write",
+      "guidance": "Writes the file into the plugin's workflows/ with the same rewrites as plugin.move, and leaves the original and its state as they are. The copy starts switched off on every machine, so it does not deliver the original's items a second time: switch it on with plugin_job.set when the original is off.",
+      "input_schema": {
+        "$defs": {
+          "PieceKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A workflow file, `workflows/<id>.yaml`.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "An agent workspace folder in the workspace root, `<root>/<key>`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/PieceKind",
+            "description": "What the piece is."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the piece. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "piece": {
+            "description": "The piece's id now: a workflow id (`wf-jb04e5vn`, `lab:sweep`) on that machine.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The plugin it goes into, one of the machine's own collection.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "piece",
+          "to"
+        ],
+        "title": "PieceMoveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.copy",
+      "output_schema": {
+        "$defs": {
+          "MovedInbox": {
+            "description": "An inbox a moved or copied workflow now names by key.",
+            "properties": {
+              "added": {
+                "description": "Whether the move added the key to the plugin's plugin.yaml; false when the plugin already had it.",
+                "type": "boolean"
+              },
+              "binding": {
+                "description": "`inbox.<key>` of the target plugin.",
+                "type": "string"
+              },
+              "inbox": {
+                "description": "The inbox the key is bound to on that machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding",
+              "inbox",
+              "added"
+            ],
+            "type": "object"
+          },
+          "PieceKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A workflow file, `workflows/<id>.yaml`.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "An agent workspace folder in the workspace root, `<root>/<key>`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "backup": {
+            "description": "For a move, the folder on that machine that holds the copies of its databases taken before it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "inboxes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MovedInbox"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/$defs/PieceKind"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "notes": {
+            "default": [],
+            "description": "What the move left for the person: absolute paths outside the plugin that the file still names.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to": {
+            "description": "The piece's id in the target plugin.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "kind",
+          "from",
+          "to"
+        ],
+        "title": "PieceMoveOut",
+        "type": "object"
+      },
+      "summary": "Copy a workflow into a plugin of your own collection",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
       "guidance": "Writes `plugins.<id>.enabled: false` in the machine's plugins.json and answers the plugin's row. Nothing new of the plugin starts on that machine; chats already running finish. Refused for `ktrlr` (always on), for an id no collection lists, and for a plugin with a blocking problem.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -20069,6 +20209,146 @@
         "type": "object"
       },
       "summary": "List the mods and layouts folders of this computer's enabled plugins",
+      "toolset": "plugins"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes the file into the plugin's workflows/ as `<plugin>:<stem>` and removes the old one. A deliver node that names an inbox by id gets `$inbox.<key>`: the key comes from the inbox's title, is added to the plugin's plugin.yaml `inboxes:`, and is bound to that inbox on the machine, so its items and unread marks stay. Absolute paths into the plugin's folder become `$KTRLR_PLUGIN_PATH`; other absolute paths stay and show in `notes`. Then inbox items, script kv, node state, tags, runs and job switches move to the new id, as piece.rename moves them, after a backup of the databases. Refused while the workflow has active sessions, for an inbox another plugin's key holds, and for a plugin.yaml with comments that has an `inboxes:` list already (the error gives the lines to add).",
+      "input_schema": {
+        "$defs": {
+          "PieceKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A workflow file, `workflows/<id>.yaml`.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "An agent workspace folder in the workspace root, `<root>/<key>`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/PieceKind",
+            "description": "What the piece is."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the piece. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "piece": {
+            "description": "The piece's id now: a workflow id (`wf-jb04e5vn`, `lab:sweep`) on that machine.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The plugin it goes into, one of the machine's own collection.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "piece",
+          "to"
+        ],
+        "title": "PieceMoveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "plugin.move",
+      "output_schema": {
+        "$defs": {
+          "MovedInbox": {
+            "description": "An inbox a moved or copied workflow now names by key.",
+            "properties": {
+              "added": {
+                "description": "Whether the move added the key to the plugin's plugin.yaml; false when the plugin already had it.",
+                "type": "boolean"
+              },
+              "binding": {
+                "description": "`inbox.<key>` of the target plugin.",
+                "type": "string"
+              },
+              "inbox": {
+                "description": "The inbox the key is bound to on that machine.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "binding",
+              "inbox",
+              "added"
+            ],
+            "type": "object"
+          },
+          "PieceKind": {
+            "oneOf": [
+              {
+                "const": "workflow",
+                "description": "A workflow file, `workflows/<id>.yaml`.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "An agent workspace folder in the workspace root, `<root>/<key>`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "backup": {
+            "description": "For a move, the folder on that machine that holds the copies of its databases taken before it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "inboxes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MovedInbox"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/$defs/PieceKind"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "notes": {
+            "default": [],
+            "description": "What the move left for the person: absolute paths outside the plugin that the file still names.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to": {
+            "description": "The piece's id in the target plugin.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "kind",
+          "from",
+          "to"
+        ],
+        "title": "PieceMoveOut",
+        "type": "object"
+      },
+      "summary": "Move a workflow into a plugin of your own collection and keep all of its state",
       "toolset": "plugins"
     },
     {

@@ -1380,11 +1380,14 @@ pub(crate) fn start_machines(inner: &Inner, id: &str) -> BTreeSet<String> {
 /// The reload guard is held throughout: a reload that saw the old file gone before the rows moved would delete its `kv` rows.
 /// The old id leaves memory under the same state lock as the row move, so a poll of the old id still in flight finds no source
 /// when it settles and writes nothing under the old id.
-pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(), RpcError> {
+///
+/// With `text`, the new file holds it instead of the old file's bytes: `plugin.move` rewrites references as it moves the file into
+/// another plugin's folder.
+pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str, text: Option<&str>) -> Result<(), RpcError> {
     {
         let _no_reload = lock(&inner.inbox.reloading);
-        let from_file = locate(inner, from).ok_or_else(|| no_workflow(from))?.path;
-        let to_file = from_file.with_file_name(format!("{to}.{WORKFLOW_EXTENSION}"));
+        let from_file = writable_file(inner, from)?.path;
+        let to_file = writable_file(inner, to)?.path;
         if !from_file.is_file() {
             return Err(no_workflow(from));
         }
@@ -1397,7 +1400,7 @@ pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str) -> Re
             undo_inbox_rename(&mut state, to, from);
             return Err(session_error(e));
         }
-        if let Err(e) = std::fs::rename(&from_file, &to_file) {
+        if let Err(e) = place_file(&from_file, &to_file, text) {
             undo_inbox_rename(&mut state, to, from);
             if let Err(undo) = state.sessions.rename_workflow(LOCAL_MACHINE, to, from, crate::workflow_starts::NODE_PROP) {
                 tracing::error!(error = %undo, from, to, "cannot move a workflow's session rows back after its file did not move");
@@ -1409,6 +1412,60 @@ pub(crate) fn rename_workflow_id(inner: &Arc<Inner>, from: &str, to: &str) -> Re
         for (id, tags) in [(from, Vec::new()), (to, state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Workflow, to)).unwrap_or_default())] {
             state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "workflow", "id": id, "tags": tags }));
         }
+    }
+    reload(inner);
+    Ok(())
+}
+
+/// Moves the file, or writes `text` at `to` and then removes `from`.
+fn place_file(from: &Path, to: &Path, text: Option<&str>) -> std::io::Result<()> {
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let Some(text) = text else { return std::fs::rename(from, to) };
+    let temporary = temporary_beside(to);
+    if let Err(e) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, to)) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e);
+    }
+    std::fs::remove_file(from).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+
+/// A workflow's file as it is on disk, and its plugin: what `plugin.move` and `plugin.copy` start from.
+pub(crate) fn workflow_text(inner: &Inner, id: &str) -> Result<(String, Option<String>), RpcError> {
+    let file = locate(inner, id).ok_or_else(|| no_workflow(id))?;
+    let text = std::fs::read_to_string(&file.path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
+    Ok((text, file.plugin))
+}
+
+/// Refuses a workflow id whose file ops may not write: another collection's, or a plugin that does not load here.
+pub(crate) fn check_writable(inner: &Inner, id: &str) -> Result<(), RpcError> {
+    writable_file(inner, id).map(|_| ())
+}
+
+/// Parses `text` as workflow `id`, for a caller about to write it.
+pub(crate) fn parse_workflow(id: &str, text: &str) -> Result<Workflow, RpcError> {
+    check_workflow(id, text).map_err(invalid_workflow)
+}
+
+/// Writes a new workflow file for `plugin.copy`. It is not made here (`made_here`), so its job starts off on every machine.
+pub(crate) fn write_new_workflow(inner: &Arc<Inner>, id: &str, text: &str) -> Result<(), RpcError> {
+    {
+        let _no_reload = lock(&inner.inbox.reloading);
+        let path = writable_file(inner, id)?.path;
+        if path.exists() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id:?} already exists; nothing changed")).hint("remove it first or copy into another plugin"));
+        }
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
+        }
+        let temporary = temporary_beside(&path);
+        std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
+        })?;
     }
     reload(inner);
     Ok(())

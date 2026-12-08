@@ -3425,6 +3425,19 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   <key> [<value>] [--machine box]` writes the machine's value (a number or
   true/false reads as one, a string input takes it as text); without a value the
   default applies again. Secrets are refused there.
+- **Moving a workflow into a plugin**: `ktrl plugin move workflow <id> --to <plugin>
+  [--machine box]` puts it in the plugin's `workflows/` as `<plugin>:<stem>` (the
+  plugin must be a folder of your own collection). Each deliver node's inbox id
+  becomes `$inbox.<key>` (the key from the inbox title), the key goes into the
+  plugin's `plugin.yaml` `inboxes:` and is bound to that same inbox, so its items
+  and unread marks stay; then items, script state, runs and the job switch move to
+  the new id, after a backup. Paths into the plugin's folder become
+  `$KTRLR_PLUGIN_PATH`; other home-folder paths stay and show in `notes`. Refused
+  while the workflow has active sessions, for an inbox another plugin's key holds,
+  for a `$inbox.<key>` the plugin does not declare, and for a `plugin.yaml` with
+  comments that already has `inboxes:` (the error gives the lines to add).
+  `ktrl plugin copy workflow <id> --to <plugin>` writes the same file and keeps the
+  original; the copy starts switched off everywhere.
 - **Plugin secrets** are tokens a plugin declares in its `plugin.yaml`
   (`inputs: { grafana_token: { type: secret, title: Grafana token } }`). Each machine
   keeps its own in `secrets/<plugin>.json` in its data folder (mode 0600 on macOS
@@ -3720,7 +3733,8 @@ is on or not (off, they start nothing), and each starts off on a machine until
 someone switches its job on (`ktrl plugin job set workflow:lab:sweep --on true`).
 Ops edit only plugins of your own collection that are folders: `workflow put`
 and `delete` on another collection's or an outside path's workflow are refused,
-so edit those files where they live. `piece rename` takes bare ids only. A
+so edit those files where they live. `piece rename` takes bare ids only; `plugin move`
+puts a workflow into a plugin. A
 `github` node polls a search through `gh`, so it uses the login `gh` has on that
 machine; wires send its items to `deliver` nodes, which name an inbox by id, or a
 workflow in a plugin by `$inbox.<key>` from its `plugin.yaml` (see Plugin inputs):
