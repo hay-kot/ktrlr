@@ -955,6 +955,41 @@ impl InboxStore {
         Ok(())
     }
 
+    /// Moves every row keyed by the workflow id `from` to `to`, in one transaction: the items its exec and cron sources made
+    /// (`key_scope` `<workflow>/<node>`), the memberships they hold (`source` `<workflow>/<node>`), script `kv`, and the baselines
+    /// and occurrences of its notify and start nodes. Without it the items would come back as new and unread under the new id.
+    /// GitHub items are keyed by host, not by workflow, and are left alone. Refuses a `to` that already holds state, so two
+    /// workflows' rows never merge. Returns how many rows moved.
+    pub fn rename_workflow(&mut self, from: &str, to: &str) -> Result<usize, InboxError> {
+        if from == to {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let held: i64 = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM items WHERE key_kind IN ('exec', 'cron') AND substr(key_scope, 1, length(?1) + 1) = ?1 || '/')
+                  + (SELECT COUNT(*) FROM memberships WHERE substr(source, 1, length(?1) + 1) = ?1 || '/')
+                  + (SELECT COUNT(*) FROM node_kv WHERE workflow = ?1)
+                  + (SELECT COUNT(*) FROM notify_baselines WHERE workflow = ?1)
+                  + (SELECT COUNT(*) FROM notify_occurrences WHERE workflow = ?1)
+                  + (SELECT COUNT(*) FROM start_baselines WHERE workflow = ?1)
+                  + (SELECT COUNT(*) FROM start_items WHERE workflow = ?1)",
+            params![to],
+            |row| row.get(0),
+        )?;
+        if held > 0 {
+            return Err(InboxError::Invalid(format!("workflow {to:?} already has items or state; pick another id")));
+        }
+        let prefixed = "SET {column} = ?2 || substr({column}, length(?1) + 1) WHERE substr({column}, 1, length(?1) + 1) = ?1 || '/'";
+        let mut moved = 0;
+        moved += tx.execute(&format!("UPDATE items {} AND key_kind IN ('exec', 'cron')", prefixed.replace("{column}", "key_scope")), params![from, to])?;
+        moved += tx.execute(&format!("UPDATE memberships {}", prefixed.replace("{column}", "source")), params![from, to])?;
+        for table in ["node_kv", "notify_baselines", "notify_occurrences", "start_baselines", "start_items"] {
+            moved += tx.execute(&format!("UPDATE {table} SET workflow = ?2 WHERE workflow = ?1"), params![from, to])?;
+        }
+        tx.commit()?;
+        Ok(moved)
+    }
+
     /// Deletes the `kv` rows of the nodes of `workflow` that are not in `live`: a script node left the workflow file, or the workflow is gone.
     pub fn kv_retain_nodes(
         &mut self,
@@ -1216,6 +1251,38 @@ mod tests {
 
     fn inboxes(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn renaming_a_workflow_moves_its_items_memberships_and_node_state_and_nothing_else() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let rows = [
+            "INSERT INTO items (id, machine, key_kind, key_scope, key_id, title, url, kind, state, payload, first_seen_at, last_event_at) VALUES
+               ('i1', 'local', 'exec', 'ci/builds', 'b1', 'B1', '', 'x', 'open', '{}', 1, 1),
+               ('i2', 'local', 'cron', 'ci/morning', 'm', 'M', '', 'x', 'open', '{}', 1, 1),
+               ('i3', 'local', 'exec', 'cio/builds', 'b1', 'B1', '', 'x', 'open', '{}', 1, 1),
+               ('i4', 'local', 'github', 'github.com', 'o/r#1', 'PR', '', 'pr', 'open', '{}', 1, 1)",
+            "INSERT INTO memberships (inbox, item_id, source) VALUES ('in1', 'i1', 'ci/builds'), ('in1', 'i3', 'cio/builds'), ('in2', 'i5', 'post')",
+            "INSERT INTO node_kv (workflow, node, key, value) VALUES ('ci', 'triage', 'k', '1'), ('cio', 'triage', 'k', '2')",
+            "INSERT INTO notify_baselines (machine, workflow, node, baselined_at) VALUES ('local', 'ci', 'n', 1)",
+            "INSERT INTO notify_occurrences (machine, workflow, node, item, occurrence, seen_at) VALUES ('local', 'ci', 'n', 'i1', 'o', 1)",
+            "INSERT INTO start_baselines (machine, workflow, node, baselined_at) VALUES ('local', 'ci', 's', 1)",
+            "INSERT INTO start_items (machine, workflow, node, item, recorded_at) VALUES ('local', 'ci', 's', 'b1', 1)",
+        ];
+        for row in rows {
+            store.conn.execute_batch(row).unwrap();
+        }
+        assert_eq!(store.rename_workflow("ci", "builds").unwrap(), 8);
+        let scopes: Vec<String> = store.conn.prepare("SELECT key_scope FROM items ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(scopes, ["builds/builds", "builds/morning", "cio/builds", "github.com"], "a workflow whose id only starts the same stays");
+        let sources: Vec<String> = store.conn.prepare("SELECT source FROM memberships ORDER BY item_id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(sources, ["builds/builds", "cio/builds", "post"]);
+        for table in ["node_kv", "notify_baselines", "notify_occurrences", "start_baselines", "start_items"] {
+            let left: i64 = store.conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE workflow = 'ci'"), [], |r| r.get(0)).unwrap();
+            assert_eq!(left, 0, "{table} keeps nothing under the old id");
+        }
+        assert!(matches!(store.rename_workflow("builds", "cio"), Err(InboxError::Invalid(_))), "a target with state is refused");
+        assert_eq!(store.rename_workflow("builds", "builds").unwrap(), 0);
     }
 
     #[test]
