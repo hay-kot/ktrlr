@@ -289,6 +289,19 @@ fn page_fits(page_kind: &str, page_tab: &str, space: &str, pane_area: bool) -> b
     page_kind == "code" || pane_area
 }
 
+/// What a page tab opens when it arrives with nothing to show (`AppWindow::open_first_item`).
+#[derive(Clone, Debug, PartialEq)]
+enum FirstItem {
+    Session(String),
+    Inbox(String),
+    Workflow(String),
+}
+
+/// Whether a session the window has no space for shows its empty view: an active or stopped one.
+fn session_opens(id: &str) -> bool {
+    crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped"))))
+}
+
 fn layout_has_pane_area(name: &str) -> bool {
     layout_facts::layout_facts(name).is_some_and(|f| f.pane_area)
 }
@@ -856,6 +869,9 @@ pub struct AppWindow {
     returning_to_terminal: HashSet<String>,
     /// The session row picked while it had no open tabs: the tab area shows its empty view.
     empty_session: Option<empty_view::EmptySession>,
+    /// The page tab that arrived with nothing to show: the first item of its sidebar opens once its sections are in place
+    /// and their lists have loaded (`open_first_item`).
+    first_item_for: Option<String>,
     /// The empty session view's focus, so Enter starts its agent.
     empty_focus: FocusHandle,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
@@ -1077,6 +1093,7 @@ impl AppWindow {
             pending_space: None,
             returning_to_terminal: HashSet::new(),
             empty_session: None,
+            first_item_for: None,
             empty_focus: cx.focus_handle(),
             _focus_lost: None,
             _place: None,
@@ -3187,7 +3204,7 @@ impl AppWindow {
             tabs.active = arrived;
         }
         crate::pages::save(&tabs);
-        self.fit_active_space(&tabs, layout, true);
+        self.restore_page_space(&tabs, layout, window, cx);
         self.swap_sidebar_place(tabs.active.clone(), window);
         self.sync_code_filter(&tabs, window, cx);
         self.tasks_views.retain(|id, _| tabs.get(id).is_some());
@@ -3235,28 +3252,135 @@ impl AppWindow {
         self.sidebar_places.retain(|id, _| open.get(id).is_some());
     }
 
-    /// Notes on the shown page tab which space it shows, before another tab takes over.
+    /// Notes on the shown page tab which space it shows, or the session whose empty view it shows, before another tab takes over.
     fn remember_space(&self, tabs: &mut crate::pages::Tabs) {
         let layout = self.layout_name.clone();
-        let active = self.model.active.clone();
+        let shown = self.shown_empty_session().or_else(|| self.model.active.clone());
         if let Some(tab) = tabs.active.clone().and_then(|id| tabs.open.iter_mut().find(|t| t.id == id)).filter(|t| t.kind == layout) {
-            tab.space = active;
+            tab.space = shown;
         }
     }
 
-    /// Makes the active space one the shown page tab may show: the space it showed when it was left
-    /// (`prefer_remembered`) or the one shown now, else the tab's page space, else none.
-    fn fit_active_space(&mut self, tabs: &crate::pages::Tabs, layout: &str, prefer_remembered: bool) {
+    /// Makes the active space one the shown page tab may show: the one shown now, else the one it showed when it was left,
+    /// else the tab's page space, else none. For a tab that stays shown while its documents or layout reload.
+    fn fit_active_space(&mut self, tabs: &crate::pages::Tabs, layout: &str) {
         let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) else { return };
         let usable = |id: &String| self.model.space(id).is_some() && !self.space_hidden(id) && self.page_shows(tab, id);
+        let kept = self.model.active.clone().filter(usable);
         let remembered = tab.space.clone().filter(usable);
-        // Another page with a pane area shows only what was picked on it: arriving there, the session
-        // Code just showed is Code's (hc-h79awjoi). Code tabs share sessions, so a new one takes it.
-        let inherits = !prefer_remembered || tab.kind == "code";
-        let kept = self.model.active.clone().filter(|id| inherits && usable(id));
         let own = model::page_space(&tab.id);
         let own = self.model.space(&own).map(|_| own);
-        self.model.active = if prefer_remembered { remembered.or(kept) } else { kept.or(remembered) }.or(own);
+        self.model.active = kept.or(remembered).or(own);
+    }
+
+    /// Every page tab owns its pane area (Hayden, t-f7r1jv7g): arriving, it shows what it showed when it was left (a space, or
+    /// a session's empty view), else its page space. It never keeps what the tab it leaves showed. With nothing of its own,
+    /// the first item of its sidebar opens once the tab's sections are in place. A tab that stays shown keeps what it shows.
+    fn restore_page_space(&mut self, tabs: &crate::pages::Tabs, layout: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) else { return };
+        // At window start no tab was shown, and the view state restores what the window showed.
+        let switched = self.sidebar_tab.is_some();
+        if !switched || self.sidebar_tab.as_deref() == Some(tab.id.as_str()) {
+            return self.fit_active_space(tabs, layout);
+        }
+        self.empty_session = None;
+        self.first_item_for = None;
+        let usable = |id: &String| self.model.space(id).is_some() && !self.space_hidden(id) && self.page_shows(tab, id);
+        if let Some(space) = tab.space.clone().filter(usable) {
+            self.model.active = Some(space);
+            return;
+        }
+        if let Some(session) = tab.space.clone().filter(|id| self.model.space(id).is_none() && session_opens(id)) {
+            self.model.active = None;
+            return self.show_empty_session(session, window, cx);
+        }
+        let own = model::page_space(&tab.id);
+        self.model.active = self.model.space(&own).map(|_| own);
+        if self.model.active.is_none() && (tab.kind == "code" || layout_has_pane_area(&tab.kind)) {
+            self.first_item_for = Some(tab.id.clone());
+            cx.defer_in(window, |this, window, cx| this.open_first_item(0, window, cx));
+        }
+    }
+
+    /// Opens the first item of the shown tab's sidebar when the tab arrived with nothing to show (`first_item_for`). While the
+    /// list it would take from has not loaded it looks again a little later, for a few seconds. Anything shown meanwhile (a
+    /// click, a command) wins.
+    fn open_first_item(&mut self, tries: u32, window: &mut Window, cx: &mut Context<Self>) {
+        const RETRY: Duration = Duration::from_millis(250);
+        const TRIES: u32 = 40;
+        let Some(want) = self.first_item_for.clone() else { return };
+        let shown = crate::pages::load(&crate::pages::kinds()).active;
+        if shown.as_deref() != Some(want.as_str()) || self.model.active.is_some() || self.empty_session.is_some() {
+            self.first_item_for = None;
+            return;
+        }
+        let Some(first) = self.first_sidebar_item(cx) else {
+            if tries >= TRIES {
+                self.first_item_for = None;
+                return;
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(RETRY).await;
+                let _ = this.update_in(cx, |this, window, cx| this.open_first_item(tries + 1, window, cx));
+            })
+            .detach();
+            return;
+        };
+        self.first_item_for = None;
+        let opened = match first {
+            Some(FirstItem::Session(id)) if self.model.space(&id).is_some() => {
+                self.run("space.select", json!({ "id": id }), window, cx);
+                return;
+            }
+            Some(FirstItem::Session(id)) => {
+                if session_opens(&id) {
+                    self.show_empty_session(id, window, cx);
+                }
+                return;
+            }
+            Some(FirstItem::Inbox(id)) => self.open_inbox(&id, window, cx),
+            Some(FirstItem::Workflow(id)) => self.open_workflow(&id, window, cx),
+            None => return,
+        };
+        match opened {
+            Ok(_) => {
+                self.flush_documents(false, window, cx);
+                self.sync(window, cx);
+            }
+            Err(e) => tracing::warn!("opening the first sidebar item: {e}"),
+        }
+    }
+
+    /// The first item of the first list the page shows that opens in the pane area, in layout order (the sidebar's sections top
+    /// to bottom): Some(None) when there is none, None while a list above it has not loaded. Pinned is a shortcut list of rows
+    /// the trees also have, and Tasks, Runs, Drive and Schedules open their items on other pages, so they are passed over.
+    fn first_sidebar_item(&self, cx: &App) -> Option<Option<FirstItem>> {
+        let first_session = |rows: Vec<crate::sessions::tree::Row>| rows.into_iter().find_map(|r| match r.id {
+            crate::sessions::tree::NodeId::Session(id) => Some(FirstItem::Session(id)),
+            _ => None,
+        });
+        let filter = self.code_filter();
+        for block in self.shown_chrome().visible_blocks() {
+            let Some(Content::View { view, .. }) = block.content() else { continue };
+            let found = match view.as_str() {
+                "sessions" | "chats" if !crate::daemon::with_sessions(|d| d.loaded) => return None,
+                "sessions" => first_session(self.session_tree.rows(&self.tree_sessions())),
+                "chats" => first_session(self.chats_tree_rows().1),
+                "inbox-panel" => match &self.inbox_panel {
+                    Some((panel, _)) => panel.read(cx).first(&filter)?.map(FirstItem::Inbox),
+                    None => None,
+                },
+                "workflows-panel" => match &self.workflows_panel {
+                    Some((panel, _)) => panel.read(cx).first(&filter)?.map(FirstItem::Workflow),
+                    None => None,
+                },
+                _ => None,
+            };
+            if found.is_some() {
+                return Some(found);
+            }
+        }
+        Some(None)
     }
 
     /// Whether a page tab may show a space. Sessions the daemon has not listed yet fit, so a restart keeps what the window restored.
@@ -4834,7 +4958,7 @@ impl AppWindow {
                 if first && let Some(view) = &self.initial_view { view.apply_machine(&mut self.model, on); }
                 // The view's fallback picks the first space, which another page may not show.
                 let tabs = crate::pages::load(&crate::pages::kinds());
-                self.fit_active_space(&tabs, &self.layout_name.clone(), false);
+                self.fit_active_space(&tabs, &self.layout_name.clone());
                 changed = true;
             }
             if conflict {
@@ -16158,6 +16282,102 @@ mod tests {
             assert_eq!(this.overlays.len(), menus + 1, "view.menu opens the menu");
         });
         assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!(null)));
+    }
+
+    #[test]
+    fn each_view_tab_owns_its_panes_and_focus() {
+        in_own_process_with("view_tab_panes", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// t-f7r1jv7g (Hayden): Code, Chats and Workflows tabs each keep what their pane area shows, and its focus. A tab
+    /// never shows what the tab it leaves showed: with nothing to restore it opens the first item of its own sidebar.
+    #[gpui::test]
+    fn view_tab_panes(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("view_tab_panes") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "chats": true }"#).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [
+            { "id": "chats", "name": "Chats", "query": "kind:chat", "sections": ["chats"] },
+            { "id": "workflows", "name": "Workflows", "query": "kind:workflow", "sections": ["workflows"] }] } }"#).unwrap();
+        let block = |id: &str, view: &str| json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "view": view } });
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "sessions"), block("chats", "chats"), block("workflows", "workflows-panel")] },
+            { "id": "main", "type": "block", "size": { "weight": 3 }, "content": { "tab": "active" } }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        let session = |id: &str, kind: &str, state: &str| json!({ "id": id, "name": format!("name {id}"), "kind": kind, "state": state, "path": "/r", "repo": "a/app", "machine": "local", "terminals": [] });
+        crate::daemon::set_sessions_for_test(vec![session("s-1", "code", "active"), session("s-2", "code", "active"), session("c-1", "chat", "active"), session("c-2", "chat", "stopped")]);
+        let flows: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": []}], "sources": []}"#).unwrap();
+        let tab_of = |this: &super::AppWindow| this.model.active_tab().map(|t| t.id.clone());
+        let (code, chats) = view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.model.add_space("s-1", "", "/r", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_tab("s-1", crate::model::Tab::new("a2", "", "pa2", "t1b"));
+            this.model.add_space("s-2", "", "/r", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.model.add_space("c-1", "", "/r", crate::model::Tab::new("c", "", "pc", "t3"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            this.sync(window, cx);
+            this.workflows_panel.as_ref().expect("the inbox feature makes the panel").0.update(cx, |p, cx| p.apply(Ok(crate::flow_view::panel::Listing::from_reply(&flows)), cx));
+            let code = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            this.run_as("space.select", json!({ "id": "s-2" }), false, window, cx);
+            this.model.select_tab("a2");
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            assert_eq!(tab_of(this).as_deref(), Some("a2"));
+            let chats = this.run_as("view.open", json!({ "kind": "code", "id": "chats" }), false, window, cx)["id"].as_str().expect("the Chats tab").to_owned();
+            assert_ne!(this.model.active.as_deref(), Some("s-1"), "a new tab never shows the session the tab it left showed");
+            (code, chats)
+        });
+        cx.run_until_parked();
+        let flows_tab = view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.model.active.as_deref(), Some("c-1"), "the new Chats tab opens the first chat of its sidebar");
+            this.run_as("view.open", json!({ "kind": "code", "id": "workflows" }), false, window, cx)["id"].as_str().expect("the Workflows tab").to_owned()
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            let workflow = crate::model::workflow_space("local/wf-1");
+            assert_eq!(this.model.active.as_deref(), Some(workflow.as_str()), "the Workflows tab opens its first workflow, not the chat");
+            for _ in 0..2 {
+                this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("c-1"), "Chats shows its chat again");
+                this.run_as("page.select", json!({ "id": flows_tab }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some(workflow.as_str()), "Workflows shows its workflow again");
+                this.run_as("page.select", json!({ "id": code }), false, window, cx);
+                assert_eq!((this.model.active.as_deref(), tab_of(this).as_deref()), (Some("s-1"), Some("a2")), "Code shows its session and the tab it focused");
+            }
+
+            // A stopped chat with no panes shows as its empty view, and the tab keeps that too.
+            this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+            this.show_empty_session("c-2".into(), window, cx);
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            assert_eq!(this.shown_empty_session(), None, "the chat's empty view stays on its tab");
+            this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+            assert_eq!(this.shown_empty_session().as_deref(), Some("c-2"), "and comes back with it");
+
+            // Each tab's item is saved with the tabs, so a restart shows it again.
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            let saved = crate::pages::load(&crate::pages::kinds());
+            assert_eq!(saved.get(&chats).and_then(|t| t.space.as_deref()), Some("c-2"));
+            assert_eq!(saved.get(&flows_tab).and_then(|t| t.space.as_deref()), Some(workflow.as_str()));
+
+            // A copy is a new tab: it starts from its own sidebar, not from its source's panes.
+            this.model.remove_space(&workflow);
+            assert_eq!(this.model.active.as_deref(), Some("s-1"));
+            let copy = this.run_as("page.duplicate", json!({ "id": code }), false, window, cx)["id"].as_str().expect("a copy").to_owned();
+            assert_eq!(crate::pages::load(&crate::pages::kinds()).get(&copy).and_then(|t| t.space.clone()), None);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.model.active.as_deref(), Some("s-1"), "the copy opens the first session of its Sessions tree");
+            this.run_as("page.select", json!({ "id": flows_tab }), false, window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(this.model.active.as_deref(), Some(crate::model::workflow_space("local/wf-1").as_str()), "a tab whose item is gone opens its first item again");
+        });
     }
 
     #[test]

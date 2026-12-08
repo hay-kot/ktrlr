@@ -558,6 +558,15 @@ impl InboxPanel {
         cx.notify();
     }
 
+    /// The first inbox `filter` lists, in the panel's order: None before the first read, Some(None) when it lists none.
+    pub fn first(&self, filter: &Filter) -> Option<Option<String>> {
+        let listing = self.listing.as_ref()?;
+        Some(rows(listing, filter).into_iter().find_map(|row| match row {
+            PanelRow::Inbox { id, .. } => Some(id),
+            _ => None,
+        }))
+    }
+
     /// The inbox `inbox.open` shows without a name: the selected one, else the first in the panel's order.
     pub fn default_inbox(&self) -> Option<String> {
         let listing = self.listing.as_ref()?;

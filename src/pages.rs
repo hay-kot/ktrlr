@@ -197,14 +197,15 @@ impl Tabs {
     }
 
     /// A copy of a tab (its name, view, query and mode) right after it, shown. A single
-    /// kind has one tab, so it has no copy.
+    /// kind has one tab, so it has no copy. The copy shows nothing of the source's pane area:
+    /// every tab owns its own (t-f7r1jv7g).
     pub fn duplicate(&mut self, id: &str, kinds: &[Kind]) -> Result<String, String> {
         let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
         let k = kinds.iter().find(|k| k.layout == self.open[at].kind).ok_or("its page kind is gone")?;
         if k.single {
             return Err(format!("{} has one tab only", k.title));
         }
-        let copy = Tab { id: self.new_id(k), ..self.open[at].clone() };
+        let copy = Tab { id: self.new_id(k), space: None, ..self.open[at].clone() };
         let new = copy.id.clone();
         self.open.insert(at + 1, copy);
         self.active = Some(new.clone());
@@ -424,6 +425,11 @@ mod tests {
         t.set_query(&copy, "").unwrap();
         t.set_mode(&copy, "list").unwrap();
         assert!(t.shown(&k)[2]["query"].is_null() && t.shown(&k)[2]["mode"].is_null(), "empty and list are the defaults, saved as nothing");
+        t.open.iter_mut().find(|t| t.id == "tasks-1").unwrap().space = Some("page:tasks-1".into());
+        let blank = t.duplicate("tasks-1", &k).unwrap();
+        assert_eq!(t.get(&blank).and_then(|t| t.space.clone()), None, "a copy owns its pane area: it starts with nothing of its source's");
+        t.close(&blank, &k).unwrap();
+        t.open.iter_mut().find(|t| t.id == "tasks-1").unwrap().space = None;
         assert!(t.duplicate("code", &k).is_err(), "a single kind has one tab");
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!(back, t);

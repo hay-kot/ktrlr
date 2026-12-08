@@ -217,6 +217,15 @@ impl WorkflowsPanel {
         self.listing.as_ref().map_or(0, |l| l.workflows.iter().filter(|w| w.passes(&self.filter)).count())
     }
 
+    /// The first workflow `filter` lists, in the panel's order: None before the first read, Some(None) when it lists none.
+    pub fn first(&self, filter: &Filter) -> Option<Option<String>> {
+        let listing = self.listing.as_ref()?;
+        Some(rows(listing, filter).into_iter().find_map(|row| match row {
+            PanelRow::Workflow(w) => Some(w.id),
+            _ => None,
+        }))
+    }
+
     /// The Code tab's filter, which decides which workflows the panel lists.
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if self.filter != filter {

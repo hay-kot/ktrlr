@@ -6,6 +6,10 @@
 
 - Ktrlr Cloud has a server: `ktrlr-cloud serve` runs the web app with health and version probes, a SQLite database, and a `cloud.json` that applies its edits while it runs. `ktrlr-cloud accounts list` shows who can sign in. The web app follows the system's light or dark setting. Sign-in and sharing come next.
 
+### Improvements
+
+- Every page tab keeps its own panes. Code, Chats, Inbox, Workflows and your other views each show what you last opened in them, with its tabs, splits and focus, and switching tabs swaps the panes along with the sidebar. A new tab opens the first item of its own sidebar instead of the session the other tab showed. What each tab shows survives a restart.
+
 ## [0.1.161] - 2026-12-08
 
 ### Features

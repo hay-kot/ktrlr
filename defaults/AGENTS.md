@@ -1567,8 +1567,7 @@ What's about the user, never a look:
   `query` is the page's own filter text (the sessions filter on Code, the
   tasks search on Tasks) and `mode` (tasks only) is `"board"`. `sections`
   (code only, optional) names the sidebar sections the view shows; opening
-  or switching to it hides the others, as clicks on that tab. It never
-  changes the panes. Saving the shown Code tab records the sections it shows,
+  or switching to it hides the others, as clicks on that tab. Saving the shown Code tab records the sections it shows,
   and `edited` looks only at the query. A tab keeps its
   own copy of the query: editing it leaves the view alone until `view.save`,
   which updates the view and every other tab on it that still showed the old
@@ -2011,6 +2010,16 @@ when the feature is on again; only closing a tab removes it.
   (`view.apply {id?, view}`, no view: everything), saves an edited tab to its
   view or reverts it, and saves the tab as a new view.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
+  Every tab owns its pane area: the plain Code tab and each view tab (Chats,
+  Inbox, Workflows, ...) show the session, chat, inbox or workflow last
+  picked in them, with that item's own tabs, splits and focused pane, and a
+  switch swaps the sidebar and the panes together. Coming back shows what the
+  tab showed, also after a restart (saved with the open tabs). A tab with
+  nothing to show (new, a copy, or its item is gone) opens the first item of
+  its sidebar: the first section, top to bottom, that lists something to open
+  here (Sessions, Chats, Inbox, Workflows; Pinned and the sections whose items
+  open on another page are passed over). Panes belong to the item, not the
+  tab, so two tabs that show the same session show the same terminals.
 - `page.rename {"id": ..., "name": "Review"}` names a tab (a double-click on
   it, or Rename in its right-click menu, edits it in place); an empty name
   gives it its page's own name back. Names are kept with the open tabs.
