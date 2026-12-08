@@ -822,7 +822,7 @@ const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, jobPending: {}, installBusy: {}, installConfirm: null,
-    inputEdit: null, inputBusy: {}, inboxChoices: {}, handle: { focus: () => {} }, inputField: fakeField(),
+    inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(),
   });
   return view;
 };
@@ -1034,6 +1034,48 @@ test("a plugin's inbox keys show what they point at, and the picker binds on the
     control(view.pluginsSection({}, plainCx), "st-bind-pick-box/standup/inbox.alerts-new")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_binding.set", { machine: "box", plugin: "standup", binding: "inbox.alerts" }]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("an installed plugin's version picker lists its tags newest first and moves to the one picked", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  const quiet = installedRow({ version: "0.2.0" });
+  const busy = installedRow({ machine: "box", version: "0.2.0", installed: { ...installedRow().installed, live_chats: ["box/s-1"] } });
+  pluginLists([quiet, busy], [], [{ name: "local", state: "connected" }, { name: "box", state: "connected" }]);
+  daemonAnswers["plugin.versions"] = { ok: true, result: { machine: "local", plugin: "graveyard", source: "s", versions: ["0.1.0", "0.2.0", "0.3.0"], installed: "0.2.0" } };
+  daemonAnswers["plugin.update"] = { ok: true, result: { changed: true, from: "0.2.0", to: "0.1.0", stopped: [] } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    control(view.pluginsSection({}, plainCx), "st-plugin-ver-local/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.versions", { machine: "local", plugin: "graveyard" }]);
+    const tree = view.pluginsSection({}, plainCx);
+    const list = control(tree, "st-plugin-ver-local/graveyard-list")!;
+    expect(texts(list)).toEqual(["0.3.0", "0.2.0", "0.1.0"]);
+
+    daemonCalls.length = 0;
+    control(tree, "st-plugin-ver-local/graveyard-0.2.0")!.click!(null, plainCx);
+    expect(daemonCalls.filter(([m]) => m === "plugin.update"), "the installed one changes nothing").toEqual([]);
+    control(tree, "st-plugin-ver-local/graveyard-0.1.0")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.update", { machine: "local", plugin: "graveyard", stop: false, version: "0.1.0" }]);
+    expect(disk.toasts).toEqual([{ title: "Updated graveyard", body: "0.2.0 to 0.1.0.", level: "success" }]);
+
+    daemonCalls.length = 0;
+    view.versionChoices["box/graveyard"] = { versions: ["0.1.0", "0.2.0"], installed: "0.2.0", error: null };
+    view.pickVersion(busy, "0.1.0", plainCx);
+    expect(daemonCalls).toEqual([]);
+    expect(texts(view.pluginsSection({}, plainCx))).toContain("Moving to 0.1.0 stops its 1 live chat on box.");
+    control(view.pluginsSection({}, plainCx), "st-plugin-go-box/graveyard")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.update", { machine: "box", plugin: "graveyard", stop: true, version: "0.1.0" }]);
   } finally {
     record = false;
     daemonAnswers = {};

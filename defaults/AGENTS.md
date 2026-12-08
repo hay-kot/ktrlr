@@ -3381,7 +3381,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Settings > Plugins shows each collection with its plugins on every machine, their
   problems, and a switch per plugin and machine; it reads and switches, and does not
   add collections yet. Its Installed group lists installed plugins with their source and
-  Update and Remove (Remove always asks; Update asks when it would stop live chats), and
+  Version (a picker of the source's tags: picking one updates or rolls back to it and
+  pins it there), Update and Remove (Remove always asks; Update and a version pick ask
+  when they would stop live chats), and
   Waiting for trust lists each source with installs waiting, what they add, and Trust
   and install or Dismiss. Under each group, Inputs lists every input per machine
   (Edit, a switch for a bool, Use default; a secret opens a masked dialog that sets,

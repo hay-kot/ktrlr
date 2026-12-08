@@ -210,6 +210,7 @@ export default class Settings extends View {
     this.inputField.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
     this.inputField.on("submit", (_e, cx) => this.saveTypedInput(cx));
     this.inboxChoices = {}; // machine -> { inboxes, error } for a binding's picker
+    this.versionChoices = {}; // "machine/plugin" -> { versions, installed, error } for an installed plugin's picker
     this.secretsSeen = shared(SECRET_SAVED);
     this.wslDistros = [];
     this.wslListError = null;
@@ -1161,23 +1162,25 @@ export default class Settings extends View {
 
   confirmText(row) {
     const live = row.installed?.live_chats?.length ?? 0;
-    if (this.confirming(row) === "update") return `Updating stops its ${this.chatCount(live)} on ${this.machineInText(row.machine)}.`;
+    const version = this.installConfirm?.version;
+    if (this.confirming(row) === "update") return `${version ? `Moving to ${version}` : "Updating"} stops its ${this.chatCount(live)} on ${this.machineInText(row.machine)}.`;
     const stops = live ? ` Its ${this.chatCount(live)} stop.` : "";
     return `Remove ${row.name} from ${this.machineInText(row.machine)}?${stops} Its inboxes, items and Drive folders stay.`;
   }
 
   // Update and Remove ask first when they would stop live chats or delete the copy; a refusal is one toast with the daemon's words.
-  askInstalled(row, action, cx) {
+  // `version` moves an installed plugin to that tag, older or newer, and pins it there.
+  askInstalled(row, action, cx, version = null) {
     const live = row.installed?.live_chats?.length ?? 0;
     if (action === "remove" || live) {
-      this.installConfirm = { key: `${row.machine}/${row.name}`, action };
+      this.installConfirm = { key: `${row.machine}/${row.name}`, action, version };
       cx.notify();
       return;
     }
-    this.runInstalled(row, action, cx);
+    this.runInstalled(row, action, cx, version);
   }
 
-  runInstalled(row, action, cx) {
+  runInstalled(row, action, cx, version = null) {
     const key = `${row.machine}/${row.name}`;
     if (key in this.installBusy) return;
     this.installBusy[key] = action;
@@ -1185,7 +1188,7 @@ export default class Settings extends View {
     cx.notify();
     const stop = (row.installed?.live_chats?.length ?? 0) > 0;
     cx.spawn(async () => {
-      const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop });
+      const answer = await daemonCall(action === "update" ? "plugin.update" : "plugin.remove", { machine: row.machine, plugin: row.name, stop, ...(version ? { version } : {}) });
       delete this.installBusy[key];
       if (!answer.ok) {
         const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
@@ -1209,10 +1212,11 @@ export default class Settings extends View {
     if (asking) {
       return h_flex().flex_none().gap(8).items_center()
         .child(this.button(t, `st-plugin-cancel-${key}`, "Cancel", (_e, cx) => { this.installConfirm = null; cx.notify(); }))
-        .child(this.button(t, `st-plugin-go-${key}`, asking === "update" ? "Stop chats and update" : "Remove", (_e, cx) => this.runInstalled(row, asking, cx), false, true));
+        .child(this.button(t, `st-plugin-go-${key}`, asking === "update" ? "Stop chats and update" : "Remove", (_e, cx) => this.runInstalled(row, asking, cx, this.installConfirm?.version ?? null), false, true));
     }
     const off = down || Boolean(busy);
     return h_flex().flex_none().gap(8).items_center()
+      .child(this.versionPicker(t, row, off))
       .child(this.button(t, `st-plugin-update-${key}`, busy === "update" ? "Updating..." : "Update", (_e, cx) => this.askInstalled(row, "update", cx), off))
       .child(this.button(t, `st-plugin-remove-${key}`, busy === "remove" ? "Removing..." : "Remove", (_e, cx) => this.askInstalled(row, "remove", cx), off))
       .child(this.pluginSwitch(t, row, down));
@@ -1441,6 +1445,40 @@ export default class Settings extends View {
     return v_flex().id(id).w_full().pt(10)
       .child(div().px(2).pb(6).text_size(TEXT.body).text_color(t.dim).child("Inboxes and Drive folders: what each key of the plugin points at on each machine."))
       .child(this.card(t, bindings.map((b) => this.bindingRow(t, b, named || b.machine !== "local", down.has(b.machine)))));
+  }
+
+  loadVersions(row, cx) {
+    const key = `${row.machine}/${row.name}`;
+    this.versionChoices[key] = { versions: this.versionChoices[key]?.versions ?? null, installed: null, error: null };
+    cx.spawn(async (cx) => {
+      const answer = await daemonCall("plugin.versions", { machine: row.machine, plugin: row.name });
+      this.versionChoices[key] = answer.ok
+        ? { versions: answer.result.versions ?? [], installed: answer.result.installed ?? null, error: null }
+        : { versions: [], installed: null, error: answer.error?.message || "The daemon didn't answer." };
+      cx.notify();
+    });
+  }
+
+  pickVersion(row, version, cx) {
+    this.picking = null;
+    this.handle.focus();
+    const known = this.versionChoices[`${row.machine}/${row.name}`];
+    if (version === (known?.installed ?? row.version)) return cx.notify();
+    this.askInstalled(row, "update", cx, version);
+  }
+
+  // The source's tagged versions, newest first; picking one updates or rolls back to it.
+  versionPicker(t, row, off) {
+    const key = `${row.machine}/${row.name}`;
+    const pick = `st-plugin-ver-${key}`;
+    const { open, trigger } = this.pickerButton(t, pick, "Version", off, (cx) => this.loadVersions(row, cx));
+    const known = this.versionChoices[key];
+    const installed = known?.installed ?? row.version;
+    const choices = [...(known?.versions ?? [])].reverse().map((v) => [v, v, (cx) => this.pickVersion(row, v, cx), v === installed]);
+    const note = known?.error ? `Couldn't list the versions: ${known.error}`
+      : !known?.versions ? "Reading..."
+      : !known.versions.length ? "Its source has no tagged versions." : null;
+    return Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, note)));
   }
 
   // Sources that wait for trust ---------------------------------------------
