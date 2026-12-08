@@ -20,7 +20,7 @@ use memory_serve::CacheControl;
 use tokio::sync::watch;
 use tower_http::trace::TraceLayer;
 
-use crate::auth::{Auth, AuthError, Clock, Principal, SESSION_TTL_MS, Scope, Via};
+use crate::auth::{Auth, AuthError, Clock, Credential, Principal, SESSION_TTL_MS, Scope, Via};
 use crate::config::{Config, checked_email};
 use crate::documents;
 use crate::guard::{Limiter, client_ip, limit_key};
@@ -123,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/sign-out", post(sign_out))
         .route("/api/v1/me", get(me).patch(update_me))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
+        .route("/api/v1/tokens/self", delete(revoke_own_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
         .route(
             "/api/v1/documents",
@@ -650,6 +651,24 @@ async fn revoke_token(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let principal = state.session_principal(&headers).await?;
+    let auth = state.auth.clone();
+    blocking(move || auth.revoke_token(&principal.account.id, &id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A token revokes itself, so a hub that signs out leaves no working copy behind. Any scope may: it gives up only its own
+/// rights. A browser session has no token of its own to revoke here.
+async fn revoke_own_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let principal = state.principal(&headers).await?;
+    let Credential::Token(id) = principal.credential else {
+        return Err(ApiFail::new(
+            StatusCode::BAD_REQUEST,
+            "only a token revokes itself: revoke tokens by id on the account page",
+        ));
+    };
     let auth = state.auth.clone();
     blocking(move || auth.revoke_token(&principal.account.id, &id)).await?;
     Ok(StatusCode::NO_CONTENT)

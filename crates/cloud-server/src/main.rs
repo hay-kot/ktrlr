@@ -67,8 +67,8 @@ enum Token {
         /// read, or push to also push documents and comments.
         #[arg(long, default_value = "read")]
         scope: String,
-        /// 1d, 7d, 30d, 90d or 365d; leave out for a token that never expires.
-        #[arg(long, default_value = "")]
+        /// 1d, 7d, 30d, 90d, 365d or never.
+        #[arg(long, default_value = "90d")]
         expires: String,
         /// The token and its secret as JSON instead of the secret alone.
         #[arg(long)]
@@ -232,6 +232,7 @@ fn create_token(
     let config = config::load(data).map_err(anyhow::Error::msg)?;
     let (_, config) = tokio::sync::watch::channel(Arc::new(config));
     let auth = Auth::new(store, config, system_clock());
+    let expires = if expires == "never" { "" } else { expires };
     let (secret, token) = auth
         .mint_token(&account.id, name, scope, expires)
         .map_err(|e| anyhow::anyhow!("{e}"))

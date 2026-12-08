@@ -284,10 +284,18 @@ fn login_status_push_and_logout_against_the_real_server() {
     assert!(message(&refused).contains("403") && message(&refused).contains("nothing changed"), "{refused}");
     assert!(cloud.documents("bo@example.com").is_empty());
 
+    // DELETE /api/v1/tokens/self: a copy of the token file left anywhere stops working.
     let logout = conn.call("cloud.logout", json!({})).unwrap();
-    assert_eq!(logout["removed"], true);
+    assert_eq!((logout["removed"].as_bool(), logout["revoked"].as_bool(), logout.get("revoke_error")), (Some(true), Some(true), None), "{logout}");
     assert!(!h.token_file().exists());
-    assert_eq!(conn.call("cloud.logout", json!({})).unwrap()["removed"], false);
+    let old = ureq::get(format!("{}/api/v1/me", cloud.url())).header("Authorization", format!("Bearer {reader}")).call();
+    assert!(matches!(old, Err(ureq::Error::StatusCode(401))), "the old token gets 401: {old:?}");
+    let again = conn.call("cloud.logout", json!({})).unwrap();
+    assert_eq!((again["removed"].as_bool(), again["revoked"].as_bool()), (Some(false), Some(false)), "{again}");
+    // A token the server already refuses goes without an error.
+    std::fs::write(h.token_file(), format!("{reader}\n")).unwrap();
+    let stale = conn.call("cloud.logout", json!({})).unwrap();
+    assert_eq!((stale["removed"].as_bool(), stale["revoked"].as_bool(), stale.get("revoke_error")), (Some(true), Some(false), None), "{stale}");
     let signed_out = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap_err();
     assert!(message(&signed_out).contains("no Ktrlr Cloud token"), "{signed_out}");
 }
@@ -315,6 +323,12 @@ fn a_server_that_does_not_answer_fails_fast_and_records_nothing() {
     assert!(message(&error).contains("pushing again is safe"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(conn.call("cloud.status", json!({})).unwrap()["uploads"], json!([]));
+
+    // Signing out works with the server down; the reply says the token is still live there.
+    let logout = conn.call("cloud.logout", json!({})).unwrap();
+    assert_eq!((logout["removed"].as_bool(), logout["revoked"].as_bool()), (Some(true), Some(false)), "{logout}");
+    assert!(logout["revoke_error"].as_str().unwrap().contains("account page"), "{logout}");
+    assert!(!h.token_file().exists());
 }
 
 #[test]

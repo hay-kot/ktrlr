@@ -478,6 +478,44 @@ async fn tokens_are_made_only_from_a_session_and_a_bearer_beats_the_cookie() {
             .status,
         401
     );
+
+    // A token revokes itself and nothing else; a session has no token to revoke there.
+    let session_self = client
+        .call(
+            "DELETE",
+            "/api/v1/tokens/self",
+            &[("Cookie", &ada), ("Sec-Fetch-Site", "same-origin")],
+            "",
+        )
+        .await;
+    assert_eq!(session_self.status, 400, "{}", session_self.body);
+    let reader = make_token(&client, &ada, "read").await;
+    let reader_bearer = format!("Bearer {}", reader.secret);
+    for (bearer, revoked) in [(&push_bearer, &push), (&reader_bearer, &reader)] {
+        let own = client
+            .call(
+                "DELETE",
+                "/api/v1/tokens/self",
+                &[("Authorization", bearer)],
+                "",
+            )
+            .await;
+        assert_eq!(own.status, 204, "{}: {}", revoked.token.scope, own.body);
+        let again = client
+            .call(
+                "DELETE",
+                "/api/v1/tokens/self",
+                &[("Authorization", bearer)],
+                "",
+            )
+            .await;
+        assert_eq!(again.status, 401, "a revoked token is refused at once");
+    }
+    let left: Vec<ApiToken> = client
+        .get("/api/v1/tokens", &[("Cookie", &ada)])
+        .await
+        .json();
+    assert!(left.is_empty(), "{left:?}");
     server.stop().await;
 }
 

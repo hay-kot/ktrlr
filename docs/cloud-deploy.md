@@ -73,6 +73,8 @@ docker compose exec cloud ktrlr-cloud accounts add someone@example.com
 docker compose exec cloud ktrlr-cloud accounts token create --email you@example.com --name laptop --scope push
 ```
 
+Tokens expire after 90 days unless you pass `--expires` (`1d`, `7d`, `30d`, `365d` or `never`); the account page picks 90 days too.
+
 ## Connect ktrlr
 
 Make a token with scope `push` on the cloud's account page, then on the machine that runs your hub:
@@ -80,6 +82,8 @@ Make a token with scope `push` on the cloud's account page, then on the machine 
 ```sh
 ktrl cloud login --url https://cloud.example.com   # reads the token from stdin
 ```
+
+`ktrl cloud logout` revokes the token on the server (`DELETE /api/v1/tokens/self`, which any token may call on itself) and deletes the hub's copy. When the server cannot be reached it still deletes the file and says so: revoke the token on the account page then.
 
 The [app guide](../defaults/AGENTS.md) covers `ktrl cloud push`, `share` and the rest.
 

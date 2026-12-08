@@ -108,15 +108,29 @@ fn login(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudLoginIn) -> Re
     Ok(CloudLoginOut { url: base, account: account(who), token_file: file.display().to_string() })
 }
 
+/// Revokes the token on the server first, then deletes the file whatever the server said: a person signing out must not
+/// be stuck holding the token because the server is down.
 fn logout(inner: &Arc<Inner>, caller: Option<&Caller>) -> Result<CloudLogoutOut, RpcError> {
     refuse_agent(caller)?;
-    let (_, file) = settings(inner);
+    let (cloud, file) = settings(inner);
+    let (revoked, revoke_error) = match (cloud.base_url(), read_token(&file)) {
+        (Some(base), Some(token)) => match Client::new(&base, &token).revoke_self() {
+            Ok(()) => (true, None),
+            // 401: the server already refuses it (revoked on the web, expired, or its account locked out).
+            Err(CallError::Refused(401, _)) => (false, None),
+            Err(e) => (false, Some(format!("{e}: revoke the token on the cloud's account page"))),
+        },
+        _ => (false, None),
+    };
     let removed = match std::fs::remove_file(&file) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(RpcError::new(ErrorKind::Internal, format!("cannot remove {}: {e}; nothing changed", file.display()))),
+        Err(e) => {
+            let server = if revoked { "the server revoked the token, but " } else { "" };
+            return Err(RpcError::new(ErrorKind::Internal, format!("{server}cannot remove {}: {e}", file.display())));
+        }
     };
-    Ok(CloudLogoutOut { token_file: file.display().to_string(), removed })
+    Ok(CloudLogoutOut { token_file: file.display().to_string(), removed, revoked, revoke_error })
 }
 
 fn status(inner: &Arc<Inner>, input: CloudStatusIn) -> Result<CloudStatusOut, RpcError> {

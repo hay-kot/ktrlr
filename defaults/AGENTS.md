@@ -3636,7 +3636,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   that document again. An agent's reply shows its session name as the badge
   readers see. The hub pulls on its own every `cloud.pull_minutes`, and new
   comments by other people post an item to the inbox in `cloud.inbox`. `ktrl
-  cloud logout` removes the token. Signing in and out is the person's call: an
+  cloud logout` revokes the token on the server and removes the file; when the
+  server cannot be reached it still removes the file, and `revoke_error` says to
+  revoke the token on the account page. Signing in and out is the person's call: an
   agent's session is refused. Never put a token in a command line or a file.
 - The built-in `ktrlr` plugin gives each machine the **Ktrlr** workspace
   (`ktrlr:ktrlr`): a chat there is for setting up ktrlr itself. It runs claude in

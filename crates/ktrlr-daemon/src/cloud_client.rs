@@ -115,6 +115,12 @@ impl Client {
         answer(response)
     }
 
+    /// `DELETE /api/v1/tokens/self`: the server stops accepting this client's token.
+    pub fn revoke_self(&self) -> Result<(), CallError> {
+        let response = agent(STATUS_DEADLINE).delete(self.url("/api/v1/tokens/self")).header("Authorization", self.bearer()).call();
+        answer_empty(response)
+    }
+
     /// `PUT /api/v1/documents`: add or replace the document from this source.
     pub fn push(&self, push: &DocumentPush) -> Result<DocumentPushed, CallError> {
         let response = agent(PUSH_DEADLINE).put(self.url("/api/v1/documents")).header("Authorization", self.bearer()).send_json(push);

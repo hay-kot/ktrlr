@@ -795,7 +795,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Deletes the token file; `removed` is false when there was none. cloud.url stays, and the token stays valid on the server until it is revoked on the account page. The person's call: a caller that is an agent's session is refused.",
+      "guidance": "Revokes the token on the server, then deletes the token file even when the server cannot be reached; `removed` is false when there was no file. `revoked` says the server stopped accepting the token; `revoke_error` says why it could not, and the token then stays valid until it expires or is revoked on the account page. cloud.url stays. The person's call: a caller that is an agent's session is refused.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "CloudLogoutIn",
@@ -810,18 +810,30 @@
             "description": "Whether there was a token to remove.",
             "type": "boolean"
           },
+          "revoke_error": {
+            "description": "Why the server could not revoke the token, which then stays valid until it expires or is revoked on the account page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revoked": {
+            "description": "Whether the server revoked the token. False with no `revoke_error` when there was no token or the server already\nrefused it.",
+            "type": "boolean"
+          },
           "token_file": {
             "type": "string"
           }
         },
         "required": [
           "token_file",
-          "removed"
+          "removed",
+          "revoked"
         ],
         "title": "CloudLogoutOut",
         "type": "object"
       },
-      "summary": "Remove this hub's Ktrlr Cloud token",
+      "summary": "Revoke and remove this hub's Ktrlr Cloud token",
       "toolset": "cloud"
     },
     {

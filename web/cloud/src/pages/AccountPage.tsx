@@ -3,8 +3,8 @@ import { type ApiToken, type TokenCreated, api } from "../api";
 import { account, setAccount } from "../session";
 
 const EXPIRIES = [
-  ["30d", "30 days"],
   ["90d", "90 days"],
+  ["30d", "30 days"],
   ["365d", "1 year"],
   ["7d", "7 days"],
   ["1d", "1 day"],
@@ -222,7 +222,7 @@ function TokenRow(props: { token: ApiToken; onRevoked: () => void }) {
 function CreateToken(props: { onCreated: (made: TokenCreated) => void }) {
   const [name, setName] = createSignal("");
   const [scope, setScope] = createSignal("read");
-  const [expires, setExpires] = createSignal("30d");
+  const [expires, setExpires] = createSignal("90d");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
 

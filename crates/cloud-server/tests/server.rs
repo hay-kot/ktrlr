@@ -317,10 +317,32 @@ async fn the_operator_adds_accounts_and_makes_tokens_without_mail() {
         "--json",
     ]);
     let created: ktrlr_cloud_proto::TokenCreated = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(
-        (created.token.scope.as_str(), created.token.expires_at),
-        ("read", None)
-    );
+    assert_eq!(created.token.scope, "read");
+    let expires: jiff::Timestamp = created
+        .token
+        .expires_at
+        .as_deref()
+        .expect("a token expires unless asked not to")
+        .parse()
+        .unwrap();
+    let days = (expires.as_second() - jiff::Timestamp::now().as_second()) / 86_400;
+    assert!((89..=90).contains(&days), "the default is 90 days: {days}");
+
+    let never = cli(&[
+        "accounts",
+        "token",
+        "create",
+        "--email",
+        "ada@example.com",
+        "--name",
+        "forever",
+        "--expires",
+        "never",
+        "--json",
+    ]);
+    assert!(never.status.success(), "{}", text(&never.stderr));
+    let never: ktrlr_cloud_proto::TokenCreated = serde_json::from_slice(&never.stdout).unwrap();
+    assert_eq!(never.token.expires_at, None);
 
     for (args, says) in [
         (&["--scope", "admin"][..], "read or push"),
