@@ -31,6 +31,9 @@ pub(crate) struct Pending {
     pub(crate) start: Start,
     /// (message id, message), in the order the messages arrived.
     pub(crate) messages: Vec<(String, Value)>,
+    /// A message that finds the node at `max_live` is dropped instead of left for a later poll. A cron source's due time is one: a
+    /// later poll would start it late, or lose it to the next due time, so it is skipped as a schedule's is.
+    pub(crate) skip_at_cap: bool,
 }
 
 impl Pending {
@@ -69,18 +72,23 @@ fn node_turn(inner: &Arc<Inner>, address: &str) -> Arc<Mutex<()>> {
     inner.state().inbox.start_turn(address)
 }
 
-/// Starts messages until the node's live sessions reach `max_live`. The messages after that stay unclaimed for a later poll. The error
-/// is the last start's that failed, or why the live count could not be read.
+/// Starts messages until the node's live sessions reach `max_live`. The messages after that stay unclaimed for a later poll, or are
+/// claimed without a start when `skip_at_cap`. The error is the last start's that failed, or why the live count could not be read.
 fn start_within_cap(inner: &Arc<Inner>, job: &Pending, address: &str) -> Result<(), String> {
     let machine = job.start.machine().unwrap_or(LOCAL).to_owned();
     let mut live = live_sessions(inner, &machine, address)?;
     let mut last_error = None;
     for (id, message) in &job.messages {
-        if live >= job.start.max_live() {
+        let at_cap = live >= job.start.max_live();
+        if at_cap && !job.skip_at_cap {
             break;
         }
         let claimed = inner.state().inbox.store.start_claim(&job.workflow_id, &job.node, id, crate::inbox::now_ms()).map_err(|e| e.to_string())?;
         if !claimed {
+            continue;
+        }
+        if at_cap {
+            tracing::info!(node = %address, item = %id, "skipped a due time: the node is at max_live");
             continue;
         }
         match start_one(inner, job, &machine, id, message) {

@@ -2,7 +2,8 @@
 //!
 //! Each takes the messages that reach it and starts once per message `id`, ever. Its first poll only records the ids it sees, so
 //! wiring a node to a source that already holds items starts nothing. A node keeps at most `max_live` of its sessions active or
-//! creating; a message over the cap stays unrecorded, so a later poll starts it. A start does not wait for the session to end, and
+//! creating; a message over the cap stays unrecorded, so a later poll starts it, except a cron due time, which the daemon skips. A
+//! cron due time that came while the workflow was off starts nothing either. A start does not wait for the session to end, and
 //! the node has no output port: the run and the session record are what it leaves.
 //!
 //! This crate reads the node and keeps the record of what it started; the daemon starts the sessions.

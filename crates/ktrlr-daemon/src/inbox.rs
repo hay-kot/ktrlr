@@ -279,6 +279,8 @@ struct SourceStatus {
     force: bool,
     /// Set with `force` by `workflow.refresh`: the poll asks the source again even when another source just did.
     refresh: bool,
+    /// The workflow did not run at a turn since the source's last poll.
+    was_off: bool,
 }
 
 /// What `Inner` holds for the inbox: the poller's wake and the workflow folder's watch.
@@ -1838,6 +1840,8 @@ struct Job {
     signature: String,
     /// `workflow.refresh` asked for it: no earlier answer counts.
     refresh: bool,
+    /// The first poll since the workflow was off. A cron source's due time then came while it was off, and starts nothing.
+    after_off: bool,
 }
 
 /// Brings the source statuses in line with the workflows: a source that is new or whose settings, wiring or inboxes changed polls at
@@ -1893,6 +1897,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 deliveries,
                 signature,
                 refresh: false,
+                after_off: false,
             });
         }
     }
@@ -1910,6 +1915,7 @@ fn due(state: &mut State, runs: &dyn Fn(&str) -> bool) -> (Vec<Job>, Duration) {
         if !runs(&job.workflow.id) {
             if let Some(status) = state.inbox.sources.get_mut(&job.address) {
                 status.force = true;
+                status.was_off = true;
             }
             continue;
         }
@@ -1917,6 +1923,7 @@ fn due(state: &mut State, runs: &dyn Fn(&str) -> bool) -> (Vec<Job>, Duration) {
         let ready = status.force || status.started.is_none_or(|started| now.duration_since(started) >= job.source.interval());
         if ready {
             job.refresh = std::mem::take(&mut status.refresh);
+            job.after_off = std::mem::take(&mut status.was_off);
             status.force = false;
             status.started = Some(now);
             wait = wait.min(job.source.interval());
@@ -2347,8 +2354,10 @@ fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdict
 }
 
 /// The messages of this poll that each start node the source reaches has not recorded. A node's first poll records every id it sees
-/// and starts nothing, so wiring a node to a source that holds items already does not start a session for each.
+/// and starts nothing, so wiring a node to a source that holds items already does not start a session for each. A cron source's first
+/// poll after its workflow was off does the same: its due time came while the workflow was off, as a paused schedule's does.
 fn pending_starts(inbox: &mut InboxState, job: &Job, routed: &Routed, now: i64) -> Vec<crate::workflow_starts::Pending> {
+    let cron = matches!(job.source, Source::Cron(_));
     let mut pending = Vec::new();
     for (node, start) in job.workflow.starts_of(&job.node) {
         let address = job.workflow.address(&node.id);
@@ -2367,8 +2376,14 @@ fn pending_starts(inbox: &mut InboxState, job: &Job, routed: &Routed, now: i64) 
             }
             continue;
         }
+        if cron && job.after_off {
+            if let Some(error) = ids.iter().find_map(|id| inbox.store.start_claim(&job.workflow.id, &node.id, id, now).err()) {
+                inbox.start_errors.insert(address, error.to_string());
+            }
+            continue;
+        }
         let messages = ::inbox::start::candidates(messages, &history.recorded).into_iter().map(|(id, message)| (id, message.clone())).collect();
-        pending.push(crate::workflow_starts::Pending { workflow_id: job.workflow.id.clone(), workflow_name: job.workflow.name.clone(), node: node.id.clone(), start: start.clone(), messages });
+        pending.push(crate::workflow_starts::Pending { workflow_id: job.workflow.id.clone(), workflow_name: job.workflow.name.clone(), node: node.id.clone(), start: start.clone(), messages, skip_at_cap: cron });
     }
     pending
 }

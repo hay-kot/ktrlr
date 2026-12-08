@@ -8249,6 +8249,75 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
     assert_eq!(conn.call("run.list", json!({"kind": "workflow.start"})).unwrap()["runs"].as_array().unwrap().len(), 1, "a failed start is not retried");
 }
 
+const MORNING_CHAT: &str = "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: triage\n    type: chat\n    workspace: home\n    prompt: good morning\nwires:\n  - { from: morning, to: triage }\n";
+
+fn morning_chats(conn: &mut Conn) -> Vec<String> {
+    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").map(|chat| chat["props"]["ktrlr.workflow_item"].as_str().unwrap().to_owned()).collect()
+}
+
+fn morning_polled_at(conn: &mut Conn) -> Option<i64> {
+    sources(conn).as_array().unwrap().iter().find(|row| row["id"] == "local/mornings/morning").and_then(|row| row["last_poll_at"].as_i64())
+}
+
+/// Refreshes the cron source at `now` and waits for that poll to land.
+fn poll_mornings_at(h: &Harness, conn: &mut Conn, now: &str) {
+    *h.clock.lock().unwrap() = at(now);
+    let before = morning_polled_at(conn);
+    std::thread::sleep(Duration::from_millis(5));
+    conn.call("workflow.refresh", json!({"workflow": "mornings"})).unwrap();
+    wait_until("the cron source to poll", || morning_polled_at(conn) > before);
+}
+
+#[test]
+fn a_cron_chat_node_does_not_start_a_due_time_that_came_while_its_workflow_was_off() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
+    write_workflow(&h, "mornings", MORNING_CHAT);
+    wait_until("the first poll", || morning_polled_at(&mut conn).is_some());
+    poll_mornings_at(&h, &mut conn, "2026-12-08T09:00:10");
+    wait_until("the chat of an on-time due time", || morning_chats(&mut conn).len() == 1);
+    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
+    conn.call("session.stop", json!({"session": chat["id"]})).unwrap();
+
+    conn.call("plugin_job.set", json!({"job": "workflow:mornings", "on": false})).unwrap();
+    *h.clock.lock().unwrap() = at("2026-12-09T12:00:00");
+    // The poller looks at each workflow at least once a second, and has to see this one off.
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = morning_polled_at(&mut conn);
+    conn.call("plugin_job.set", json!({"job": "workflow:mornings", "on": true})).unwrap();
+    wait_until("the poll after the switch on", || morning_polled_at(&mut conn) > before);
+    poll_mornings_at(&h, &mut conn, "2026-12-09T12:00:30");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(morning_chats(&mut conn), ["2026-12-08T09:00:00Z"], "09:00 on the 9th came while the workflow was off");
+
+    poll_mornings_at(&h, &mut conn, "2026-12-10T09:00:10");
+    wait_until("the next due time's chat", || morning_chats(&mut conn).len() == 2);
+}
+
+#[test]
+fn a_cron_chat_node_at_max_live_skips_the_due_time_instead_of_starting_it_late() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
+    write_workflow(&h, "mornings", MORNING_CHAT);
+    wait_until("the first poll", || morning_polled_at(&mut conn).is_some());
+    poll_mornings_at(&h, &mut conn, "2026-12-08T09:00:10");
+    wait_until("the first chat", || morning_chats(&mut conn).len() == 1);
+
+    poll_mornings_at(&h, &mut conn, "2026-12-09T09:00:10");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(morning_chats(&mut conn).len(), 1, "max_live 1 while the first chat is active");
+    let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "mornings/triage").unwrap();
+    conn.call("session.stop", json!({"session": chat["id"]})).unwrap();
+    poll_mornings_at(&h, &mut conn, "2026-12-09T09:30:00");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(morning_chats(&mut conn), ["2026-12-08T09:00:00Z"], "the due time at the cap is skipped, not started late");
+
+    poll_mornings_at(&h, &mut conn, "2026-12-10T09:00:10");
+    wait_until("the next due time's chat", || morning_chats(&mut conn).len() == 2);
+}
+
 #[test]
 fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_task() {
     let h = Harness::start();

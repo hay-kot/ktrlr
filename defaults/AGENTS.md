@@ -3729,7 +3729,9 @@ date and time>`. The message stays the same until the next due time, so the
 nodes after it see one new message per due time. A due time more than two
 minutes old at the poll that sees it was missed: `skip` leaves it out. The
 answer is complete, so a deliver node's inbox holds the newest due time and
-the one before it is archived.
+the one before it is archived. A due time that came while the workflow was
+switched off (its job or its plugin) starts no `chat` or `session` node when
+it is switched on again, whatever `missed` says, as a paused schedule's does.
 
 An unknown key or node type is an error. The daemon reads edits live. A
 file it refuses leaves the last good workflow running, writes the reason to
@@ -3883,7 +3885,8 @@ wires:
   ids it sees, so wiring it to a source that already holds items starts nothing.
 - At most `max_live` of the node's chats are active or still starting. A
   message over the cap is not recorded, so a later poll starts it once a chat
-  ends. The count reads the sessions' `ktrlr.workflow` prop (`<workflow>/<node>`);
+  ends. A `cron` source's due time over the cap is skipped instead, as a
+  schedule's fire is while its last chat is active. The count reads the sessions' `ktrlr.workflow` prop (`<workflow>/<node>`);
   `ktrlr.workflow_item` holds the message `id`.
 - The node does not wait for the chat to end. Each start is a `workflow.start`
   run linked to the chat. A start that fails is a failed run and shows on the
