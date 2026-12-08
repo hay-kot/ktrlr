@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improvements
+
+- Settings > Updates lists every release's notes under the update section, newest first: the installed version is marked, and a release past it stands out. What's new opens that page at the notes instead of a separate window; a release with a spotlight still opens its window once after an update.
+
 ## [0.1.172] - 2026-12-08
 
 ### Improvements

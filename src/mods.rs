@@ -1948,6 +1948,17 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::update_notes::presented(&strings(a.get(0)));
             Ok(HostValue::Null)
         })
+        // Off the window thread: ~170 releases parse and their media is looked up on disk.
+        .async_function("releaseNotes", |_| {
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(crate::update_notes::feed());
+            });
+            Ok(async move {
+                let notes = rx.recv().await.map_err(|_| HostError::new("the release notes were lost"))?;
+                Ok(to_host(&json!(notes)))
+            })
+        })
         .function("telemetry", |_| Ok(to_host(&crate::telemetry::status())))
         .async_function("knownAgents", |a| {
             let on = opt_str(a.get(0), "on");

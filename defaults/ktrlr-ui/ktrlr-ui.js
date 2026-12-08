@@ -1,9 +1,9 @@
 // The helpers every shipped mod shares, built in as `import { ... } from "ktrlr-ui"`.
 // One evaluated copy serves every mod in a runtime, so nothing here may hold
 // module-level state: a helper that needs a mod's state takes it as a parameter.
-import { div } from "gpui-kit";
-import { InputState, Input } from "gpui-base";
-import { layout, layoutOptions, run, setShared, settings, shared, theme, window } from "ktrlr";
+import { div, image } from "gpui-kit";
+import { InputState, Input, v_flex, h_flex, TextView } from "gpui-base";
+import { layout, layoutOptions, run, setShared, settings, shared, theme, window, shell, Chip, SectionLabel } from "ktrlr";
 
 // Inline rename, as in Hive: a double-click makes a label editable where it
 // stands, with the same font and spot, the text selected and no box. Enter or a
@@ -351,4 +351,66 @@ export function toggleSidebar() {
   setShared(sidebarWidthKey(), width);
   if (sidebarMode() === "hide") hideSidebar();
   else resizeSidebar(railWidth());
+}
+
+// Release notes read like a document: each `###` section as a heading, its
+// items as Markdown in the same text view the Drive reader uses, and the
+// gate's marker for work with no UI yet ([CLI only], [Backend only],
+// [UI coming]) as a quiet chip in front of the item, never as brackets.
+// What's new and Settings > Updates draw them the same way.
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function releaseDate(date) {
+  const [year, month, day] = String(date ?? "").split("-");
+  return year && MONTHS[Number(month) - 1] && Number(day) ? `${MONTHS[Number(month) - 1]} ${Number(day)}` : date;
+}
+
+export function versionHeader(t, note, trailing) {
+  const text = shell().text;
+  const header = h_flex().gap(10).items_center()
+    .child(div().text_size(text.title).font_semibold().text_color(t.foreground).child(`Ktrlr ${note.version}`))
+    .child(div().text_size(text.body).text_color(t.dim).child(releaseDate(note.date)));
+  if (trailing) header.child(trailing);
+  return header;
+}
+
+/** The items in their sections, in the order the notes give the sections. */
+function releaseSections(items) {
+  const order = [];
+  const by = new Map();
+  for (const item of items) {
+    const name = item.section || "";
+    if (!by.has(name)) { by.set(name, []); order.push(name); }
+    by.get(name).push(item);
+  }
+  return order.map((name) => [name, by.get(name)]);
+}
+
+function releaseItem(t, note, it, index, mediaWidth) {
+  const { text, radius } = shell();
+  const id = `rn-${note.version}-${index}`;
+  const line = h_flex().items_start().gap(8)
+    .child(div().flex_none().mt(1).text_size(text.field).text_color(t.dim).child("\u2022"));
+  if (it.marker) line.child(div().flex_none().mt(1).child(Chip.new(`${id}-marker`, { label: it.marker, tone: "outline" })));
+  line.child(div().flex_1().min_w(0).text_size(text.field).text_color(t.foreground).child(TextView.markdown(id, it.markdown)));
+  const block = v_flex().gap(8).child(line);
+  for (const media of it.media) {
+    block.child(image(media.path).ml(16).rounded(radius.lg).w_full().h(Math.max(1, mediaWidth - 16) * media.height / media.width).flex_none());
+  }
+  return block;
+}
+
+export function releaseItems(t, note, { width = 0, onSizeChange } = {}) {
+  const body = v_flex().id(`release-items-${note.version}`).gap(18);
+  if (onSizeChange) body.on_size_change(onSizeChange);
+  const mediaWidth = width / settings().zoom;
+  let index = 0;
+  for (const [name, items] of releaseSections(note.items)) {
+    const section = v_flex().gap(10);
+    if (name) section.child(SectionLabel.new(`rn-${note.version}-${name}`, { text: name }));
+    for (const it of items) section.child(releaseItem(t, note, it, index++, mediaWidth));
+    body.child(section);
+  }
+  return body;
 }

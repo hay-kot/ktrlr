@@ -819,6 +819,10 @@ export function updates(): {
   checking: boolean;
 };
 
+/** Every release's notes this app knows, newest first: its own and the cached feed, never the
+ *  network. `state`: `installed` for the running version, `newer` for a release past it. */
+export function releaseNotes(): Promise<{ version: string; date: string; items: { section: string; markdown: string; marker: string | null; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean; state: "installed" | "newer" | null }[]>;
+
 /** Record only spotlight versions actually shown expanded, never collapsed headlines. */
 export function presentUpdateNotes(versions: string[]): null;
 

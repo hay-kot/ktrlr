@@ -2,8 +2,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
-import { SideWidth } from "ktrlr-ui";
+import { hc, exec, run, daemonMachines, daemonCall, openOverlay, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
+import { SideWidth, versionHeader, releaseItems } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -30,6 +30,10 @@ const SECRET_SAVED = "settings.plugin-secret-saved";
 const JOB_COLUMN = 92;
 // The room between a plugin page's sections, each a child of the scrolling body.
 const PIECE_GAP = 20;
+// Releases the Updates page draws at first, and how many more each "Show older releases" adds:
+// each is Markdown, and there are ~170.
+const RELEASES_FIRST = 8;
+const RELEASES_MORE = 20;
 
 // A plugin page's sections in page order, each drawn as `st-ppage-<anchor>`: what `app.settings` takes as `anchor`. Every section the
 // daemon names on a problem must be here (a ktrlr-daemon test reads this line).
@@ -238,6 +242,11 @@ export default class Settings extends View {
     this.reveal = null;
     this.flash = null; // { anchor, fading } of the section a link scrolled to, marked for a moment
     this.bodyScroll = ScrollHandle.new();
+    this.releases = null; // { notes } or { error } once read, { loading } while reading; read when Updates first shows
+    this.releasesShown = RELEASES_FIRST;
+    this.releasesWidth = 0;
+    // app.whats_new opens Updates at its release notes.
+    this.revealNotes = this.section === "updates" && props()?.anchor === "notes";
     const linked = pluginPageId(this.section);
     if (linked) {
       const { anchor, machine } = props() ?? {};
@@ -911,6 +920,7 @@ export default class Settings extends View {
   readShownSection(cx) {
     if (this.section === "setup") this.runSetupChecks(cx);
     if (this.section === "config") this.loadConfig(this.configMachine, cx);
+    if (this.section === "updates") this.loadReleaseNotes(cx);
     // The nav lists plugins on every page, so they are read whatever page Settings opened on.
     this.loadPlugins(cx);
   }
@@ -2059,6 +2069,7 @@ export default class Settings extends View {
       : this.section === "privacy" ? this.privacy(t)
       : this.section === "config" ? this.configSection(t, cx)
       : this.updates(t),
+      ...(this.section === "updates" ? [this.releaseNotesBlock(t, cx)] : []),
     ];
   }
 
@@ -2665,7 +2676,6 @@ export default class Settings extends View {
     return v_flex().w_full().gap(26)
       .child(this.group(t, "Ktrlr", [
         this.row(t, `Ktrlr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
-          .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
           .when(Boolean(app[1]), (el) => el.child(app[1]))),
       ]))
       .child(this.group(t, "herdr-core", [
@@ -2676,6 +2686,58 @@ export default class Settings extends View {
       ], "It keeps tasks for the app, the ktrl command and agents. Ktrlr starts it and updates it with the app; it keeps running when Ktrlr quits."));
   }
 
+
+  // Once per Settings: the notes don't change while it is open. Never blocks the page: it draws a quiet line until they come.
+  loadReleaseNotes(cx) {
+    if (this.releases) return;
+    this.releases = { loading: true };
+    cx.spawn(async (cx) => {
+      try {
+        this.releases = { notes: await releaseNotes() };
+      } catch (e) {
+        this.releases = { error: String(e?.message ?? e) };
+      }
+      cx.notify();
+    });
+  }
+
+  // Every release, newest first: the running one marked, the ones past it (an update waiting) tinted.
+  releaseNotesBlock(t, cx) {
+    const r = this.releases;
+    // After the notes come, not on the first frame: before the page has a layout there is nothing to scroll to.
+    if (this.revealNotes && r?.notes) {
+      this.revealNotes = false;
+      this.bodyScroll.scroll_to_item(1, "top");
+    }
+    const quiet = (id, text, color = t.dim) => div().id(id).px(2).py(4).text_size(TEXT.body).text_color(color).child(text);
+    const block = v_flex().id("st-release-notes").w_full().child(this.heading(t, "Release notes"));
+    if (!r || r.loading) return block.child(quiet("st-releases-loading", "Reading the release notes\u2026"));
+    if (r.error) return block.child(quiet("st-releases-error", `Couldn't read the release notes: ${r.error}`, t.danger));
+    if (!r.notes.length) return block.child(quiet("st-releases-empty", "This build has no release notes."));
+    const shown = r.notes.slice(0, this.releasesShown);
+    const mark = (note) => note.state === "installed"
+      ? Chip.new(`st-release-installed-${note.version}`, { label: "Installed", tone: "success" })
+      : note.state === "newer" ? Chip.new(`st-release-newer-${note.version}`, { label: "Newer", tone: "accent" }) : null;
+    const rows = shown.map((note) => v_flex()
+      .id(`st-release-${note.version}`)
+      .w_full().px(SETTING.padX).py(16).gap(14)
+      .when(note.state === "newer", (el) => el.bg(tint(t.accent, "wash")))
+      .child(versionHeader(t, note, mark(note)))
+      .child(releaseItems(t, note, { width: this.releasesWidth, onSizeChange: (size, cx) => {
+        if (size.width === this.releasesWidth) return;
+        this.releasesWidth = size.width;
+        cx.notify();
+      } })));
+    block.child(this.card(t, rows));
+    const left = r.notes.length - shown.length;
+    if (left > 0) {
+      block.child(h_flex().pt(10).child(this.button(t, "st-releases-more", `Show older releases (${left})`, (_e, cx) => {
+        this.releasesShown += RELEASES_MORE;
+        cx.notify();
+      })));
+    }
+    return block;
+  }
 
   // Privacy --------------------------------------------------------------
 
@@ -2780,6 +2842,7 @@ export default class Settings extends View {
     this.handle.focus();
     if (id === "setup") this.runSetupChecks(cx);
     if (id === "config") this.loadConfig(this.configMachine, cx);
+    if (id === "updates") this.loadReleaseNotes(cx);
     if (id === "plugins" || pluginPageId(id)) {
       this.installConfirm = null;
       this.inputEdit = null;

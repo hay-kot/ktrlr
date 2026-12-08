@@ -276,7 +276,39 @@ impl MediaCache {
 }
 
 pub fn notes(target: Option<&str>) -> Vec<Note> {
-    let mut notes = all();
+    let notes = with_media(all());
+    LAUNCH.lock().unwrap().as_ref().map(|l| l.range(&notes, target)).unwrap_or_default()
+}
+
+/// Every release's notes, newest first, for Settings > Updates. Only this binary's notes and
+/// the cached feed: it never waits on the network.
+pub fn feed() -> Vec<FeedNote> {
+    marked(with_media(all()), env!("CARGO_PKG_VERSION"))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FeedNote {
+    #[serde(flatten)]
+    pub note: Note,
+    /// `installed` for the running version, `newer` for a release past it (an update waiting).
+    pub state: Option<&'static str>,
+}
+
+fn marked(notes: Vec<Note>, running: &str) -> Vec<FeedNote> {
+    notes.into_iter().map(|note| {
+        let state = if note.version == running {
+            Some("installed")
+        } else if crate::update::newer(&note.version, running) {
+            Some("newer")
+        } else {
+            None
+        };
+        FeedNote { note, state }
+    }).collect()
+}
+
+/// Keeps the media already on disk, as local paths; the rest is still downloading or failed.
+fn with_media(mut notes: Vec<Note>) -> Vec<Note> {
     for note in &mut notes {
         for item in &mut note.items {
             item.media = item.media.iter().filter_map(|media| {
@@ -291,7 +323,7 @@ pub fn notes(target: Option<&str>) -> Vec<Note> {
             }).collect();
         }
     }
-    LAUNCH.lock().unwrap().as_ref().map(|l| l.range(&notes, target)).unwrap_or_default()
+    notes
 }
 
 pub fn spotlights() -> Vec<Note> {
@@ -326,6 +358,20 @@ mod tests {
     fn from(version: Option<&str>, running: &str, fresh: bool) -> Launch {
         Launch::new(Record { last_run: version.map(str::to_owned), ..Record::default() }, running, fresh)
     }
+    #[test]
+    fn the_feed_marks_the_running_version_and_the_releases_past_it() {
+        let states: Vec<_> = marked(fixture(), "1.7.0").into_iter().map(|n| (n.note.version, n.state)).collect();
+        assert_eq!(states, [("1.8.0".to_owned(), Some("newer")), ("1.7.0".to_owned(), Some("installed")), ("1.5.0".to_owned(), None)]);
+        let row = serde_json::to_value(&marked(fixture(), "1.7.0")[0]).unwrap();
+        assert_eq!((row["version"].as_str(), row["state"].as_str()), (Some("1.8.0"), Some("newer")), "the note's fields sit beside its state");
+    }
+
+    #[test]
+    fn the_feed_holds_every_release_this_build_knows() {
+        assert!(feed().len() >= parse(include_str!("../CHANGELOG.md")).len());
+        assert_eq!(feed().iter().filter(|n| n.state == Some("installed")).count(), 1);
+    }
+
     #[test]
     fn platform_spotlight_is_recognized() {
         let text = format!("## [1.8.0] - 2026-10-23\n<!-- spotlight {} -->\n- New thing\n", std::env::consts::OS);

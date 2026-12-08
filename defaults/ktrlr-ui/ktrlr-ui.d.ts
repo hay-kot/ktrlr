@@ -73,3 +73,11 @@ export function rememberWidth(root: unknown, sidebar: unknown): void;
 /** The node with `id` in a layout tree, or null. */
 export function findNode(node: any, id: string): any;
 export function toggleSidebar(): void;
+
+/** A release's date as people read it (`Oct 26`), or the text as given when it is not `YYYY-MM-DD`. */
+export function releaseDate(date: string): string;
+/** "Ktrlr <version>" and its date, with `trailing` (a chip) after them. */
+export function versionHeader(theme: Record<string, string>, note: { version: string; date: string }, trailing?: Element): Element;
+/** A release's items under their `###` sections, as Markdown; a marker is a chip. `width` is the
+ *  element's last size, from `onSizeChange`, so media keeps its aspect ratio. */
+export function releaseItems(theme: Record<string, string>, note: { version: string; items: { section: string; markdown: string; marker: string | null; media: { path: string; width: number; height: number }[] }[] }, options?: { width?: number; onSizeChange?: (size: { width: number; height: number }, cx: Context) => void }): Element;

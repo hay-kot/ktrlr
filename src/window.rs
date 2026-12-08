@@ -1476,11 +1476,15 @@ impl AppWindow {
         });
     }
 
-    /// After an update: unseen spotlights. Asked for: the pending range, or this version's notes.
+    /// Asked for: Settings > Updates at its release notes, which list every release. After an
+    /// update: a window with its unseen spotlights, once.
     fn open_whats_new(&mut self, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let notes = if asked { crate::update_notes::notes(crate::update::ready().as_deref()) } else { crate::update_notes::spotlights() };
+        if asked {
+            self.run("app.settings", json!({ "section": "updates", "anchor": "notes" }), window, cx);
+            return;
+        }
+        let notes = crate::update_notes::spotlights();
         if notes.is_empty() {
-            self.run("app.settings", json!({ "section": "updates" }), window, cx);
             return;
         }
         let viewport = window.viewport_size();
@@ -11144,7 +11148,8 @@ impl AppWindow {
                 .child(if app_ready || success { "What changed" } else { "Open Updates" })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if success { this.update_success = false; }
-                    this.run("app.settings", json!({ "section": "updates" }), w, cx);
+                    let anchor = (app_ready || success).then_some("notes");
+                    this.run("app.settings", json!({ "section": "updates", "anchor": anchor }), w, cx);
                 })))
             .child(
                 div()

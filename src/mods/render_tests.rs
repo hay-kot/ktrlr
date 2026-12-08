@@ -205,6 +205,7 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
     let mut module = HostModule::new("ktrlr");
     // What shared() held before the mod started (a value saved in an earlier session).
     let seed = values.remove("sharedSeed").unwrap_or(Value::Null);
+    let release_notes = values.remove("releaseNotes").unwrap_or(json!([]));
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
     }
@@ -255,6 +256,7 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
         Ok(std::future::ready(Ok(to_host(&reply))))
     });
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
+    module = module.async_function("releaseNotes", move |_| Ok(std::future::ready(Ok(to_host(&release_notes)))));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<ktrlr_shell::HostResult>()));
@@ -2188,7 +2190,7 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
+fn the_updates_page_lists_every_release_and_the_whats_new_window_draws_them_alike(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let notes = json!([
@@ -2200,8 +2202,10 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
     let mut p = props();
     p["section"] = json!("updates");
     let tree = describe(cx, &staged, "frame/settings", true, p, update.clone(), None).unwrap();
-    assert!(tree.contains("st-whats-new") && tree.contains("st-app-update") && tree.contains("st-check-core"));
-    assert!(!tree.contains("Newest details") && !tree.contains("Older headline"));
+    assert!(tree.contains("st-app-update") && tree.contains("st-check-core"));
+    assert!(!tree.contains("st-whats-new"), "the notes are on the page, so no button opens them elsewhere");
+    // The read is async (scripts/settings.test.ts follows it to the notes): the page draws at once with a quiet line.
+    assert!(tree.contains("Release notes") && tree.contains("st-releases-loading"));
     let mut p = props();
     p["notes"] = notes;
     let tree = describe(cx, &staged, "frame/whatsnew", true, p, update, None).unwrap();

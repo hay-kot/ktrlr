@@ -93,6 +93,8 @@ let daemonList: any[] = [];
 const daemonCalls: [string, any][] = [];
 let daemonAnswers: Record<string, any> = {};
 let pluginsChanged = 0;
+let releaseReads = 0;
+let releaseFeed: any[] = [];
 const overlays: any[] = [];
 const values: Record<string, any> = {
   shell: () => shellStub(),
@@ -110,6 +112,16 @@ const values: Record<string, any> = {
   SectionLabel: { new: (id: string, props: { text: string }) => makeElement().id(id).child(props.text) },
   window: () => ({ platform }),
   updates: () => ({ core: { version: "0.1.22" }, app: { version: "0.2.0", path: "/Applications/Ktrlr.app/Contents/MacOS/ktrlr" } }),
+  releaseNotes: async () => {
+    releaseReads++;
+    return releaseFeed;
+  },
+  tint: (color: string) => color,
+  versionHeader: (_t: unknown, note: { version: string }, trailing?: Rendered) => {
+    const header = makeElement().child(`Ktrlr ${note.version}`);
+    return trailing ? header.child(trailing) : header;
+  },
+  releaseItems: (_t: unknown, note: { items: { markdown: string }[] }) => makeElement().children(note.items.map((it) => it.markdown)),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   daemonMachines: () => daemonList,
   daemonCall: async (method: string, input: any) => {
@@ -1487,4 +1499,61 @@ test("a plugin page shows one machine, picked from the machines that have it", a
     record = false;
     daemonAnswers = {};
   }
+});
+
+test("Updates reads the release notes only when it shows, once, and lists them inline with the installed and newer ones marked", async () => {
+  const release = (version: string, state: string | null) => ({ version, date: "2026-12-08", items: [{ section: "Fixes", markdown: `Fixed in ${version}`, marker: null, fixed: true, media: [] }], spotlight: false, state });
+  releaseFeed = [release("0.3.0", "newer"), release("0.2.0", "installed"), ...Array.from({ length: 10 }, (_, i) => release(`0.1.${20 - i}`, null))];
+  releaseReads = 0;
+  record = true;
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "look", handle: { focus: () => {} }, releases: null, releasesShown: 8, releasesWidth: 0 });
+    view.readShownSection(plainCx);
+    await drain();
+    expect(releaseReads, "Settings opened on another page reads no notes").toBe(0);
+
+    view.open("updates", plainCx);
+    const loading = view.releaseNotesBlock({}, plainCx);
+    expect(control(loading, "st-releases-loading"), "the page draws at once, with a quiet line until the notes come").toBeTruthy();
+    await drain();
+    expect(releaseReads).toBe(1);
+
+    const block = view.releaseNotesBlock({}, plainCx);
+    const words = Array.from(renderedItems(block)).filter((item) => typeof item === "string");
+    expect(words).toContain("Release notes");
+    expect(words).toContain("Fixed in 0.2.0");
+    expect(control(block, "st-release-newer-0.3.0"), "a release past the running one is marked").toBeTruthy();
+    expect(control(block, "st-release-installed-0.2.0"), "the running release is marked").toBeTruthy();
+    expect(control(block, "st-release-installed-0.3.0")).toBeUndefined();
+    expect(control(block, "st-release-0.1.15"), "the first batch is eight releases").toBeTruthy();
+    expect(control(block, "st-release-0.1.14")).toBeUndefined();
+
+    const more = control(block, "st-releases-more")!;
+    expect(more.items.flatMap((item) => Array.from(renderedItems(item))).filter((item) => typeof item === "string")).toContain("Show older releases (4)");
+    more.click!({}, plainCx);
+    const all = view.releaseNotesBlock({}, plainCx);
+    expect(control(all, "st-release-0.1.11"), "Show older releases draws the rest").toBeTruthy();
+    expect(control(all, "st-releases-more")).toBeUndefined();
+
+    view.open("look", plainCx);
+    view.open("updates", plainCx);
+    await drain();
+    expect(releaseReads, "the notes are read once per Settings").toBe(1);
+  } finally {
+    record = false;
+    releaseFeed = [];
+  }
+});
+
+test("app.whats_new's link opens Updates scrolled to the release notes", () => {
+  const scrolled: [number, string][] = [];
+  const view = new Settings();
+  Object.assign(view, { section: "updates", revealNotes: true, releases: { loading: true }, releasesShown: 8, bodyScroll: { scroll_to_item: (ix: number, to: string) => scrolled.push([ix, to]) } });
+  view.releaseNotesBlock({}, plainCx);
+  expect(scrolled, "nothing to scroll to while the notes load").toEqual([]);
+  view.releases = { notes: [] };
+  view.releaseNotesBlock({}, plainCx);
+  view.releaseNotesBlock({}, plainCx);
+  expect(scrolled, "the notes are the page's second piece, scrolled to once").toEqual([[1, "top"]]);
 });

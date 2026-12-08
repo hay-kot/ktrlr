@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { inkOn, theme, props, closeOverlay, presentUpdateNotes, updates, shell } from "ktrlr";
-import { versionHeader, releaseItems } from "./release-notes.js";
+import { versionHeader, releaseItems } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;

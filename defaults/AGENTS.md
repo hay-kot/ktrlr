@@ -1627,9 +1627,10 @@ What's about the user, never a look:
   Package-managed cores stay with their package manager; Settings shows available releases.
   A core update error can be dismissed with its × or `overlay.close {id:"core-update-error"}`
   until the error changes or the update recovers.
-  Settings → Updates keeps app and core actions together;
-  its What's new button opens the waiting update's release range, or this
-  version's notes, in the What's new window. Reading never clears the waiting-update dot.
+  Settings → Updates keeps app and core actions together, with every
+  release's notes listed under them, newest first: the running version
+  marked Installed, a release past it (an update waiting) marked Newer.
+  `app.whats_new` opens that page at the notes. Reading never clears the waiting-update dot.
   Rare spotlight releases open What’s new after restart, once; otherwise a
   quiet Updated pill lasts for that launch. A build from source never updates.
   Curated notes come from the bundled root `CHANGELOG.md`; remote notes and
@@ -1648,8 +1649,10 @@ What's about the user, never a look:
   `https://media.herdr.dev/<version>/<scene>.webp` use that directory's
   `<version>/<scene>.webp` instead of downloading. Without the variable,
   media uses the normal HTTPS cache.
-  Mods use `updates().notes` and `presentUpdateNotes([version])` only
-  for spotlight entries actually shown expanded, not collapsed headlines.
+  Mods use `updates().notes`, `releaseNotes()` (every release, async, with its
+  `state`) and `presentUpdateNotes([version])` only for spotlight entries
+  actually shown expanded, not collapsed headlines. `ktrlr-ui` draws them:
+  `versionHeader` and `releaseItems`.
   macOS releases require Apple Silicon; Intel Macs must build from source.
   Keep signed macOS bundles unchanged: don't edit their Info.plist or
   re-sign them. On launch, an installed macOS bundle creates or repairs its
