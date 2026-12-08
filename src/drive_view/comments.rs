@@ -5,6 +5,7 @@
 //! last reply and reads again when the document changes, after each write and on `drive.comments_changed`.
 
 use crate::ui::tokens;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
@@ -152,6 +153,8 @@ pub(super) struct Composer {
     anchor: Option<PageAnchor>,
     /// The draft comment being changed: its card holds the editor in place of its text.
     editing: Option<String>,
+    /// The Ktrlr Cloud thread being answered: its card holds the editor, and saving posts the reply to the server.
+    reply: Option<String>,
     /// Where a new comment's composer floats, as Hive's does: by the selection, moved by its header.
     float: Option<Float>,
     pub(super) error: Option<String>,
@@ -211,6 +214,8 @@ pub(super) struct Comments {
     pub(super) active: Option<String>,
     /// The `drive.comments_changed` count when the comments were last read.
     seen: u64,
+    /// The Ktrlr Cloud threads whose resolve or reopen is on its way: their link fades until it lands.
+    pub(super) resolving: HashSet<String>,
     /// The last read of the comments failed: the next daemon news reads them again.
     pub(super) failed: bool,
     /// Sent reviews show, read-only, under the draft. Off for each document opened: once sent, a review is history.
@@ -238,6 +243,7 @@ impl Comments {
             page: PagePlaces::default(),
             page_call: Default::default(),
             active: None,
+            resolving: HashSet::new(),
             seen: 0,
             failed: false,
             history: false,
@@ -262,6 +268,7 @@ impl Comments {
         self.page = PagePlaces::default();
         self.page_call.replace(None);
         self.active = None;
+        self.resolving.clear();
         self.dirty = true;
     }
 
@@ -293,6 +300,19 @@ enum Call {
     Add(NewComment),
     Remove(String),
     Discard,
+}
+
+enum CloudCall {
+    Reply { thread: String, text: String },
+    Resolve { thread: String, reopen: bool },
+}
+
+/// Where a Ktrlr Cloud thread's quote is in the body; None for a thread on the whole document or one whose text is gone.
+fn cloud_place(thread: &CloudThread, body: &str) -> Option<Range<usize>> {
+    if thread.outdated || thread.quote.is_empty() {
+        return None;
+    }
+    body.find(&thread.quote).map(|at| at..at + thread.quote.len())
 }
 
 impl DriveView {
@@ -452,13 +472,17 @@ impl DriveView {
         let shown = self.project.clone().map(|project| (project, path.clone()));
         let comments: Vec<&DocComment> = if self.comments.key == shown { self.comments.data.draft.iter().collect() } else { Vec::new() };
         let active = self.comments.active.clone();
-        let (marks, strong): (Vec<Range<usize>>, Vec<bool>) = arrange(&comments, &doc.body)
-            .into_iter()
-            .filter_map(|p| match p.place {
-                Place::At(at) => Some((rendered.range_for_source(prefix + at.start..prefix + at.end)?, active.as_deref() == Some(p.comment.id.as_str()))),
-                _ => None,
-            })
-            .unzip();
+        let drafts = arrange(&comments, &doc.body).into_iter().filter_map(|p| match p.place {
+            Place::At(at) => Some((at, active.as_deref() == Some(p.comment.id.as_str()))),
+            _ => None,
+        });
+        // An open thread marks its quote as a draft comment does; a resolved one only while its card is the active one.
+        let threads: &[CloudThread] = if self.comments.key == shown { &self.comments.data.cloud } else { &[] };
+        let cloud = threads.iter().filter_map(|t| {
+            let picked = active.as_deref() == Some(t.thread.as_str());
+            (t.resolved_by.is_none() || picked).then(|| cloud_place(t, &doc.body)).flatten().map(|at| (at, picked))
+        });
+        let (marks, strong): (Vec<Range<usize>>, Vec<bool>) = drafts.chain(cloud).filter_map(|(at, strong)| Some((rendered.range_for_source(prefix + at.start..prefix + at.end)?, strong))).unzip();
         let first_find = finds.first().cloned().filter(|_| self.find.as_ref().is_some_and(|f| !f.applied));
         let highlights = marks.iter().zip(&strong).map(|(r, strong)| RangeHighlight::new(r.clone(), c(if *strong { "comment_mark_active" } else { "comment_mark" }))).chain(finds.iter().map(|r| RangeHighlight::new(r.clone(), c("search_match"))));
         let set = state.update(cx, |state, cx| {
@@ -675,25 +699,99 @@ impl DriveView {
         cx.notify();
     }
 
+    /// A Ktrlr Cloud card was clicked: the reader scrolls to its quote, which takes the stronger mark.
+    pub(super) fn go_to_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(thread) = self.comments.data.cloud.iter().find(|t| t.thread == id).cloned() else { return };
+        self.comments.active = Some(id.to_owned());
+        self.comments.dirty = true;
+        if let (Some(state), Some(Load::Ready(doc))) = (self.markdown.clone(), &self.document)
+            && doc.kind == Kind::Markdown
+            && let Some(at) = cloud_place(&thread, &doc.body)
+        {
+            let prefix = reader::with_header(&header(doc), "").len();
+            let rendered = state.read(cx).rendered_text();
+            if let Some(range) = rendered.range_for_source(prefix + at.start..prefix + at.end) {
+                state.update(cx, |s, cx| s.reveal_range(range, cx)).ok();
+            }
+        }
+        self.paint_marks(cx);
+        cx.notify();
+    }
+
     pub(super) fn open_composer(&mut self, quote: String, lines: Option<(u32, u32)>, editing: Option<&DocComment>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_comment() {
             return;
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a comment").auto_grow(3, 10));
+        let (input, submit) = self.composer_input("Write a comment", window, cx);
         if let Some(comment) = editing {
             input.update(cx, |s, cx| s.set_value(comment.text.clone(), window, cx));
         }
-        // Enter types a newline; Cmd+Enter (Ctrl+Enter off macOS) saves.
+        self.comments.pick = None;
+        self.comments.page_pick = None;
+        self.comments.composer = Some(Composer { input, quote, lines, region: None, anchor: None, editing: editing.map(|c| c.id.clone()), reply: None, float: None, error: None, saving: false, _submit: submit });
+        cx.notify();
+    }
+
+    /// A focused text area where Enter types a newline and Cmd+Enter (Ctrl+Enter off macOS) saves.
+    fn composer_input(&self, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TextareaState>, Subscription) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).auto_grow(3, 10));
         let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: true, .. } = event {
                 this.save_comment(window, cx);
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
+        (input, submit)
+    }
+
+    /// Reply on a Ktrlr Cloud thread's card: the card holds the editor until the reply is posted or cancelled.
+    pub(super) fn open_reply(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comments.key.is_none() || !self.comments.data.cloud.iter().any(|t| t.thread == thread) {
+            return;
+        }
+        let (input, submit) = self.composer_input("Write a reply", window, cx);
         self.comments.pick = None;
         self.comments.page_pick = None;
-        self.comments.composer = Some(Composer { input, quote, lines, region: None, anchor: None, editing: editing.map(|c| c.id.clone()), float: None, error: None, saving: false, _submit: submit });
+        self.comments.composer = Some(Composer { input, quote: String::new(), lines: None, region: None, anchor: None, editing: None, reply: Some(thread), float: None, error: None, saving: false, _submit: submit });
         cx.notify();
+    }
+
+    /// Posts a reply or resolves a thread through the hub, then reads the comments again: the hub has pulled the
+    /// thread back onto the document's machine by the time it answers.
+    fn run_cloud(&mut self, call: CloudCall, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<(), WriteError>, &mut Window, &mut Context<Self>) + 'static) {
+        let Some((project, path)) = self.comments.key.clone() else { return };
+        let asked = (project.clone(), path.clone());
+        self.load(
+            window,
+            cx,
+            move |b| match call {
+                CloudCall::Reply { thread, text } => b.cloud_reply(&project, &path, &thread, &text),
+                CloudCall::Resolve { thread, reopen } => b.cloud_resolve(&project, &path, &thread, reopen),
+            },
+            move |this, result, window, cx| {
+                if result.is_ok() && this.comments.key.as_ref() == Some(&asked) {
+                    this.fetch_comments(window, cx);
+                }
+                done(this, result, window, cx);
+            },
+        );
+    }
+
+    pub(super) fn resolve_thread(&mut self, thread: String, reopen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.comments.resolving.insert(thread.clone()) {
+            return;
+        }
+        cx.notify();
+        let key = self.comments.key.clone();
+        self.run_cloud(CloudCall::Resolve { thread: thread.clone(), reopen }, window, cx, move |this, result, _, cx| {
+            if this.comments.key == key {
+                this.comments.resolving.remove(&thread);
+            }
+            if let Err(e) = result {
+                this.notice(if reopen { "Couldn't reopen the thread" } else { "Couldn't resolve the thread" }, &e.message, true, cx);
+            }
+            cx.notify();
+        });
     }
 
     /// The composer for a box drawn on an image, floating under the box's left corner (`at`, window coordinates).
@@ -721,20 +819,31 @@ impl DriveView {
         }
         composer.saving = true;
         composer.error = None;
+        if let Some(thread) = composer.reply.clone() {
+            self.run_cloud(CloudCall::Reply { thread, text }, window, cx, |this, result, window, cx| match result {
+                Ok(()) => this.close_composer(window, cx),
+                Err(e) => this.composer_failed(e, cx),
+            });
+            cx.notify();
+            return;
+        }
         let comment = match &composer.editing {
             Some(id) => NewComment { text, id: Some(id.clone()), ..NewComment::default() },
             None => NewComment { text, quote: composer.quote.clone(), lines: composer.lines, id: None, region: composer.region, anchor: composer.anchor.clone() },
         };
         self.run_comment(Call::Add(comment), window, cx, |this, result, window, cx| match result {
             Ok(_) => this.close_composer(window, cx),
-            Err(e) => {
-                if let Some(composer) = &mut this.comments.composer {
-                    composer.saving = false;
-                    composer.error = Some(e.message);
-                }
-                cx.notify();
-            }
+            Err(e) => this.composer_failed(e, cx),
         });
+        cx.notify();
+    }
+
+    /// The composer stays open with what was typed and says why.
+    fn composer_failed(&mut self, e: WriteError, cx: &mut Context<Self>) {
+        if let Some(composer) = &mut self.comments.composer {
+            composer.saving = false;
+            composer.error = Some(e.message);
+        }
         cx.notify();
     }
 
@@ -1123,7 +1232,7 @@ impl DriveView {
             .bg(c("popover"))
             .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(16.0)), blur_radius: px(34.0), spread_radius: px(-12.0), inset: false }])
             .child(header)
-            .child(self.render_editor(composer, "Add comment", cx))
+            .child(self.render_editor(composer, "Add comment", "save", cx))
             .when(float.held.is_some(), |d| d.child(Self::float_drag_listener(cx)));
         let gap = point(px(0.0), z(PICK_GAP));
         let placed = if float.above { anchored().anchor(Anchor::BottomLeft).position(float.at + float.offset - gap) } else { anchored().position(float.at + float.offset + gap) };
@@ -1184,7 +1293,7 @@ impl DriveView {
         self.push_cards(&mut cards, &draft, 0, "drive-comments-outdated", body, cx);
         if !self.comments.data.cloud.is_empty() {
             cards.push(div().debug_selector(|| "drive-comments-cloud".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Ktrlr Cloud")).into_any_element());
-            cards.extend(self.comments.data.cloud.iter().enumerate().map(|(ix, thread)| render_cloud_thread(ix, thread)));
+            cards.extend(self.comments.data.cloud.iter().enumerate().map(|(ix, thread)| self.render_cloud_thread(ix, thread, cx)));
         }
         if self.comments.history && !self.comments.data.sent.is_empty() {
             cards.push(div().debug_selector(|| "drive-comments-sent".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Sent reviews")).into_any_element());
@@ -1269,7 +1378,7 @@ impl DriveView {
 
     /// The comment's text area with its error, then Cancel and `save`: in the floating composer, or in place of an
     /// edited comment's text.
-    fn render_editor(&self, composer: &Composer, save: &'static str, cx: &mut Context<Self>) -> Div {
+    fn render_editor(&self, composer: &Composer, save: &'static str, verb: &'static str, cx: &mut Context<Self>) -> Div {
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
         let link = |id: &'static str, label: &'static str| div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).cursor_pointer().child(label);
         let actions = div()
@@ -1291,7 +1400,7 @@ impl DriveView {
             .flex()
             .flex_col()
             .gap(z(8.0))
-            .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")))
+            .child(ui::text_area(&composer.input, format!("{keys} to {verb}, Esc to cancel")))
             .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
             .child(actions)
     }
@@ -1357,7 +1466,7 @@ impl DriveView {
                 d.child(div().debug_selector(move || format!("drive-comment-quote-{ix}")).truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&comment.quote).to_owned()))
             });
         if let Some(composer) = editor {
-            return card.child(self.render_editor(composer, "Save", cx).debug_selector(move || format!("drive-comment-editor-{ix}"))).into_any_element();
+            return card.child(self.render_editor(composer, "Save", "save", cx).debug_selector(move || format!("drive-comment-editor-{ix}"))).into_any_element();
         }
         card.child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(comment.text.clone()))
             .when(!comment.sent, |d| {
@@ -1389,56 +1498,101 @@ impl DriveView {
     }
 }
 
-/// A Ktrlr Cloud thread's card: who opened it and the badge of an agent that did, the lines, a one-line excerpt of its
-/// quote, then each comment with its author. Read-only: replies and resolves go through `ktrl cloud`, and the server
-/// keeps the thread. A resolved thread stays in place, faded.
-fn render_cloud_thread(ix: usize, thread: &CloudThread) -> AnyElement {
-    let author = |post: &CloudPost, size: f32| {
-        let name = if post.deleted { "Deleted comment".to_owned() } else { post.author.clone() };
-        div()
+impl DriveView {
+    /// A Ktrlr Cloud thread's card: who opened it and the badge of an agent that did, the lines, a one-line excerpt of
+    /// its quote, then each comment with its author, and Reply and Resolve (Reopen once resolved). A click scrolls the
+    /// reader to its quote. The server keeps the thread, so both actions go through the hub. A resolved thread stays in
+    /// place, faded.
+    fn render_cloud_thread(&self, ix: usize, thread: &CloudThread, cx: &mut Context<Self>) -> AnyElement {
+        let author = |post: &CloudPost, size: f32| {
+            let name = if post.deleted { "Deleted comment".to_owned() } else { post.author.clone() };
+            div()
+                .flex()
+                .items_center()
+                .gap(z(6.0))
+                .min_w_0()
+                .child(div().truncate().text_size(z(size)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
+                .when_some(post.agent.clone(), |d, agent| d.child(ui::chip(agent, None, Tone::Neutral)))
+        };
+        let lines = thread.lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") });
+        let first = thread.comments.first();
+        let head = div()
             .flex()
             .items_center()
-            .gap(z(6.0))
+            .gap(z(8.0))
             .min_w_0()
-            .child(div().truncate().text_size(z(size)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
-            .when_some(post.agent.clone(), |d, agent| d.child(ui::chip(agent, None, Tone::Neutral)))
-    };
-    let lines = thread.lines.map(|(start, end)| if start == end { format!("L{start}") } else { format!("L{start}-{end}") });
-    let first = thread.comments.first();
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(z(8.0))
-        .min_w_0()
-        .when_some(first, |d, post| d.child(author(post, tokens::text::BODY)))
-        .when(thread.outdated, |d| d.child(ui::chip("Outdated", None, Tone::Neutral)))
-        .when(thread.resolved_by.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)))
-        .child(div().flex_1())
-        .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
-    let replies = thread.comments.iter().skip(1).map(|post| {
-        div().flex().flex_col().gap(z(2.0)).pl(z(10.0)).border_l_1().border_color(c("border")).child(author(post, tokens::text::DETAIL)).child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone()))
-    });
-    let resolved: Option<SharedString> = thread.resolved_by.as_ref().map(|who| format!("Resolved by {who}").into());
-    div()
-        .id(("drive-cloud-thread", ix))
-        .debug_selector(move || format!("drive-cloud-thread-{ix}"))
-        .flex()
-        .flex_col()
-        .flex_none()
-        .gap(z(8.0))
-        .px(z(14.0))
-        .py(z(12.0))
-        .rounded(z(tokens::radius::LG))
-        .border_1()
-        .border_color(c("border"))
-        .bg(c("surface"))
-        .when(resolved.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
-        .child(head)
-        .when(!thread.quote.is_empty(), |d| d.child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&thread.quote).to_owned())))
-        .when_some(first.filter(|p| !p.deleted), |d, post| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone())))
-        .children(replies)
-        .when_some(resolved, |d, tip| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into()))
+            .when_some(first, |d, post| d.child(author(post, tokens::text::BODY)))
+            .when(thread.outdated, |d| d.child(ui::chip("Outdated", None, Tone::Neutral)))
+            .when(thread.resolved_by.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)))
+            .child(div().flex_1())
+            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
+        let replies = thread.comments.iter().skip(1).map(|post| {
+            div().flex().flex_col().gap(z(2.0)).pl(z(10.0)).border_l_1().border_color(c("border")).child(author(post, tokens::text::DETAIL)).child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone()))
+        });
+        let resolved = thread.resolved_by.is_some();
+        let tip: Option<SharedString> = thread.resolved_by.as_ref().map(|who| format!("Resolved by {who}").into());
+        let active = self.comments.active.as_deref() == Some(thread.thread.as_str());
+        let editor = self.comments.composer.as_ref().filter(|c| c.reply.as_deref() == Some(thread.thread.as_str()));
+        let accent = c("accent");
+        let (go, reply, resolve) = (thread.thread.clone(), thread.thread.clone(), thread.thread.clone());
+        let card = div()
+            .id(("drive-cloud-thread", ix))
+            .debug_selector(move || format!("drive-cloud-thread-{ix}"))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(z(8.0))
+            .px(z(14.0))
+            .py(z(12.0))
+            .rounded(z(tokens::radius::LG))
+            .border_1()
+            .border_color(if active { Hsla { a: 0.45, ..accent } } else { c("border") })
+            .bg(c("surface"))
+            .cursor_pointer()
+            .hover(|s| s.bg(c("hover")))
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to_thread(&go, cx)))
+            .child(
+                // A resolved thread fades its words, not its buttons: Reopen must read as something to click.
+                div()
+                    .id(("drive-cloud-thread-body", ix))
+                    .flex()
+                    .flex_col()
+                    .gap(z(8.0))
+                    .when(resolved, |d| d.opacity(tokens::fade::INACTIVE))
+                    .child(head)
+                    .when(!thread.quote.is_empty(), |d| d.child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&thread.quote).to_owned())))
+                    .when_some(first.filter(|p| !p.deleted), |d, post| d.child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone())))
+                    .children(replies)
+                    .when_some(tip, |d, tip| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())),
+            );
+        if let Some(composer) = editor {
+            return card.child(self.render_editor(composer, "Reply", "reply", cx).debug_selector(move || format!("drive-cloud-reply-editor-{ix}"))).into_any_element();
+        }
+        let link = |id: (&'static str, usize), label: &'static str| {
+            div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).cursor_pointer().hover(|s| s.bg(c("hover")).text_color(c("foreground"))).child(label)
+        };
+        let busy = self.comments.resolving.contains(&thread.thread);
+        card.child(
+            div()
+                .flex()
+                .items_center()
+                .child(link(("drive-cloud-reply", ix), "Reply").debug_selector(move || format!("drive-cloud-reply-{ix}")).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_reply(reply.clone(), window, cx)
+                })))
+                .child(div().flex_1())
+                .child(
+                    link(("drive-cloud-resolve", ix), if resolved { "Reopen" } else { "Resolve" })
+                        .debug_selector(move || format!("drive-cloud-resolve-{ix}"))
+                        .when(busy, |d| d.opacity(tokens::fade::INACTIVE))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.resolve_thread(resolve.clone(), resolved, window, cx)
+                        })),
+                ),
+        )
         .into_any_element()
+    }
 }
 
 /// A region's size, as a card and the composer label it: `120×80`.

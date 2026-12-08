@@ -1196,8 +1196,9 @@ The main ones:
   already sent, outdated ones last), and the commented text is marked with the
   `comment_mark` theme token. Threads from the document's Ktrlr Cloud copy
   (`ktrl cloud pull_comments`) follow the draft under a Ktrlr Cloud label,
-  read-only, with each comment's author and an agent's badge; a resolved one
-  is faded. Code documents fade the control with the reason.
+  with each comment's author and an agent's badge, Reply (posts as the
+  person, through `cloud.reply`) and Resolve or Reopen (`cloud.resolve`); a
+  resolved one is faded. An open thread's quote is marked in the reader. Code documents fade the control with the reason.
   An image (png, jpg, jpeg, gif, webp) opens fitted to the reader's width and
   takes comments on regions: drag a box on it and the composer floats under the
   box. Each region shows as a numbered box with the number of its card; a

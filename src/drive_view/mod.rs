@@ -3098,6 +3098,23 @@ mod tests {
             Ok(all.clone())
         }
 
+        fn cloud_reply(&self, project: &str, path: &str, thread: &str, text: &str) -> Result<(), WriteError> {
+            self.comment_calls.lock().unwrap().push(format!("cloud_reply {project} {path} {thread} {text:?}"));
+            self.refusal()?;
+            let mut all = self.comments.lock().unwrap();
+            let post = super::data::CloudPost { author: "Demo".into(), agent: None, text: text.to_owned(), deleted: false };
+            all.cloud.iter_mut().filter(|t| t.thread == thread).for_each(|t| t.comments.push(post.clone()));
+            Ok(())
+        }
+
+        fn cloud_resolve(&self, project: &str, path: &str, thread: &str, reopen: bool) -> Result<(), WriteError> {
+            self.comment_calls.lock().unwrap().push(format!("cloud_resolve {project} {path} {thread} reopen={reopen}"));
+            self.refusal()?;
+            let mut all = self.comments.lock().unwrap();
+            all.cloud.iter_mut().filter(|t| t.thread == thread).for_each(|t| t.resolved_by = (!reopen).then(|| "Demo".to_owned()));
+            Ok(())
+        }
+
         fn discard_comments(&self, _: &str, _: &str) -> Result<super::data::DocComments, WriteError> {
             self.comment_calls.lock().unwrap().push("discard_comments".to_owned());
             self.refusal()?;
@@ -4541,6 +4558,88 @@ mod tests {
         let second = cx.debug_bounds("drive-cloud-thread-1").unwrap();
         assert!(label.bottom() <= first.top() && first.bottom() < second.top(), "oldest first, under the label");
         view.read_with(cx, |v, _| assert!(v.comments.shown().next().is_none(), "they are not draft comments to edit or send"));
+    }
+
+    fn cloud_threads(cx: &mut gpui::TestAppContext) -> (Arc<Shelf>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
+        let (shelf, view, _, cx) = sendable(cx, false);
+        let post = |author: &str, text: &str| super::data::CloudPost { author: author.into(), agent: None, text: text.into(), deleted: false };
+        let open = super::data::CloudThread { thread: "th-1".into(), quote: "alpha".into(), lines: Some((3, 3)), comments: vec![post("bea", "Why alpha?")], ..Default::default() };
+        let resolved = super::data::CloudThread { thread: "th-2".into(), quote: "one".into(), lines: Some((3, 3)), resolved_by: Some("Ada".into()), comments: vec![post("bea", "Typo")], ..Default::default() };
+        *shelf.comments.lock().unwrap() = super::data::DocComments { cloud: vec![open, resolved], ..Default::default() };
+        view.update_in(cx, |v, window, cx| v.read("plans/other.md".into(), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        (shelf, view, cx)
+    }
+
+    /// t-le6c0ic7: Reply on a cloud card turns the card into the editor, and saving posts through the hub's
+    /// cloud.reply with the document as Drive names it, so the hub finds the copy on the document's machine.
+    #[gpui::test]
+    fn reply_on_a_cloud_card_posts_through_the_hub_and_closes_the_editor(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = cloud_threads(cx);
+        let at = center_of(cx, "drive-cloud-reply-0");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("drive-cloud-reply-editor-0").is_some(), "the card holds the editor");
+        view.read_with(cx, |v, _| assert_eq!(v.comments.active, None, "Reply does not also scroll to the quote"));
+        type_comment(&view, "Renamed it", cx);
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        assert_eq!(*shelf.comment_calls.lock().unwrap(), [format!("cloud_reply {LOCAL} plans/a.md th-1 \"Renamed it\"")]);
+        view.read_with(cx, |v, _| {
+            assert!(v.comments.composer.is_none(), "a posted reply closes the editor");
+            assert_eq!(v.comments.data.cloud[0].comments.len(), 2, "the comments are read again after the post");
+            assert!(v.comments.data.draft.is_empty(), "a reply is not a draft comment");
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_reply_keeps_the_editor_and_what_was_typed(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = cloud_threads(cx);
+        view.update_in(cx, |v, window, cx| v.open_reply("th-1".into(), window, cx));
+        type_comment(&view, "Renamed it", cx);
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Unavailable, message: "the server did not answer".into() });
+        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let composer = v.comments.composer.as_ref().expect("the editor stays open");
+            assert_eq!(composer.error.as_deref(), Some("the server did not answer"));
+            assert_eq!(composer.input.read(cx).value().to_string(), "Renamed it");
+        });
+    }
+
+    #[gpui::test]
+    fn resolve_and_reopen_go_through_the_hub_and_keep_the_card_in_place(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = cloud_threads(cx);
+        let before = cx.debug_bounds("drive-cloud-thread-0").unwrap();
+        let at = center_of(cx, "drive-cloud-resolve-0");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let at = center_of(cx, "drive-cloud-resolve-1");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*shelf.comment_calls.lock().unwrap(), [format!("cloud_resolve {LOCAL} plans/a.md th-1 reopen=false"), format!("cloud_resolve {LOCAL} plans/a.md th-2 reopen=true")], "a resolved thread's link reopens it");
+        draw(cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.comments.data.cloud.iter().map(|t| t.resolved_by.is_some()).collect::<Vec<_>>(), [true, false]);
+            assert!(v.comments.resolving.is_empty());
+            assert_eq!(v.comments.active, None, "the links do not also scroll to the quote");
+        });
+        assert_eq!(cx.debug_bounds("drive-cloud-thread-0").unwrap().origin, before.origin, "resolving does not move the card");
+    }
+
+    /// An open thread marks its quote in the reader as a draft comment does; a resolved one only once its card is clicked.
+    #[gpui::test]
+    fn an_open_threads_quote_is_marked_and_a_resolved_one_only_when_picked(cx: &mut gpui::TestAppContext) {
+        let (_, view, cx) = cloud_threads(cx);
+        let marked = |view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.comment_marks().0.len());
+        assert_eq!(marked(&view, cx), 1, "only the open thread's quote");
+        view.update_in(cx, |v, _, cx| v.go_to_thread("th-2", cx));
+        assert_eq!(marked(&view, cx), 2, "the clicked resolved thread shows where it was");
+        view.read_with(cx, |v, _| assert_eq!(v.comments.active.as_deref(), Some("th-2")));
     }
 
     #[gpui::test]

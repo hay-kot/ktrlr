@@ -349,6 +349,16 @@ fn uncomment_params(project: &str, path: &str, id: &str) -> Value {
     json!({ "project": project, "path": path, "comment": id })
 }
 
+/// `cloud.reply` and `cloud.resolve` take the document as Drive names it; the hub finds the upload and posts as its
+/// account. The app is no session, so the reply carries no agent badge.
+fn cloud_reply_params(project: &str, path: &str, thread: &str, text: &str) -> Value {
+    json!({ "project": project, "path": path, "thread": thread, "text": text })
+}
+
+fn cloud_resolve_params(project: &str, path: &str, thread: &str, reopen: bool) -> Value {
+    json!({ "project": project, "path": path, "thread": thread, "reopen": reopen })
+}
+
 fn lines_of(v: &Value) -> Option<(u32, u32)> {
     let start = u32::try_from(v["start_line"].as_u64()?).ok().filter(|l| *l > 0)?;
     Some((start, v["end_line"].as_u64().and_then(|l| u32::try_from(l).ok()).unwrap_or(start).max(start)))
@@ -594,6 +604,16 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, path, session, note);
         Err(SendCommentsError { message: no_daemon().message, text: None })
     }
+    /// Replies to a Ktrlr Cloud thread of the document (`cloud.reply`). The hub pulls the threads again after it.
+    fn cloud_reply(&self, project: &str, path: &str, thread: &str, text: &str) -> Result<(), WriteError> {
+        let _ = (project, path, thread, text);
+        Err(no_daemon())
+    }
+    /// Resolves a Ktrlr Cloud thread of the document, or opens it again (`cloud.resolve`).
+    fn cloud_resolve(&self, project: &str, path: &str, thread: &str, reopen: bool) -> Result<(), WriteError> {
+        let _ = (project, path, thread, reopen);
+        Err(no_daemon())
+    }
     /// The file at the absolute `path` of `machine`, outside Drive (`file.read`). Its `project` is the
     /// file's folder as a `file_folder` id and its `path` the file's name, so a page loads the files beside it.
     fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
@@ -750,6 +770,14 @@ impl Backend for DaemonBackend {
 
     fn discard_comments(&self, project: &str, path: &str) -> Result<DocComments, WriteError> {
         write("drive.discard_comments", json!({ "project": project, "path": path })).map(|v| DocComments::from_json(&v))
+    }
+
+    fn cloud_reply(&self, project: &str, path: &str, thread: &str, text: &str) -> Result<(), WriteError> {
+        write("cloud.reply", cloud_reply_params(project, path, thread, text)).map(drop)
+    }
+
+    fn cloud_resolve(&self, project: &str, path: &str, thread: &str, reopen: bool) -> Result<(), WriteError> {
+        write("cloud.resolve", cloud_resolve_params(project, path, thread, reopen)).map(drop)
     }
 
     fn send_comments(&self, project: &str, path: &str, session: &str, note: Option<&str>) -> Result<SentComments, SendCommentsError> {
@@ -1017,6 +1045,12 @@ mod tests {
         assert!(read.sent.is_empty(), "a cloud thread is not a sent review");
         let answer = json!({ "reviews": [thread("th-2", Some("Ada")), thread("th-1", None)] });
         assert_eq!(DocComments::from_json(&answer).cloud.iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(), ["th-1", "th-2"], "oldest first");
+    }
+
+    #[test]
+    fn cloud_writes_name_the_document_and_thread_as_the_ops_take_them() {
+        assert_eq!(super::cloud_reply_params("box/drive/p", "a.md", "th-1", "Done"), json!({ "project": "box/drive/p", "path": "a.md", "thread": "th-1", "text": "Done" }));
+        assert_eq!(super::cloud_resolve_params("box/drive/p", "a.md", "th-1", true), json!({ "project": "box/drive/p", "path": "a.md", "thread": "th-1", "reopen": true }));
     }
 
     #[test]
