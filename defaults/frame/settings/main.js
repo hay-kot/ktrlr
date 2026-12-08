@@ -1116,6 +1116,7 @@ export default class Settings extends View {
       ...(row.description ? [div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(row.description)] : []),
       ...(row.new ? [div().id(`st-plugin-new-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
         .child("New here: it arrived by sync and stays off until you turn it on.")] : []),
+      ...(row.path ? [div().id(`st-plugin-path-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(row.path)] : []),
       ...(row.installed ? [div().id(`st-plugin-from-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).child(this.installedFrom(row.installed))] : []),
       ...row.problems.map((p, i) => this.pluginProblemLine(t, `st-plugin-p-${row.machine}-${row.name}-${i}`, p)),
       ...(this.confirming(row) ? [div().id(`st-plugin-ask-${row.machine}-${row.name}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground).child(this.confirmText(row))] : []),

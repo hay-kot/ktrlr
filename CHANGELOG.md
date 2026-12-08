@@ -32,6 +32,7 @@
 
 ### Fixes
 
+- Settings > Plugins shows each plugin's folder under its name, and the built-in ktrlr plugin names its real folder (`built-in/ktrlr` in the data home) instead of `daemon`.
 - An empty or deleted `plugins.json` no longer switches every plugin and job back to its default. An editor that saves in place empties the file for a moment, and the daemon could read it then. Now an empty file is a bad edit: the last good switches stay and `plugins.error` says why. A file you delete also keeps the last good switches until you write it again, and a switch you flip in the app or with `ktrl` meanwhile writes them back along with your change; write `{}` to reset them.
 
 ## [0.1.162] - 2026-12-08

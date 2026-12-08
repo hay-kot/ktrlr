@@ -730,7 +730,11 @@ test("a plugin switch goes to the machine of its row, and a refusal reverts it w
 
 test("the Plugins page draws the machine label, the problems, and one line for an unreachable machine", async () => {
   pluginLists(
-    [pluginRow(), pluginRow({ machine: "box", new: true, problems: [{ kind: "job", message: "it panicked", piece: "workflow:sweep" }] })],
+    [
+      pluginRow({ path: "/p/standup" }),
+      pluginRow({ machine: "box", new: true, problems: [{ kind: "job", message: "it panicked", piece: "workflow:sweep" }] }),
+      pluginRow({ name: "ktrlr", collection: null, origin: "built-in", can_toggle: false, enabled: true, path: "/data/built-in/ktrlr" }),
+    ],
     [{ machine: "local", name: "team", path: "/p", own: true, problems: [{ kind: "index", message: "bad index" }], plugins: 1 }],
     [{ name: "local", state: "connected" }, { name: "box", state: "offline", error: "ssh timed out" }],
   );
@@ -744,6 +748,8 @@ test("the Plugins page draws the machine label, the problems, and one line for a
     const tree = view.pluginsSection({}, cx);
     const text = [...renderedItems(tree)].filter((item): item is string => typeof item === "string");
     expect(text).toContain("workflow:sweep: it panicked");
+    expect(text).toContain("/p/standup");
+    expect(text).toContain("/data/built-in/ktrlr");
     expect(text).toContain("This computer: bad index");
     expect(text).toContain("Yours");
     expect(text).toContain("Couldn't connect to box");

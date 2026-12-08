@@ -20435,7 +20435,7 @@
             "$ref": "#/$defs/PluginOrigin"
           },
           "path": {
-            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "description": "The plugin's folder on its machine.",
             "type": "string"
           },
           "problems": {
@@ -20907,7 +20907,7 @@
             "$ref": "#/$defs/PluginOrigin"
           },
           "path": {
-            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "description": "The plugin's folder on its machine.",
             "type": "string"
           },
           "problems": {
@@ -21132,7 +21132,7 @@
             "$ref": "#/$defs/PluginOrigin"
           },
           "path": {
-            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "description": "The plugin's folder on its machine.",
             "type": "string"
           },
           "problems": {
@@ -21447,7 +21447,7 @@
                 "$ref": "#/$defs/PluginOrigin"
               },
               "path": {
-                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "description": "The plugin's folder on its machine.",
                 "type": "string"
               },
               "problems": {
@@ -21817,7 +21817,7 @@
                 "$ref": "#/$defs/PluginOrigin"
               },
               "path": {
-                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "description": "The plugin's folder on its machine.",
                 "type": "string"
               },
               "problems": {
@@ -22312,7 +22312,7 @@
             "$ref": "#/$defs/PluginOrigin"
           },
           "path": {
-            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "description": "The plugin's folder on its machine.",
             "type": "string"
           },
           "problems": {
@@ -22542,7 +22542,7 @@
             "$ref": "#/$defs/PluginOrigin"
           },
           "path": {
-            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "description": "The plugin's folder on its machine.",
             "type": "string"
           },
           "problems": {
@@ -22841,7 +22841,7 @@
             "$ref": "#/$defs/PluginOrigin"
           },
           "path": {
-            "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+            "description": "The plugin's folder on its machine.",
             "type": "string"
           },
           "problems": {
@@ -23065,7 +23065,7 @@
                 "$ref": "#/$defs/PluginOrigin"
               },
               "path": {
-                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "description": "The plugin's folder on its machine.",
                 "type": "string"
               },
               "problems": {
@@ -25350,7 +25350,7 @@
                 "$ref": "#/$defs/PluginOrigin"
               },
               "path": {
-                "description": "The plugin's folder on its machine. `daemon` for the built-in plugin.",
+                "description": "The plugin's folder on its machine.",
                 "type": "string"
               },
               "problems": {

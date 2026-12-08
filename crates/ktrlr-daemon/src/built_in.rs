@@ -58,10 +58,15 @@ fn files() -> Vec<(PathBuf, String)> {
     vec![(PathBuf::from("skills.yml"), SKILLS_YML.to_owned()), (workspace.join(MANIFEST_FILE), manifest()), (workspace.join("AGENTS.md"), AGENTS_MD.to_owned())]
 }
 
+/// Where the plugin's folder is under `data_home`.
+pub(crate) fn folder_in(data_home: &Path) -> PathBuf {
+    data_home.join(FOLDER).join(BUILT_IN_PLUGIN)
+}
+
 /// Writes the plugin's files under `data_home` where they differ from this binary's, and answers its folder. Files ktrlr generates
 /// when a workspace opens (`CLAUDE.md`, `.mcp.json` and the like) are not the plugin's, and stay.
 pub(crate) fn write(data_home: &Path) -> io::Result<PathBuf> {
-    let folder = data_home.join(FOLDER).join(BUILT_IN_PLUGIN);
+    let folder = folder_in(data_home);
     for (path, text) in files() {
         let path = folder.join(path);
         if std::fs::read(&path).is_ok_and(|on_disk| on_disk == text.as_bytes()) {

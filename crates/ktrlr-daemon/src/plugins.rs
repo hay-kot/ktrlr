@@ -97,6 +97,8 @@ struct View {
     piece_problems: BTreeMap<(String, String), String>,
     /// The rows as the last `plugin.changed` (or the first read) saw them.
     published: Option<String>,
+    /// The built-in plugin's folder on this machine, for its row.
+    built_in_folder: String,
 }
 
 #[derive(Default)]
@@ -488,7 +490,7 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     }
 }
 
-fn built_in_row() -> PluginRow {
+fn built_in_row(view: &View) -> PluginRow {
     PluginRow {
         machine: LOCAL.to_owned(),
         name: BUILT_IN.to_owned(),
@@ -496,7 +498,7 @@ fn built_in_row() -> PluginRow {
         origin: PluginOrigin::BuiltIn,
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         description: BUILT_IN_DESCRIPTION.to_owned(),
-        path: "daemon".to_owned(),
+        path: view.built_in_folder.clone(),
         enabled: true,
         can_toggle: false,
         new: false,
@@ -508,7 +510,7 @@ fn built_in_row() -> PluginRow {
 
 fn plugin_rows(view: &View) -> Vec<PluginRow> {
     let mut rows: Vec<PluginRow> = view.registry.plugins.iter().map(|plugin| plugin_row(view, plugin)).collect();
-    rows.push(built_in_row());
+    rows.push(built_in_row(view));
     rows
 }
 
@@ -530,7 +532,7 @@ fn collection_rows(view: &View) -> Vec<CollectionRow> {
 /// The row of the plugin an id names, with the part of `plugin.show` that the list leaves out.
 fn find(view: &View, name: &str) -> Option<(PluginRow, Value, Value)> {
     if name == BUILT_IN {
-        return Some((built_in_row(), Value::Null, Value::Null));
+        return Some((built_in_row(view), Value::Null, Value::Null));
     }
     let plugin = view.registry.plugin(name)?;
     Some((plugin_row(view, plugin), plugin.entry.clone(), plugin.manifest.clone().unwrap_or(Value::Null)))
@@ -729,6 +731,7 @@ pub(crate) fn reload(inner: &Arc<Inner>) {
         view.switches_error = switches_error;
         view.defaults = defaults;
         view.installs = installs;
+        view.built_in_folder = path_text(&crate::built_in::folder_in(&inner.options.paths.data_home));
         (note_view(&mut view), inputs_changed)
     };
     rewatch(inner, watched);
@@ -1361,8 +1364,9 @@ mod tests {
 
     #[test]
     fn the_built_in_plugin_is_always_on_and_cannot_be_toggled() {
-        let row = built_in_row();
-        assert_eq!((row.enabled, row.can_toggle, row.origin, row.collection, row.path.as_str()), (true, false, PluginOrigin::BuiltIn, None, "daemon"));
+        let view = View { built_in_folder: "/data/built-in/ktrlr".into(), ..View::default() };
+        let row = built_in_row(&view);
+        assert_eq!((row.enabled, row.can_toggle, row.origin, row.collection, row.path.as_str()), (true, false, PluginOrigin::BuiltIn, None, "/data/built-in/ktrlr"));
         assert_eq!(row.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     }
 

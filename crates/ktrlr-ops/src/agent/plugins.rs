@@ -79,7 +79,7 @@ pub struct PluginRow {
     #[serde(default)]
     pub version: Option<String>,
     pub description: String,
-    /// The plugin's folder on its machine. `daemon` for the built-in plugin.
+    /// The plugin's folder on its machine.
     pub path: String,
     /// Whether this machine runs the plugin's pieces. A plugin with a blocking problem is never enabled.
     pub enabled: bool,
